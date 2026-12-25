@@ -1,10 +1,12 @@
 pub mod actor;
 pub mod assignment;
 pub mod change;
+pub mod channel;
 pub mod config;
 pub mod coverage;
 pub mod database;
 pub mod enrollment;
+pub mod file;
 pub mod job;
 pub mod keys;
 pub mod log_writer;

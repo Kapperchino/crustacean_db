@@ -98,20 +98,26 @@
  	ACTOR static Future<Optional<Key>> getTaskKey(Reference<ReadYourWritesTransaction> tr,
  	                                              Reference<TaskBucket> taskBucket,
  	                                              int priority = 0) {
-@@ -864,6 +918,12 @@
- 		return newTimeoutVersion;
+@@ -865,6 +919,18 @@
  	}
  };
-+
+ 
 +#ifdef CRUSTACEAN
 +extern "C" void crustacean_task_workshop_publish(CrustaceanTaskWorkshop* workshop) {
 +	TaskBucketImpl::publish(workshop->bucket);
 +}
++extern "C" CrustaceanTaskBucket crustacean_task_workshop_bucket(CrustaceanTaskWorkshop* workshop) {
++	return TaskBucketImpl::describe(workshop->bucket.getPtr(), workshop->futures);
++}
++extern "C" CrustaceanMilestones crustacean_task_workshop_milestones(CrustaceanTaskWorkshop* workshop) {
++	return describeMilestones(workshop->futures, workshop->bucket);
++}
 +#endif
- 
++
  TaskBucket::TaskBucket(const Subspace& subspace,
                         AccessSystemKeys sysAccess,
-@@ -880,6 +940,12 @@
+                        PriorityBatch priorityBatch,
+@@ -880,6 +946,12 @@
  TaskBucket::~TaskBucket() {}
  
  Future<Void> TaskBucket::clear(Reference<ReadYourWritesTransaction> tr) {
@@ -124,7 +130,7 @@
  	setOptions(tr);
  
  	tr->clear(prefix.range());
-@@ -888,6 +954,13 @@
+@@ -888,6 +960,13 @@
  }
  
  Future<Void> TaskBucket::changePause(Reference<ReadYourWritesTransaction> tr, bool pause) {
@@ -138,7 +144,7 @@
  	setOptions(tr);
  
  	if (pause) {
-@@ -900,6 +973,13 @@
+@@ -900,6 +979,13 @@
  }
  
  Key TaskBucket::addTask(Reference<ReadYourWritesTransaction> tr, Reference<Task> task) {
@@ -152,7 +158,7 @@
  	setOptions(tr);
  
  	Key key(deterministicRandom()->randomUniqueID().toString());
-@@ -924,6 +1004,12 @@
+@@ -924,6 +1010,12 @@
  }
  
  void TaskBucket::setValidationCondition(Reference<Task> task, KeyRef vKey, KeyRef vValue) {
@@ -165,7 +171,7 @@
  	task->params[Task::reservedTaskParamValidKey] = vKey;
  	task->params[Task::reservedTaskParamValidValue] = vValue;
  }
-@@ -949,6 +1035,15 @@
+@@ -949,6 +1041,15 @@
  }
  
  Future<Key> TaskBucket::addTask(Reference<ReadYourWritesTransaction> tr, Reference<Task> task, KeyRef validationKey) {
@@ -181,7 +187,7 @@
  	return actorAddTask(this, tr, task, validationKey);
  }
  
-@@ -961,14 +1056,36 @@
+@@ -961,14 +1062,36 @@
  }
  
  Future<Reference<Task>> TaskBucket::getOne(Reference<ReadYourWritesTransaction> tr) {
@@ -218,7 +224,7 @@
  	return TaskBucketImpl::doTask(cx, Reference<TaskBucket>::addRef(this), futureBucket, task);
  }
  
-@@ -976,6 +1093,15 @@
+@@ -976,6 +1099,15 @@
                               Reference<FutureBucket> futureBucket,
                               std::shared_ptr<double const> pollDelay,
                               int maxConcurrentTasks) {
@@ -234,7 +240,7 @@
  	return TaskBucketImpl::run(cx, Reference<TaskBucket>::addRef(this), futureBucket, pollDelay, maxConcurrentTasks);
  }
  
-@@ -984,10 +1110,21 @@
+@@ -984,10 +1116,21 @@
  }
  
  Future<bool> TaskBucket::isEmpty(Reference<ReadYourWritesTransaction> tr) {
@@ -256,7 +262,7 @@
  	setOptions(tr);
  
  	Tuple t = Tuple::makeTuple(task->timeoutVersion, task->key);
-@@ -1002,23 +1139,57 @@
+@@ -1002,23 +1145,57 @@
                                            Reference<Task> task,
                                            UpdateParams updateParams,
                                            Version newTimeoutVersion) {
@@ -314,7 +320,7 @@
  	return TaskBucketImpl::getTaskCount(tr, Reference<TaskBucket>::addRef(this));
  }
  
-@@ -1032,6 +1203,15 @@
+@@ -1032,6 +1209,15 @@
  
  class FutureBucketImpl {
  public:
@@ -330,21 +336,20 @@
  	ACTOR static Future<bool> isEmpty(Reference<ReadYourWritesTransaction> tr, Reference<FutureBucket> futureBucket) {
  		futureBucket->setOptions(tr);
  
-@@ -1039,6 +1219,13 @@
- 		return !futureBucket->prefix.contains(lastKey);
+@@ -1040,12 +1226,26 @@
  	}
  };
-+
+ 
 +#ifdef CRUSTACEAN
 +static CrustaceanMilestones describeMilestones(const Reference<FutureBucket>& futures,
 +                                               const Reference<TaskBucket>& bucket) {
 +	return FutureBucketImpl::describe(futures, bucket);
 +}
 +#endif
- 
++
  FutureBucket::FutureBucket(const Subspace& subspace, AccessSystemKeys sysAccess, LockAware lockAware)
    : prefix(subspace), system_access(sysAccess), lockAware(lockAware) {}
-@@ -1046,6 +1233,13 @@
+ 
  FutureBucket::~FutureBucket() {}
  
  Future<Void> FutureBucket::clear(Reference<ReadYourWritesTransaction> tr) {
@@ -358,7 +363,7 @@
  	setOptions(tr);
  	tr->clear(prefix.range());
  
-@@ -1053,6 +1247,14 @@
+@@ -1053,6 +1253,14 @@
  }
  
  Reference<TaskFuture> FutureBucket::future(Reference<ReadYourWritesTransaction> tr) {
@@ -373,7 +378,7 @@
  	setOptions(tr);
  
  	auto taskFuture = makeReference<TaskFuture>(Reference<FutureBucket>::addRef(this));
-@@ -1062,6 +1264,13 @@
+@@ -1062,6 +1270,13 @@
  }
  
  Future<bool> FutureBucket::isEmpty(Reference<ReadYourWritesTransaction> tr) {
@@ -387,7 +392,7 @@
  	return FutureBucketImpl::isEmpty(tr, Reference<FutureBucket>::addRef(this));
  }
  
-@@ -1284,36 +1493,99 @@
+@@ -1284,36 +1499,99 @@
  TaskFuture::~TaskFuture() {}
  
  void TaskFuture::addBlock(Reference<ReadYourWritesTransaction> tr, StringRef block_id) {
@@ -487,7 +492,7 @@
  	return TaskFutureImpl::onSetAddTask(tr, taskBucket, Reference<TaskFuture>::addRef(this), task);
  }
  
-@@ -1321,6 +1593,16 @@
+@@ -1321,6 +1599,16 @@
                                        Reference<TaskBucket> taskBucket,
                                        Reference<Task> task,
                                        KeyRef validationKey) {
@@ -504,7 +509,7 @@
  	return TaskFutureImpl::onSetAddTask(tr, taskBucket, Reference<TaskFuture>::addRef(this), task, validationKey);
  }
  
-@@ -1329,12 +1611,28 @@
+@@ -1329,12 +1617,28 @@
                                        Reference<Task> task,
                                        KeyRef validationKey,
                                        KeyRef validationValue) {

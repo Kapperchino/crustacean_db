@@ -87,6 +87,11 @@ impl<H: Host> Permits<H> {
         Ok(permit)
     }
 
+    pub fn release(&self, amount: i64) {
+        self.state.borrow_mut().active -= amount;
+        self.grant_all();
+    }
+
     fn claim(self: Rc<Self>, amount: i64) -> (Permit<H>, Turn) {
         let mut state = self.state.borrow_mut();
         state.tickets += 1;
@@ -124,6 +129,10 @@ impl<H: Host> Permits<H> {
             state.active -= amount;
         }
         drop(state);
+        self.grant_all();
+    }
+
+    fn grant_all(&self) {
         while let Some(granted) = self.grant_next() {
             granted.settle(Ok(()));
         }
@@ -131,6 +140,18 @@ impl<H: Host> Permits<H> {
 
     fn grant_next(&self) -> Option<Promise<()>> {
         self.state.borrow_mut().next_granted(self.total)
+    }
+}
+
+impl<H: Host> Permit<H> {
+    pub fn leave(&mut self, amount: i64) -> Result<(), Fault> {
+        match amount <= self.amount {
+            true => {
+                self.amount -= amount;
+                Ok(())
+            }
+            false => Err(Fault::violated("a permit covers what is left behind")),
+        }
     }
 }
 

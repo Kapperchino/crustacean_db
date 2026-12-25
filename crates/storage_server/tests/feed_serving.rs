@@ -18,7 +18,10 @@ use crustacean_storage_server::{
         Answer, Ciphers, Completeness, Mode, Place, Popped, Query, Reading, Recorded, Relevance,
         Row, Scrutiny, Snapshot, Stamp, read_feed,
     },
-    feed_requests::{Described, Overlap, Watch, list_overlapping, watch_moves},
+    feed_requests::{
+        Described, Overlap, Poppable, Popping, VersionUpdate, Watch, list_overlapping, pop_feed,
+        update_version, watch_moves,
+    },
     feed_stream::{Admission, Progress, Subscription, stream_feed},
     feed_survey::Existence,
 };
@@ -692,5 +695,197 @@ fn a_moved_feed_ends_its_streams() {
         })
         .now_or_never();
         assert_eq!(host.notes(), [expected]);
+    }
+}
+
+struct Pop {
+    host: Machine,
+    custody: Custody,
+    feed: Option<Poppable>,
+    durable: Progress,
+}
+
+impl Popping for Pop {
+    type Host = Machine;
+
+    fn host(&self) -> &Machine {
+        &self.host
+    }
+    fn version(&self) -> Version {
+        Version(30)
+    }
+    fn reached(&self, version: Version) -> Operation<()> {
+        self.host.note(format!("reach {}", version.0));
+        done()
+    }
+    fn check(&self) -> Result<(), Fault> {
+        match self.custody {
+            Custody::Kept => Ok(()),
+            Custody::Leaving => Err(Fault::genuine(ErrorCode::WRONG_SHARD_SERVER)),
+        }
+    }
+    fn feed(&self) -> Option<Poppable> {
+        self.feed
+    }
+    fn report(&self) {
+        self.host.note("report");
+    }
+    fn pop(&self) {
+        self.host.note("pop");
+    }
+    fn record(&self) -> Version {
+        self.host.note("record");
+        Version(50)
+    }
+    fn clear_stored(&self) {
+        self.host.note("clear");
+    }
+    fn forget_stored(&self) {
+        self.host.note("forget");
+    }
+    fn made_durable(&self, version: Version) -> Operation<()> {
+        self.host.note(format!("durable {}", version.0));
+        match self.durable {
+            Progress::Ready => done(),
+            Progress::Blocked => pending().boxed_local(),
+        }
+    }
+    fn send(&self) {
+        self.host.note("send");
+    }
+    fn fail(&self, fault: &Fault) {
+        self.host.note(format!("fail {}", fault.code.0));
+    }
+}
+
+fn pop(change: impl FnOnce(&mut Pop)) -> (Option<Result<(), Fault>>, Vec<String>) {
+    let host = Machine::default();
+    let mut request = Pop {
+        host: host.clone(),
+        custody: Custody::Kept,
+        feed: Some(Poppable {
+            emptied: Version(20),
+            stored: Version::NONE,
+            existence: Existence::Alive,
+        }),
+        durable: Progress::Ready,
+    };
+    change(&mut request);
+    let outcome = pop_feed(request).now_or_never();
+    (outcome, host.notes())
+}
+
+fn popped(emptied: i64, stored: i64, existence: Existence) -> Vec<String> {
+    let (outcome, log) = pop(|request| {
+        request.feed = Some(Poppable {
+            emptied: Version(emptied),
+            stored: Version(stored),
+            existence,
+        });
+    });
+    assert_eq!(outcome, Some(Ok(())));
+    log
+}
+
+#[test]
+fn a_missing_or_moved_feed_cannot_be_popped() {
+    let (outcome, log) = pop(|request| request.feed = None);
+    assert_eq!(outcome, Some(Ok(())));
+    assert_eq!(log, ["reach 30", "fail 1059"]);
+    let (outcome, log) = pop(|request| request.custody = Custody::Leaving);
+    assert_eq!(outcome, Some(Ok(())));
+    assert_eq!(log, ["reach 30", "fail 1001"]);
+    let (_, log) = pop(|request| {
+        request.custody = Custody::Leaving;
+        request.feed = None;
+    });
+    assert_eq!(log, ["reach 30", "fail 1001"]);
+}
+
+#[test]
+fn a_pop_at_or_below_the_emptied_version_changes_nothing() {
+    for emptied in [29, 30, 45] {
+        assert_eq!(
+            popped(emptied, 10, Existence::Alive),
+            ["reach 30", "report", "send"]
+        );
+    }
+}
+
+#[test]
+fn a_pop_above_the_emptied_version_is_made_durable() {
+    let start = ["reach 30", "report", "pop", "record"];
+    let end = ["durable 50", "send"];
+    for (stored, storage) in [
+        (-1, vec![]),
+        (29, vec!["clear", "forget"]),
+        (30, vec!["clear"]),
+        (40, vec!["clear"]),
+    ] {
+        assert_eq!(
+            popped(28, stored, Existence::Alive),
+            [start.as_slice(), &storage, &end].concat()
+        );
+    }
+}
+
+#[test]
+fn a_destroyed_feed_is_popped_in_memory_only() {
+    assert_eq!(
+        popped(20, 25, Existence::Destroyed),
+        ["reach 30", "report", "pop", "send"]
+    );
+}
+
+#[test]
+fn a_pop_is_answered_only_once_it_is_durable() {
+    let (outcome, log) = pop(|request| request.durable = Progress::Blocked);
+    assert_eq!(outcome, None);
+    assert_eq!(log.last().unwrap(), "durable 50");
+}
+
+struct Update {
+    host: Machine,
+    progress: Progress,
+}
+
+impl VersionUpdate for Update {
+    type Host = Machine;
+
+    fn host(&self) -> &Machine {
+        &self.host
+    }
+    fn count(&self) {
+        self.host.note("count");
+    }
+    fn reached(&self) -> Operation<()> {
+        self.host.note("reach");
+        match self.progress {
+            Progress::Ready => done(),
+            Progress::Blocked => pending().boxed_local(),
+        }
+    }
+    fn send(&self) {
+        self.host.note("send");
+    }
+}
+
+#[test]
+fn a_version_update_waits_for_its_version() {
+    for (progress, outcome, expected) in [
+        (
+            Progress::Ready,
+            Some(Ok(())),
+            vec!["count", "reach", "send"],
+        ),
+        (Progress::Blocked, None, vec!["count", "reach"]),
+    ] {
+        let host = Machine::default();
+        let update = update_version(Update {
+            host: host.clone(),
+            progress,
+        });
+        assert_eq!(update.now_or_never(), outcome);
+        assert_eq!(host.notes(), expected);
     }
 }

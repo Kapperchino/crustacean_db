@@ -1,0 +1,42 @@
+--- x/fdbclient/BackupAgentBase.actor.cpp
++++ x/fdbclient/BackupAgentBase.actor.cpp
+@@ -36,6 +36,12 @@
+ #include "flow/ActorCollection.h"
+ #include "flow/network.h"
+ 
++#ifdef CRUSTACEAN
++#include "CrustaceanFileBackup.h"
++#define SHARED_BUGGIFY(site) crustaceanBackupMisbehaves(site)
++#else
++#define SHARED_BUGGIFY(site) BUGGIFY
++#endif
+ #include "flow/actorcompiler.h" // has to be last include
+ 
+ std::string BackupAgentBase::formatTime(int64_t epochs) {
+@@ -548,7 +554,7 @@
+ 
+ 			// When this buggify line is enabled, if there are more than 1 result then use half of the results
+ 			// Copy the data instead of messing with the results directly to avoid TSS issues.
+-			if (values.size() > 1 && BUGGIFY) {
++			if (values.size() > 1 && SHARED_BUGGIFY(3)) {
+ 				RangeResult copy;
+ 				// only copy first half of values into copy
+ 				for (int i = 0; i < values.size() / 2; i++) {
+@@ -1062,7 +1068,7 @@
+ 		}
+ 	}
+ 
+-	if (endVersion.present() || backupVersions.size() != 1 || BUGGIFY) {
++	if (endVersion.present() || backupVersions.size() != 1 || SHARED_BUGGIFY(1)) {
+ 		if (!endVersion.present()) {
+ 			// Clear current backup version history
+ 			tr->clear(backupLatestVersionsKey);
+@@ -1078,7 +1084,7 @@
+ 		if (clearLogRangesRequired) {
+ 			if ((nextSmallestVersion - currBeginVersion) / CLIENT_KNOBS->LOG_RANGE_BLOCK_SIZE >=
+ 			        std::numeric_limits<uint8_t>::max() ||
+-			    BUGGIFY) {
++			    SHARED_BUGGIFY(2)) {
+ 				Key baLogRangePrefix = destUidValue.withPrefix(backupLogKeys.begin);
+ 
+ 				for (int h = 0; h <= std::numeric_limits<uint8_t>::max(); h++) {

@@ -1,0 +1,64 @@
+--- x/fdbclient/FileBackupAgent.actor.cpp
++++ x/fdbclient/FileBackupAgent.actor.cpp
+@@ -47,6 +47,9 @@
+ #include "fdbclient/Tenant.h"
+ #include "flow/network.h"
+ #include "flow/Trace.h"
++#ifdef CRUSTACEAN
++#include "CrustaceanFileBackup.h"
++#endif
+ 
+ #include <cinttypes>
+ #include <ctime>
+@@ -1013,6 +1016,51 @@
+ //   if the next KV pair wouldn't fit within the block after the value
+ //   then the space after the final key to the next 1MB boundary would
+ //   just be padding anyway.
++#ifdef CRUSTACEAN
++struct CrustaceanSealer {
++	Arena arena;
++	EncryptedRangeFileWriter writer;
++
++	CrustaceanSealer(Database cx,
++	                 EncryptionAtRestMode mode,
++	                 Optional<CrustaceanTenants> tenants,
++	                 Reference<IBackupFile> file,
++	                 int blockSize)
++	  : writer(cx, &arena, mode, tenants, file, blockSize) {}
++};
++
++extern "C" {
++CrustaceanSealer* crustacean_file_sealer_open(DatabaseContext* database,
++                                              CrustaceanFileEncryption encryption,
++                                              const CrustaceanTenants* tenants,
++                                              const Reference<IBackupFile>* file,
++                                              int64_t blockSize) {
++	return new CrustaceanSealer(Database(Reference<DatabaseContext>::addRef(database)),
++	                            toEncryptionMode(encryption),
++	                            tenants ? Optional<CrustaceanTenants>(*tenants) : Optional<CrustaceanTenants>(),
++	                            *file,
++	                            blockSize);
++}
++void crustacean_file_sealer_drop(CrustaceanSealer* sealer) {
++	delete sealer;
++}
++CrustaceanOperation* crustacean_file_sealer_write_key(CrustaceanSealer* sealer, CrustaceanKey key) {
++	return toOperation(guarded([&] { return sealer->writer.writeKey(Key(toRef(key))); }));
++}
++CrustaceanOperation* crustacean_file_sealer_write_row(CrustaceanSealer* sealer,
++                                                      CrustaceanKey key,
++                                                      CrustaceanKey value) {
++	return toOperation(guarded([&] { return sealer->writer.writeKV(Key(toRef(key)), Value(toRef(value))); }));
++}
++CrustaceanOperation* crustacean_file_sealer_pad(CrustaceanSealer* sealer) {
++	return toOperation(guarded([&] { return sealer->writer.padEnd(true); }));
++}
++CrustaceanOperation* crustacean_file_sealer_finish(CrustaceanSealer* sealer) {
++	return toOperation(guarded([&] { return sealer->writer.finish(); }));
++}
++}
++#endif
++
+ struct RangeFileWriter : public IRangeFileWriter {
+ 	RangeFileWriter(Reference<IBackupFile> file = Reference<IBackupFile>(), int blockSize = 0)
+ 	  : file(file), blockSize(blockSize), blockEnd(0), fileVersion(BACKUP_AGENT_SNAPSHOT_FILE_VERSION) {}

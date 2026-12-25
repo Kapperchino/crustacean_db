@@ -104,6 +104,11 @@ unsafe extern "C-unwind" {
         span: Span,
         rows: i32,
     ) -> *mut RawOperation;
+    fn crustacean_transaction_properties(
+        transaction: *mut RawTransaction,
+        span: Span,
+        rows: i32,
+    ) -> *mut RawOperation;
     fn crustacean_transaction_select(
         transaction: *mut RawTransaction,
         selection: *const RawSelection,
@@ -139,6 +144,7 @@ unsafe extern "C-unwind" {
         outcome: Outcome,
     ) -> *mut RawOperation;
     fn crustacean_transaction_reset(transaction: *mut RawTransaction) -> Outcome;
+    fn crustacean_transaction_renew(transaction: *mut RawTransaction) -> Outcome;
     fn crustacean_rows_count(rows: *const RawRows) -> usize;
     fn crustacean_rows_more(rows: *const RawRows) -> i32;
     fn crustacean_rows_at(rows: *const RawRows, index: usize) -> RawRow;
@@ -258,6 +264,10 @@ impl Transaction for FlowTransaction {
         scanned(unsafe { crustacean_transaction_scan(self.raw(), range.into(), rows as i32) })
     }
 
+    fn properties(&self, range: &KeyRange, rows: usize) -> Operation<Rows> {
+        scanned(unsafe { crustacean_transaction_properties(self.raw(), range.into(), rows as i32) })
+    }
+
     fn select(&self, selection: &Selection) -> Operation<Rows> {
         let selection = RawSelection::from(selection);
         scanned(unsafe { crustacean_transaction_select(self.raw(), &selection) })
@@ -313,5 +323,9 @@ impl Transaction for FlowTransaction {
 
     fn reset(&self) -> Result<(), Fault> {
         unsafe { crustacean_transaction_reset(self.raw()) }.finished()
+    }
+
+    fn renew(&self) -> Result<(), Fault> {
+        unsafe { crustacean_transaction_renew(self.raw()) }.finished()
     }
 }

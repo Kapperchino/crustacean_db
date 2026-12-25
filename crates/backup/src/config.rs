@@ -51,11 +51,7 @@ pub fn packed_number(number: i64) -> Bytes {
 }
 
 pub fn unpacked_number(value: &Bytes) -> Result<i64, Fault> {
-    Packed::try_from(value)?
-        .0
-        .first()
-        .ok_or_else(|| Fault::violated("a packed value has an element"))?
-        .number()
+    Packed::try_from(value)?.element(0)?.number()
 }
 
 pub fn unpacked_version(value: &Bytes) -> Result<Version, Fault> {

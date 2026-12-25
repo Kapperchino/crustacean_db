@@ -393,7 +393,7 @@ impl Cursor for FlowCursor {
     }
 }
 
-struct FlowContainer(NonNull<RawContainer>);
+pub struct FlowContainer(NonNull<RawContainer>);
 
 impl Clone for FlowContainer {
     fn clone(&self) -> Self {
@@ -405,6 +405,16 @@ impl Clone for FlowContainer {
 impl Drop for FlowContainer {
     fn drop(&mut self) {
         unsafe { crustacean_container_drop(self.0.as_ptr()) };
+    }
+}
+
+impl FlowContainer {
+    pub fn received(container: NonNull<c_void>) -> Self {
+        Self(container.cast())
+    }
+
+    pub fn raw(&self) -> *mut c_void {
+        self.0.as_ptr().cast()
     }
 }
 
@@ -422,7 +432,7 @@ impl Container for FlowContainer {
                 name.workers,
             )
         })
-        .map_ok(|file| FlowLogFile(Rc::new(OwnedFile(file as *mut RawFile))))
+        .map_ok(FlowLogFile::received)
         .boxed_local()
     }
 }
@@ -436,10 +446,14 @@ impl Drop for OwnedFile {
 }
 
 #[derive(Clone)]
-struct FlowLogFile(Rc<OwnedFile>);
+pub struct FlowLogFile(Rc<OwnedFile>);
 
 impl FlowLogFile {
-    fn raw(&self) -> *mut RawFile {
+    pub fn received(file: u64) -> Self {
+        Self(Rc::new(OwnedFile(file as *mut RawFile)))
+    }
+
+    pub fn raw(&self) -> *mut RawFile {
         self.0.0
     }
 }

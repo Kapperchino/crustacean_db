@@ -98,6 +98,7 @@ impl ErrorCode {
     pub const MAPPER_BAD_INDEX: Self = Self(2030);
     pub const MAPPER_BAD_RANGE_DESCRIPTOR: Self = Self(2032);
     pub const MAPPED_RANGE_READS_OWN_WRITES: Self = Self(2039);
+    pub const CHECKPOINT_NOT_FOUND: Self = Self(2040);
     pub const KEY_NOT_TUPLE: Self = Self(2041);
     pub const VALUE_NOT_TUPLE: Self = Self(2042);
     pub const MAPPER_NOT_TUPLE: Self = Self(2043);

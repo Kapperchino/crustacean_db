@@ -11,16 +11,42 @@ struct CrustaceanTaskParameter {
 };
 
 #ifdef CRUSTACEAN_SHADOW
+enum class CrustaceanTaskPort { Everything, Buckets, Nothing, ByProcess };
+
+static CrustaceanTaskPort chosenTaskPort() {
+	const char* chosen = std::getenv("CRUSTACEAN_TASKS");
+	const std::string name = chosen ? chosen : "everything";
+	return name == "buckets"      ? CrustaceanTaskPort::Buckets
+	       : name == "nothing"    ? CrustaceanTaskPort::Nothing
+	       : name == "by-process" ? CrustaceanTaskPort::ByProcess
+	                              : CrustaceanTaskPort::Everything;
+}
+static const CrustaceanTaskPort taskPort = chosenTaskPort();
+
 static bool isOnPortedProcess() {
 	std::string address = g_network->getLocalAddress().ip.toString();
 	return std::accumulate(address.begin(), address.end(), 0) & 1;
 }
 bool crustaceanPortsTasks() {
-	static const bool mixed = std::getenv("CRUSTACEAN_MIXED_TASKS") != nullptr;
-	return !mixed || isOnPortedProcess();
+	switch (taskPort) {
+	case CrustaceanTaskPort::Nothing:
+		return false;
+	case CrustaceanTaskPort::ByProcess:
+		return isOnPortedProcess();
+	case CrustaceanTaskPort::Everything:
+	case CrustaceanTaskPort::Buckets:
+		return true;
+	}
+	UNREACHABLE();
+}
+bool crustaceanPortsFileTasks() {
+	return taskPort != CrustaceanTaskPort::Buckets;
 }
 #else
 bool crustaceanPortsTasks() {
+	return true;
+}
+bool crustaceanPortsFileTasks() {
 	return true;
 }
 #endif

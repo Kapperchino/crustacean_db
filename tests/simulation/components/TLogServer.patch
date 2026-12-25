@@ -683,14 +683,10 @@
  ACTOR Future<Void> tLogPeekStream(TLogData* self, TLogPeekStreamRequest req, Reference<LogData> logData) {
  	self->activePeekStreams++;
  
-@@ -2207,11 +2541,96 @@
- 				return Void();
- 			} else {
- 				throw;
-+			}
-+		}
-+	}
-+}
+@@ -2211,7 +2545,92 @@
+ 		}
+ 	}
+ }
 +#endif
 +
 +#ifdef CRUSTACEAN
@@ -730,7 +726,7 @@
 +		}
 +	}
 +	void refuse(const Error& error) override { req.reply.sendError(error); }
-+
+ 
 +private:
 +	void record(const char* location) {
 +		if (debugID.present()) {
@@ -747,10 +743,10 @@
 +			unknown.emplace_front(req.version, req.seqPrevVersion, req.tLogLocIds);
 +			while (!unknown.empty() && unknown.back().version <= req.knownCommittedVersion) {
 +				unknown.pop_back();
- 			}
- 		}
++			}
++		}
 +		record("TLog.tLogCommit.AfterTLogCommit");
- 	}
++	}
 +
 +	TLogData* const self;
 +	const TLogCommitRequest req;
@@ -762,8 +758,8 @@
 +
 +Future<Void> commitQueue(TLogData* self) {
 +	return crustaceanRun<Void>(crustacean_log_commit_queue, self->log);
- }
- 
++}
++
 +Future<Void> tLogCommit(TLogData* self,
 +                        TLogCommitRequest const& req,
 +                        Reference<LogData> logData,
@@ -1090,17 +1086,15 @@
  
  ACTOR Future<Void> tLogCore(TLogData* self,
                              Reference<LogData> logData,
-@@ -3120,8 +3664,17 @@
- 		removeLog(self, logData);
- 		return Void();
+@@ -3122,6 +3666,15 @@
  	}
-+}
-+
+ }
+ 
 +#ifdef CRUSTACEAN
 +Future<Void> checkEmptyQueue(TLogData* self) {
 +	return crustaceanRun<Void>(crustacean_log_check_empty, self->log);
- }
- 
++}
++
 +Future<Void> initPersistentStorage(TLogData* self) {
 +	return crustaceanRun<Void>(crustacean_log_found, self->log);
 +}
@@ -1221,21 +1215,22 @@
  ACTOR Future<Void> restorePersistentState(TLogData* self,
                                            LocalityData locality,
                                            Promise<Void> oldLog,
-@@ -3450,6 +4107,14 @@
- 	if (registerWithCC.canBeSet())
+@@ -3451,7 +4108,15 @@
  		registerWithCC.send(Void());
  	return Void();
-+}
+ }
 +#endif
-+
+ 
 +void terminateLog(TLogData* self) {
 +#ifdef CRUSTACEAN
 +	crustacean_log_terminate(self->log);
 +#endif
 +	self->terminated.send(Void());
- }
- 
++}
++
  bool tlogTerminated(TLogData* self, IKeyValueStore* persistentData, TLogQueue* persistentQueue, Error const& e) {
+ 	// Dispose the IKVS (destroying its data permanently) only if this shutdown is definitely permanent.  Otherwise just
+ 	// close it.
 @@ -3530,16 +4195,51 @@
  				it.second->committingQueue.sendError(worker_removed());
  			}

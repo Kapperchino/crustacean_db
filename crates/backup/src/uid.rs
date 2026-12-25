@@ -1,5 +1,6 @@
 use std::fmt::{Display, Formatter, Result};
 
+use bytes::Bytes;
 use crustacean_runtime::{event::Value, fault::Fault};
 
 use crate::wire::{Reader, Writer};
@@ -11,6 +12,14 @@ pub struct Uid(pub [u64; 2]);
 impl Uid {
     pub fn read(reader: &mut Reader) -> std::result::Result<Self, Fault> {
         Ok(Self([reader.u64()?, reader.u64()?]))
+    }
+
+    pub fn bytes(self) -> Bytes {
+        self.write(Writer::default()).finish()
+    }
+
+    pub fn is_valid(self) -> bool {
+        self != Self::default()
     }
 
     pub fn write(self, writer: Writer) -> Writer {

@@ -458,4 +458,8 @@ impl Transaction for Attempt {
         self.state.take();
         Ok(())
     }
+
+    fn renew(&self) -> Result<(), Fault> {
+        self.reset()
+    }
 }

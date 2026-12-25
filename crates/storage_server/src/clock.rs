@@ -7,7 +7,7 @@ use crustacean_runtime::{
 };
 use futures::future::{Either, select};
 
-const LATEST: Version = Version(-2);
+pub const LATEST: Version = Version(-2);
 const REPORTED_WAITS: f64 = 0.001;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

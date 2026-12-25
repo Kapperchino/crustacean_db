@@ -82,7 +82,7 @@ public:
 		               std::back_inserter(request.broadcastInfo),
 		               toEndpoint);
 		auto sent = map(stream.getReplyUnlessFailedFor(request, SERVER_KNOBS->DBINFO_FAILED_DELAY, 0),
-		                [request = request](const ErrorOr<std::vector<Endpoint>>& missed) {
+		                [stream, request = request](const ErrorOr<std::vector<Endpoint>>& missed) {
 			                return missed.present() ? Answer(packed(missed.get())) : Answer();
 		                });
 		resetReply(request);

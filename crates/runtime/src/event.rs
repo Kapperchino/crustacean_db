@@ -35,6 +35,7 @@ pub enum Repetition {
     Every,
     TwicePerSecond,
     OncePerSecond,
+    OncePerTwoSeconds,
     OncePerFiveSeconds,
     OncePerTenSeconds,
     OncePerThirtySeconds,

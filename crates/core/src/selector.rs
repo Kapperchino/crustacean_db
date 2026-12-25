@@ -36,6 +36,14 @@ impl KeySelector {
         }
     }
 
+    pub fn first_after(key: Bytes) -> Self {
+        Self {
+            key,
+            anchor: Anchor::AfterKey,
+            offset: 1,
+        }
+    }
+
     pub fn is_exact(&self) -> bool {
         self.anchor == Anchor::BeforeKey && self.offset == 1
     }

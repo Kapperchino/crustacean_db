@@ -14,6 +14,7 @@ pub const STARTED: &[u8] = b"\xff\x02/backupStarted";
 pub const PAUSED: &[u8] = b"\xff\x02/backupPaused";
 
 const PROGRESS: &[u8] = b"\xff\x02/backupProgress/";
+const STARTED_PROTOCOL: u64 = 0x0FDB_00B0_6201_0001;
 const PROGRESS_PROTOCOL: u64 = 0x0FDB_00B0_6301_0000;
 
 pub fn progress_of(worker: Uid) -> Bytes {
@@ -79,6 +80,20 @@ pub struct Job {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Jobs(pub Vec<Job>);
+
+impl From<&Jobs> for Bytes {
+    fn from(jobs: &Jobs) -> Self {
+        let writer = Writer::default()
+            .u64(STARTED_PROTOCOL)
+            .i32(jobs.0.len() as i32);
+        jobs.0
+            .iter()
+            .fold(writer, |writer, job| {
+                job.id.write(writer).version(job.version)
+            })
+            .finish()
+    }
+}
 
 impl TryFrom<&Bytes> for Jobs {
     type Error = Fault;

@@ -29,6 +29,7 @@ public:
 	virtual Version getCommittedVersion() = 0;
 	virtual Future<Void> onError(const Error&) = 0;
 	virtual void reset() = 0;
+	virtual void renew() = 0;
 };
 
 
@@ -39,6 +40,13 @@ Future<Void> watchKey(Transaction& transaction, const Key& key) {
 }
 Future<Void> watchKey(ReadYourWritesTransaction& transaction, const Key& key) {
 	return transaction.watch(key);
+}
+
+void renewed(Transaction& transaction) {
+	transaction.fullReset();
+}
+void renewed(ReadYourWritesTransaction& transaction) {
+	transaction.reset();
 }
 
 ReadYourWritesTransaction* readYourWritesOf(Transaction&) {
@@ -81,6 +89,7 @@ public:
 	Version getCommittedVersion() override { return transaction->getCommittedVersion(); }
 	Future<Void> onError(const Error& error) override { return transaction->onError(error); }
 	void reset() override { transaction->reset(); }
+	void renew() override { renewed(*transaction); }
 
 private:
 	Owner transaction;
@@ -88,6 +97,10 @@ private:
 
 Optional<Value> copied(const Optional<Value>& value) {
 	return value.present() ? Optional<Value>(Value(value.get().contents())) : Optional<Value>();
+}
+
+RangeResult copiedRows(const RangeResult& rows) {
+	return RangeResult(static_cast<const RangeResultRef&>(rows));
 }
 
 KeyRange toRange(const CrustaceanSpan& span) {
@@ -173,6 +186,14 @@ CrustaceanOperation* crustacean_transaction_property(CrustaceanBackupTransaction
 CrustaceanOperation* crustacean_transaction_scan(CrustaceanBackupTransaction* transaction, CrustaceanSpan span, int32_t rows) {
 	return toOperation(guarded([&] { return transaction->getRange(toRange(span), rows); }));
 }
+CrustaceanOperation* crustacean_transaction_properties(CrustaceanBackupTransaction* transaction,
+                                                       CrustaceanSpan span,
+                                                       int32_t rows) {
+	return toOperation(guarded([&] {
+		Future<RangeResult> stored = transaction->getRange(toRange(span), rows);
+		return holdWhile(stored, map(safeThreadFutureToFuture(stored), &copiedRows));
+	}));
+}
 CrustaceanOperation* crustacean_transaction_select(CrustaceanBackupTransaction* transaction,
                                                    const CrustaceanBackupSelection* selection) {
 	return toOperation(guarded([&] {
@@ -220,6 +241,9 @@ CrustaceanOperation* crustacean_transaction_recover(CrustaceanBackupTransaction*
 }
 CrustaceanOutcome crustacean_transaction_reset(CrustaceanBackupTransaction* transaction) {
 	return attempted([&] { transaction->reset(); });
+}
+CrustaceanOutcome crustacean_transaction_renew(CrustaceanBackupTransaction* transaction) {
+	return attempted([&] { transaction->renew(); });
 }
 
 size_t crustacean_rows_count(const RangeResult* rows) {

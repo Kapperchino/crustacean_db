@@ -286,4 +286,8 @@ impl Transaction for Draft {
         self.start_over();
         Ok(())
     }
+
+    fn renew(&self) -> Result<(), Fault> {
+        self.reset()
+    }
 }

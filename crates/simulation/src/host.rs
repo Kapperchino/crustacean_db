@@ -439,6 +439,7 @@ impl Host for FlowHost {
                 Repetition::Every => 0.0,
                 Repetition::TwicePerSecond => 0.5,
                 Repetition::OncePerSecond => 1.0,
+                Repetition::OncePerTwoSeconds => 2.0,
                 Repetition::OncePerFiveSeconds => 5.0,
                 Repetition::OncePerTenSeconds => 10.0,
                 Repetition::OncePerThirtySeconds => 30.0,

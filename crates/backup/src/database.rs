@@ -97,6 +97,9 @@ pub trait Transaction: Clone + 'static {
     fn get(&self, key: &[u8]) -> Operation<Option<Bytes>>;
     fn property(&self, key: &[u8]) -> Operation<Option<Bytes>>;
     fn scan(&self, range: &KeyRange, rows: usize) -> Operation<Rows>;
+    fn properties(&self, range: &KeyRange, rows: usize) -> Operation<Rows> {
+        self.scan(range, rows)
+    }
     fn select(&self, selection: &Selection) -> Operation<Rows>;
     fn resolve(&self, selector: &KeySelector, isolation: Isolation) -> Operation<Bytes>;
     fn read_version(&self) -> Operation<Version>;
@@ -110,6 +113,7 @@ pub trait Transaction: Clone + 'static {
     fn committed_version(&self) -> Version;
     fn recover(&self, fault: Fault) -> Operation<()>;
     fn reset(&self) -> Result<(), Fault>;
+    fn renew(&self) -> Result<(), Fault>;
 }
 
 pub async fn persevere<T, X: Transaction>(

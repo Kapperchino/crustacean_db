@@ -1,9 +1,12 @@
 use bytes::Bytes;
+use crustacean_core::error::ErrorCode;
 use crustacean_runtime::fault::Fault;
 
 const TEXT: u8 = 0x01;
 const ZERO: u8 = 0x14;
 const WIDEST: u8 = 8;
+const UNEXPECTED_TYPE: Fault = Fault::genuine(ErrorCode(2250));
+const NO_SUCH_ELEMENT: Fault = Fault::genuine(ErrorCode(2251));
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Element {
@@ -36,14 +39,14 @@ impl Element {
     pub fn number(&self) -> Result<i64, Fault> {
         match self {
             Self::Number(number) => Ok(*number),
-            Self::Text(_) => Err(Fault::violated("a packed element is a number")),
+            Self::Text(_) => Err(UNEXPECTED_TYPE),
         }
     }
 
     pub fn text(&self) -> Result<&Bytes, Fault> {
         match self {
             Self::Text(text) => Ok(text),
-            Self::Number(_) => Err(Fault::violated("a packed element is a text")),
+            Self::Number(_) => Err(UNEXPECTED_TYPE),
         }
     }
 
@@ -154,9 +157,7 @@ impl From<&Packed> for Bytes {
 
 impl Packed {
     pub fn element(&self, index: usize) -> Result<&Element, Fault> {
-        self.0
-            .get(index)
-            .ok_or_else(|| Fault::violated("a packed tuple has the element"))
+        self.0.get(index).ok_or(NO_SUCH_ELEMENT)
     }
 }
 
@@ -167,8 +168,7 @@ impl TryFrom<&Bytes> for Packed {
         let mut elements = Vec::new();
         let mut rest = encoded.as_ref();
         while !rest.is_empty() {
-            let (element, after) = Element::decoded(rest)
-                .ok_or_else(|| Fault::violated("a packed tuple is well formed"))?;
+            let (element, after) = Element::decoded(rest).ok_or(UNEXPECTED_TYPE)?;
             elements.push(element);
             rest = after;
         }

@@ -3,6 +3,7 @@ use std::{ffi::c_void, ptr::NonNull, rc::Rc};
 use bytes::Bytes;
 use crustacean_backup::{
     database::{Privilege, Row},
+    file::{craft::FileCraft, depot::Shop},
     keys,
     subspace::Subspace,
     task_bucket::{
@@ -21,6 +22,7 @@ use futures::{FutureExt, TryFutureExt};
 
 use crate::{
     database::{FlowDatabase, FlowTransaction, RawDatabase, RawTransaction},
+    file_backup::{FlowDepot, ported_craft},
     flow::{Delivery, Outcome, RawCompletion, RawOperation, finished},
     host::FlowHost,
     memory::{Collector, Items, collected, flagged},
@@ -66,6 +68,8 @@ unsafe extern "C-unwind" {
     fn crustacean_task_workshop_drop(workshop: *mut RawWorkshop);
     fn crustacean_task_workshop_count(workshop: *mut RawWorkshop, tally: Tally);
     fn crustacean_task_workshop_publish(workshop: *mut RawWorkshop);
+    fn crustacean_task_workshop_bucket(workshop: *mut RawWorkshop) -> RawBucket;
+    fn crustacean_task_workshop_milestones(workshop: *mut RawWorkshop) -> RawMilestones;
     fn crustacean_task_craft(kind: Items<u8>) -> *mut RawCraft;
     fn crustacean_task_craft_drop(craft: *mut RawCraft);
     fn crustacean_task_craft_execute(
@@ -188,14 +192,34 @@ impl FlowWorkshop {
     fn raw(&self) -> *mut RawWorkshop {
         self.owned.0
     }
+
+    pub fn bucket(&self) -> Bucket {
+        let bucket = unsafe { crustacean_task_workshop_bucket(self.raw()) };
+        unsafe { bucket.open() }.1
+    }
+
+    pub fn milestones(&self) -> Milestones {
+        let milestones = unsafe { crustacean_task_workshop_milestones(self.raw()) };
+        unsafe { milestones.open() }.1
+    }
 }
 
-pub struct FlowCraft {
+pub enum FlowCraft {
+    Upstream(UpstreamCraft),
+    File(PortedCraft),
+}
+
+pub struct PortedCraft {
+    craft: FileCraft,
+    shop: Shop<FlowDepot>,
+}
+
+pub struct UpstreamCraft {
     craft: *mut RawCraft,
     workshop: FlowWorkshop,
 }
 
-impl Drop for FlowCraft {
+impl Drop for UpstreamCraft {
     fn drop(&mut self) {
         unsafe { crustacean_task_craft_drop(self.craft) };
     }
@@ -224,13 +248,24 @@ impl Workshop for FlowWorkshop {
     }
 
     fn craft(&self, kind: Option<&Bytes>) -> Result<Option<FlowCraft>, Fault> {
-        let craft = kind.map_or(std::ptr::null_mut(), |kind| unsafe {
-            crustacean_task_craft(kind.as_ref().into())
-        });
-        Ok((!craft.is_null()).then(|| FlowCraft {
-            craft,
-            workshop: self.clone(),
-        }))
+        let ported = kind.and_then(|kind| ported_craft(kind));
+        Ok(match ported {
+            Some(craft) => Some(FlowCraft::File(PortedCraft {
+                craft,
+                shop: FlowDepot::open(self.clone()),
+            })),
+            None => {
+                let craft = kind.map_or(std::ptr::null_mut(), |kind| unsafe {
+                    crustacean_task_craft(kind.as_ref().into())
+                });
+                (!craft.is_null()).then(|| {
+                    FlowCraft::Upstream(UpstreamCraft {
+                        craft,
+                        workshop: self.clone(),
+                    })
+                })
+            }
+        })
     }
 
     fn count(&self, tally: Tally) {
@@ -242,7 +277,36 @@ impl Workshop for FlowWorkshop {
     }
 }
 
-impl Craft<FlowWorkshop> for FlowCraft {
+impl<W: Workshop<Database = FlowDatabase, Task = FlowTask>> Craft<W> for FlowCraft {
+    fn execute(&self, database: &FlowDatabase, task: &FlowTask) -> Operation<()> {
+        match self {
+            Self::Upstream(upstream) => upstream.execute(database, task),
+            Self::File(PortedCraft { craft, shop }) => {
+                craft.execute(shop.clone(), database.clone(), task.clone())
+            }
+        }
+    }
+
+    fn finish(&self, transaction: &FlowTransaction, task: &FlowTask) -> Operation<()> {
+        match self {
+            Self::Upstream(upstream) => upstream.finish(transaction, task),
+            Self::File(PortedCraft { craft, shop }) => {
+                craft.finish(shop.clone(), transaction.clone(), task.clone())
+            }
+        }
+    }
+
+    fn blame(&self, database: &FlowDatabase, task: &FlowTask, fault: Fault) -> Operation<()> {
+        match self {
+            Self::Upstream(upstream) => upstream.blame(database, task, fault),
+            Self::File(PortedCraft { craft, shop }) => {
+                craft.blame(shop.clone(), database.clone(), task.clone(), fault)
+            }
+        }
+    }
+}
+
+impl UpstreamCraft {
     fn execute(&self, database: &FlowDatabase, task: &FlowTask) -> Operation<()> {
         finished(unsafe {
             crustacean_task_craft_execute(

@@ -460,7 +460,7 @@ int64_t crustacean_storage_intake_end_of_messages(CrustaceanStorageIntake* intak
 	return intake->messages->version().version;
 }
 int64_t crustacean_storage_intake_applied(CrustaceanStorageIntake* intake) {
-	return intake->updater.currentVersion;
+	return intake->updater.version();
 }
 void crustacean_storage_intake_finish_applying(CrustaceanStorageIntake* intake) {
 	intake->data->updateEagerReads = nullptr;

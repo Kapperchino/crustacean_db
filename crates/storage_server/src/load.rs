@@ -21,6 +21,14 @@ impl Load {
         }
     }
 
+    pub fn fits(&self, most: Self) -> bool {
+        self.bytes <= most.bytes
+            && self.written <= most.written
+            && self.operations <= most.operations
+            && self.read <= most.read
+            && self.reads <= most.reads
+    }
+
     pub fn is_started(&self) -> bool {
         self.bytes != 0 || self.written != 0 || self.operations != 0
     }
