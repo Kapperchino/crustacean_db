@@ -9,7 +9,7 @@ use crustacean_backup::database::Row;
 use crustacean_cluster_controller::{
     founding::Mandate,
     muster::Domicile,
-    recollection::{Annals, Bounds, Recollection, Vantage, surviving},
+    recollection::{Annals, Bounds, Recollection, Regions, Vantage, surviving},
 };
 use crustacean_core::{
     key::KeyRange,
@@ -30,6 +30,7 @@ const END: Version = Version(1_000);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Deed {
+    Asked,
     Observed(i64),
     Opened,
     Settled(Bounds),
@@ -76,13 +77,16 @@ impl Annals for Shelf {
         &self.bench
     }
 
-    fn vantage(&self) -> Vantage {
-        let committed = self.committed.borrow();
-        Vantage {
+    fn regions(&self) -> Regions {
+        Regions {
             primary: Locality(0),
             secondary: Locality::INVALID,
-            committed: Version(committed.first().copied().unwrap_or(77)),
         }
+    }
+
+    fn committed(&self) -> Version {
+        self.note(Deed::Asked);
+        Version(self.committed.borrow().first().copied().unwrap_or(77))
     }
 
     fn observe(&self, vantage: Vantage) {
@@ -200,6 +204,7 @@ fn the_state_is_read_in_one_order() {
     assert_eq!((known.epoch, known.end), (None, END));
     assert!(known.next.0 >= 1_100);
     let expected = [
+        Deed::Asked,
         Deed::Observed(77),
         Deed::Opened,
         Deed::Settled(known),

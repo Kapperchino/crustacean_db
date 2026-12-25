@@ -16,7 +16,7 @@ use crustacean_cluster_controller::{
     founding::Mandate,
     muster::{Domicile, Muster},
     rebuild::{Amendment, Forbearance, Rebuild, Workshop},
-    recollection::{Annals, Bounds, Recollection, Vantage},
+    recollection::{Annals, Bounds, Recollection, Regions, Vantage},
     regent::{Audience, Petition, Reading, Subject, Throne, Whereabouts},
 };
 use crustacean_core::{
@@ -60,12 +60,15 @@ impl Annals for Blank {
         &self.0
     }
 
-    fn vantage(&self) -> Vantage {
-        Vantage {
+    fn regions(&self) -> Regions {
+        Regions {
             primary: Locality(0),
             secondary: Locality(1),
-            committed: Version(5),
         }
+    }
+
+    fn committed(&self) -> Version {
+        Version(5)
     }
 
     fn observe(&self, _vantage: Vantage) {}

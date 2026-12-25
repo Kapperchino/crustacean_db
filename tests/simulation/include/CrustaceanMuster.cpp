@@ -39,13 +39,25 @@ template <class Request, class Interface>
 Future<Void> received(const RequestStream<Request>& stream,
                       const Request& request,
                       const Error& failure,
-                      Interface& member) {
-	return store(member,
-	             transformErrors(throwErrorOr(stream.getReplyUnlessFailedFor(
-	                                 request,
-	                                 SERVER_KNOBS->TLOG_TIMEOUT,
-	                                 SERVER_KNOBS->MASTER_FAILURE_SLOPE_DURING_RECOVERY)),
-	                             failure));
+                      Optional<Interface>& member) {
+	return map(transformErrors(
+	               throwErrorOr(stream.getReplyUnlessFailedFor(
+	                   request, SERVER_KNOBS->TLOG_TIMEOUT, SERVER_KNOBS->MASTER_FAILURE_SLOPE_DURING_RECOVERY)),
+	               failure),
+	           [&member](const Interface& recruited) {
+		           member = recruited;
+		           return Void();
+	           });
+}
+
+template <class Interface>
+std::vector<Interface> complete(const std::vector<Optional<Interface>>& crew) {
+	std::vector<Interface> members;
+	members.reserve(crew.size());
+	std::transform(crew.begin(), crew.end(), std::back_inserter(members), [](const Optional<Interface>& member) {
+		return member.get();
+	});
+	return members;
 }
 
 } // namespace
@@ -215,15 +227,15 @@ void CrustaceanMusterYard::install(int32_t crew) {
 	switch (crew) {
 	case CommitProxies:
 		TraceEvent("CommitProxyInitializationComplete", recovery->dbgid).log();
-		recovery->commitProxies = std::move(commitProxies);
+		recovery->commitProxies = complete(commitProxies);
 		break;
 	case GrvProxies:
 		TraceEvent("GrvProxyInitializationComplete", recovery->dbgid).log();
-		recovery->grvProxies = std::move(grvProxies);
+		recovery->grvProxies = complete(grvProxies);
 		break;
 	default:
 		TraceEvent("ResolverInitializationComplete", recovery->dbgid).log();
-		recovery->resolvers = std::move(resolvers);
+		recovery->resolvers = complete(resolvers);
 	}
 }
 

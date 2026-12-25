@@ -14,7 +14,7 @@ public:
 	void answer(bool granted) const;
 	CrustaceanOperation* commitRequest();
 	const CommitTransactionRef& receive() const;
-	size_t mutations() const { return petition.transaction.mutations.size(); }
+	size_t mutations() const { return petition.get().transaction.mutations.size(); }
 	bool involves(size_t mutation) const;
 	void declare() const;
 	CrustaceanOperation* locationRequest(int32_t whereabouts);
@@ -28,8 +28,8 @@ private:
 	Standalone<CommitTransactionRef>& declared;
 	bool locked = false;
 	Optional<Value> metadataVersion;
-	GetReadVersionRequest reading;
-	CommitTransactionRequest petition;
-	GetKeyServerLocationsRequest shards;
-	GetBlobGranuleLocationsRequest granules;
+	Optional<GetReadVersionRequest> reading;
+	Optional<CommitTransactionRequest> petition;
+	Optional<GetKeyServerLocationsRequest> shards;
+	Optional<GetBlobGranuleLocationsRequest> granules;
 };

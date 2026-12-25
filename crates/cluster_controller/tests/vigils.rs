@@ -172,8 +172,16 @@ impl SettingsDesk for Desk {
 impl Storeroom for Desk {
     type Stock = Entry;
 
-    fn take_stock(&self, servers: &[Row], details: &[Row]) -> Result<Entry, Fault> {
-        Ok(Entry::Displayed(servers.to_vec(), details.to_vec()))
+    fn take_stock(&self, servers: &[Row]) -> Result<Entry, Fault> {
+        Ok(Entry::Displayed(servers.to_vec(), vec![]))
+    }
+
+    fn label(&self, stock: &mut Entry, labels: &[Row]) -> Result<(), Fault> {
+        match stock {
+            Entry::Displayed(_, details) => details.extend_from_slice(labels),
+            other => panic!("{other:?} is no stock"),
+        }
+        Ok(())
     }
 
     fn display(&self, stock: Entry) {

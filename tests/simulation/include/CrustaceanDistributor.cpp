@@ -24,6 +24,7 @@ struct CrustaceanMoveRealm {
 	PromiseStream<GetMetricsListRequest> getShardMetricsList;
 	CrustaceanChannels channels;
 	Future<Void> onConfigChange;
+	Future<Void> stillborn;
 	std::vector<std::pair<KeyRange, std::shared_ptr<DataMove>>> relics;
 
 	bool trackerCancelled = false;
@@ -235,7 +236,11 @@ Future<Void> govern(CrustaceanMoveRealm* realm) {
 	if (SERVER_KNOBS->SHARD_ENCODE_LOCATION_METADATA && SERVER_KNOBS->ENABLE_DD_PHYSICAL_SHARD) {
 		actors.push_back(monitorPhysicalShardStatus(self->physicalShardCollection));
 	}
-	return waitForAll(actors);
+	Future<Void> government = waitForAll(actors);
+	if (government.isReady()) {
+		realm->stillborn = government;
+	}
+	return government;
 }
 
 } // namespace
@@ -457,6 +462,9 @@ void crustacean_realm_heirs(CrustaceanMoveRealm* realm,
 	for (const auto& heir : heirs) {
 		visit(context, toCrustacean(heir));
 	}
+}
+void crustacean_realm_release_government(CrustaceanMoveRealm* realm) {
+	realm->stillborn = Future<Void>();
 }
 void crustacean_realm_dissolve_teams(CrustaceanMoveRealm* realm) {
 	realm->self->teamCollection = nullptr;

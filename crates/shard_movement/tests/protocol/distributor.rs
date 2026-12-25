@@ -274,6 +274,8 @@ impl Realm for FakeRealm {
         self.note(Deed::Restored(self.move_at(index)));
     }
 
+    fn release_government(&self) {}
+
     fn govern(&self) -> Operation<()> {
         self.note(Deed::Governed);
         let ending = self.endings.borrow_mut().pop_front();

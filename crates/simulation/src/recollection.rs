@@ -5,7 +5,7 @@ use crustacean_backup::database::Row;
 use crustacean_cluster_controller::{
     founding::Mandate,
     muster::Domicile,
-    recollection::{Annals, Bounds, Recollection, Vantage},
+    recollection::{Annals, Bounds, Recollection, Regions, Vantage},
 };
 use crustacean_core::{
     key::KeyRange,
@@ -34,10 +34,9 @@ const EVERYTHING: Limits = Limits {
 };
 
 #[repr(C)]
-struct RawVantage {
+struct RawRegions {
     primary: i8,
     secondary: i8,
-    committed: i64,
 }
 
 #[repr(C)]
@@ -50,8 +49,9 @@ struct RawBounds {
 
 unsafe extern "C-unwind" {
     fn crustacean_annals_drop(annals: *mut RawAnnals);
-    fn crustacean_annals_vantage(annals: *mut RawAnnals) -> RawVantage;
-    fn crustacean_annals_observe(annals: *mut RawAnnals, vantage: RawVantage);
+    fn crustacean_annals_regions(annals: *mut RawAnnals) -> RawRegions;
+    fn crustacean_annals_committed(annals: *mut RawAnnals) -> i64;
+    fn crustacean_annals_observe(annals: *mut RawAnnals, regions: RawRegions, committed: i64);
     fn crustacean_annals_relocation(annals: *mut RawAnnals) -> *mut RawOperation;
     fn crustacean_annals_open(annals: *mut RawAnnals) -> Outcome;
     fn crustacean_annals_store(annals: *mut RawAnnals) -> *mut c_void;
@@ -102,22 +102,24 @@ impl Annals for FlowAnnals {
         &self.host
     }
 
-    fn vantage(&self) -> Vantage {
-        let raw = unsafe { crustacean_annals_vantage(self.raw) };
-        Vantage {
+    fn regions(&self) -> Regions {
+        let raw = unsafe { crustacean_annals_regions(self.raw) };
+        Regions {
             primary: Locality(raw.primary),
             secondary: Locality(raw.secondary),
-            committed: Version(raw.committed),
         }
     }
 
-    fn observe(&self, vantage: Vantage) {
-        let raw = RawVantage {
-            primary: vantage.primary.0,
-            secondary: vantage.secondary.0,
-            committed: vantage.committed.0,
+    fn committed(&self) -> Version {
+        Version(unsafe { crustacean_annals_committed(self.raw) })
+    }
+
+    fn observe(&self, Vantage { regions, committed }: Vantage) {
+        let raw = RawRegions {
+            primary: regions.primary.0,
+            secondary: regions.secondary.0,
         };
-        unsafe { crustacean_annals_observe(self.raw, raw) };
+        unsafe { crustacean_annals_observe(self.raw, raw, committed.0) };
     }
 
     fn relocation(&self) -> Operation<()> {

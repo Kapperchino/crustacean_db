@@ -1,4 +1,7 @@
-use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet, btree_map::Entry},
+};
 
 use bytes::Bytes;
 use crustacean_core::{key::KeyRange, version::Version};
@@ -134,6 +137,7 @@ async fn added_sources<M: Mover>(
 struct Launch<M: Mover> {
     mover: M,
     order: Shipment,
+    transaction: RefCell<Option<<M::Database as Database>::Transaction>>,
 }
 
 impl<M: Mover> Launch<M> {
@@ -249,6 +253,7 @@ impl<M: Mover> Launch<M> {
 
     async fn persevere(&self, begin: &Bytes, twins: &mut Twins) -> Result<(Batch, usize), Fault> {
         let transaction = self.mover.database().begin(Dialect::ReadsItsWrites);
+        self.transaction.replace(Some(transaction.clone()));
         let mut tries = 1;
         let mut outcome = self.batch(&transaction, begin, twins).await;
         while let Err(fault) = outcome {
@@ -322,7 +327,11 @@ pub async fn launch<M: Mover>(mover: M, order: Shipment) -> Result<(), Fault> {
     let _permit = mover.permit(Stage::Starting).await?;
     let interval = Interval::open(&mover, c"RelocateShard_StartMoveKeys", |event| event);
     let failure = |fault| Some(interval.ending().then_because(fault));
-    let launch = Launch { mover, order };
+    let launch = Launch {
+        mover,
+        order,
+        transaction: RefCell::new(None),
+    };
     let launched = narrated(&launch.mover, failure, launch.run()).await?;
     launch.mover.report(
         interval

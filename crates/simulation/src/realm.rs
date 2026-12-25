@@ -119,6 +119,7 @@ unsafe extern "C-unwind" {
     fn crustacean_realm_abandon(realm: *mut RawRealm, index: usize);
     fn crustacean_realm_restore(realm: *mut RawRealm, index: usize);
     fn crustacean_realm_govern(realm: *mut RawRealm) -> *mut RawOperation;
+    fn crustacean_realm_release_government(realm: *mut RawRealm);
     fn crustacean_realm_withdraw_tracker(realm: *mut RawRealm);
     fn crustacean_realm_failed_server(realm: *mut RawRealm) -> Id;
     fn crustacean_realm_heirs(
@@ -368,6 +369,10 @@ impl Realm for FlowRealm {
 
     fn govern(&self) -> Operation<()> {
         finished(unsafe { crustacean_realm_govern(self.raw()) })
+    }
+
+    fn release_government(&self) {
+        unsafe { crustacean_realm_release_government(self.raw()) };
     }
 
     fn withdraw_tracker(&self) {

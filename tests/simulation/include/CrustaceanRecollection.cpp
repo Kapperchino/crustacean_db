@@ -7,9 +7,8 @@
 #include "fdbserver/LogSystemDiskQueueAdapter.h"
 #include "flow/genericactors.actor.h"
 
-struct CrustaceanVantage {
+struct CrustaceanAnnalsRegions {
 	int8_t primary, secondary;
-	int64_t committed;
 };
 
 struct CrustaceanBounds {
@@ -22,19 +21,21 @@ public:
 	CrustaceanAnnals(Reference<ClusterRecoveryData> recovery, Reference<ILogSystem> oldLogSystem, Version popped)
 	  : recovery(recovery), oldLogSystem(oldLogSystem), popped(popped) {}
 
-	CrustaceanVantage vantage() const {
+	CrustaceanAnnalsRegions regions() const {
 		const auto locality =
 		    oldLogSystem->getLogSystemConfig().getLocalityForDcId(recovery->masterInterface.locality.dcId());
-		return { locality.first, locality.second, oldLogSystem->getKnownCommittedVersion() };
+		return { locality.first, locality.second };
 	}
 
-	void observe(const CrustaceanVantage& vantage) const {
-		peeked->set(PeekTxsInfo(vantage.primary, vantage.secondary, vantage.committed));
+	Version committed() const { return oldLogSystem->getKnownCommittedVersion(); }
+
+	void observe(const CrustaceanAnnalsRegions& regions, Version committed) const {
+		peeked->set(PeekTxsInfo(regions.primary, regions.secondary, committed));
 		TraceEvent("UpdatedLocalityForDcId")
 		    .detail("DcId", recovery->masterInterface.locality.dcId())
-		    .detail("Locality0", vantage.primary)
-		    .detail("Locality1", vantage.secondary)
-		    .detail("Version", vantage.committed);
+		    .detail("Locality0", regions.primary)
+		    .detail("Locality1", regions.secondary)
+		    .detail("Version", committed);
 	}
 
 	Future<Void> relocation() const {
@@ -166,11 +167,14 @@ extern "C" {
 void crustacean_annals_drop(CrustaceanAnnals* annals) {
 	delete annals;
 }
-CrustaceanVantage crustacean_annals_vantage(CrustaceanAnnals* annals) {
-	return annals->vantage();
+CrustaceanAnnalsRegions crustacean_annals_regions(CrustaceanAnnals* annals) {
+	return annals->regions();
 }
-void crustacean_annals_observe(CrustaceanAnnals* annals, CrustaceanVantage vantage) {
-	annals->observe(vantage);
+int64_t crustacean_annals_committed(CrustaceanAnnals* annals) {
+	return annals->committed();
+}
+void crustacean_annals_observe(CrustaceanAnnals* annals, CrustaceanAnnalsRegions regions, int64_t committed) {
+	annals->observe(regions, committed);
 }
 CrustaceanOperation* crustacean_annals_relocation(CrustaceanAnnals* annals) {
 	return toOperation(annals->relocation());

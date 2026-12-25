@@ -50,7 +50,7 @@ void CrustaceanRegency::ascend() {
 }
 
 CrustaceanOperation* CrustaceanRegency::versionRequest() {
-	reading = GetReadVersionRequest();
+	reading = {};
 	return new CrustaceanIncoming<GetReadVersionRequest>(
 	    recovery->provisionalGrvProxies[0].getConsistentReadVersion.getFuture(), reading, isTentative);
 }
@@ -62,28 +62,28 @@ void CrustaceanRegency::answer(bool granted) const {
 		reply.locked = locked;
 		reply.metadataVersion = metadataVersion;
 		reply.proxyId = recovery->provisionalGrvProxies[0].id();
-		reading.reply.send(reply);
+		reading->reply.send(reply);
 	} else {
-		reading.reply.send(Never());
+		reading->reply.send(Never());
 	}
 }
 
 CrustaceanOperation* CrustaceanRegency::commitRequest() {
 #ifdef CRUSTACEAN_SHADOW
-	ASSERT(!isDeclaration(*recovery, petition.transaction) || declared.mutations.size());
+	ASSERT(!petition.present() || !isDeclaration(*recovery, petition->transaction) || declared.mutations.size());
 #endif
-	petition = CommitTransactionRequest();
+	petition = {};
 	return new CrustaceanIncoming<CommitTransactionRequest>(
 	    recovery->provisionalCommitProxies[0].commit.getFuture(), petition);
 }
 
 const CommitTransactionRef& CrustaceanRegency::receive() const {
-	petition.reply.send(Never());
-	return petition.transaction;
+	petition->reply.send(Never());
+	return petition->transaction;
 }
 
 bool CrustaceanRegency::involves(size_t index) const {
-	const MutationRef& mutation = petition.transaction.mutations[index];
+	const MutationRef& mutation = petition->transaction.mutations[index];
 	TraceEvent("PM_CTM", recovery->dbgid)
 	    .detail("MType", mutation.type)
 	    .detail("Param1", mutation.param1)
@@ -92,7 +92,7 @@ bool CrustaceanRegency::involves(size_t index) const {
 }
 
 void CrustaceanRegency::declare() const {
-	const CommitTransactionRef& transaction = petition.transaction;
+	const CommitTransactionRef& transaction = petition->transaction;
 #ifdef CRUSTACEAN_SHADOW
 	ASSERT(isDeclaration(*recovery, transaction));
 #endif
@@ -107,18 +107,18 @@ void CrustaceanRegency::declare() const {
 CrustaceanOperation* CrustaceanRegency::locationRequest(int32_t whereabouts) {
 	const CommitProxyInterface& proxy = recovery->provisionalCommitProxies[0];
 	if (whereabouts == Shards) {
-		shards = GetKeyServerLocationsRequest();
+		shards = {};
 		return new CrustaceanIncoming<GetKeyServerLocationsRequest>(proxy.getKeyServersLocations.getFuture(), shards);
 	}
-	granules = GetBlobGranuleLocationsRequest();
+	granules = {};
 	return new CrustaceanIncoming<GetBlobGranuleLocationsRequest>(proxy.getBlobGranuleLocations.getFuture(), granules);
 }
 
 void CrustaceanRegency::ignoreLocation(int32_t whereabouts) const {
 	if (whereabouts == Shards) {
-		shards.reply.send(Never());
+		shards->reply.send(Never());
 	} else {
-		granules.reply.send(Never());
+		granules->reply.send(Never());
 	}
 }
 

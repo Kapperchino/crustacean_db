@@ -58,7 +58,8 @@ pub async fn watch_latency_bands(desk: impl LatencyDesk) -> Result<(), Fault> {
 
 pub trait Storeroom: Records {
     type Stock;
-    fn take_stock(&self, servers: &[Row], details: &[Row]) -> Result<Self::Stock, Fault>;
+    fn take_stock(&self, servers: &[Row]) -> Result<Self::Stock, Fault>;
+    fn label(&self, stock: &mut Self::Stock, details: &[Row]) -> Result<(), Fault>;
     fn display(&self, stock: Self::Stock);
 }
 
@@ -78,8 +79,10 @@ pub async fn watch_storage_servers(storeroom: impl Storeroom) -> Result<(), Faul
             &storeroom.database(Connection::Server),
             async |transaction| {
                 let Whole(servers) = whole(transaction, SERVERS, limit).await?;
+                let mut stock = storeroom.take_stock(&servers)?;
                 let Whole(details) = whole(transaction, SERVER_DETAILS, limit).await?;
-                storeroom.take_stock(&servers, &details)
+                storeroom.label(&mut stock, &details)?;
+                Ok(stock)
             },
             |stock| storeroom.display(stock),
         )

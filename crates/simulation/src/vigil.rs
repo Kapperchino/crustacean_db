@@ -101,12 +101,12 @@ unsafe extern "C-unwind" {
     );
     fn crustacean_cluster_reconsider(cluster: *mut RawController) -> Outcome;
     fn crustacean_cluster_adopt_bands(cluster: *mut RawController, stored: Items<u8>) -> Outcome;
-    fn crustacean_cluster_take_stock(
+    fn crustacean_cluster_take_stock(servers: *const RawRow, count: usize) -> Outcome;
+    fn crustacean_cluster_label_stock(
         cluster: *mut RawController,
-        servers: *const RawRow,
-        server_count: usize,
+        stock: *mut RawStock,
         details: *const RawRow,
-        detail_count: usize,
+        count: usize,
     ) -> Outcome;
     fn crustacean_cluster_display_stock(cluster: *mut RawController, stock: *mut RawStock);
     fn crustacean_cluster_drop_stock(stock: *mut RawStock);
@@ -254,6 +254,10 @@ impl LatencyDesk for FlowCluster {
 
 struct FlowStock(*mut RawStock);
 
+fn raw_rows(rows: &[Row]) -> Vec<RawRow> {
+    rows.iter().map(RawRow::from).collect()
+}
+
 impl Drop for FlowStock {
     fn drop(&mut self) {
         unsafe { crustacean_cluster_drop_stock(self.0) };
@@ -263,21 +267,24 @@ impl Drop for FlowStock {
 impl Storeroom for FlowCluster {
     type Stock = FlowStock;
 
-    fn take_stock(&self, servers: &[Row], details: &[Row]) -> Result<FlowStock, Fault> {
-        let raw = |rows: &[Row]| -> Vec<RawRow> { rows.iter().map(RawRow::from).collect() };
-        let (servers, details) = (raw(servers), raw(details));
-        let taken = unsafe {
-            crustacean_cluster_take_stock(
+    fn take_stock(&self, servers: &[Row]) -> Result<FlowStock, Fault> {
+        let servers = raw_rows(servers);
+        unsafe { crustacean_cluster_take_stock(servers.as_ptr(), servers.len()) }
+            .result()
+            .map(|stock| FlowStock(stock as *mut RawStock))
+    }
+
+    fn label(&self, stock: &mut FlowStock, details: &[Row]) -> Result<(), Fault> {
+        let details = raw_rows(details);
+        unsafe {
+            crustacean_cluster_label_stock(
                 self.controller,
-                servers.as_ptr(),
-                servers.len(),
+                stock.0,
                 details.as_ptr(),
                 details.len(),
             )
-        };
-        taken
-            .result()
-            .map(|stock| FlowStock(stock as *mut RawStock))
+        }
+        .finished()
     }
 
     fn display(&self, stock: FlowStock) {

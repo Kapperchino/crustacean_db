@@ -26,6 +26,7 @@ impl ErrorCode {
     pub const NOT_COMMITTED: Self = Self(1020);
     pub const COMMIT_UNKNOWN_RESULT: Self = Self(1021);
     pub const TRANSACTION_CANCELLED: Self = Self(1025);
+    pub const CONNECTION_FAILED: Self = Self(1026);
     pub const COORDINATORS_CHANGED: Self = Self(1027);
     pub const NEW_COORDINATORS_TIMED_OUT: Self = Self(1028);
     pub const REQUEST_MAYBE_DELIVERED: Self = Self(1030);
@@ -48,6 +49,8 @@ impl ErrorCode {
     pub const LOCAL_CONFIG_CHANGED: Self = Self(1056);
     pub const FAILED_TO_REACH_QUORUM: Self = Self(1057);
     pub const UNSUPPORTED_FORMAT_VERSION: Self = Self(1058);
+    pub const UNKNOWN_CHANGE_FEED: Self = Self(1059);
+    pub const CHANGE_FEED_NOT_REGISTERED: Self = Self(1060);
     pub const GRANULE_ASSIGNMENT_CONFLICT: Self = Self(1061);
     pub const BLOB_GRANULE_TRANSACTION_TOO_OLD: Self = Self(1064);
     pub const REMOTE_KVS_CANCELLED: Self = Self(1067);
@@ -62,6 +65,7 @@ impl ErrorCode {
     pub const WORKER_RECOVERY_FAILED: Self = Self(1206);
     pub const PLEASE_REBOOT: Self = Self(1207);
     pub const PLEASE_REBOOT_DELETE: Self = Self(1208);
+    pub const SERVER_OVERLOADED: Self = Self(1211);
     pub const TAG_THROTTLED: Self = Self(1213);
     pub const FAILED_TO_PROGRESS: Self = Self(1216);
     pub const INVALID_CLUSTER_ID: Self = Self(1217);
@@ -123,6 +127,7 @@ impl ErrorCode {
     pub const SNAP_PATH_NOT_WHITELISTED: Self = Self(2505);
     pub const SNAP_NOT_FULLY_RECOVERED_UNSUPPORTED: Self = Self(2506);
     pub const SNAP_LOG_ANTI_QUORUM_UNSUPPORTED: Self = Self(2507);
+    pub const ENCRYPT_KEYS_FETCH_FAILED: Self = Self(2707);
     pub const INTERNAL_ERROR: Self = Self(4100);
     pub const NOT_IMPLEMENTED: Self = Self(4200);
 

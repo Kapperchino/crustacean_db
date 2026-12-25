@@ -148,11 +148,13 @@ pub async fn reign(throne: impl Throne) -> Result<(), Fault> {
                 *court.locations(whereabouts) = throne.location_request(whereabouts);
                 Reign::Serving
             }
-            Matter::Commit => {
-                let reign = consider(&throne);
-                court.commits = throne.commit_request();
-                reign
-            }
+            Matter::Commit => match consider(&throne) {
+                Reign::Serving => {
+                    court.commits = throne.commit_request();
+                    Reign::Serving
+                }
+                Reign::Declared => Reign::Declared,
+            },
         };
     }
     Ok(())

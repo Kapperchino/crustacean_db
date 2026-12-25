@@ -152,14 +152,14 @@ public:
 	void acknowledge() const {
 		TraceEvent(SevVerbose, "CCTriggerAuditStorageReceived", cluster.id)
 		    .detail("ClusterControllerDcId", cluster.clusterControllerDcId)
-		    .detail("Range", request.range)
-		    .detail("AuditType", request.getType())
-		    .detail("KeyValueStoreType", request.engineType.toString());
+		    .detail("Range", request->range)
+		    .detail("AuditType", request->getType())
+		    .detail("KeyValueStoreType", request->engineType.toString());
 	}
 
 	void accept() {
-		ASSERT(!request.cancel || request.id.isValid());
-		const auto audit = new CrustaceanPetitionAudit(cluster, std::exchange(request, TriggerAuditRequest()));
+		ASSERT(!request->cancel || request->id.isValid());
+		const auto audit = new CrustaceanPetitionAudit(cluster, std::exchange(request, {}).get());
 		cluster.addActor.send(CrustaceanActor<Void>::run(
 		    [&](CrustaceanCompletion completion) { return crustacean_conduct_audit(audit, completion); }));
 	}
@@ -167,7 +167,7 @@ public:
 private:
 	ClusterControllerData& cluster;
 	ClusterControllerFullInterface interf;
-	TriggerAuditRequest request;
+	Optional<TriggerAuditRequest> request;
 };
 
 Future<Void> crustaceanOpenDatabase(ClusterControllerData::DBInfo* database, OpenDatabaseRequest request) {

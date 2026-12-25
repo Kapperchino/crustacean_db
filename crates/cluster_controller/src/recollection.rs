@@ -23,19 +23,15 @@ const FORMER_TAGS: &[u8] = b"\xff/serverTagHistory/";
 const UNKNOWN: Version = Version(-1);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Vantage {
+pub struct Regions {
     pub primary: Locality,
     pub secondary: Locality,
-    pub committed: Version,
 }
 
-impl Vantage {
-    fn following(self, committed: Version) -> Self {
-        match committed {
-            UNKNOWN => self,
-            committed => Self { committed, ..self },
-        }
-    }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Vantage {
+    pub regions: Regions,
+    pub committed: Version,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,7 +44,8 @@ pub struct Bounds {
 pub trait Annals: 'static {
     type Host: Host;
     fn host(&self) -> &Self::Host;
-    fn vantage(&self) -> Vantage;
+    fn regions(&self) -> Regions;
+    fn committed(&self) -> Version;
     fn observe(&self, vantage: Vantage);
     fn relocation(&self) -> Operation<()>;
     fn open(&self) -> Result<(), Fault>;
@@ -69,9 +66,12 @@ pub trait Annals: 'static {
 async fn follow<A: Annals>(annals: Rc<A>) -> Result<Infallible, Fault> {
     let mut committed = UNKNOWN;
     loop {
-        let vantage = annals.vantage().following(committed);
-        committed = vantage.committed;
-        annals.observe(vantage);
+        let regions = annals.regions();
+        committed = match committed {
+            UNKNOWN => annals.committed(),
+            known => known,
+        };
+        annals.observe(Vantage { regions, committed });
         annals.relocation().await?;
     }
 }

@@ -76,13 +76,13 @@ public:
 	void acknowledge() const {
 		TraceEvent("ForcedRecoveryStart", cluster.id)
 		    .detail("ClusterControllerDcId", cluster.clusterControllerDcId)
-		    .detail("DcId", request.dcId.printable());
+		    .detail("DcId", request->dcId.printable());
 	}
 
-	bool isHere() const { return cluster.clusterControllerDcId == request.dcId; }
+	bool isHere() const { return cluster.clusterControllerDcId == request->dcId; }
 
 	void relocate() {
-		cluster.desiredDcIds.set(std::vector<Optional<Key>>{ request.dcId, cluster.clusterControllerDcId });
+		cluster.desiredDcIds.set(std::vector<Optional<Key>>{ request->dcId, cluster.clusterControllerDcId });
 	}
 
 	void force() {
@@ -92,13 +92,13 @@ public:
 
 	void conclude() {
 		cluster.db.forceRecovery = false;
-		request.reply.send(Void());
+		request->reply.send(Void());
 	}
 
 private:
 	ClusterControllerData& cluster;
 	ClusterControllerFullInterface interf;
-	ForceRecoveryRequest request;
+	Optional<ForceRecoveryRequest> request;
 };
 
 class CrustaceanEnquiries {
@@ -111,7 +111,7 @@ public:
 	}
 
 	void acknowledge() const {
-		TraceEvent("HandleGetEncryptionAtRestModeStart").detail("TlogId", request.tlogId);
+		TraceEvent("HandleGetEncryptionAtRestModeStart").detail("TlogId", request->tlogId);
 	}
 
 	CrustaceanOperation* mode() const { return toOperation(success(cluster.encryptionAtRestMode.getFuture())); }
@@ -119,14 +119,14 @@ public:
 	void answer() const {
 		GetEncryptionAtRestModeResponse response;
 		response.mode = cluster.encryptionAtRestMode.getFuture().get();
-		request.reply.send(response);
-		TraceEvent("HandleGetEncryptionAtRestModeEnd").detail("TlogId", request.tlogId).detail("Mode", response.mode);
+		request->reply.send(response);
+		TraceEvent("HandleGetEncryptionAtRestModeEnd").detail("TlogId", request->tlogId).detail("Mode", response.mode);
 	}
 
 private:
 	ClusterControllerData& cluster;
 	ClusterControllerFullInterface interf;
-	GetEncryptionAtRestModeRequest request;
+	Optional<GetEncryptionAtRestModeRequest> request;
 };
 
 extern "C" {
@@ -189,19 +189,23 @@ CrustaceanOutcome crustacean_cluster_adopt_bands(ClusterControllerData* cluster,
 	});
 }
 
-CrustaceanOutcome crustacean_cluster_take_stock(ClusterControllerData* cluster,
-                                                const CrustaceanStoredRow* servers,
-                                                size_t serverCount,
-                                                const CrustaceanStoredRow* details,
-                                                size_t detailCount) {
+CrustaceanOutcome crustacean_cluster_take_stock(const CrustaceanStoredRow* servers, size_t count) {
 	return attempted([&] {
 		auto stock = std::make_unique<Stock>();
-		stock->reserve(serverCount);
-		std::for_each(servers, servers + serverCount, [&](const CrustaceanStoredRow& row) {
+		stock->reserve(count);
+		std::for_each(servers, servers + count, [&](const CrustaceanStoredRow& row) {
 			stock->push_back(StorageServerMetaInfo(decodeServerListValue(toRef(row.value))));
 		});
+		return stock.release();
+	});
+}
+CrustaceanOutcome crustacean_cluster_label_stock(ClusterControllerData* cluster,
+                                                 Stock* stock,
+                                                 const CrustaceanStoredRow* details,
+                                                 size_t count) {
+	return attempted([&] {
 		std::map<UID, StorageMetadataType> known;
-		std::for_each(details, details + detailCount, [&](const CrustaceanStoredRow& row) {
+		std::for_each(details, details + count, [&](const CrustaceanStoredRow& row) {
 			known[decodeServerMetadataKey(toRef(row.key))] = decodeServerMetadataValue(toRef(row.value));
 		});
 		for (auto& server : *stock) {
@@ -212,7 +216,6 @@ CrustaceanOutcome crustacean_cluster_take_stock(ClusterControllerData* cluster,
 				server.metadata = found->second;
 			}
 		}
-		return stock.release();
 	});
 }
 void crustacean_cluster_display_stock(ClusterControllerData* cluster, Stock* stock) {

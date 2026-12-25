@@ -88,15 +88,17 @@ public:
 	Future<Void> enroll(bool wantsDatabaseInfo) {
 		RegisterWorkerRequest sent = std::exchange(request, Optional<RegisterWorkerRequest>()).get();
 		sent.requestDbInfo = wantsDatabaseInfo;
-		reply = brokenPromiseToNever(subjects.controller->get().get().registerWorker.getReply(sent));
-		return success(reply);
+		return map(brokenPromiseToNever(subjects.controller->get().get().registerWorker.getReply(sent)),
+		           [this](const RegisterWorkerReply& received) {
+			           reply = received;
+			           return Void();
+		           });
 	}
 
 	std::string accept() {
-		const RegisterWorkerReply accepted = reply.get();
-		processClass = accepted.processClass;
-		subjects.priority->set(accepted.priorityInfo);
-		return accepted.processClass.toString();
+		processClass = reply.processClass;
+		subjects.priority->set(reply.priorityInfo);
+		return processClass.toString();
 	}
 
 	Future<Void> changed() const {
@@ -127,7 +129,7 @@ private:
 	ProcessClass processClass;
 	ClusterConnectionString storedConnection;
 	Optional<RegisterWorkerRequest> request;
-	Future<RegisterWorkerReply> reply;
+	RegisterWorkerReply reply;
 };
 
 extern "C" {

@@ -1,4 +1,4 @@
-use std::rc::Rc;
+use std::{pin::pin, rc::Rc, task::Poll};
 
 use crustacean_runtime::{
     assertion::asserting,
@@ -6,6 +6,7 @@ use crustacean_runtime::{
     fault::Fault,
     host::{Host, Setting},
 };
+use futures::poll;
 
 use crate::{
     distributor::{
@@ -25,6 +26,11 @@ use crate::{
 enum Footing {
     Standing,
     Fallen,
+}
+
+enum Ending {
+    Peaceful,
+    Stillborn(Fault),
 }
 
 #[derive(Clone, Debug)]
@@ -84,9 +90,14 @@ impl<R: Realm> Era<R> {
         resume_moves(realm, &survey).await
     }
 
-    async fn run(&mut self) -> Result<(), Fault> {
+    async fn run(&mut self) -> Result<Ending, Fault> {
         self.resume().await?;
-        self.realm.govern().await
+        let mut government = self.realm.govern();
+        match poll!(&mut government) {
+            Poll::Pending => government.await.map(|()| Ending::Peaceful),
+            Poll::Ready(Ok(())) => Ok(Ending::Peaceful),
+            Poll::Ready(Err(fault)) => Ok(Ending::Stillborn(fault)),
+        }
     }
 
     fn raze(&mut self) -> Option<Casualty> {
@@ -161,7 +172,16 @@ pub async fn reign<R: Realm>(realm: R) -> Result<(), Fault> {
     while outcome.is_err() {
         let mut era = Era::begin(&realm);
         match asserting(era.run()).await {
-            Ok(()) => outcome = Ok(()),
+            Ok(Ending::Peaceful) => outcome = Ok(()),
+            Ok(Ending::Stillborn(fault)) => {
+                let mut recovery = pin!(era.recover(fault));
+                let at_once = poll!(&mut recovery);
+                realm.release_government();
+                match at_once {
+                    Poll::Ready(recovered) => recovered?,
+                    Poll::Pending => recovery.await?,
+                }
+            }
             Err(fault) => era.recover(fault).await?,
         }
     }

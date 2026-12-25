@@ -38,9 +38,9 @@ private:
 
 	const Reference<ILogSystem> oldLogSystem;
 	std::vector<StorageServerInterface>* const seedServers;
-	std::vector<CommitProxyInterface> commitProxies;
-	std::vector<GrvProxyInterface> grvProxies;
-	std::vector<ResolverInterface> resolvers;
+	std::vector<Optional<CommitProxyInterface>> commitProxies;
+	std::vector<Optional<GrvProxyInterface>> grvProxies;
+	std::vector<Optional<ResolverInterface>> resolvers;
 	Future<RecruitRemoteFromConfigurationReply> remoteWorkers = Never();
 };
 

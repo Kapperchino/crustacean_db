@@ -146,6 +146,7 @@ pub trait Realm: Hosted {
     fn restore(&self, index: usize);
 
     fn govern(&self) -> Operation<()>;
+    fn release_government(&self);
     fn withdraw_tracker(&self);
     fn failed_server(&self) -> Option<Id>;
     fn heirs(&self, failed: Id) -> Vec<Id>;
