@@ -42,6 +42,10 @@ impl Heir for Successor {
 
     fn quit_simulation(&self) {}
 
+    fn pass_on(&self) -> Operation<()> {
+        unreachable!("no earlier server reads this format")
+    }
+
     fn revive(&self, remnant: &Remnant) {
         let era = self.0.succeed(remnant.id);
         era.shared.registry.enroll(era.clone());

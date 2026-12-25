@@ -88,7 +88,6 @@ void crustacean_catalog_backups(const CrustaceanCatalog*,
                                 const MutationRef*,
                                 void* context,
                                 void (*visit)(void* context, CrustaceanSpan clip, CrustaceanKeys destinations));
-void crustacean_catalog_tenant(const CrustaceanCatalog*, CrustaceanKey name, CrustaceanCollector<int64_t> id);
 CrustaceanDomain crustacean_catalog_domain(const CrustaceanCatalog*, const MutationRef&, CrustaceanKeyring);
 int32_t crustacean_catalog_has_tenant(const CrustaceanCatalog*, int64_t id);
 int32_t crustacean_catalog_is_without_tenants(const CrustaceanCatalog*);
@@ -101,17 +100,6 @@ CrustaceanAccess crustacean_catalog_check_raw_access(
     void (*split)(void* context, size_t position, CrustaceanProxySpans clears));
 int32_t crustacean_catalog_tenant_is_restricted(const CrustaceanCatalog*, int64_t id);
 void crustacean_catalog_locate_containing(const CrustaceanCatalog*, CrustaceanKey, CrustaceanLocationVisitor);
-void crustacean_catalog_locate_before(const CrustaceanCatalog*, CrustaceanKey, CrustaceanLocationVisitor);
-void crustacean_catalog_locate_upwards(const CrustaceanCatalog*,
-                                       CrustaceanKey begin,
-                                       CrustaceanKey end,
-                                       size_t limit,
-                                       CrustaceanLocationVisitor);
-void crustacean_catalog_locate_downwards(const CrustaceanCatalog*,
-                                         CrustaceanKey begin,
-                                         CrustaceanKey end,
-                                         size_t limit,
-                                         CrustaceanLocationVisitor);
 }
 
 struct CrustaceanCatalogRelease {
@@ -123,6 +111,7 @@ public:
 	using BackupVisitor = std::function<void(KeyRangeRef, const std::vector<KeyRef>&)>;
 
 	void open(IKeyValueStore* store, UID id);
+	const CrustaceanCatalog* handle() const { return catalog.get(); }
 	bool apply(CrustaceanMetadataBatch batch, CrustaceanAttendant attendant);
 
 	std::vector<Tag> tagsAt(KeyRef key) const;
@@ -134,7 +123,6 @@ public:
 	                                          std::deque<std::pair<int, uint64_t>>& costs) const;
 	size_t backupRegions() const { return crustacean_catalog_backup_regions(catalog.get()); }
 	void visitBackups(const MutationRef& mutation, const BackupVisitor& visit) const;
-	Optional<int64_t> tenant(TenantNameRef name) const;
 	bool hasTenant(int64_t tenant) const { return crustacean_catalog_has_tenant(catalog.get(), tenant); }
 	EncryptCipherDomainId domain(const MutationRef& mutation, CrustaceanKeyring keyring) const;
 	bool isWithoutTenants() const { return crustacean_catalog_is_without_tenants(catalog.get()); }
@@ -143,7 +131,6 @@ public:
 	                                VectorRef<MutationRef>& mutations,
 	                                std::unordered_set<int64_t>& tenants) const;
 	bool isRestricted(int64_t tenant) const { return crustacean_catalog_tenant_is_restricted(catalog.get(), tenant); }
-	GetKeyServerLocationsReply locate(GetKeyServerLocationsRequest& req) const;
 
 private:
 	std::unique_ptr<CrustaceanCatalog, CrustaceanCatalogRelease> catalog;

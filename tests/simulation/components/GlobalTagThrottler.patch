@@ -1,0 +1,18 @@
+--- x/fdbserver/GlobalTagThrottler.actor.cpp
++++ x/fdbserver/GlobalTagThrottler.actor.cpp
+@@ -60,6 +60,7 @@
+ // PerClient TPS: Because the target throughput must be shared across multiple clients, and all clients must
+ //           be given the same limits, a per-client limit is calculated based on the current and target throughputs.
+ 
++#ifndef CRUSTACEAN
+ class GlobalTagThrottlerImpl {
+ 	template <class K, class V>
+ 	static Optional<V> tryGet(std::unordered_map<K, V> const& m, K const& k) {
+@@ -645,6 +646,7 @@
+ void GlobalTagThrottler::removeExpiredTags() {
+ 	return impl->removeExpiredTags();
+ }
++#endif
+ 
+ namespace {
+ 

@@ -544,11 +544,6 @@ fn index_of(found: Result<&Worker, Refusal>) -> Outcome {
 }
 
 #[exported]
-pub extern "C-unwind" fn crustacean_fitness(class: i32, role: i32) -> i32 {
-    ProcessClass::from(class).fitness(Role::from(role)) as i32
-}
-
-#[exported]
 pub unsafe extern "C-unwind" fn crustacean_place(scene: &RawScene, request: RawRequest) -> Outcome {
     let request = Request {
         storage: flagged(request.storage_missing, Storage::Missing, Storage::Existing),

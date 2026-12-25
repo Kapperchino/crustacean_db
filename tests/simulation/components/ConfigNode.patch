@@ -1,0 +1,52 @@
+--- x/fdbserver/ConfigNode.actor.cpp
++++ x/fdbserver/ConfigNode.actor.cpp
+@@ -27,9 +27,20 @@
+ #include "flow/Arena.h"
+ #include "flow/genericactors.actor.h"
+ #include "flow/UnitTest.h"
++#ifdef CRUSTACEAN
++#include "CrustaceanConfiguration.h"
++#endif
+ 
+ #include "flow/actorcompiler.h" // This must be the last #include.
+ 
++#ifdef CRUSTACEAN
++Key versionedMutationKey(Version version, uint32_t index) {
++	return crustaceanMutationKey(version, index);
++}
++Version getVersionFromVersionedMutationKey(KeyRef versionedMutationKey) {
++	return crustaceanMutationKeyVersion(versionedMutationKey);
++}
++#else
+ namespace {
+ 
+ const KeyRef coordinatorsHashKey = "id"_sr;
+@@ -83,6 +94,7 @@
+ }
+ 
+ } // namespace
++#endif
+ 
+ TEST_CASE("/fdbserver/ConfigDB/ConfigNode/Internal/versionedMutationKeys") {
+ 	std::vector<Key> keys;
+@@ -111,6 +123,12 @@
+ 	return Void();
+ }
+ 
++#ifdef CRUSTACEAN
++class ConfigNodeImpl : public CrustaceanConfigNode {
++public:
++	using CrustaceanConfigNode::CrustaceanConfigNode;
++};
++#else
+ class ConfigNodeImpl {
+ 	UID id;
+ 	FlowLock lock;
+@@ -858,6 +876,7 @@
+ 
+ 	Future<Void> onClosed() { return kvStore.onClosed(); }
+ };
++#endif
+ 
+ ConfigNode::ConfigNode(std::string const& folder) : impl(PImpl<ConfigNodeImpl>::create(folder)) {}
+ 

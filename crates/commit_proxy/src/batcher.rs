@@ -1,4 +1,5 @@
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[repr(C)]
 pub struct Limits {
     pub transactions: usize,
     pub desired_bytes: i64,

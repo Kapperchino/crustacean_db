@@ -128,7 +128,6 @@ struct CrustaceanCabinet {
 };
 
 extern "C" {
-int32_t crustacean_fitness(int32_t processClass, int32_t role);
 CrustaceanOutcome crustacean_place(const CrustaceanScene&, CrustaceanRequest);
 CrustaceanOutcome crustacean_place_remote(const CrustaceanScene&, const CrustaceanRemoteRequest&);
 CrustaceanLead crustacean_recruit(const CrustaceanScene&, const CrustaceanVacancy&);

@@ -1,0 +1,24 @@
+--- x/fdbserver/SimKmsConnector.actor.cpp
++++ x/fdbserver/SimKmsConnector.actor.cpp
+@@ -50,6 +50,9 @@
+ #include <unordered_map>
+ #include <utility>
+ 
++#ifdef CRUSTACEAN
++#include "CrustaceanKms.h"
++#endif
+ #include "flow/actorcompiler.h" // This must be the last #include.
+ 
+ #define DEBUG_SIM_KEY_CIPHER DEBUG_ENCRYPT_KEY_CIPHER
+@@ -252,7 +255,11 @@
+ }
+ 
+ Future<Void> SimKmsConnector::connectorCore(KmsConnectorInterface interf) {
++#ifdef CRUSTACEAN
++	return crustaceanSimulatedKms(interf);
++#else
+ 	return simconnectorCoreImpl(interf);
++#endif
+ }
+ void forceLinkSimKmsConnectorTests() {}
+ 

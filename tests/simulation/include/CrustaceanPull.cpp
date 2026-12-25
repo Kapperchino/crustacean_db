@@ -12,8 +12,9 @@ Version CrustaceanLogCursor::nextArrival(CrustaceanBuffer* messages) {
 
 CrustaceanLogCursor* CrustaceanSource::peek(Version begin, Optional<Version> end) {
 	Reference<ILogSystem> current = logSystem->get();
+	const bool parallel = fetching == CrustaceanFetching::Parallel;
 	CrustaceanLogCursor* cursor =
-	    current ? new CrustaceanLogCursor(current->peek(id, begin, end, tags, true)) : nullptr;
+	    current ? new CrustaceanLogCursor(current->peek(id, begin, end, tags, parallel)) : nullptr;
 	change = logSystem->onChange();
 	return cursor;
 }

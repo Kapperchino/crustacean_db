@@ -1,0 +1,14 @@
+[package]
+name = "crustacean-resolver"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+bytes.workspace = true
+crustacean-core.workspace = true
+crustacean-runtime.workspace = true
+futures.workspace = true
+itertools.workspace = true
+
+[dev-dependencies]
+crustacean-bench.workspace = true

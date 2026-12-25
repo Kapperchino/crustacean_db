@@ -1,6 +1,9 @@
 mod bench;
 
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 use bench::Bench;
 use crustacean_cluster_controller::{
@@ -417,6 +420,7 @@ struct Outpost {
     bench: Bench,
     surroundings: Surroundings,
     patience: Patience,
+    mishaps: Rc<Cell<usize>>,
     deeds: Rc<RefCell<Vec<Deed>>>,
 }
 
@@ -433,6 +437,7 @@ impl Outpost {
             bench: Bench::seeded(1, Setting::Simulated).resting(naps),
             surroundings,
             patience: Patience::Exhausted,
+            mishaps: Rc::default(),
             deeds: Rc::default(),
         }
     }
@@ -483,7 +488,9 @@ impl Station for Outpost {
 
     fn fail_over(&self) -> Result<(), Fault> {
         self.deeds.borrow_mut().push(Deed::FailOver);
-        Ok(())
+        let left = self.mishaps.get().checked_sub(1);
+        self.mishaps.set(left.unwrap_or(0));
+        left.map_or(Ok(()), |_| Err(Fault::IO))
     }
 }
 
@@ -503,6 +510,28 @@ fn the_monitor_carries_out_the_remedy_once_recruitment_settled() {
     assert_eq!(outcome, Err(Fault::CANCELLED));
     assert_eq!(settled.deeds(), vec![Deed::ForceRecovery]);
     assert_eq!(*warden.borrow().excluded(), Servers::from([MASTER]));
+}
+
+#[test]
+fn a_failed_round_starts_over_at_once() {
+    let around = Surroundings {
+        extent: Extent::ManyRegions,
+        ..surroundings()
+    };
+    let system = [MASTER, LOG, PROXY, SECOND_PROXY, RESOLVER];
+    let warden = Rc::new(RefCell::new(accused(Link::Slow, &system)));
+    let outpost = Outpost {
+        mishaps: Rc::new(Cell::new(2)),
+        ..Outpost::at(around, 0)
+    };
+    let outcome = block_on(outpost.monitor(&warden).watch_workers());
+    assert_eq!(outcome, Err(Fault::CANCELLED));
+    assert_eq!(outpost.deeds(), vec![Deed::FailOver; 3]);
+    let reported = outpost.bench.kinds();
+    let failures = reported
+        .iter()
+        .filter(|kind| **kind == c"ClusterControllerHealthMonitorError");
+    assert_eq!(failures.count(), 2);
 }
 
 #[test]

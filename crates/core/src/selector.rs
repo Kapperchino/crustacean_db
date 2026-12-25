@@ -1,7 +1,11 @@
 use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 
-use crate::{key::successor, protocol::Direction, store::Snapshot};
+use crate::{
+    key::{KeyRange, successor},
+    protocol::Direction,
+    store::Snapshot,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Anchor {
@@ -29,6 +33,27 @@ impl KeySelector {
             key,
             anchor: Anchor::BeforeKey,
             offset: 1,
+        }
+    }
+
+    pub fn is_exact(&self) -> bool {
+        self.anchor == Anchor::BeforeKey && self.offset == 1
+    }
+
+    pub fn starts_within(&self, range: &KeyRange) -> bool {
+        let depends_on_earlier_keys = self.anchor == Anchor::BeforeKey && self.offset <= 0;
+        self.key >= *range.begin()
+            && match depends_on_earlier_keys {
+                true => self.key <= *range.end(),
+                false => self.key < *range.end(),
+            }
+    }
+
+    pub fn last_at_or_before(key: Bytes) -> Self {
+        Self {
+            key,
+            anchor: Anchor::AfterKey,
+            offset: 0,
         }
     }
 

@@ -8,7 +8,7 @@ use std::{
 use bytes::Bytes;
 use crustacean_core::{error::ErrorCode, key::KeyRange, version::Version};
 use crustacean_runtime::{
-    assertion::asserting,
+    crew::Crew,
     event::{Event, Severity},
     fault::Fault,
     host::{Host, Operation},
@@ -283,24 +283,6 @@ impl<L: Shipping> Clone for Loader<L> {
     }
 }
 
-#[derive(Default)]
-struct Crew {
-    members: Vec<Actor<()>>,
-    failure: Promise<()>,
-}
-
-impl Crew {
-    fn enlist(&mut self, work: impl Future<Output = Result<(), Fault>> + 'static) {
-        let failure = self.failure.clone();
-        self.members.retain(|member| member.outcome().is_none());
-        self.members.push(Actor::launch(async move {
-            asserting(work)
-                .await
-                .inspect_err(|fault| failure.settle(Err(*fault)))
-        }));
-    }
-}
-
 impl<L: Shipping> Loader<L> {
     pub fn new(loading: L, id: Uid, knobs: Knobs) -> Self {
         Self(Rc::new(Shared {
@@ -408,10 +390,10 @@ impl<L: Shipping> Loader<L> {
     }
 
     pub async fn dispatch(self) -> Result<(), Fault> {
-        let mut crew = Crew::default();
-        let failure = crew.failure.promised();
+        let crew = Crew::default();
+        let failure = crew.failure();
         let scheduled = Box::pin(async {
-            self.schedule(&mut crew).await.inspect_err(|fault| {
+            self.schedule(&crew).await.inspect_err(|fault| {
                 self.host().report(
                     unsigned(Severity::Error, c"FastRestoreLoaderDispatchRequests").because(*fault),
                 );
@@ -420,7 +402,7 @@ impl<L: Shipping> Loader<L> {
         select(scheduled, failure).await.factor_first().0
     }
 
-    async fn schedule(&self, crew: &mut Crew) -> Result<(), Fault> {
+    async fn schedule(&self, crew: &Crew) -> Result<(), Fault> {
         let mut round = Round::default();
         loop {
             self.describe_round(round);
@@ -537,12 +519,12 @@ impl<L: Shipping> Loader<L> {
             && self.0.turns.borrow().is_empty()
     }
 
-    fn start_sending(&self, crew: &mut Crew) {
+    fn start_sending(&self, crew: &Crew) {
         let sent = self.0.traffic.get().sent_batch;
         let is_due = |batch: &i32| batch - 1 == sent || !self.is_busy();
         let next = self.0.sending.borrow_mut().pop_if(is_due);
         if let Some(request) = next {
-            crew.enlist(self.clone().send(request));
+            crew.rely_on(self.clone().send(request));
         }
     }
 
@@ -606,7 +588,7 @@ impl<L: Shipping> Loader<L> {
         }
     }
 
-    fn start_loading(&self, crew: &mut Crew) -> Result<usize, Fault> {
+    fn start_loading(&self, crew: &Crew) -> Result<usize, Fault> {
         let finished = self.0.role.finished_batch();
         (0..self.0.knobs.loads_per_round)
             .map_while(|_| self.0.loading.borrow_mut().pop())
@@ -622,7 +604,7 @@ impl<L: Shipping> Loader<L> {
                     Err(Fault::violated("no load is for a finished batch"))
                 }
                 false => {
-                    crew.enlist(self.clone().load(request));
+                    crew.rely_on(self.clone().load(request));
                     Ok(loads + 1)
                 }
             })

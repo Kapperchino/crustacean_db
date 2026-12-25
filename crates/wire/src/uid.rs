@@ -1,4 +1,4 @@
-use std::fmt;
+use std::{fmt, ops::Range};
 
 use crate::{identity::Identified, inline, layout::Shape};
 
@@ -18,6 +18,18 @@ impl Uid {
             first: Self::WELL_KNOWN,
             second: id,
         }
+    }
+
+    pub fn named(text: &str) -> Option<Self> {
+        let half = |part: Range<usize>| u64::from_str_radix(text.get(part)?, 16).ok();
+        Some(Self {
+            first: half(0..16)?,
+            second: half(16..32)?,
+        })
+    }
+
+    pub fn abbreviated(self) -> String {
+        format!("{:016x}", self.first)
     }
 
     pub fn random() -> Self {

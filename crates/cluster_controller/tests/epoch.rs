@@ -1,9 +1,8 @@
 mod bench;
 
 use bench::Bench;
-use crustacean_cluster_controller::epoch::{
-    Backlog, Network, Pace, Succession, Tolerance, Version,
-};
+use crustacean_cluster_controller::epoch::{Backlog, Network, Pace, Succession, Tolerance};
+use crustacean_core::version::Version;
 use crustacean_runtime::host::Setting;
 use futures::FutureExt;
 

@@ -5,8 +5,9 @@ use crustacean_runtime::{event::Event, fault::Fault, host::Host, priority::Prior
 use crustacean_storage::table::Row;
 
 use crate::{
+    edition::{DeadlineUse, Records},
     generation::Generation,
-    keys::{CURRENT_FORMAT, FORMAT, Field},
+    keys::{FORMAT, Field},
     shared::Shared,
 };
 
@@ -20,7 +21,7 @@ impl<H: Host> Notes<H> {
             .report(Event::info(c"TLogInitPersistentStorageStart"));
         self.write(Row {
             key: FORMAT.into(),
-            value: CURRENT_FORMAT.into(),
+            value: shared.edition.records.format().into(),
         })
         .await?;
         shared
@@ -45,14 +46,21 @@ impl<H: Host> Founding<H> {
         let shared = &generation.shared;
         let lock = shared.storage_lock.clone();
         let _permit = lock.take(1, Priority::DEFAULT_YIELD).await?;
+        let records = shared.edition.records;
+        if let Records::Assumed(_) = records {
+            shared.storage.set(FORMAT, records.format());
+        }
         Self::describe(&generation)
             .into_iter()
+            .filter(|(field, _)| records.include(*field))
             .for_each(|(field, value)| {
                 shared.storage.set(&generation.keys().field(field), &value);
             });
         generation.start_tags();
         generation.host.report(Event::info(c"TLogInitCommit"));
-        shared.storage.commit().await
+        shared
+            .commit(DeadlineUse::WhenFounding, shared.tuning.longest_creation)
+            .await
     }
 
     fn describe(generation: &Generation<H>) -> [(Field, Vec<u8>); 8] {

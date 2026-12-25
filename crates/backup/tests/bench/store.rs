@@ -5,8 +5,16 @@ use std::{
 };
 
 use bytes::Bytes;
-use crustacean_backup::database::{Database, Dialect, Privilege, Row, Rows, Transaction};
-use crustacean_core::{error::ErrorCode, key::KeyRange, version::Version};
+use crustacean_backup::database::{
+    Database, Dialect, Isolation, Privilege, Row, Rows, Selection, Transaction,
+};
+use crustacean_core::{
+    error::ErrorCode,
+    key::{KeyRange, successor},
+    protocol::Direction,
+    selector::{Anchor, KeySelector},
+    version::Version,
+};
 use crustacean_runtime::{
     fault::Fault,
     host::Operation,
@@ -20,6 +28,7 @@ const CONFLICT: Fault = Fault::genuine(ErrorCode::NOT_COMMITTED);
 const UNKNOWN: Fault = Fault::genuine(ErrorCode::COMMIT_UNKNOWN_RESULT);
 const KEY_LIMIT: usize = 10_000;
 const SYSTEM: &[u8] = b"\xff";
+const LAST: &[u8] = b"\xff\xff";
 
 #[derive(Clone)]
 struct Watch {
@@ -64,6 +73,31 @@ impl Contents {
         }
     }
 
+    fn seen_through(&self, writes: &[Write]) -> Self {
+        let mut seen = Self {
+            rows: self.rows.clone(),
+            ..Self::default()
+        };
+        writes.iter().for_each(|write| seen.write(write));
+        seen
+    }
+
+    fn resolve(&self, selector: &KeySelector, last: &'static [u8]) -> Bytes {
+        let bound = match selector.anchor {
+            Anchor::BeforeKey => selector.key.clone(),
+            Anchor::AfterKey => successor(&selector.key),
+        };
+        let preceding = self.rows.range(..bound).count() as i64;
+        let position = preceding + i64::from(selector.offset) - 1;
+        usize::try_from(position).map_or(Bytes::new(), |position| {
+            self.rows
+                .keys()
+                .nth(position)
+                .cloned()
+                .unwrap_or(Bytes::from_static(last))
+        })
+    }
+
     fn number(&self, key: &Bytes) -> i64 {
         self.rows.get(key).map_or(0, |value| {
             i64::from_le_bytes(
@@ -91,8 +125,15 @@ enum Write {
     Clear(KeyRange),
 }
 
+#[derive(Clone, Copy)]
+enum Weather {
+    Calm,
+    Rough,
+}
+
 #[derive(Clone)]
 pub struct Store {
+    weather: Weather,
     bench: Bench,
     contents: Rc<RefCell<Contents>>,
     unbound: Rc<Cell<usize>>,
@@ -105,9 +146,24 @@ impl Store {
 
     pub fn new(bench: &Bench) -> Self {
         Self {
+            weather: Weather::Rough,
             bench: bench.clone(),
             contents: Rc::default(),
             unbound: Rc::default(),
+        }
+    }
+
+    pub fn calm(&self) -> Self {
+        Self {
+            weather: Weather::Calm,
+            ..self.clone()
+        }
+    }
+
+    fn luck(&self) -> u64 {
+        match self.weather {
+            Weather::Calm => u64::MAX,
+            Weather::Rough => self.bench.dice.below(12),
         }
     }
 
@@ -175,6 +231,7 @@ struct Progress {
     reads: BTreeMap<Bytes, Option<Bytes>>,
     writes: Vec<Write>,
     watches: Vec<Watch>,
+    committed: Option<i64>,
 }
 
 #[derive(Clone)]
@@ -201,6 +258,19 @@ impl Attempt {
         }
     }
 
+    fn seen(&self) -> Contents {
+        let contents = self.store.contents.borrow();
+        contents.seen_through(&self.state.borrow().writes)
+    }
+
+    fn resolved(&self, selector: &KeySelector) -> Bytes {
+        let last = match self.state.borrow().claimed.contains(&Privilege::SystemKeys) {
+            true => LAST,
+            false => SYSTEM,
+        };
+        self.seen().resolve(selector, last)
+    }
+
     fn guard(&self, range: KeyRange) {
         self.demand_access(&range);
         let version = self.store.contents.borrow().version;
@@ -221,7 +291,7 @@ impl Attempt {
     }
 
     fn land(&self) -> Result<(), Fault> {
-        match (self.conflicts(), self.store.bench.dice.below(12)) {
+        match (self.conflicts(), self.store.luck()) {
             (true, _) | (_, 0) => Err(CONFLICT),
             (_, 1) => {
                 self.store.apply(&self.state.borrow().writes.clone());
@@ -229,6 +299,8 @@ impl Attempt {
             }
             _ => {
                 self.store.apply(&self.state.borrow().writes.clone());
+                let version = self.store.contents.borrow().version;
+                self.state.borrow_mut().committed = Some(version);
                 let watches = std::mem::take(&mut self.state.borrow_mut().watches);
                 self.store.contents.borrow_mut().watches.extend(watches);
                 self.store.apply(&[]);
@@ -251,33 +323,62 @@ impl Transaction for Attempt {
     fn get(&self, key: &[u8]) -> Operation<Option<Bytes>> {
         let key = Bytes::copy_from_slice(key);
         self.guard(KeyRange::single(key.clone()));
-        let value = self.store.row(&key);
+        let value = self.seen().rows.get(&key).cloned();
         self.state.borrow_mut().reads.insert(key, value.clone());
         let pause = self.store.bench.soon();
         async move { pause.await.map(|()| value) }.boxed_local()
     }
 
     fn scan(&self, range: &KeyRange, rows: usize) -> Operation<Rows> {
-        self.guard(range.clone());
-        let found: Vec<Row> = self
-            .store
-            .contents
-            .borrow()
-            .rows
-            .iter()
-            .filter(|(key, _)| range.contains(key))
-            .take(rows)
+        self.select(&Selection {
+            rows: Some(rows as i32),
+            ..Selection::from(range)
+        })
+    }
+
+    fn select(&self, selection: &Selection) -> Operation<Rows> {
+        let contents = self.seen();
+        let [begin, end] =
+            [&selection.begin, &selection.end].map(|selector| self.resolved(selector));
+        let range = KeyRange::new(begin.clone(), end.max(begin)).expect("the keys are in order");
+        match selection.isolation {
+            Isolation::Serializable => self.guard(range.clone()),
+            Isolation::Snapshot => self.demand_access(&range),
+        }
+        let selected = contents.rows.iter().filter(|(key, _)| range.contains(key));
+        let mut found: Vec<Row> = selected
             .map(|(key, value)| Row {
                 key: key.clone(),
                 value: value.clone(),
             })
             .collect();
+        match selection.direction {
+            Direction::Forward => {}
+            Direction::Reverse => found.reverse(),
+        }
+        let limit = selection.rows.map_or(usize::MAX, |rows| rows as usize);
+        let rows = match found.len() > limit {
+            true => Rows::Limited(found.into_iter().take(limit).collect()),
+            false => Rows::Complete(found),
+        };
         let pause = self.store.bench.soon();
-        async move { pause.await.map(|()| Rows::Complete(found)) }.boxed_local()
+        async move { pause.await.map(|()| rows) }.boxed_local()
+    }
+
+    fn resolve(&self, selector: &KeySelector, isolation: Isolation) -> Operation<Bytes> {
+        let key = self.resolved(selector);
+        let read = KeyRange::covering(key.clone(), [successor(&selector.key)]);
+        match isolation {
+            Isolation::Serializable => self.guard(read),
+            Isolation::Snapshot => self.demand_access(&read),
+        }
+        let pause = self.store.bench.soon();
+        async move { pause.await.map(|()| key) }.boxed_local()
     }
 
     fn read_version(&self) -> Operation<Version> {
-        let version = Version(self.store.contents.borrow().version);
+        let latest = self.store.contents.borrow().version;
+        let version = Version(*self.state.borrow_mut().snapshot.get_or_insert(latest));
         Promised::settled(Ok(version)).boxed_local()
     }
 
@@ -335,6 +436,10 @@ impl Transaction for Attempt {
             attempt.land()
         }
         .boxed_local()
+    }
+
+    fn committed_version(&self) -> Version {
+        Version(self.state.borrow().committed.unwrap_or(-1))
     }
 
     fn recover(&self, fault: Fault) -> Operation<()> {

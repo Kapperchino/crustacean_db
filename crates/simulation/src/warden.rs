@@ -127,6 +127,33 @@ impl From<RawAddress> for Address {
     }
 }
 
+impl From<Address> for RawAddress {
+    fn from(address: Address) -> Self {
+        let (family, four, six) = match address.ip {
+            Ip::Four(bits) => (4, bits, [0; 16]),
+            Ip::Six(octets) => (6, 0, octets),
+        };
+        Self {
+            flags: address.flags,
+            port: address.port,
+            family,
+            four,
+            six,
+            from_hostname: i32::from(address.origin == Origin::Hostname),
+        }
+    }
+}
+
+impl From<Contact> for RawContact {
+    fn from(contact: Contact) -> Self {
+        Self {
+            primary: contact.primary.into(),
+            secondary: contact.secondary.unwrap_or(contact.primary).into(),
+            has_secondary: i32::from(contact.secondary.is_some()),
+        }
+    }
+}
+
 impl From<&RawContact> for Contact {
     fn from(raw: &RawContact) -> Self {
         Self {

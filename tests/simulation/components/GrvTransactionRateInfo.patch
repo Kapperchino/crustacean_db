@@ -1,0 +1,18 @@
+--- x/fdbserver/GrvTransactionRateInfo.actor.cpp
++++ x/fdbserver/GrvTransactionRateInfo.actor.cpp
+@@ -24,6 +24,7 @@
+ #include "flow/UnitTest.h"
+ #include "flow/actorcompiler.h" // must be last include
+ 
++#ifndef CRUSTACEAN
+ GrvTransactionRateInfo::GrvTransactionRateInfo(double rate)
+   : rate(rate), smoothRate(SERVER_KNOBS->START_TRANSACTION_RATE_WINDOW),
+     smoothReleased(SERVER_KNOBS->START_TRANSACTION_RATE_WINDOW) {
+@@ -93,6 +94,7 @@
+ 	double releaseRate = smoothRate.smoothTotal() - smoothReleased.smoothRate();
+ 	limit = SERVER_KNOBS->START_TRANSACTION_RATE_WINDOW * releaseRate;
+ }
++#endif
+ 
+ static bool isNear(double desired, int64_t actual) {
+ 	return std::abs(desired - actual) * 10 < desired;

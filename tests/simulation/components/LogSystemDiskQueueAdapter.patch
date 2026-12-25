@@ -1,0 +1,71 @@
+--- x/fdbserver/LogSystemDiskQueueAdapter.actor.cpp
++++ x/fdbserver/LogSystemDiskQueueAdapter.actor.cpp
+@@ -24,6 +24,24 @@
+ #include "fdbserver/Knobs.h"
+ #include "flow/actorcompiler.h" // has to be last include
+ 
++#ifndef CRUSTACEAN
++LogSystemDiskQueueAdapter::LogSystemDiskQueueAdapter(Reference<ILogSystem> logSystem,
++                                                     Reference<AsyncVar<PeekTxsInfo>> peekLocality,
++                                                     Version txsPoppedVersion,
++                                                     bool recover)
++  : peekLocality(peekLocality), peekTypeSwitches(0), enableRecovery(recover), logSystem(logSystem),
++    startLoc(txsPoppedVersion), recoveryLoc(txsPoppedVersion), recoveryQueueLoc(txsPoppedVersion),
++    recoveryQueueDataSize(0), poppedUpTo(0), nextCommit(1), hasDiscardedData(false), totalRecoveredBytes(0) {
++	if (enableRecovery) {
++		localityChanged = peekLocality ? peekLocality->onChange() : Never();
++		cursor = logSystem->peekTxs(UID(),
++		                            txsPoppedVersion,
++		                            peekLocality ? peekLocality->get().primaryLocality : tagLocalityInvalid,
++		                            peekLocality ? peekLocality->get().knownCommittedVersion : invalidVersion,
++		                            true);
++	}
++}
++
+ class LogSystemDiskQueueAdapterImpl {
+ public:
+ 	ACTOR static Future<Standalone<StringRef>> readNext(LogSystemDiskQueueAdapter* self, int bytes) {
+@@ -254,3 +272,4 @@
+                                                 Version txsPoppedVersion) {
+ 	return new LogSystemDiskQueueAdapter(logSystem, peekLocality, txsPoppedVersion, true);
+ }
++#endif
+--- x/fdbserver/include/fdbserver/LogSystemDiskQueueAdapter.h
++++ x/fdbserver/include/fdbserver/LogSystemDiskQueueAdapter.h
+@@ -24,6 +24,7 @@
+ 
+ #include "fdbclient/FDBTypes.h"
+ #include "fdbserver/IDiskQueue.h"
++#include <memory>
+ 
+ struct PeekTxsInfo {
+ 	int8_t primaryLocality;
+@@ -59,19 +60,7 @@
+ 	LogSystemDiskQueueAdapter(Reference<ILogSystem> logSystem,
+ 	                          Reference<AsyncVar<PeekTxsInfo>> peekLocality,
+ 	                          Version txsPoppedVersion,
+-	                          bool recover)
+-	  : peekLocality(peekLocality), peekTypeSwitches(0), enableRecovery(recover), logSystem(logSystem),
+-	    startLoc(txsPoppedVersion), recoveryLoc(txsPoppedVersion), recoveryQueueLoc(txsPoppedVersion),
+-	    recoveryQueueDataSize(0), poppedUpTo(0), nextCommit(1), hasDiscardedData(false), totalRecoveredBytes(0) {
+-		if (enableRecovery) {
+-			localityChanged = peekLocality ? peekLocality->onChange() : Never();
+-			cursor = logSystem->peekTxs(UID(),
+-			                            txsPoppedVersion,
+-			                            peekLocality ? peekLocality->get().primaryLocality : tagLocalityInvalid,
+-			                            peekLocality ? peekLocality->get().knownCommittedVersion : invalidVersion,
+-			                            true);
+-		}
+-	}
++	                          bool recover);
+ 
+ 	struct CommitMessage {
+ 		Standalone<VectorRef<VectorRef<uint8_t>>> messages; // push this into the logSystem with `tag`
+@@ -134,6 +123,7 @@
+ 	Version nextCommit;
+ 	bool hasDiscardedData;
+ 	int totalRecoveredBytes;
++	std::shared_ptr<struct CrustaceanTransactionReader> crustacean;
+ 
+ 	friend class LogSystemDiskQueueAdapterImpl;
+ };

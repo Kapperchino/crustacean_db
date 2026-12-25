@@ -17,6 +17,7 @@ use crate::{
     flow::{RawCompletion, RawOperation, Text, fetched, finished},
     host::FlowHost,
     memory::{Items, Span},
+    priorities,
     queue::{Queue, shared},
 };
 
@@ -168,6 +169,7 @@ pub struct RawUsage {
 
 #[exported]
 pub unsafe extern "C-unwind" fn crustacean_store_open(options: Options) -> *const Store {
+    priorities::settle();
     let host = FlowHost { id: options.id };
     let journal = unsafe { options.journal(&host) };
     Rc::into_raw(MemoryStore::open(host, journal, options.settings()))

@@ -107,6 +107,10 @@ impl Heir for Executor {
         self.estate.left_simulation.set(true);
     }
 
+    fn pass_on(&self) -> Operation<()> {
+        unreachable!("no earlier server reads this format")
+    }
+
     fn revive(&self, remnant: &Remnant) {
         assert_eq!(remnant.spill_type, self.rig.era.settings.spill_type);
         assert_eq!(remnant.protocol, self.rig.era.settings.protocol);

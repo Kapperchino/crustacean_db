@@ -1,24 +1,80 @@
 use std::{ffi::c_void, ptr::NonNull, rc::Rc};
 
 use bytes::Bytes;
-use crustacean_backup::database::{Database, Dialect, Privilege, Row, Rows, Transaction};
-use crustacean_core::{key::KeyRange, version::Version};
+use crustacean_backup::{
+    database::{Database, Dialect, Isolation, Privilege, Row, Rows, Selection, Transaction},
+    uid::Uid,
+};
+use crustacean_core::{
+    key::KeyRange,
+    protocol::Direction,
+    selector::{Anchor, KeySelector},
+    version::Version,
+};
 use crustacean_runtime::{fault::Fault, host::Operation};
 use futures::{FutureExt, TryFutureExt};
 
 use crate::{
-    flow::{Outcome, RawOperation, finished, sought, started},
+    flow::{Outcome, RawOperation, fetched, finished, sought, started},
     memory::{Items, Span},
 };
 
-type RawDatabase = c_void;
-type RawTransaction = c_void;
+pub type RawDatabase = c_void;
+pub type RawTransaction = c_void;
 type RawRows = c_void;
 
 #[repr(C)]
 struct RawRow {
     key: Items<u8>,
     value: Items<u8>,
+}
+
+#[repr(C)]
+struct RawSelector {
+    key: Items<u8>,
+    after: i32,
+    offset: i32,
+}
+
+impl From<&KeySelector> for RawSelector {
+    fn from(selector: &KeySelector) -> Self {
+        Self {
+            key: Items::from(selector.key.as_ref()),
+            after: match selector.anchor {
+                Anchor::BeforeKey => 0,
+                Anchor::AfterKey => 1,
+            },
+            offset: selector.offset,
+        }
+    }
+}
+
+const UNLIMITED: i32 = -1;
+
+#[repr(C)]
+struct RawSelection {
+    begin: RawSelector,
+    end: RawSelector,
+    rows: i32,
+    bytes: i32,
+    isolation: Isolation,
+    reverse: i32,
+}
+
+impl From<&Selection> for RawSelection {
+    fn from(selection: &Selection) -> Self {
+        Self {
+            begin: RawSelector::from(&selection.begin),
+            end: RawSelector::from(&selection.end),
+            rows: selection.rows.unwrap_or(UNLIMITED),
+            bytes: selection.bytes.unwrap_or(UNLIMITED),
+            isolation: selection.isolation,
+            reverse: match selection.direction {
+                Direction::Forward => 0,
+                Direction::Reverse => 1,
+            },
+        }
+    }
 }
 
 unsafe extern "C-unwind" {
@@ -34,6 +90,7 @@ unsafe extern "C-unwind" {
         transaction: *mut RawTransaction,
         privilege: Privilege,
     ) -> Outcome;
+    fn crustacean_transaction_trace(transaction: *mut RawTransaction, id: Uid) -> Outcome;
     fn crustacean_transaction_get(
         transaction: *mut RawTransaction,
         key: Items<u8>,
@@ -46,6 +103,15 @@ unsafe extern "C-unwind" {
         transaction: *mut RawTransaction,
         span: Span,
         rows: i32,
+    ) -> *mut RawOperation;
+    fn crustacean_transaction_select(
+        transaction: *mut RawTransaction,
+        selection: *const RawSelection,
+    ) -> *mut RawOperation;
+    fn crustacean_transaction_resolve(
+        transaction: *mut RawTransaction,
+        selector: RawSelector,
+        isolation: Isolation,
     ) -> *mut RawOperation;
     fn crustacean_transaction_read_version(transaction: *mut RawTransaction) -> *mut RawOperation;
     fn crustacean_transaction_watch(
@@ -67,6 +133,7 @@ unsafe extern "C-unwind" {
     fn crustacean_transaction_guard_writes(transaction: *mut RawTransaction, span: Span)
     -> Outcome;
     fn crustacean_transaction_commit(transaction: *mut RawTransaction) -> *mut RawOperation;
+    fn crustacean_transaction_committed_version(transaction: *mut RawTransaction) -> i64;
     fn crustacean_transaction_recover(
         transaction: *mut RawTransaction,
         outcome: Outcome,
@@ -94,15 +161,18 @@ impl FlowDatabase {
         unsafe { crustacean_database_retain(database.as_ptr()) };
         Self(Rc::new(Retained(database)))
     }
+
+    pub fn raw(&self) -> *mut RawDatabase {
+        self.0.0.as_ptr()
+    }
 }
 
 impl Database for FlowDatabase {
     type Transaction = FlowTransaction;
 
     fn begin(&self, dialect: Dialect) -> FlowTransaction {
-        let Retained(database) = self.0.as_ref();
-        let begun = unsafe { crustacean_transaction_begin(database.as_ptr(), dialect) };
-        FlowTransaction(Rc::new(Begun(begun)))
+        let begun = unsafe { crustacean_transaction_begin(self.raw(), dialect) };
+        FlowTransaction::received(begun)
     }
 
     fn discard_unbound(&self) {
@@ -122,8 +192,16 @@ impl Drop for Begun {
 pub struct FlowTransaction(Rc<Begun>);
 
 impl FlowTransaction {
-    fn raw(&self) -> *mut RawTransaction {
+    pub fn received(begun: *mut RawTransaction) -> Self {
+        Self(Rc::new(Begun(begun)))
+    }
+
+    pub fn raw(&self) -> *mut RawTransaction {
         self.0.0
+    }
+
+    pub fn trace(&self, id: Uid) -> Result<(), Fault> {
+        unsafe { crustacean_transaction_trace(self.raw(), id) }.finished()
     }
 }
 
@@ -180,6 +258,17 @@ impl Transaction for FlowTransaction {
         scanned(unsafe { crustacean_transaction_scan(self.raw(), range.into(), rows as i32) })
     }
 
+    fn select(&self, selection: &Selection) -> Operation<Rows> {
+        let selection = RawSelection::from(selection);
+        scanned(unsafe { crustacean_transaction_select(self.raw(), &selection) })
+    }
+
+    fn resolve(&self, selector: &KeySelector, isolation: Isolation) -> Operation<Bytes> {
+        fetched(unsafe { crustacean_transaction_resolve(self.raw(), selector.into(), isolation) })
+            .map_ok(Bytes::from)
+            .boxed_local()
+    }
+
     fn read_version(&self) -> Operation<Version> {
         started(unsafe { crustacean_transaction_read_version(self.raw()) })
             .map_ok(|version| Version(version as i64))
@@ -212,6 +301,10 @@ impl Transaction for FlowTransaction {
 
     fn commit(&self) -> Operation<()> {
         finished(unsafe { crustacean_transaction_commit(self.raw()) })
+    }
+
+    fn committed_version(&self) -> Version {
+        Version(unsafe { crustacean_transaction_committed_version(self.raw()) })
     }
 
     fn recover(&self, fault: Fault) -> Operation<()> {

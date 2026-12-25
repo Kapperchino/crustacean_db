@@ -1,5 +1,5 @@
 use crustacean_storage::{
-    checksum::Checksum,
+    checksum::{Checksum, Digest, lookup3},
     location::Location,
     page::{HEADER_SIZE, PAGE_SIZE, PAYLOAD_SIZE, Page},
 };
@@ -48,4 +48,85 @@ fn a_full_page_ends_where_the_next_begins() {
         Location(8192 + (HEADER_SIZE + PAYLOAD_SIZE) as i64)
     );
     assert_eq!(page.end(), page.sequence().next_page());
+}
+
+const HASHED_BY_LOOKUP3: [(usize, Digest); 10] = [
+    (
+        0,
+        Digest {
+            primary: 0xdead_beef,
+            secondary: 0xdead_beef,
+        },
+    ),
+    (
+        1,
+        Digest {
+            primary: 0x789c_5f5c,
+            secondary: 0xadb6_1076,
+        },
+    ),
+    (
+        3,
+        Digest {
+            primary: 0x2c59_3e84,
+            secondary: 0x22ea_77ae,
+        },
+    ),
+    (
+        4,
+        Digest {
+            primary: 0x5e41_18a1,
+            secondary: 0x9386_5ee6,
+        },
+    ),
+    (
+        11,
+        Digest {
+            primary: 0xff68_cc58,
+            secondary: 0x5196_2045,
+        },
+    ),
+    (
+        12,
+        Digest {
+            primary: 0xcc85_fa9a,
+            secondary: 0x68d6_c33d,
+        },
+    ),
+    (
+        13,
+        Digest {
+            primary: 0xe287_c4cd,
+            secondary: 0xce15_c84c,
+        },
+    ),
+    (
+        24,
+        Digest {
+            primary: 0xe6ae_ab3d,
+            secondary: 0x8db5_8a80,
+        },
+    ),
+    (
+        25,
+        Digest {
+            primary: 0x9d27_9883,
+            secondary: 0x704a_8a50,
+        },
+    ),
+    (
+        43,
+        Digest {
+            primary: 0x64a2_cd46,
+            secondary: 0x627c_4e79,
+        },
+    ),
+];
+
+#[test]
+fn every_tail_length_hashes_like_the_c_source() {
+    let text = b"The quick brown fox jumps over the lazy dog";
+    HASHED_BY_LOOKUP3.into_iter().for_each(|(length, digest)| {
+        assert_eq!(lookup3(&text[..length], Digest::default()), digest);
+    });
 }

@@ -11,7 +11,7 @@ use crustacean_backup::{
     messages::Moment,
     restore::staging::{Observer, Staging, Update, Write, WritePlan},
 };
-use crustacean_core::key::KeyRange;
+use crustacean_core::{atomic::VALUE_SIZE_LIMIT, key::KeyRange};
 
 fn applied(mut rows: Rows, clears: &[Vec<KeyRange>], plan: &WritePlan) -> Rows {
     clears
@@ -44,7 +44,10 @@ fn staged_batches_equal_an_ordered_replay() {
             .map(|index| (at(10 + index as i64 / 3, index as u32 % 3), rolled(&dice)))
             .collect();
         let bench = Bench::new(&dice);
-        let observer = observing(&bench);
+        let observer = Observer {
+            longest_value: dice.below(8) as usize,
+            ..observing(&bench)
+        };
         let mut staging = Staging::default();
         shuffled(&dice, history.clone())
             .into_iter()
@@ -65,7 +68,7 @@ fn staged_batches_equal_an_ordered_replay() {
         let plan = staging.plan(1.0 + dice.below(100) as f64);
         assert_eq!(
             applied(rows.clone(), &clears, &plan),
-            replayed(&rows, &history),
+            replayed(&rows, &history, observer.longest_value),
             "seed {seed}"
         );
     });
@@ -165,5 +168,6 @@ fn observing(bench: &Bench) -> Observer<'_, Bench> {
     Observer {
         host: bench,
         batch: 1,
+        longest_value: VALUE_SIZE_LIMIT,
     }
 }

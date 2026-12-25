@@ -50,12 +50,6 @@ CrustaceanWorker CrustaceanRecruitment::describe(const Label& process, const Wor
 	const auto standing = configuration.isExcludedServer(addressList, details.interf.locality) ? 2
 	                      : CrustaceanWarden::of(cluster).excludes(addressList)                      ? 1
 	                                                                                           : 0;
-#ifdef CRUSTACEAN_SHADOW
-	for (int role = 0; role <= int(ProcessClass::NoRole); role++) {
-		ASSERT(crustacean_fitness(details.processClass.classType(), role) ==
-		       int(details.processClass.machineClassFitness(ProcessClass::ClusterRole(role))));
-	}
-#endif
 	return { toLabel(process),
 		     { id.first(), id.second() },
 		     locality,

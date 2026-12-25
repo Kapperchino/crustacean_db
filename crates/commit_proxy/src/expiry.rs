@@ -1,7 +1,17 @@
 use std::collections::HashMap;
 
-use crustacean_core::{error::ErrorCode, version::Version};
-use crustacean_runtime::fault::Fault;
+use crustacean_core::version::Version;
+use crustacean_runtime::{
+    fault::Fault,
+    host::{Host, Operation},
+    priority::Priority,
+};
+use futures::{
+    FutureExt,
+    future::{Either, ready, select},
+};
+
+use crate::proxy::Proxy;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct IdempotencyKey {
@@ -13,6 +23,12 @@ pub struct IdempotencyKey {
 pub enum Notice {
     Expired,
     Expected(u32),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Tidings {
+    pub key: IdempotencyKey,
+    pub notice: Notice,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,7 +44,7 @@ enum Count {
 }
 
 impl Count {
-    fn with(self, notice: Notice) -> Result<Self, ErrorCode> {
+    fn with(self, notice: Notice) -> Result<Self, Fault> {
         match (self, notice) {
             (Self::Unexpected { expired }, Notice::Expired) => Ok(Self::Unexpected {
                 expired: expired + 1,
@@ -43,7 +59,7 @@ impl Count {
                 Ok(Self::Expected { expired, expected })
             }
             (Self::Expected { .. }, Notice::Expired | Notice::Expected(_)) => {
-                Err(Fault::violated("no more replies expire than were sent").code)
+                Err(Fault::violated("no more replies expire than were sent"))
             }
         }
     }
@@ -81,7 +97,7 @@ impl Expiry {
         key: IdempotencyKey,
         notice: Notice,
         now: f64,
-    ) -> Result<Verdict, ErrorCode> {
+    ) -> Result<Verdict, Fault> {
         let known = self.entries.get(&key).copied();
         let new = Entry {
             received_at: now as i64,
@@ -100,5 +116,55 @@ impl Expiry {
 
     pub fn purge(&mut self, before: i64) {
         self.entries.retain(|_, entry| entry.received_at >= before);
+    }
+}
+
+pub trait IdempotencyDesk: Proxy {
+    fn next_expired(&self) -> Operation<Tidings>;
+    fn next_expected(&self) -> Operation<Tidings>;
+    fn clear_idempotency_ids(&self, key: IdempotencyKey);
+}
+
+enum Turn {
+    Told(Tidings),
+    Purge,
+}
+
+async fn next_turn<P: IdempotencyDesk>(
+    proxy: &P,
+    purge: &mut Operation<()>,
+) -> Result<Turn, Fault> {
+    let others = select(proxy.next_expected(), purge);
+    match select(proxy.next_expired(), others).await {
+        Either::Left((expired, _)) => expired.map(Turn::Told),
+        Either::Right((Either::Left((expected, _)), _)) => expected.map(Turn::Told),
+        Either::Right((Either::Right((due, _)), _)) => due.map(|()| Turn::Purge),
+    }
+}
+
+pub async fn expire_idempotency_ids<P: IdempotencyDesk>(proxy: P) -> Result<(), Fault> {
+    let mut expiry = Expiry::default();
+    let mut purge = ready(Ok(())).boxed_local();
+    let host = proxy.host();
+    loop {
+        match next_turn(&proxy, &mut purge).await? {
+            Turn::Told(Tidings { key, notice }) => {
+                match expiry.receive(key, notice, host.now())? {
+                    Verdict::Keep => {}
+                    Verdict::Clear => proxy.clear_idempotency_ids(key),
+                }
+            }
+            Turn::Purge => {
+                let lifetime = proxy.tuning().idempotency_lifetime;
+                purge = host.pause(lifetime, Priority::DEFAULT_DELAY);
+                let before = (host.now() - lifetime) as i64;
+                for _ in 0..expiry.len() {
+                    if let Some(turn) = host.give_way(Priority::DEFAULT_YIELD) {
+                        turn.await?;
+                    }
+                }
+                expiry.purge(before);
+            }
+        }
     }
 }

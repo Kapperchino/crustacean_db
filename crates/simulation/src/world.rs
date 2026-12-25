@@ -200,6 +200,20 @@ impl FlowWorld {
     }
 }
 
+impl FlowWorld {
+    pub fn scan_some(&self, keys: &KeyRange, limits: Limits) -> Vec<Row> {
+        self.store
+            .scan(keys, limits, Order::Ascending)
+            .rows
+            .into_iter()
+            .map(|row| Row {
+                key: row.key,
+                value: row.value,
+            })
+            .collect()
+    }
+}
+
 impl StateStore for FlowWorld {
     fn get(&self, key: &[u8]) -> Option<Bytes> {
         self.store.get(key)
@@ -210,15 +224,7 @@ impl StateStore for FlowWorld {
             rows: usize::MAX,
             bytes: i64::MAX,
         };
-        self.store
-            .scan(&range_of(interval), limits, Order::Ascending)
-            .rows
-            .into_iter()
-            .map(|row| Row {
-                key: row.key,
-                value: row.value,
-            })
-            .collect()
+        self.scan_some(&range_of(interval), limits)
     }
 
     fn set(&self, key: &[u8], value: &[u8]) {

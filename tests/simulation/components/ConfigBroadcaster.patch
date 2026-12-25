@@ -1,0 +1,62 @@
+--- x/fdbserver/ConfigBroadcaster.actor.cpp
++++ x/fdbserver/ConfigBroadcaster.actor.cpp
+@@ -25,8 +25,34 @@
+ #include "fdbserver/Knobs.h"
+ #include "fdbserver/IConfigConsumer.h"
+ #include "flow/UnitTest.h"
++#ifdef CRUSTACEAN
++#include "CrustaceanBroadcasting.h"
++#endif
+ #include "flow/actorcompiler.h" // must be last include
+ 
++#ifdef CRUSTACEAN
++class ConfigBroadcasterImpl : public CrustaceanConfigBroadcaster {
++public:
++	using CrustaceanConfigBroadcaster::CrustaceanConfigBroadcaster;
++
++	Future<Void> registerNode(ConfigBroadcaster&,
++	                          ConfigBroadcastInterface const& broadcastInterface,
++	                          Version lastSeenVersion,
++	                          ConfigClassSet const& configClassSet,
++	                          Future<Void> watcher,
++	                          bool isCoordinator) {
++		return CrustaceanConfigBroadcaster::registerNode(
++		    broadcastInterface, lastSeenVersion, configClassSet, watcher, isCoordinator);
++	}
++	void applyChanges(Standalone<VectorRef<VersionedConfigMutationRef>> const& changes,
++	                  Version mostRecentVersion,
++	                  Standalone<VectorRef<VersionedConfigCommitAnnotationRef>> const& annotations,
++	                  std::vector<ConfigFollowerInterface> const& readReplicas) {
++		ASSERT(readReplicas.empty());
++		CrustaceanConfigBroadcaster::applyChanges(changes, mostRecentVersion, annotations);
++	}
++};
++#else
+ namespace {
+ 
+ bool matchesConfigClass(ConfigClassSet const& configClassSet, Optional<KeyRef> configClass) {
+@@ -670,6 +696,7 @@
+ 
+ 	static void runPendingRequestStoreTest(bool includeGlobalMutation, int expectedMatches);
+ };
++#endif
+ 
+ ConfigBroadcaster::ConfigBroadcaster() {}
+ 
+@@ -702,6 +729,7 @@
+ 	impl->applyChanges(changes, mostRecentVersion, annotations, readReplicas);
+ }
+ 
++#ifndef CRUSTACEAN
+ void ConfigBroadcaster::applySnapshotAndChanges(
+     std::map<ConfigKey, KnobValue> const& snapshot,
+     Version snapshotVersion,
+@@ -740,6 +768,8 @@
+ 	                              fromPreviousCoordinators);
+ }
+ 
++#endif
++
+ Future<Void> ConfigBroadcaster::getError() const {
+ 	return impl->getError();
+ }

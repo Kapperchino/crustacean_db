@@ -13,7 +13,3 @@ Future<Void> crustaceanHoldForOldGenerations(size_t oldGenerations) {
 		return crustacean_hold_for_old_generations(backlog, completion);
 	});
 }
-
-Version crustaceanFirstVersion(Version previousEnd, int64_t gap, Version floor) {
-	return crustacean_first_version(previousEnd, gap, floor);
-}

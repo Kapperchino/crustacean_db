@@ -1,0 +1,11 @@
+[package]
+name = "crustacean-configuration"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+bytes.workspace = true
+crustacean-coordination.workspace = true
+crustacean-core.workspace = true
+crustacean-runtime.workspace = true
+futures.workspace = true

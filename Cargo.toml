@@ -9,16 +9,35 @@ postcard = { version = "1", features = ["use-std"] }
 serde = { version = "1", features = ["derive"] }
 crustacean-commit-proxy = { path = "crates/commit_proxy" }
 crustacean-backup = { path = "crates/backup" }
+crustacean-bench = { path = "crates/bench" }
+crustacean-blob = { path = "crates/blob" }
 crustacean-client = { path = "crates/client" }
 crustacean-cluster-controller = { path = "crates/cluster_controller" }
+crustacean-configuration = { path = "crates/configuration" }
+crustacean-consistency = { path = "crates/consistency" }
+crustacean-coordination = { path = "crates/coordination" }
 crustacean-core = { path = "crates/core" }
+crustacean-encryption = { path = "crates/encryption" }
 crustacean-exported = { path = "crates/exported" }
-crustacean-log-system = { path = "crates/log_system" }
+crustacean-grv-proxy = { path = "crates/grv_proxy" }
 crustacean-log = { path = "crates/log" }
+crustacean-log-cursor = { path = "crates/log_cursor" }
+crustacean-log-system = { path = "crates/log_system" }
+crustacean-old-log = { path = "crates/old_log" }
+crustacean-ratekeeper = { path = "crates/ratekeeper" }
+crustacean-redwood-pager = { path = "crates/redwood_pager" }
+crustacean-redwood-tree = { path = "crates/redwood_tree" }
+crustacean-resolver = { path = "crates/resolver" }
 crustacean-runtime = { path = "crates/runtime" }
+crustacean-sequencer = { path = "crates/sequencer" }
+crustacean-shard-teams = { path = "crates/shard_teams" }
 crustacean-server = { path = "crates/server" }
+crustacean-shard-movement = { path = "crates/shard_movement" }
+crustacean-status = { path = "crates/status" }
 crustacean-storage = { path = "crates/storage" }
+crustacean-storage-server = { path = "crates/storage_server" }
 crustacean-wire = { path = "crates/wire" }
+crustacean-worker = { path = "crates/worker" }
 futures = "0.3"
 itertools = "0.14"
 tokio = { version = "1", features = ["full"] }

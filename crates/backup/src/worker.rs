@@ -1,12 +1,11 @@
 use std::rc::Rc;
 
-use crustacean_runtime::{event::Event, fault::Fault, host::Host, promise::Promised};
+use crustacean_runtime::{crew::Crew, event::Event, fault::Fault, host::Host, promise::Promised};
 use futures::future::{Either, select};
 
 use crate::{
     actor::Actor,
     assignment::Assignment,
-    crew::Crew,
     services::{Cluster, Gauged, Logs},
     shift::Shift,
     state::{Demand, Knobs, State},
@@ -140,12 +139,12 @@ impl<C: Cluster> Worker<C> {
                 .detail(c"LogEpoch", assignment.recruited.0 as i64)
                 .detail(c"BackupEpoch", assignment.epoch.0 as i64),
         );
-        self.crew.enlist(watch_for_displacement(state.clone()));
-        self.crew.enlist(state.cluster.answer_health_checks());
+        self.crew.rely_on(watch_for_displacement(state.clone()));
+        self.crew.rely_on(state.cluster.answer_health_checks());
         if assignment.leads() {
-            self.crew.enlist(publish_progress(state.clone()));
+            self.crew.rely_on(publish_progress(state.clone()));
         }
-        self.crew.enlist(watch_for_pauses(state.clone()));
+        self.crew.rely_on(watch_for_pauses(state.clone()));
     }
 
     async fn wait_for_uploads(&mut self) -> Result<(), Fault> {

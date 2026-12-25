@@ -225,7 +225,7 @@ impl<H: Host> Pop<H> {
         }
     }
 
-    fn trace(&self, log: &TagLog) {
+    pub fn trace(&self, log: &TagLog) {
         let generation = &self.generation;
         let tuning = &generation.shared.tuning;
         let queue_popped = generation.marks.queue_popped.get();

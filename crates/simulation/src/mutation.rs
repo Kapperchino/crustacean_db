@@ -25,6 +25,15 @@ impl RawText {
     }
 }
 
+impl From<&[u8]> for RawText {
+    fn from(text: &[u8]) -> Self {
+        Self {
+            first: text.as_ptr(),
+            length: i32::try_from(text.len()).expect("text fits a mutation"),
+        }
+    }
+}
+
 #[repr(C)]
 pub struct RawRange {
     begin: RawText,
@@ -47,6 +56,15 @@ pub struct RawMutation {
 }
 
 impl RawMutation {
+    pub fn set(key: &[u8], value: &[u8]) -> Self {
+        Self {
+            kind: SET,
+            first: key.into(),
+            second: value.into(),
+            checksums: [0; 4],
+        }
+    }
+
     pub unsafe fn as_change<'a>(&self) -> Change<'a> {
         let (key, operand) = unsafe { (self.first.as_slice(), self.second.as_slice()) };
         match self.kind {

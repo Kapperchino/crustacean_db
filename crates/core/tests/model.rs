@@ -1,8 +1,8 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, ops::Range};
 
 use bytes::Bytes;
 use crustacean_core::{
-    atomic::AtomicOp,
+    atomic::{AtomicOp, VALUE_SIZE_LIMIT},
     conflict::{Claims, ConflictHistory, Verdict, Window},
     error::ErrorCode,
     interval::Interval,
@@ -79,7 +79,7 @@ fn apply_to_model(mut model: Model, mutation: &Mutation) -> Model {
             model.retain(|key, _| key < range.begin() || key >= range.end())
         }
         Mutation::Atomic { op, key, operand } => {
-            let next = op.apply(model.get(key), operand);
+            let next = op.apply(model.get(key), operand, VALUE_SIZE_LIMIT);
             model.remove(key);
             model.extend(next.map(|value| (key.clone(), value)));
         }
@@ -195,6 +195,54 @@ fn overlap(left: &KeyRange, right: &KeyRange) -> bool {
         && right.begin() < left.end()
 }
 
+fn follows(read: &KeyRange, write: &KeyRange) -> bool {
+    read.is_empty() && write.begin() < read.begin() && read.begin() <= write.end()
+}
+
+#[test]
+fn an_empty_read_conflicts_with_the_segment_before_it() {
+    let key = |byte: u8| Bytes::copy_from_slice(&[byte]);
+    let range = |begin: u8, end: u8| KeyRange::new(key(begin), key(end)).unwrap();
+    let attempt = |read_version: i64, read: Option<u8>, writes: Vec<KeyRange>| Attempt {
+        read_version: Version(read_version),
+        reads: read.map(|at| range(at, at)).into_iter().collect(),
+        writes,
+    };
+    let mut history = ConflictHistory::starting_at(Version(0));
+    let mut resolve = |version: i64, horizon: i64, batch: &[Attempt]| {
+        let window = Window {
+            horizon: Version(horizon),
+            version: Version(version),
+        };
+        let claims: Vec<_> = batch.iter().map(Attempt::claims).collect();
+        history.resolve(window, &claims)
+    };
+    let written = [
+        attempt(0, None, vec![range(3, 6), range(8, 8)]),
+        attempt(0, Some(4), Vec::new()),
+    ];
+    assert_eq!(resolve(1, 0, &written), [Verdict::Commit, Verdict::Commit]);
+    let probes = [2, 3, 4, 6, 7, 8, 9].map(|at| attempt(0, Some(at), Vec::new()));
+    let conflict = || Verdict::Conflict(vec![0]);
+    assert_eq!(
+        resolve(2, 0, &probes),
+        [
+            Verdict::Commit,
+            Verdict::Commit,
+            conflict(),
+            conflict(),
+            Verdict::Commit,
+            Verdict::Commit,
+            Verdict::Commit,
+        ]
+    );
+    let late = [
+        attempt(1, Some(4), Vec::new()),
+        attempt(1, None, Vec::new()),
+    ];
+    assert_eq!(resolve(3, 2, &late), [Verdict::TooOld, Verdict::Commit]);
+}
+
 #[test]
 fn conflicts_match_a_scan_of_every_past_write() {
     let mut random = Random(7);
@@ -216,18 +264,23 @@ fn conflicts_match_a_scan_of_every_past_write() {
         let expected: Vec<Verdict> = batch
             .iter()
             .map(|claims| {
-                let touching = |known: &[(Version, KeyRange)]| -> Vec<usize> {
+                let touching = |known: &[(Version, KeyRange)],
+                                meets: &dyn Fn(&KeyRange, &KeyRange) -> bool|
+                 -> Vec<usize> {
                     (0..claims.reads.len())
                         .filter(|index| {
                             known.iter().any(|(written, range)| {
                                 *written > claims.read_version
-                                    && overlap(range, &claims.reads[*index])
+                                    && meets(&claims.reads[*index], range)
                             })
                         })
                         .collect()
                 };
-                let depends = claims.reads.iter().any(|range| !range.is_empty());
-                let (before, within) = (touching(&past), touching(&writes));
+                let depends = !claims.reads.is_empty();
+                let before = touching(&past, &|read, write| {
+                    overlap(read, write) || follows(read, write)
+                });
+                let within = touching(&writes[past.len()..], &overlap);
                 let verdict = match (
                     depends && claims.read_version < window.horizon,
                     before.is_empty(),
@@ -288,17 +341,23 @@ fn a_deep_history_matches_a_version_per_key() {
             let expected: Vec<_> = attempts
                 .iter()
                 .map(|attempt| {
-                    let changed = |known: &[Version]| -> Vec<usize> {
+                    let changed = |known: &[Version],
+                                   touched: &dyn Fn(Range<usize>) -> Range<usize>|
+                     -> Vec<usize> {
                         (0..attempt.reads.len())
                             .filter(|read| {
-                                known[bounds(&attempt.reads[*read])]
+                                known[touched(bounds(&attempt.reads[*read]))]
                                     .iter()
                                     .any(|written| *written > attempt.read_version)
                             })
                             .collect()
                     };
-                    let depends = attempt.reads.iter().any(|range| !range.is_empty());
-                    let (before, within) = (changed(&past), changed(&newest));
+                    let depends = !attempt.reads.is_empty();
+                    let before = changed(&past, &|read| match read.is_empty() {
+                        true => read.start.saturating_sub(1)..read.end,
+                        false => read,
+                    });
+                    let within = changed(&newest, &|read| read);
                     let verdict = match (
                         depends && attempt.read_version < window.horizon,
                         before.is_empty(),
@@ -434,7 +493,11 @@ fn atomic_operations_follow_the_documented_rules() {
     ];
     cases.iter().for_each(|(op, existing, operand, expected)| {
         assert_eq!(
-            op.apply(existing.map(bytes).as_ref(), &bytes(operand)),
+            op.apply(
+                existing.map(bytes).as_ref(),
+                &bytes(operand),
+                VALUE_SIZE_LIMIT
+            ),
             expected.map(bytes),
             "{op:?} {existing:?} {operand:?}"
         );
@@ -460,10 +523,15 @@ fn combined_operands_equal_applying_them_in_turn() {
         let op = operations[random.below(operations.len() as u64) as usize];
         let existing = [None, Some(random.key())][random.below(2) as usize].clone();
         let (earlier, later) = (random.key(), random.key());
-        let in_turn = op.apply(op.apply(existing.as_ref(), &earlier).as_ref(), &later);
+        let in_turn = op.apply(
+            op.apply(existing.as_ref(), &earlier, VALUE_SIZE_LIMIT)
+                .as_ref(),
+            &later,
+            VALUE_SIZE_LIMIT,
+        );
         op.combine(&earlier, &later).iter().for_each(|combined| {
             assert_eq!(
-                op.apply(existing.as_ref(), combined),
+                op.apply(existing.as_ref(), combined, VALUE_SIZE_LIMIT),
                 in_turn,
                 "{op:?} {existing:?} {earlier:?} {later:?}"
             );
@@ -489,4 +557,17 @@ fn versionstamps_fill_their_placeholder() {
         Err(ErrorCode::CLIENT_INVALID_OPERATION)
     );
     assert_eq!(successor(b"a").as_ref(), b"a\0");
+}
+
+#[test]
+fn appending_checks_the_size_only_when_there_is_something_to_append_to() {
+    let bytes = Bytes::copy_from_slice;
+    let append = |existing: Option<&[u8]>, operand: &[u8]| {
+        AtomicOp::AppendIfFits.apply(existing.map(bytes).as_ref(), &bytes(operand), 4)
+    };
+    assert_eq!(append(None, b"oversized"), Some(bytes(b"oversized")));
+    assert_eq!(append(Some(b""), b"oversized"), Some(bytes(b"oversized")));
+    assert_eq!(append(Some(b"ab"), b"cd"), Some(bytes(b"abcd")));
+    assert_eq!(append(Some(b"ab"), b"cde"), Some(bytes(b"ab")));
+    assert_eq!(append(Some(b"oversized"), b""), Some(bytes(b"oversized")));
 }

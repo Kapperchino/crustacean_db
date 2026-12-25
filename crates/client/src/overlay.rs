@@ -1,6 +1,6 @@
 use bytes::Bytes;
 use crustacean_core::{
-    atomic::AtomicOp,
+    atomic::{AtomicOp, VALUE_SIZE_LIMIT},
     error::ErrorCode,
     key::KeyRange,
     mutation::{Mutation, Operation, StampTemplate},
@@ -71,10 +71,14 @@ enum Cell {
 impl Cell {
     fn then(&self, step: Step) -> Self {
         match self {
-            Self::Known(value) => Self::Known(step.op.apply(value.as_ref(), &step.operand)),
+            Self::Known(value) => Self::Known(step.op.apply(
+                value.as_ref(),
+                &step.operand,
+                VALUE_SIZE_LIMIT,
+            )),
             Self::Pending(steps) => Self::Pending(step.follow(steps)),
             Self::StampedKey { value, .. } => {
-                Self::Known(step.op.apply(Some(value), &step.operand))
+                Self::Known(step.op.apply(Some(value), &step.operand, VALUE_SIZE_LIMIT))
             }
             Self::StampedValue { value, steps } => Self::StampedValue {
                 value: value.clone(),
@@ -91,7 +95,8 @@ impl Cell {
             Self::StampedValue { value, steps } => (Some(value.encoded()), steps.as_slice()),
         };
         steps.iter().fold(start, |value, step| {
-            step.op.apply(value.as_ref(), &step.operand)
+            step.op
+                .apply(value.as_ref(), &step.operand, VALUE_SIZE_LIMIT)
         })
     }
 

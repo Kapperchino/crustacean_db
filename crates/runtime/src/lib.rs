@@ -1,11 +1,16 @@
 pub mod activity;
 pub mod assertion;
+pub mod call;
+pub mod codec;
+pub mod crew;
 pub mod event;
+pub mod eventual;
 pub mod fault;
 pub mod host;
 pub mod notified;
 pub mod permits;
 pub mod priority;
 pub mod promise;
+pub mod shared;
 pub mod tasks;
 pub mod trigger;

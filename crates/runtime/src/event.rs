@@ -8,6 +8,7 @@ use crate::fault::Fault;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Severity {
     Verbose,
+    Sample,
     Debug,
     Info,
     Warning,
@@ -15,9 +16,24 @@ pub enum Severity {
     Error,
 }
 
+impl From<i32> for Severity {
+    fn from(level: i32) -> Self {
+        match level {
+            ..1 => Self::Verbose,
+            1..5 => Self::Sample,
+            5..10 => Self::Debug,
+            10..20 => Self::Info,
+            20..30 => Self::Warning,
+            30..40 => Self::Alarm,
+            40.. => Self::Error,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Repetition {
     Every,
+    TwicePerSecond,
     OncePerSecond,
     OncePerFiveSeconds,
     OncePerTenSeconds,
@@ -36,6 +52,8 @@ pub enum Reporter {
 pub enum Length {
     Usual,
     UpTo(i32),
+    LongDetails,
+    Unlimited,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -125,6 +143,7 @@ pub struct Event {
     pub length: Length,
     pub topic: Option<String>,
     pub fault: Option<Fault>,
+    pub preceding: usize,
     pub details: Vec<Detail>,
 }
 
@@ -138,6 +157,7 @@ impl Event {
             length: Length::Usual,
             topic: None,
             fault: None,
+            preceding: 0,
             details: Vec::new(),
         }
     }
@@ -154,10 +174,25 @@ impl Event {
         Self { reporter, ..self }
     }
 
+    pub fn about(self, entity: impl Into<[u64; 2]>) -> Self {
+        self.by(Reporter::Entity(entity.into()))
+    }
+
+    pub fn unnamed(self) -> Self {
+        self.by(Reporter::Nobody)
+    }
+
     pub fn because(self, fault: Fault) -> Self {
         Self {
             fault: Some(fault),
             ..self
+        }
+    }
+
+    pub fn then_because(self, fault: Fault) -> Self {
+        Self {
+            preceding: self.details.len(),
+            ..self.because(fault)
         }
     }
 

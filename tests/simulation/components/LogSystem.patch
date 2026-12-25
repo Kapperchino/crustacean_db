@@ -49,3 +49,25 @@
  }
  
  std::vector<Standalone<StringRef>> LogPushData::getAllMessages() const {
+--- x/fdbserver/include/fdbserver/LogSystem.h
++++ x/fdbserver/include/fdbserver/LogSystem.h
+@@ -115,6 +115,8 @@
+ 	// Represents a particular (possibly provisional) epoch of the log subsystem
+ 
+ 	struct IPeekCursor {
++		Reference<IPeekCursor> crustacean;
++
+ 		// clones the peek cursor, however you cannot call getMore() on the cloned cursor.
+ 		virtual Reference<IPeekCursor> cloneNoMore() = 0;
+ 
+@@ -264,7 +266,9 @@
+ 
+ 		void delref() override { ReferenceCounted<ServerPeekCursor>::delref(); }
+ 
+-		Version getMaxKnownVersion() const override { return results.maxKnownVersion; }
++		Version getMaxKnownVersion() const override {
++			return crustacean ? crustacean->getMaxKnownVersion() : results.maxKnownVersion;
++		}
+ 	};
+ 
+ 	struct MergedPeekCursor final : IPeekCursor, ReferenceCounted<MergedPeekCursor> {

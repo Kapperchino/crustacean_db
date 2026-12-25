@@ -18,10 +18,15 @@ private:
 	Version latest = 0;
 };
 
+enum class CrustaceanFetching { Parallel, Serial };
+
 class CrustaceanSource : NonCopyable {
 public:
-	CrustaceanSource(Reference<AsyncVar<Reference<ILogSystem>>> logSystem, UID id, std::vector<Tag> tags)
-	  : logSystem(logSystem), id(id), tags(tags), change(Void()) {}
+	CrustaceanSource(Reference<AsyncVar<Reference<ILogSystem>>> logSystem,
+	                 UID id,
+	                 std::vector<Tag> tags,
+	                 CrustaceanFetching fetching = CrustaceanFetching::Parallel)
+	  : logSystem(logSystem), id(id), tags(tags), fetching(fetching), change(Void()) {}
 	Future<Void> changed() const { return change; }
 	CrustaceanLogCursor* peek(Version begin, Optional<Version> end);
 
@@ -29,6 +34,7 @@ private:
 	Reference<AsyncVar<Reference<ILogSystem>>> logSystem;
 	UID id;
 	std::vector<Tag> tags;
+	CrustaceanFetching fetching;
 	Future<Void> change;
 };
 

@@ -1,0 +1,60 @@
+#pragma once
+#include "CrustaceanFlow.h"
+
+template <class T>
+class CrustaceanIncoming final : public CrustaceanOperation, public SingleCallback<T> {
+public:
+	CrustaceanIncoming(FutureStream<T> stream, T& arrived, uint64_t (*describe)(const T&) = [](const T&) -> uint64_t { return 0; })
+	  : stream(stream), arrived(arrived), describe(describe) {}
+	~CrustaceanIncoming() override {
+		if (waker) {
+			SingleCallback<T>::remove();
+			crustacean_waker_drop(waker);
+		}
+	}
+
+	CrustaceanOutcome outcome() override {
+		if (result.state == CrustaceanState::Pending && stream.isReady()) {
+			result = attempted([&] {
+				if (stream.isError()) {
+					throw stream.getError();
+				}
+				arrived = stream.pop();
+			});
+			result.value = result.state == CrustaceanState::Ready ? describe(arrived) : 0;
+		}
+		return result;
+	}
+
+	void listen(CrustaceanWaker* replacement) override {
+		CrustaceanWaker* previous = std::exchange(waker, replacement);
+		if (previous) {
+			crustacean_waker_drop(previous);
+		} else {
+			FutureStream<T>(stream).addCallbackAndClear(this);
+		}
+	}
+
+	void fire(const T& value) override {
+		arrived = value;
+		settle({ describe(arrived), CrustaceanState::Ready, 0, 0 });
+	}
+	void fire(T&& value) override {
+		arrived = std::move(value);
+		settle({ describe(arrived), CrustaceanState::Ready, 0, 0 });
+	}
+	void error(Error error) override { settle(failed(error)); }
+
+private:
+	void settle(CrustaceanOutcome settled) {
+		result = settled;
+		SingleCallback<T>::remove();
+		crustacean_waker_wake(std::exchange(waker, nullptr));
+	}
+
+	FutureStream<T> stream;
+	T& arrived;
+	uint64_t (*const describe)(const T&);
+	CrustaceanOutcome result{ 0, CrustaceanState::Pending, 0, 0 };
+	CrustaceanWaker* waker = nullptr;
+};

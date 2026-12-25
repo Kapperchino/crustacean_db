@@ -1,0 +1,50 @@
+--- x/fdbserver/LocalConfiguration.actor.cpp
++++ x/fdbserver/LocalConfiguration.actor.cpp
+@@ -24,9 +24,39 @@
+ #include "fdbserver/LocalConfiguration.h"
+ #include "fdbserver/OnDemandStore.h"
+ #include "flow/UnitTest.h"
++#ifdef CRUSTACEAN
++#include "CrustaceanConfiguration.h"
++#endif
+ 
+ #include "flow/actorcompiler.h" // This must be the last #include.
+ 
++#ifdef CRUSTACEAN
++class LocalConfigurationImpl : public CrustaceanLocalConfiguration {
++public:
++	using CrustaceanLocalConfiguration::CrustaceanLocalConfiguration;
++
++	static void testManualKnobOverridesInvalidName() {
++		crustaceanTryConfiguration("", { { "knob_name_that_does_not_exist", "" } });
++	}
++	static void testManualKnobOverridesInvalidValue() {
++		crustaceanTryConfiguration("", { { "test_int", "not_an_int" } });
++	}
++	static void testConfigKnobOverridesInvalidConfigPath() {
++		try {
++			crustaceanTryConfiguration("#invalid_config_path", {});
++			ASSERT(false);
++		} catch (Error& e) {
++			ASSERT_EQ(e.code(), error_code_invalid_config_path);
++		}
++	}
++	static void testConfigKnobOverridesInvalidName() {
++		crustaceanTryOverride("knob_name_that_does_not_exist"_sr, KnobValueRef::create(ParsedKnobValue(int{ 1 })));
++	}
++	static void testConfigKnobOverridesInvalidValue() {
++		crustaceanTryOverride("test_int"_sr, KnobValueRef::create(ParsedKnobValue("not_an_int")));
++	}
++};
++#else
+ namespace {
+ 
+ const KeyRef configPathKey = "configPath"_sr;
+@@ -430,6 +460,7 @@
+ 		configKnobOverrides.update(*testKnobCollection);
+ 	}
+ };
++#endif
+ 
+ LocalConfiguration::LocalConfiguration(std::string const& dataFolder,
+                                        std::string const& configPath,

@@ -1,11 +1,14 @@
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::HashMap,
     sync::Arc,
     task::{Context, Poll, Wake, Waker},
 };
 
-use futures::{FutureExt, future::LocalBoxFuture};
+use futures::{
+    FutureExt,
+    future::{LocalBoxFuture, pending},
+};
 
 use crate::{assertion::asserting, fault::Fault};
 
@@ -37,6 +40,13 @@ struct Tasks {
 
 thread_local! {
     static TASKS: &'static RefCell<Tasks> = Box::leak(Box::default());
+    static CURRENT: Cell<Option<TaskId>> = const { Cell::new(None) };
+}
+
+pub async fn checkpoint() {
+    if CURRENT.get().is_some_and(TaskId::is_cancelled) {
+        pending().await
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -77,12 +87,23 @@ impl TaskId {
         id
     }
 
+    pub fn is_unfinished(self) -> bool {
+        TASKS.with(|tasks| tasks.borrow().phases.contains_key(&self))
+    }
+
     pub fn cancel(self) {
         let job = self.interrupt(Phase::Cancelled);
         if job.is_some() {
             self.forget();
         }
         drop(job);
+    }
+
+    fn is_cancelled(self) -> bool {
+        TASKS.with(|tasks| {
+            let tasks = tasks.borrow();
+            matches!(tasks.phases.get(&self), Some(Phase::Cancelled))
+        })
     }
 
     fn wake(self) {
@@ -122,7 +143,9 @@ impl TaskId {
     }
 
     fn poll(self, job: &mut Job) -> Verdict {
+        let outer = CURRENT.replace(Some(self));
         let polled = job.work.as_mut().poll(&mut Context::from_waker(&job.waker));
+        CURRENT.set(outer);
         TASKS.with(|tasks| {
             let mut tasks = tasks.borrow_mut();
             let phase = tasks

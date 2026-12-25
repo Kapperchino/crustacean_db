@@ -1,0 +1,314 @@
+--- x/fdbserver/DDShardTracker.actor.cpp
++++ x/fdbserver/DDShardTracker.actor.cpp
+@@ -32,8 +32,76 @@
+ #include "flow/FastRef.h"
+ #include "flow/Trace.h"
+ #include "fdbserver/DDShardTracker.h"
++#ifdef CRUSTACEAN
++#include "CrustaceanTracking.h"
++#endif
+ #include "flow/actorcompiler.h" // This must be the last #include.
++
++#ifdef CRUSTACEAN
++int64_t getMaxShardSize(double dbSizeEstimate) {
++	const CrustaceanMoveLimits limits = crustaceanLimits();
++	const int64_t size = crustacean_limits_shard_size(&limits, dbSizeEstimate);
++	TraceEvent("MaxShardSize")
++	    .suppressFor(60.0)
++	    .detail("Bytes", size)
++	    .detail("EstimatedDbSize", dbSizeEstimate)
++	    .detail("SqrtBytes", SERVER_KNOBS->SHARD_BYTES_PER_SQRT_BYTES)
++	    .detail("AllowLargeShard", SERVER_KNOBS->ALLOW_LARGE_SHARD);
++	return size;
++}
++
++ShardSizeBounds getShardSizeBounds(KeyRangeRef shard, int64_t maxShardSize) {
++	const CrustaceanMoveLimits limits = crustaceanLimits();
++	const CrustaceanMoveBounds bounds = crustacean_limits_shard_bounds(&limits, toCrustacean(shard), maxShardSize);
++	ShardSizeBounds result;
++	result.max = fromCrustacean(bounds.max);
++	result.min = fromCrustacean(bounds.min);
++	result.permittedError = fromCrustacean(bounds.error);
++	return result;
++}
++
++bool ddLargeTeamEnabled() {
++	return SERVER_KNOBS->DD_MAX_SHARDS_ON_LARGE_TEAMS > 0 && !SERVER_KNOBS->SHARD_ENCODE_LOCATION_METADATA;
++}
++
++struct RangeToSplit {
++	RangeMap<Standalone<StringRef>, ShardTrackedData, KeyRangeRef>::iterator shard;
++	Standalone<VectorRef<KeyRef>> faultLines;
++
++	RangeToSplit(RangeMap<Standalone<StringRef>, ShardTrackedData, KeyRangeRef>::iterator shard,
++	             Standalone<VectorRef<KeyRef>> faultLines)
++	  : shard(shard), faultLines(faultLines) {}
++};
++
++void traceSplit(KeyRange keys, Standalone<VectorRef<KeyRef>>& splitKeys) {
++	TraceEvent(SevInfo, "ExecutingShardSplit").detail("AtKeys", printable(splitKeys)).detail("Shard", keys);
++}
++
++struct FoundSplits {
++	KeyRangeMap<ShardTrackedData>* shards;
++	std::vector<RangeToSplit> splits;
++
++	static void add(void* context, CrustaceanSpan shard, CrustaceanMoveKeys lines) {
++		auto found = static_cast<FoundSplits*>(context);
++		Standalone<VectorRef<KeyRef>> faultLines;
++		for (size_t i = 0; i < lines.count; i++) {
++			faultLines.push_back_deep(faultLines.arena(), toRef(lines.first[i]));
++		}
++		found->splits.emplace_back(found->shards->rangeContaining(toRef(shard.begin)), faultLines);
++	}
++};
+ 
++std::vector<RangeToSplit> findTenantShardBoundaries(KeyRangeMap<ShardTrackedData>* shards, KeyRange tenantKeys) {
++	auto first = shards->rangeContaining(tenantKeys.begin);
++	auto last = shards->rangeContainingKeyBefore(tenantKeys.end);
++	FoundSplits found = { shards, {} };
++	crustacean_cuts(toCrustacean(tenantKeys),
++	                { toCrustacean(first->range()), first->value().stats->get().present() },
++	                { toCrustacean(last->range()), last->value().stats->get().present() },
++	                { &found, FoundSplits::add });
++	return found.splits;
++}
++#else
+ // The used bandwidth of a shard. The higher the value is, the busier the shard is.
+ enum BandwidthStatus { BandwidthStatusLow, BandwidthStatusNormal, BandwidthStatusHigh };
+ 
+@@ -612,6 +680,7 @@
+ 
+ 	return result;
+ }
++#endif
+ 
+ bool faultLinesMatch(std::vector<RangeToSplit>& ranges, std::vector<std::vector<KeyRef>>& expectedFaultLines) {
+ 	if (ranges.size() != expectedFaultLines.size()) {
+@@ -826,8 +895,218 @@
+ 	ASSERT(faultLinesMatch(result, expectedFaultLines));
+ 
+ 	return Void();
++}
++
++#ifdef CRUSTACEAN
++DataDistributionTracker::DataDistributionTracker(DataDistributionTrackerInitParams const& params)
++  : IDDShardTracker(), db(params.db), distributorId(params.distributorId), shards(params.shards), actors(false),
++    systemSizeEstimate(0), dbSizeEstimate(new AsyncVar<int64_t>()), maxShardSize(new AsyncVar<Optional<int64_t>>()),
++    output(params.output), shardsAffectedByTeamFailure(params.shardsAffectedByTeamFailure),
++    physicalShardCollection(params.physicalShardCollection), readyToStart(params.readyToStart),
++    anyZeroHealthyTeams(params.anyZeroHealthyTeams), trackerCancelled(params.trackerCancelled),
++    ddTenantCache(params.ddTenantCache), usableRegions(params.usableRegions) {}
++
++DataDistributionTracker::~DataDistributionTracker() {
++	if (trackerCancelled) {
++		*trackerCancelled = true;
++	}
++	actors.clear(false);
++}
++
++const CrustaceanStation* openStation(DataDistributionTracker* self, CrustaceanMoveKeys configured, Promise<Void> admitted) {
++	const CrustaceanTrackerTuning tuning = crustaceanTrackerTuning(self->usableRegions);
++	return crustacean_station_open(
++	    new CrustaceanTracking{ self, self->trackerCancelled, admitted },
++	    &tuning,
++	    toCrustacean(self->distributorId),
++	    configured);
++}
++
++Future<Void> fetchTopKShardMetrics(DataDistributionTracker* self, GetTopKMetricsRequest req) {
++	const CrustaceanStation* station = openStation(self, {}, Promise<Void>());
++	const CrustaceanSpansView shards(req.keys);
++	return CrustaceanActor<Void>::run([&](CrustaceanCompletion completion) {
++		return crustacean_station_rank_now(
++		    station, shards, req.minReadLoadPerKSecond, req.maxReadLoadPerKSecond, toRequest(req), completion);
++	});
++}
++
++ACTOR Future<Void> supplyStation(DataDistributionTracker* self,
++                                 const CrustaceanStation* station,
++                                 Future<Void> admitted) {
++	state Reference<EventCacheHolder> cachedStatistics = makeReference<EventCacheHolder>("DDTrackerStats");
++	wait(admitted);
++	state PromiseStream<TenantCacheTenantCreated> tenantCreationSignal;
++	if (SERVER_KNOBS->DD_TENANT_AWARENESS_ENABLED) {
++		ASSERT(self->ddTenantCache.present());
++		tenantCreationSignal = self->ddTenantCache.get()->tenantCreationSignal;
++	}
++	loop choose {
++		when(Promise<int64_t> req = waitNext(self->averageShardBytes)) {
++			crustacean_station_average(station, toRequest(req));
++		}
++		when(GetMetricsRequest req = waitNext(self->getShardMetrics)) {
++			crustacean_station_measure(station, toCrustacean(req.keys), toRequest(req));
++		}
++		when(GetTopKMetricsRequest req = waitNext(self->getTopKMetrics)) {
++			crustacean_station_rank(station,
++			                        CrustaceanSpansView(req.keys),
++			                        req.minReadLoadPerKSecond,
++			                        req.maxReadLoadPerKSecond,
++			                        toRequest(req));
++		}
++		when(GetMetricsListRequest req = waitNext(self->getShardMetricsList)) {
++			crustacean_station_list(station, toCrustacean(req.keys), req.shardLimit, toRequest(req));
++		}
++		when(RebalanceStorageQueueRequest req = waitNext(self->triggerStorageQueueRebalance)) {
++			crustacean_station_relieve(
++			    station, toCrustacean(req.serverId), CrustaceanTeamsView(req.teams), req.primary);
++		}
++		when(TenantCacheTenantCreated req = waitNext(tenantCreationSignal.getFuture())) {
++			crustacean_station_welcome(station, toCrustacean(req.keys), toRequest(req));
++		}
++		when(KeyRange keys = waitNext(self->shardsAffectedByTeamFailure->restartShardTracker.getFuture())) {
++			crustacean_station_restart(station, toCrustacean(keys));
++		}
++	}
+ }
+ 
++Future<Void> DataDistributionTracker::run(
++    Reference<DataDistributionTracker> self,
++    const Reference<InitialDataDistribution>& initData,
++    const FutureStream<GetMetricsRequest>& getShardMetrics,
++    const FutureStream<GetTopKMetricsRequest>& getTopKMetrics,
++    const FutureStream<GetMetricsListRequest>& getShardMetricsList,
++    const FutureStream<Promise<int64_t>>& getAverageShardBytes,
++    const FutureStream<RebalanceStorageQueueRequest>& triggerStorageQueueRebalance) {
++	self->getShardMetrics = getShardMetrics;
++	self->getTopKMetrics = getTopKMetrics;
++	self->getShardMetricsList = getShardMetricsList;
++	self->averageShardBytes = getAverageShardBytes;
++	self->triggerStorageQueueRebalance = triggerStorageQueueRebalance;
++	self->userRangeConfig = initData->userRangeConfig;
++	CrustaceanKeysView configured;
++	for (auto range : self->userRangeConfig->ranges()) {
++		configured.add(range->range().begin);
++	}
++	CrustaceanKeysView starts;
++	for (const auto& shard : initData->shards) {
++		starts.add(shard.key);
++	}
++	Promise<Void> admitted;
++	const CrustaceanStation* station = openStation(self.getPtr(), configured, admitted);
++	self->actors.add(CrustaceanActor<Void>::run(
++	    [=](CrustaceanCompletion completion) { return crustacean_station_guard(station, completion); }));
++	Future<Void> supply = supplyStation(self.getPtr(), station, admitted.getFuture());
++	return holdWhile(self, CrustaceanActor<Void>::run([&](CrustaceanCompletion completion) {
++		                 return crustacean_station_run(station, toOperation(supply), starts, completion);
++	                 }));
++}
++
++using PhysicalShards = std::unordered_map<uint64_t, PhysicalShardCollection::PhysicalShard>;
++
++const CrustaceanPhysicalShards* crustaceanHome(PhysicalShards& instances, Reference<IDDTxnProcessor> db, double since) {
++	auto [home, opened] = instances.try_emplace(UID().first());
++	if (opened) {
++		const CrustaceanPhysicalTuning tuning = crustaceanPhysicalTuning();
++		const CrustaceanMoveLimits limits = crustaceanLimits();
++		auto shards = crustacean_physical_open(new CrustaceanGround{ db }, &tuning, &limits, since);
++		home->second.id = reinterpret_cast<uint64_t>(shards);
++		home->second.rangeData[allKeys].trackMetrics = CrustaceanActor<Void>::run(
++		    [=](CrustaceanCompletion completion) { return crustacean_physical_guard(shards, completion); });
++	}
++	return reinterpret_cast<const CrustaceanPhysicalShards*>(home->second.id);
++}
++
++uint64_t PhysicalShardCollection::generateNewPhysicalShardID(uint64_t debugID) {
++	return crustacean_physical_fresh_id(
++	    crustaceanHome(physicalShardInstances, txnProcessor, lastTransitionStartTime));
++}
++
++Optional<uint64_t> PhysicalShardCollection::trySelectAvailablePhysicalShardFor(
++    ShardsAffectedByTeamFailure::Team team,
++    StorageMetrics const& moveInMetrics,
++    const std::unordered_set<uint64_t>& excludedPhysicalShards,
++    uint64_t debugID) {
++	const std::vector<uint64_t> excluded(excludedPhysicalShards.begin(), excludedPhysicalShards.end());
++	const CrustaceanMetrics metrics = toCrustacean(moveInMetrics);
++	const uint64_t shard =
++	    crustacean_physical_reusable(crustaceanHome(physicalShardInstances, txnProcessor, lastTransitionStartTime),
++	                                 toCrustacean(team),
++	                                 &metrics,
++	                                 { excluded.data(), excluded.size() });
++	return shard ? Optional<uint64_t>(shard) : Optional<uint64_t>();
++}
++
++std::pair<Optional<ShardsAffectedByTeamFailure::Team>, bool> PhysicalShardCollection::tryGetAvailableRemoteTeamWith(
++    uint64_t inputPhysicalShardID,
++    StorageMetrics const& moveInMetrics,
++    uint64_t debugID) {
++	ShardsAffectedByTeamFailure::Team team({}, false);
++	const CrustaceanMetrics metrics = toCrustacean(moveInMetrics);
++	const CrustaceanCounterpart found = crustacean_physical_counterpart(
++	    crustaceanHome(physicalShardInstances, txnProcessor, lastTransitionStartTime),
++	    inputPhysicalShardID,
++	    &metrics,
++	    &team.servers,
++	    [](void* context, CrustaceanMoveIds servers) { *static_cast<std::vector<UID>*>(context) = toVector(servers); });
++	return { found.paired ? Optional<ShardsAffectedByTeamFailure::Team>(team)
++		                  : Optional<ShardsAffectedByTeamFailure::Team>(),
++		     found.available != 0 };
++}
++
++void PhysicalShardCollection::initPhysicalShardCollection(KeyRange keys,
++                                                          std::vector<ShardsAffectedByTeamFailure::Team> selectedTeams,
++                                                          uint64_t physicalShardID,
++                                                          uint64_t debugID) {
++	crustacean_physical_restore(crustaceanHome(physicalShardInstances, txnProcessor, lastTransitionStartTime),
++	                            toCrustacean(keys),
++	                            CrustaceanTeamsView(selectedTeams),
++	                            physicalShardID);
++}
++
++void PhysicalShardCollection::updatePhysicalShardCollection(
++    KeyRange keys,
++    bool isRestore,
++    std::vector<ShardsAffectedByTeamFailure::Team> selectedTeams,
++    uint64_t physicalShardID,
++    const StorageMetrics& metrics,
++    uint64_t debugID) {
++	const CrustaceanMetrics moved = toCrustacean(metrics);
++	crustacean_physical_move_in(crustaceanHome(physicalShardInstances, txnProcessor, lastTransitionStartTime),
++	                            toCrustacean(keys),
++	                            CrustaceanTeamsView(selectedTeams),
++	                            physicalShardID,
++	                            &moved);
++}
++
++MoveKeyRangeOutPhysicalShard PhysicalShardCollection::trackPhysicalShard(KeyRange keyRange,
++                                                                         StorageMetrics const& newMetrics,
++                                                                         StorageMetrics const& oldMetrics,
++                                                                         bool initWithNewMetrics) {
++	const CrustaceanMetrics fresh = toCrustacean(newMetrics);
++	const CrustaceanMetrics old = toCrustacean(oldMetrics);
++	return MoveKeyRangeOutPhysicalShard(
++	    crustacean_physical_register(crustaceanHome(physicalShardInstances, txnProcessor, lastTransitionStartTime),
++	                                 toCrustacean(keyRange),
++	                                 &fresh,
++	                                 &old,
++	                                 initWithNewMetrics) != 0);
++}
++
++void PhysicalShardCollection::cleanUpPhysicalShardCollection() {
++	crustacean_physical_clean_up(crustaceanHome(physicalShardInstances, txnProcessor, lastTransitionStartTime));
++}
++
++void PhysicalShardCollection::logPhysicalShardCollection() {
++	crustacean_physical_log(crustaceanHome(physicalShardInstances, txnProcessor, lastTransitionStartTime));
++}
++
++bool PhysicalShardCollection::physicalShardExists(uint64_t physicalShardID) {
++	return crustacean_physical_contains(crustaceanHome(physicalShardInstances, txnProcessor, lastTransitionStartTime),
++	                                    physicalShardID) != 0;
++}
++#else
+ ACTOR Future<Void> tenantShardSplitter(DataDistributionTracker* self, KeyRange tenantKeys) {
+ 	wait(Future<Void>(Void()));
+ 	std::vector<RangeToSplit> rangesToSplit = findTenantShardBoundaries(self->shards, tenantKeys);
+@@ -2298,6 +2577,7 @@
+ bool PhysicalShardCollection::physicalShardExists(uint64_t physicalShardID) {
+ 	return physicalShardInstances.find(physicalShardID) != physicalShardInstances.end();
+ }
++#endif
+ 
+ // FIXME: complete this test with non-empty range
+ TEST_CASE("/DataDistributor/Tracker/FetchTopK") {

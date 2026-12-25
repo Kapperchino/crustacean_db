@@ -1,0 +1,84 @@
+use bytes::Bytes;
+use crustacean_core::{key::KeyRange, selector::KeySelector, version::Version};
+use crustacean_runtime::{fault::Fault, host::Operation, priority::Priority};
+
+use crate::{identity::Id, region_map::Rows};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(i32)]
+pub enum Privilege {
+    FirstInLine = 200,
+    ChangeSystemKeys = 301,
+    ReadSystemKeys = 302,
+    ChangeLockedDatabase = 700,
+    ReadLockedDatabase = 702,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(i32)]
+pub enum Dialect {
+    Native,
+    ReadsItsWrites,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(i32)]
+pub enum Blank {
+    Transaction,
+    Server,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(i32)]
+pub enum Isolation {
+    Serializable,
+    Snapshot,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Selection {
+    pub begin: KeySelector,
+    pub end: KeySelector,
+    pub rows: Option<i32>,
+    pub bytes: Option<i32>,
+    pub isolation: Isolation,
+}
+
+pub trait Database: Clone + 'static {
+    type Transaction: Transaction;
+
+    fn begin(&self, dialect: Dialect) -> Self::Transaction;
+    fn spend(&self, blank: Blank);
+}
+
+pub trait Transaction: Clone + 'static {
+    fn direct(&self) -> Self;
+    fn claim(&self, privilege: Privilege);
+    fn hurry(&self, priority: Priority);
+    fn trace(&self, id: Id);
+    fn get(&self, key: &Bytes) -> Operation<Option<Bytes>>;
+    fn select(&self, selection: &Selection) -> Operation<Rows>;
+    fn read_version(&self) -> Operation<Version>;
+    fn set(&self, key: &Bytes, value: &Bytes);
+    fn clear(&self, range: &KeyRange);
+    fn guard_reads(&self, range: &KeyRange);
+    fn guard_writes(&self, range: &KeyRange);
+    fn conflict_with_itself(&self);
+    fn commit(&self) -> Operation<()>;
+    fn committed_version(&self) -> Version;
+    fn recover(&self, fault: Fault) -> Operation<()>;
+    fn reset(&self);
+    fn watch(&self, key: &Bytes) -> Operation<()>;
+}
+
+pub async fn persist<T: Transaction, R>(
+    transaction: &T,
+    attempt: impl AsyncFn(&T) -> Result<R, Fault>,
+) -> Result<R, Fault> {
+    let mut outcome = attempt(transaction).await;
+    while let Err(fault) = outcome {
+        transaction.recover(fault).await?;
+        outcome = attempt(transaction).await;
+    }
+    outcome
+}

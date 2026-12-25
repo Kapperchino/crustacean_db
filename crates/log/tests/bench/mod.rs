@@ -12,6 +12,7 @@ use bytes::Bytes;
 use crustacean_core::{error::ErrorCode, key::KeyRange, tag::Tag, version::Version};
 use crustacean_log::{
     commit::{Committer, Moment, Novelty},
+    edition::Edition,
     facility::{Facility, Pace},
     generation::{Generation, Settings, SpillType},
     identity::LogId,
@@ -260,8 +261,16 @@ impl Storage for Shelf {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+pub enum Reel {
+    #[default]
+    Ready,
+    Stuck,
+}
+
 #[derive(Default)]
 pub struct Tape {
+    pub reel: Cell<Reel>,
     pub popped: RefCell<Vec<Location>>,
     pub contents: RefCell<Vec<u8>>,
     pub cursor: Cell<usize>,
@@ -272,7 +281,10 @@ impl Queue for Tape {
         let popped = self.popped.borrow().iter().max().copied();
         let start = popped.map_or(recover_at, |popped| popped.max(recover_at));
         self.cursor.set(start.0 as usize);
-        ready(Ok(Recovery::Underway)).boxed_local()
+        match self.reel.get() {
+            Reel::Ready => ready(Ok(Recovery::Underway)).boxed_local(),
+            Reel::Stuck => Promised::never().boxed_local(),
+        }
     }
 
     fn next_read(&self) -> Location {
@@ -428,6 +440,7 @@ pub struct Setup {
     pub setting: Setting,
     pub empty_peek_interval: f64,
     pub versioning: Versioning,
+    pub edition: Edition<Bench>,
 }
 
 impl Default for Setup {
@@ -441,6 +454,7 @@ impl Default for Setup {
             setting: Setting::Simulated,
             empty_peek_interval: -1.0,
             versioning: Versioning::Scalar,
+            edition: Edition::default(),
         }
     }
 }
@@ -500,13 +514,16 @@ impl Rig {
             pop_tracing: Tracing::On,
             versioning: setup.versioning,
         };
-        let shared = Rc::new(Shared::new(
-            host.clone(),
-            tuning,
-            shelf.clone(),
-            tape.clone(),
-            dock.clone(),
-        ));
+        let shared = Rc::new(Shared {
+            edition: setup.edition,
+            ..Shared::new(
+                host.clone(),
+                tuning,
+                shelf.clone(),
+                tape.clone(),
+                dock.clone(),
+            )
+        });
         let settings = Settings {
             id: ID,
             router_tags: 2,

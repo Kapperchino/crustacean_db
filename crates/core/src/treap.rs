@@ -1,14 +1,24 @@
 use std::{
     cmp::Ordering,
-    hash::{DefaultHasher, Hash, Hasher},
+    hash::{BuildHasher, DefaultHasher, Hash, Hasher, RandomState},
     iter::successors,
     mem::take,
-    sync::Arc,
+    sync::{Arc, OnceLock},
 };
 
 use bytes::Bytes;
 
 use crate::key::KeyRange;
+
+static SECRET: OnceLock<[u64; 2]> = OnceLock::new();
+
+pub fn make_shapes_reproducible() {
+    SECRET.get_or_init(|| [0; 2]);
+}
+
+fn secret() -> [u64; 2] {
+    *SECRET.get_or_init(|| [(); 2].map(|()| RandomState::new().hash_one(())))
+}
 
 pub trait Measure<V>: Clone + Default {
     fn of(key: &Bytes, value: &V) -> Self;
@@ -32,6 +42,11 @@ pub struct Split<V, M> {
     pub after: Treap<V, M>,
 }
 
+pub struct Carved<V, M> {
+    pub taken: Treap<V, M>,
+    pub rest: Treap<V, M>,
+}
+
 #[derive(Clone)]
 struct Node<V, M> {
     key: Bytes,
@@ -46,6 +61,7 @@ struct Node<V, M> {
 impl<V: Clone, M: Measure<V>> Node<V, M> {
     fn leaf(key: Bytes, value: V) -> Self {
         let mut hasher = DefaultHasher::new();
+        secret().hash(&mut hasher);
         key.hash(&mut hasher);
         Self {
             measure: M::of(&key, &value),
@@ -196,8 +212,19 @@ impl<V: Clone, M: Measure<V>> Treap<V, M> {
     }
 
     pub fn without(self, range: &KeyRange) -> Self {
+        self.carve(range).rest
+    }
+
+    pub fn carve(self, range: &KeyRange) -> Carved<V, M> {
         let Split { before, after } = self.split(range.begin());
-        before.join(after.split(range.end()).after)
+        let Split {
+            before: taken,
+            after,
+        } = after.split(range.end());
+        Carved {
+            taken,
+            rest: before.join(after),
+        }
     }
 
     pub fn get(&self, key: &[u8]) -> Option<&V> {
@@ -208,6 +235,39 @@ impl<V: Clone, M: Measure<V>> Treap<V, M> {
                 Ordering::Equal => Some(&node.value),
                 Ordering::Greater => node.right.get(key),
             })
+    }
+
+    pub fn measure_before(&self, key: &[u8]) -> M {
+        self.0
+            .as_deref()
+            .map_or_else(M::default, |node| match node.key.as_ref().cmp(key) {
+                Ordering::Less => node
+                    .left
+                    .measure()
+                    .combine(&M::of(&node.key, &node.value))
+                    .combine(&node.right.measure_before(key)),
+                _ => node.left.measure_before(key),
+            })
+    }
+
+    pub fn first_reaching(&self, reached: &impl Fn(&M) -> bool) -> usize {
+        self.reaching_after(&M::default(), reached)
+    }
+
+    fn reaching_after(&self, before: &M, reached: &impl Fn(&M) -> bool) -> usize {
+        self.0.as_deref().map_or(0, |node| {
+            let through_left = before.combine(&node.left.measure());
+            match reached(&through_left) {
+                true => node.left.reaching_after(before, reached),
+                false => {
+                    let through = through_left.combine(&M::of(&node.key, &node.value));
+                    match reached(&through) {
+                        true => node.left.len(),
+                        false => node.left.len() + 1 + node.right.reaching_after(&through, reached),
+                    }
+                }
+            }
+        })
     }
 
     pub fn rank(&self, key: &[u8]) -> usize {
@@ -293,6 +353,35 @@ impl<V: Clone, M: Measure<V>> Treap<V, M> {
 
     fn right_edge(&self) -> impl Iterator<Item = &Node<V, M>> {
         successors(self.0.as_deref(), |node| node.right.0.as_deref())
+    }
+}
+
+pub struct Remains<V, M>(Vec<Treap<V, M>>);
+
+impl<V: Clone, M: Measure<V>> From<Treap<V, M>> for Remains<V, M> {
+    fn from(treap: Treap<V, M>) -> Self {
+        Self(
+            Some(treap)
+                .filter(|treap| !treap.is_empty())
+                .into_iter()
+                .collect(),
+        )
+    }
+}
+
+impl<V: Clone, M: Measure<V>> Remains<V, M> {
+    pub fn release(&mut self, most: usize) -> usize {
+        (0..most).map_while(|_| self.release_next()).count()
+    }
+
+    fn release_next(&mut self) -> Option<()> {
+        let node = self.0.pop()?.0.and_then(Arc::into_inner);
+        self.0.extend(
+            node.into_iter()
+                .flat_map(|node| [node.left, node.right])
+                .filter(|child| !child.is_empty()),
+        );
+        Some(())
     }
 }
 

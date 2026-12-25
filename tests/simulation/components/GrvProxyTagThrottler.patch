@@ -1,0 +1,28 @@
+--- x/fdbserver/GrvProxyTagThrottler.actor.cpp
++++ x/fdbserver/GrvProxyTagThrottler.actor.cpp
+@@ -26,6 +26,7 @@
+ 
+ uint64_t GrvProxyTagThrottler::DelayedRequest::lastSequenceNumber = 0;
+ 
++#ifndef CRUSTACEAN
+ void GrvProxyTagThrottler::DelayedRequest::updateProxyTagThrottledDuration(LatencyBandsMap& latencyBandsMap) {
+ 	req.proxyTagThrottledDuration = now() - startTime;
+ 	auto const& [tag, count] = *req.tags.begin();
+@@ -233,6 +234,7 @@
+ uint32_t GrvProxyTagThrottler::size() const {
+ 	return queues.size();
+ }
++#endif
+ 
+ ACTOR static Future<Void> mockClient(GrvProxyTagThrottler* throttler,
+                                      TransactionPriority priority,
+--- x/fdbserver/include/fdbserver/GrvProxyTagThrottler.h
++++ x/fdbserver/include/fdbserver/GrvProxyTagThrottler.h
+@@ -65,6 +65,7 @@
+ 
+ 	// Track the budgets for each tag
+ 	TransactionTagMap<TagQueue> queues;
++	std::shared_ptr<void> crustacean;
+ 	double maxThrottleDuration;
+ 
+ 	// Track latency bands for each tag

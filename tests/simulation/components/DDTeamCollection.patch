@@ -1,0 +1,3203 @@
+--- x/fdbserver/DDTeamCollection.actor.cpp
++++ x/fdbserver/DDTeamCollection.actor.cpp
+@@ -30,6 +30,25 @@
+ #include "flow/Trace.h"
+ #include "flow/network.h"
+ #include <climits>
++#ifdef CRUSTACEAN
++#include "CrustaceanTenancy.h"
++#define ROSTER(call) crustacean_roster_##call
++#define MEASURE(server) crustaceanMeasure(collection.get(), *server)
++#define ATLAS(set) const CrustaceanAtlas atlas(set)
++#else
++#define ROSTER(call)
++#define MEASURE(server)
++#define ATLAS(set)
++#endif
++#ifdef CRUSTACEAN_SHADOW
++#define VERIFY_ROSTER(collection) crustaceanVerify(collection)
++#else
++#define VERIFY_ROSTER(collection)
++#endif
++#ifndef CRUSTACEAN
++#define crustaceanAdd(map, locality, object) (map)->add(locality, object)
++#define crustaceanSelect(set, policy, chosen, results) (set)->selectReplicas(policy, chosen, results)
++#endif
+ 
+ #include "flow/actorcompiler.h" // This must be the last #include.
+ 
+@@ -74,7 +93,179 @@
+ 
+ } // namespace data_distribution
+ 
++#ifdef CRUSTACEAN
++using ServerFate = CrustaceanFate;
++using TwinAssignment = CrustaceanTeamAssignment;
++using TwinResponse = CrustaceanResponse;
++using TwinAudit = CrustaceanAudit;
++#else
++enum class ServerFate { Stays, Wiggles, Expelled };
++enum class TwinAssignment { Alone, Hold, Pair };
++enum class TwinResponse { Cancel, Kill, Recheck, Rest };
++struct TwinAudit {
++	TwinResponse response;
++	size_t kills;
++};
++#endif
++
++#ifdef CRUSTACEAN
++static void collectPosition(void* positions, size_t position) {
++	static_cast<std::vector<size_t>*>(positions)->push_back(position);
++}
++
++static Optional<Key> residenceOf(const DDTeamCollection& collection, const TCServerInfo& server) {
++	return CrustaceanTenancy(&collection).residence(server.getId());
++}
++
++static Reference<TCMachineInfo> machineOf(const DDTeamCollection& collection, const TCServerInfo& server) {
++	const auto machine = collection.machine_info.find(residenceOf(collection, server).orDefault(Key()));
++	return machine == collection.machine_info.end() ? Reference<TCMachineInfo>() : machine->second;
++}
++
++static std::vector<Reference<TCServerInfo>> residentsOf(const DDTeamCollection& collection,
++                                                        const TCMachineInfo& machine) {
++	std::vector<Reference<TCServerInfo>> servers;
++	for (const UID& id : CrustaceanTenancy(&collection).residents(machine.machineID)) {
++		servers.push_back(collection.server_info.at(id));
++	}
++	return servers;
++}
++
++static int64_t machineTeamsNear(const DDTeamCollection& collection, const TCServerInfo& server) {
++	const auto machine = residenceOf(collection, server);
++	return machine.present() ? int64_t(CrustaceanTenancy(&collection).sizeOf(machine.get()).teams) : -1;
++}
++
++static size_t lodgerCount(const DDTeamCollection& collection, const TCMachineTeamInfo& machineTeam) {
++	return CrustaceanTenancy(&collection).lodgerCount(machineTeam);
++}
++
++static void leaveMachine(const DDTeamCollection& collection, const TCMachineInfo&, const TCServerInfo* server) {
++	crustacean_roster_leave(&collection, crustaceanServer(server->getId()));
++}
++
++static void moveIn(const TCTeamInfo&, const Reference<TCMachineTeamInfo>&) {}
++
++template <class T>
++static bool takeOut(std::vector<T>& handles, int64_t position) {
++	const bool found = position >= 0;
++	if (found) {
++		handles[position] = handles.back();
++		handles.pop_back();
++	}
++	return found;
++}
++
++static int64_t firstTeamWith(const DDTeamCollection& collection, const UID& server, int64_t from) {
++	return CrustaceanTenancy(&collection).firstTeamWith(server, from);
++}
++
++static Reference<TCMachineInfo> snapshotOf(const DDTeamCollection& collection, const TCMachineInfo& machine) {
++	auto snapshot = machine.clone();
++	snapshot->serversOnMachine = residentsOf(collection, machine);
++	snapshot->machineTeams.assign(CrustaceanTenancy(&collection).sizeOf(machine.machineID).teams,
++	                              Reference<TCMachineTeamInfo>());
++	return snapshot;
++}
++#else
++static Optional<Key> residenceOf(const DDTeamCollection&, const TCServerInfo& server) {
++	return server.machine ? Optional<Key>(server.machine->machineID) : Optional<Key>();
++}
++
++static Reference<TCMachineInfo> machineOf(const DDTeamCollection&, const TCServerInfo& server) {
++	return server.machine;
++}
++
++static const std::vector<Reference<TCServerInfo>>& residentsOf(const DDTeamCollection&, const TCMachineInfo& machine) {
++	return machine.serversOnMachine;
++}
++
++static int64_t machineTeamsNear(const DDTeamCollection&, const TCServerInfo& server) {
++	return server.machine ? int64_t(server.machine->machineTeams.size()) : -1;
++}
++
++static void leaveMachine(const DDTeamCollection&, TCMachineInfo& machine, const TCServerInfo* server) {
++	auto& servers = machine.serversOnMachine;
++	const auto holds = [server](const auto& held) { return held.getPtr() == server; };
++	const auto found = std::find_if(servers.begin(), servers.end(), holds);
++	ASSERT(found != servers.end());
++	*found = servers.back();
++	servers.pop_back();
++}
++
++static void moveIn(TCTeamInfo& team, const Reference<TCMachineTeamInfo>& machineTeam) {
++	team.machineTeam = machineTeam;
++}
++
++static size_t lodgerCount(const DDTeamCollection&, const TCMachineTeamInfo& machineTeam) {
++	return machineTeam.getServerTeams().size();
++}
++
++static int64_t firstTeamWith(const DDTeamCollection& collection, const UID& server, int64_t from) {
++	const auto holds = [&server](const auto& team) { return team->hasServer(server); };
++	const auto found = std::find_if(collection.teams.begin() + from, collection.teams.end(), holds);
++	return found == collection.teams.end() ? -1 : found - collection.teams.begin();
++}
++
++static Reference<TCMachineInfo> snapshotOf(const DDTeamCollection&, const TCMachineInfo& machine) {
++	return machine.clone();
++}
++#endif
++
+ class DDTeamCollectionImpl {
++#ifdef CRUSTACEAN
++public:
++	static CrustaceanYard crustaceanYard(DDTeamCollection* self) {
++		return { self, self->primary, raiseMachineTeam, raiseTeam, surveyMachines, foundNoServer, fellShort };
++	}
++
++private:
++	static void raiseMachineTeam(void* context, CrustaceanMachines ids) {
++		const auto self = static_cast<DDTeamCollection*>(context);
++		std::vector<Reference<TCMachineInfo>> machines;
++		for (size_t i = 0; i < ids.count; i++) {
++			machines.push_back(get(self->machine_info, Standalone<StringRef>(toRef(ids.first[i]))));
++		}
++		self->addMachineTeam(machines);
++	}
++
++	static void raiseTeam(void* context, CrustaceanTeamServers ids) {
++		std::vector<UID> servers;
++		for (size_t i = 0; i < ids.count; i++) {
++			servers.emplace_back(ids.first[i].high, ids.first[i].low);
++		}
++		static_cast<DDTeamCollection*>(context)->addTeam(servers.begin(), servers.end(), IsInitialTeam::False);
++	}
++
++	static void surveyMachines(void* context) {
++		static_cast<DDTeamCollection*>(context)->rebuildMachineLocalityMap();
++	}
++
++	static void foundNoServer(void* context) {
++		const auto self = static_cast<DDTeamCollection*>(context);
++		TraceEvent("NoHealthyAndValidLocalityServers")
++		    .detail("Servers", self->server_info.size())
++		    .detail("UnhealthyServers", self->unhealthyServers);
++	}
++
++	static void fellShort(void* context, int32_t ofServerTeams) {
++		const auto self = static_cast<DDTeamCollection*>(context);
++		if (ofServerTeams) {
++			TraceEvent(SevWarn, "BuildTeamsLastBuildTeamsFailed", self->distributorId)
++			    .detail("Reason", "Unable to find any valid serverTeam")
++			    .detail("Primary", self->primary)
++			    .detail("BestServerTeam", describe(std::vector<UID>()))
++			    .detail("ConfigStorageTeamSize", self->configuration.storageTeamSize);
++		} else {
++			self->traceAllInfo(!g_network->isSimulated());
++			TraceEvent(SevWarn, "BuildTeamsLastBuildTeamsFailed", self->distributorId)
++			    .detail("Primary", self->primary)
++			    .detail("Reason", "Unable to make desired machineTeams")
++			    .detail("Hint", "Check TraceAllInfo event");
++		}
++		self->lastBuildTeamsFailed = true;
++	}
++#endif
+ 	ACTOR static Future<Void> checkAndRemoveInvalidLocalityAddr(DDTeamCollection* self) {
+ 		state double start = now();
+ 		state bool hasCorrectedLocality = false;
+@@ -181,8 +372,215 @@
+ 		}
+ 
+ 		return Void();
++	}
++
++#ifdef CRUSTACEAN
++	static Optional<Reference<IDataDistributionTeam>> crustaceanTeam(TCTeamInfo* team) {
++		return team ? Optional<Reference<IDataDistributionTeam>>(Reference<TCTeamInfo>::addRef(team))
++		            : Optional<Reference<IDataDistributionTeam>>();
++	}
++
++	static void getTeamByServers(DDTeamCollection* self, GetTeamRequest req) {
++		const auto servers = crustaceanServers(req.src);
++		req.reply.send(std::make_pair(
++		    crustaceanTeam(crustacean_roster_team_of(self, { servers.data(), servers.size() })), false));
++	}
++
++	static std::vector<UID> members(CrustaceanTeamServers servers) {
++		std::vector<UID> ids;
++		for (size_t i = 0; i < servers.count; i++) {
++			ids.emplace_back(servers.first[i].high, servers.first[i].low);
++		}
++		return ids;
++	}
++
++	static ShardsAffectedByTeamFailure::Team shardTeam(DDTeamCollection* self, CrustaceanTeamServers servers) {
++		return ShardsAffectedByTeamFailure::Team(members(servers), self->primary);
++	}
++
++	static int32_t hasShards(void* context, CrustaceanTeamServers servers) {
++		const auto self = static_cast<DDTeamCollection*>(context);
++		return self->shardsAffectedByTeamFailure->hasShards(shardTeam(self, servers));
++	}
++
++	static size_t shards(void* context, CrustaceanTeamServers servers) {
++		const auto self = static_cast<DDTeamCollection*>(context);
++		return self->shardsAffectedByTeamFailure->getNumberOfShards(shardTeam(self, servers));
++	}
++
++	static void shortOfSpace(void* context, double pivot) {
++		const auto self = static_cast<DDTeamCollection*>(context);
++		self->teamPivots.pivotAvailableSpaceRatio = pivot;
++		TraceEvent(SevWarn, "DDTeamPivotAvailableSpaceTooSmall", self->distributorId)
++		    .detail("PivotAvailableSpaceRatio", pivot)
++		    .detail("TargetAvailableSpaceRatio", SERVER_KNOBS->TARGET_AVAILABLE_SPACE_RATIO)
++		    .detail("Primary", self->primary);
++		self->printDetailedTeamsInfo.trigger();
++	}
++
++	static CrustaceanLedger crustaceanLedger(DDTeamCollection* self) {
++		return { self, crustaceanServer(self->distributorId), self->primary, hasShards, shards, shortOfSpace };
++	}
++
++	static int64_t calculateTeamStorageQueueThreshold(DDTeamCollection* self) {
++		return crustacean_chooser_queue_threshold(self, crustaceanRules(), crustaceanLedger(self));
++	}
++
++	static CrustaceanChoice crustaceanChoose(DDTeamCollection* self, const GetTeamRequest& req) {
++		const auto sources = crustaceanServers(req.completeSources);
++		const bool paused = self->pauseWiggle && self->pauseWiggle->get() && self->wigglingId.present();
++		const auto wiggling = crustaceanServer(self->wigglingId.orDefault(UID()));
++		const auto choice = crustacean_chooser_choose(
++		    self,
++		    crustaceanRules(),
++		    crustaceanLedger(self),
++		    { TeamSelect(req.teamSelect) == TeamSelect::WANT_COMPLETE_SRCS,
++		      TeamSelect(req.teamSelect) == TeamSelect::WANT_TRUE_BEST || req.wantTrueBestIfMoveout,
++		      req.preferLowerDiskUtil,
++		      req.preferLowerReadUtil,
++		      req.forReadBalance,
++		      req.teamMustHaveShards,
++		      SERVER_KNOBS->ENFORCE_SHARD_COUNT_PER_TEAM && req.preferWithinShardLimit,
++		      req.storageQueueAware,
++		      self->zeroHealthyTeams->get(),
++		      req.inflightPenalty,
++		      { sources.data(), sources.size() },
++		      { &wiggling, size_t(paused) } });
++		if (choice.stuck == CrustaceanStuck::Cleared) {
++			self->bestTeamKeepStuckCount = 0;
++		} else if (choice.stuck == CrustaceanStuck::Longer) {
++			self->bestTeamKeepStuckCount++;
++		}
++		return choice;
++	}
++
++	enum class Answer { Given, Postponed };
++	enum class SourceTeam { Missing, Found };
++
++	static Answer answer(GetTeamRequest& req, Optional<Reference<IDataDistributionTeam>> team, SourceTeam source) {
++		req.reply.send(std::make_pair(team, source == SourceTeam::Found));
++		return Answer::Given;
++	}
++
++	static int desiredReplicas(DDTeamCollection* self, const GetTeamRequest& req) {
++		int replicas = self->configuration.storageTeamSize;
++		if (ddLargeTeamEnabled() && req.keys.present()) {
++			for (auto it : self->userRangeConfig->intersectingRanges(req.keys->begin, req.keys->end)) {
++				replicas = std::max(replicas, it->value().replicationFactor.orDefault(0));
++			}
++		}
++		return replicas;
++	}
++
++	static Answer replicateToLargeTeam(DDTeamCollection* self,
++	                                   GetTeamRequest& req,
++	                                   Reference<TCTeamInfo> team,
++	                                   int replicas,
++	                                   SourceTeam source) {
++		TraceEvent("ReplicatingToLargeTeam", self->distributorId)
++		    .detail("Team", team->getDesc())
++		    .detail("Healthy", team->isHealthy())
++		    .detail("DesiredReplicas", replicas)
++		    .detail("UnderReplicated", team->size() < replicas);
++		return answer(req, team, source);
++	}
++
++	static Answer answerWithoutLargeTeam(DDTeamCollection* self,
++	                                     GetTeamRequest& req,
++	                                     int replicas,
++	                                     double missingFor,
++	                                     SourceTeam source) {
++		TraceEvent(SevWarnAlways, "LargeTeamNotFound", self->distributorId)
++		    .suppressFor(1.0)
++		    .detail("Replicas", replicas)
++		    .detail("StorageTeamSize", self->configuration.storageTeamSize)
++		    .detail("LargeTeamDiff", missingFor);
++		return answerWithTeam(self, req, source);
++	}
++
++	static Answer answerWithLargeTeam(DDTeamCollection* self, GetTeamRequest& req, int replicas, SourceTeam source) {
++		const auto team = self->buildLargeTeam(replicas);
++		const bool complete = team && team->size() >= replicas;
++		auto& firstFailure = self->firstLargeTeamFailure[replicas];
++		firstFailure = complete ? Optional<double>() : firstFailure.orDefault(now());
++		const double missingFor = complete ? 0 : now() - firstFailure.get();
++		const bool patient = !complete && missingFor < SERVER_KNOBS->DD_LARGE_TEAM_DELAY;
++		if (!complete && !patient) {
++			self->underReplication.insert(req.keys.get(), true);
++		}
++		return patient ? answer(req, {}, source)
++		       : team  ? replicateToLargeTeam(self, req, team, replicas, source)
++		               : answerWithoutLargeTeam(self, req, replicas, missingFor, source);
++	}
++
++	static Answer postpone(DDTeamCollection* self, GetTeamRequest& req) {
++		req.storageQueueAware = false;
++		req.wantTrueBestIfMoveout = false;
++		TraceEvent(SevWarn, "GetTeamRetry", self->distributorId)
++		    .detail("OldStorageQueueAware", req.storageQueueAware)
++		    .detail("OldWantTrueBestIfMoveout", req.wantTrueBestIfMoveout);
++		return Answer::Postponed;
++	}
++
++	static Answer answerWithTeam(DDTeamCollection* self, GetTeamRequest& req, SourceTeam source) {
++		const auto choice = crustaceanChoose(self, req);
++		if (g_network->isSimulated() && !choice.team) {
++			TraceEvent(SevDebug, "GetTeamReturnEmpty")
++			    .detail("Request", req.getDesc())
++			    .detail("HealthyTeams", self->healthyTeamCount)
++			    .detail("PivotCPU", self->teamPivots.pivotCPU)
++			    .detail("PivotDiskSpace", self->teamPivots.pivotAvailableSpaceRatio)
++			    .detail("StorageQueueAware", req.storageQueueAware)
++			    .detail("NumSkippedSSFailedGetQueueLength", choice.unmeasured)
++			    .detail("NumSkippedSSQueueTooLong", choice.overlong);
++		}
++		const bool retries = !choice.team && (req.storageQueueAware || req.wantTrueBestIfMoveout);
++		return retries ? postpone(self, req) : answer(req, crustaceanTeam(choice.team), source);
++	}
++
++	static Answer answerBeforeStart(DDTeamCollection* self, GetTeamRequest& req) {
++		const auto sources = crustaceanServers(req.completeSources);
++		const auto team = crustaceanTeam(crustacean_roster_team_within(self, { sources.data(), sources.size() }, false));
++		TraceEvent("GetTeamNotReady", self->distributorId)
++		    .suppressFor(1.0)
++		    .detail("Primary", self->primary)
++		    .detail("Team", team.present() ? describe(team.get()->getServerIDs()) : "");
++		return answer(req, team, SourceTeam::Found);
++	}
++
++	static Answer answerWithSize(DDTeamCollection* self, GetTeamRequest& req, SourceTeam source) {
++		const int replicas = desiredReplicas(self, req);
++		return replicas > self->configuration.storageTeamSize ? answerWithLargeTeam(self, req, replicas, source)
++		                                                      : answerWithTeam(self, req, source);
++	}
++
++	static Answer answerAfterStart(DDTeamCollection* self, GetTeamRequest& req) {
++		self->updateTeamPivotValues();
++		const bool known = std::any_of(
++		    req.src.begin(), req.src.end(), [self](const UID& id) { return self->server_info.count(id); });
++		const auto source = known ? SourceTeam::Found : SourceTeam::Missing;
++		return self->teams.empty() ? answer(req, {}, source) : answerWithSize(self, req, source);
+ 	}
+ 
++	static Answer answerTeamRequest(DDTeamCollection* self, GetTeamRequest& req) {
++		return !self->primary && !self->readyToStart.isReady() ? answerBeforeStart(self, req)
++		                                                       : answerAfterStart(self, req);
++	}
++
++	ACTOR static Future<Void> getTeam(DDTeamCollection* self, GetTeamRequest req) {
++		try {
++			wait(self->checkBuildTeams());
++			if (answerTeamRequest(self, req) == Answer::Postponed) {
++				wait(getTeam(self, req));
++			}
++			return Void();
++		} catch (Error& e) {
++			if (e.code() != error_code_actor_cancelled && req.reply.canBeSet())
++				req.reply.sendError(e);
++			throw;
++		}
++	}
++#else
+ 	// Find the team with the exact storage servers as req.src.
+ 	static void getTeamByServers(DDTeamCollection* self, GetTeamRequest req) {
+ 		const std::string servers = TCTeamInfo::serversToString(req.src);
+@@ -199,7 +597,8 @@
+ 	// Return a threshold of team queue size which guarantees at least DD_LONG_STORAGE_QUEUE_TEAM_MAJORITY_PERCENTILE
+ 	// portion of teams that have longer storage queues
+ 	// A team storage queue size is defined as the longest storage queue size among all SSes of the team
+-	static int64_t calculateTeamStorageQueueThreshold(const std::vector<Reference<TCTeamInfo>>& teams) {
++	static int64_t calculateTeamStorageQueueThreshold(DDTeamCollection* self) {
++		const auto& teams = self->teams;
+ 		if (teams.size() == 0) {
+ 			return std::numeric_limits<int64_t>::max(); // disable this funcationality
+ 		}
+@@ -431,7 +830,7 @@
+ 
+ 			Optional<int64_t> storageQueueThreshold;
+ 			if (req.storageQueueAware) {
+-				storageQueueThreshold = calculateTeamStorageQueueThreshold(self->teams);
++				storageQueueThreshold = calculateTeamStorageQueueThreshold(self);
+ 			}
+ 			if (req.teamSelect == TeamSelect::WANT_TRUE_BEST || req.wantTrueBestIfMoveout) {
+ 				ASSERT(!bestOption.present());
+@@ -575,6 +974,8 @@
+ 		}
+ 	}
+ 
++#endif
++
+ 	ACTOR static Future<Void> addSubsetOfEmergencyTeams(DDTeamCollection* self) {
+ 		state int idx = 0;
+ 		state std::vector<Reference<TCServerInfo>> servers;
+@@ -631,13 +1032,14 @@
+ 							// self->traceTeamCollectionInfo(); // Trace at the end of the function
+ 						} else {
+ 							tempSet->clear();
++							ATLAS(tempSet.getPtr());
+ 							for (auto it : servers) {
+-								tempMap->add(it->getLastKnownInterface().locality, &it->getId());
++								crustaceanAdd(tempMap, it->getLastKnownInterface().locality, &it->getId());
+ 							}
+ 
+ 							std::vector<LocalityEntry> resultEntries, forcedEntries;
+-							bool result = tempSet->selectReplicas(
+-							    self->configuration.storagePolicy, forcedEntries, resultEntries);
++							bool result = crustaceanSelect(
++							    tempSet.getPtr(), self->configuration.storagePolicy, forcedEntries, resultEntries);
+ 							ASSERT(result && resultEntries.size() == self->configuration.storageTeamSize);
+ 
+ 							serverIds.clear();
+@@ -703,11 +1105,67 @@
+ 		return Void();
+ 	}
+ 
+-	ACTOR static Future<Void> buildTeams(DDTeamCollection* self) {
+-		state int desiredTeams;
+-		state int serverCount = 0;
+-		state std::set<Optional<Standalone<StringRef>>> machines;
++#ifdef CRUSTACEAN
++	using BuildPlan = CrustaceanBuildPlan;
++	using Need = CrustaceanNeed;
+ 
++	static BuildPlan planTeams(DDTeamCollection* self) {
++		VERIFY_ROSTER(self);
++		return crustacean_upkeep_plan(self,
++		                              CrustaceanPlan(self->configuration),
++		                              SERVER_KNOBS->DD_BUILD_EXTRA_TEAMS_OVERRIDE,
++		                              SERVER_KNOBS->PRIORITY_PERPETUAL_STORAGE_WIGGLE);
++	}
++#else
++	enum class Need { Usual, Relief };
++
++	struct BuildPlan {
++		int healthyServers = 0, zones = 0, desired = 0, most = 0;
++		int healthyTeams = 0, usableTeams = 0, wigglingTeams = 0, wanted = 0;
++		Need need = Need::Usual;
++	};
++
++	static BuildPlan planTeams(DDTeamCollection* self) {
++		BuildPlan plan;
++		std::set<Optional<Standalone<StringRef>>> machines;
++		for (const auto& [serverID, server] : self->server_info) {
++			if (!self->server_status.get(serverID).isUnhealthy()) {
++				++plan.healthyServers;
++				LocalityData const& serverLocation = server->getLastKnownInterface().locality;
++				machines.insert(serverLocation.zoneId());
++			}
++		}
++
++		plan.zones = machines.size();
++
++		plan.desired = SERVER_KNOBS->DESIRED_TEAMS_PER_SERVER * plan.healthyServers;
++		plan.most = SERVER_KNOBS->MAX_TEAMS_PER_SERVER * plan.healthyServers;
++
++		// Exclude teams who have members in the wrong configuration, since we don't want these teams
++		for (int i = 0; i < self->teams.size(); ++i) {
++			if (!self->teams[i]->isWrongConfiguration()) {
++				if (self->teams[i]->isHealthy()) {
++					plan.healthyTeams++;
++				}
++				plan.usableTeams++;
++			}
++			if (self->teams[i]->getPriority() == SERVER_KNOBS->PRIORITY_PERPETUAL_STORAGE_WIGGLE) {
++				plan.wigglingTeams++;
++			}
++		}
++
++		// teamsToBuild is calculated such that we will not build too many teams in the situation
++		// when all (or most of) teams become unhealthy temporarily and then healthy again
++		plan.wanted = std::max(0, std::min(plan.desired - plan.healthyTeams, plan.most - plan.usableTeams));
++		if (plan.healthyTeams == 0 && plan.wanted == 0 && SERVER_KNOBS->DD_BUILD_EXTRA_TEAMS_OVERRIDE > 0) {
++			plan.need = Need::Relief;
++			plan.wanted = SERVER_KNOBS->DD_BUILD_EXTRA_TEAMS_OVERRIDE;
++		}
++		return plan;
++	}
++#endif
++
++	ACTOR static Future<Void> buildTeams(DDTeamCollection* self) {
+ 		// wait to see whether restartTeamBuilder is triggered
+ 		wait(delay(0, g_network->getCurrentTask()));
+ 		// make team builder don't build team during the interval between excluding the wiggled process and recruited a
+@@ -721,15 +1179,8 @@
+ 			}
+ 		}
+ 
+-		for (const auto& [serverID, server] : self->server_info) {
+-			if (!self->server_status.get(serverID).isUnhealthy()) {
+-				++serverCount;
+-				LocalityData const& serverLocation = server->getLastKnownInterface().locality;
+-				machines.insert(serverLocation.zoneId());
+-			}
+-		}
+-
+-		int uniqueMachines = machines.size();
++		const BuildPlan plan = planTeams(self);
++		const int serverCount = plan.healthyServers, uniqueMachines = plan.zones;
+ 		TraceEvent("BuildTeams", self->distributorId)
+ 		    .detail("ServerCount", self->server_info.size())
+ 		    .detail("UniqueMachines", uniqueMachines)
+@@ -737,36 +1188,13 @@
+ 		    .detail("StorageTeamSize", self->configuration.storageTeamSize);
+ 
+ 		if (uniqueMachines >= self->configuration.storageTeamSize) {
+-			desiredTeams = SERVER_KNOBS->DESIRED_TEAMS_PER_SERVER * serverCount;
+-			int maxTeams = SERVER_KNOBS->MAX_TEAMS_PER_SERVER * serverCount;
+-
+-			// Exclude teams who have members in the wrong configuration, since we don't want these teams
+-			int teamCount = 0;
+-			int totalTeamCount = 0;
+-			int wigglingTeams = 0;
+-			for (int i = 0; i < self->teams.size(); ++i) {
+-				if (!self->teams[i]->isWrongConfiguration()) {
+-					if (self->teams[i]->isHealthy()) {
+-						teamCount++;
+-					}
+-					totalTeamCount++;
+-				}
+-				if (self->teams[i]->getPriority() == SERVER_KNOBS->PRIORITY_PERPETUAL_STORAGE_WIGGLE) {
+-					wigglingTeams++;
+-				}
+-			}
+-
+-			// teamsToBuild is calculated such that we will not build too many teams in the situation
+-			// when all (or most of) teams become unhealthy temporarily and then healthy again
+-			state int teamsToBuild;
+-			teamsToBuild = std::max(0, std::min(desiredTeams - teamCount, maxTeams - totalTeamCount));
+-
+-			if (teamCount == 0 && teamsToBuild == 0 && SERVER_KNOBS->DD_BUILD_EXTRA_TEAMS_OVERRIDE > 0) {
++			const int desiredTeams = plan.desired, maxTeams = plan.most, teamsToBuild = plan.wanted;
++			const int teamCount = plan.healthyTeams, totalTeamCount = plan.usableTeams, wigglingTeams = plan.wigglingTeams;
++			if (plan.need == Need::Relief) {
+ 				// Use DD_BUILD_EXTRA_TEAMS_OVERRIDE > 0 as the feature flag: Set to 0 to disable it
+ 				TraceEvent(SevWarnAlways, "BuildServerTeamsHaveTooManyUnhealthyTeams")
+ 				    .detail("Hint", "Build teams may stuck and prevent DD from relocating data")
+ 				    .detail("BuildExtraServerTeamsOverride", SERVER_KNOBS->DD_BUILD_EXTRA_TEAMS_OVERRIDE);
+-				teamsToBuild = SERVER_KNOBS->DD_BUILD_EXTRA_TEAMS_OVERRIDE;
+ 			}
+ 
+ 			TraceEvent("BuildTeamsBegin", self->distributorId)
+@@ -855,6 +1283,305 @@
+ 		return Void();
+ 	}
+ 
++#ifdef CRUSTACEAN
++	struct Vigil {
++		CrustaceanTracker tracker;
++		bool logs;
++		Future<Void> zeroServerLeftLogger;
++	};
++
++	static CrustaceanDuty dutyOf(IsBadTeam bad, IsRedundantTeam redundant) {
++		const auto removed = redundant ? CrustaceanDuty::Redundant : CrustaceanDuty::Discarded;
++		return bad ? removed : CrustaceanDuty::Serving;
++	}
++
++	static Vigil startVigil(DDTeamCollection* self, const TCTeamInfo& team, CrustaceanDuty duty) {
++		const bool counted = team.size() == self->configuration.storageTeamSize;
++		return { crustacean_tracker_new(duty,
++			                            counted ? CrustaceanCounting::Awaited : CrustaceanCounting::Ignored,
++			                            team.size(),
++			                            crustaceanAnswer(team.isWrongConfiguration()),
++			                            crustaceanAnswer(self->zeroHealthyTeams->get())),
++			     g_network->isSimulated() || duty == CrustaceanDuty::Serving ||
++			         team.size() <= self->configuration.storageTeamSize,
++			     Future<Void>() };
++	}
++
++	static int shardPriority(DDTeamCollection* self,
++	                         const KeyRange& shard,
++	                         const TCTeamInfo& team,
++	                         CrustaceanDuty duty,
++	                         CrustaceanTeamAnswer condemned) {
++		std::vector<CrustaceanHolder> holders;
++		if (condemned == CrustaceanTeamAnswer::No && team.getPriority() < SERVER_KNOBS->PRIORITY_TEAM_FAILED) {
++			auto [teams, sources] = self->shardsAffectedByTeamFailure->getTeamsForFirstShard(shard);
++			teams.insert(teams.end(), sources.begin(), sources.end());
++			const auto empty =
++			    std::find_if(teams.begin(), teams.end(), [](const auto& team) { return team.servers.empty(); });
++			for (auto team = teams.begin(); team != empty; ++team) {
++				const auto collection = self->teamCollections[team->primary ? 0 : 1];
++				if (collection == nullptr) {
++					throw dd_cancelled();
++				}
++				ASSERT_EQ(collection->primary, team->primary);
++				const auto servers = crustaceanServers(team->servers);
++				holders.push_back(crustacean_roster_holder(collection, { servers.data(), servers.size() }));
++				CODE_PROBE(holders.back().holding == CrustaceanTeamHolding::Departed,
++				           "A removed server is still associated with a team in ShardsAffectedByTeamFailure");
++			}
++			if (empty != teams.end()) {
++				holders.push_back({ CrustaceanTeamHolding::Nobody, 0 });
++			}
++		}
++		return crustacean_tracker_shard_priority(duty,
++		                                         team.getPriority(),
++		                                         condemned,
++		                                         { holders.data(), holders.size() },
++		                                         crustaceanPriorities());
++	}
++
++	static void relocateShards(DDTeamCollection* self,
++	                           const Reference<TCTeamInfo>& team,
++	                           const Vigil& vigil,
++	                           int serversLeft,
++	                           CrustaceanTeamAnswer condemned) {
++		const auto shards = self->shardsAffectedByTeamFailure->getShardsFor(
++		    ShardsAffectedByTeamFailure::Team(team->getServerIDs(), self->primary));
++		TraceEvent(SevVerbose, "ServerTeamRelocatingShards", self->distributorId)
++		    .detail("Info", team->getDesc())
++		    .detail("TeamID", team->getTeamID())
++		    .detail("Shards", shards.size());
++		for (const auto& shard : shards) {
++			const int priority = shardPriority(self, shard, *team, vigil.tracker.duty, condemned);
++			RelocateShard rs(shard, priority, RelocateReason::OTHER, deterministicRandom()->randomUniqueID());
++			self->output.send(rs);
++			TraceEvent("SendRelocateToDDQueue", self->distributorId)
++			    .suppressFor(1.0)
++			    .detail("TraceId", rs.traceId)
++			    .detail("ServerPrimary", self->primary)
++			    .detail("ServerTeam", team->getDesc())
++			    .detail("KeyBegin", rs.keys.begin)
++			    .detail("KeyEnd", rs.keys.end)
++			    .detail("Priority", rs.priority)
++			    .detail("ServerTeamFailedMachines", team->size() - serversLeft)
++			    .detail("ServerTeamOKMachines", serversLeft);
++		}
++	}
++
++	static void countTeam(DDTeamCollection* self,
++	                      const Reference<TCTeamInfo>& team,
++	                      const Vigil& vigil,
++	                      const CrustaceanTeamSighting& seen) {
++		if (seen.optimalStep != 0) {
++			self->optimalTeamCount += seen.optimalStep;
++			ASSERT_GE(self->optimalTeamCount, 0);
++			self->zeroOptimalTeams.set(self->optimalTeamCount == 0);
++		}
++		if (seen.healthyStep != 0) {
++			self->healthyTeamCount += seen.healthyStep;
++			ASSERT_GE(self->healthyTeamCount, 0);
++			self->zeroHealthyTeams->set(self->healthyTeamCount == 0);
++			if (self->healthyTeamCount == 0) {
++				TraceEvent(SevWarn, "ZeroServerTeamsHealthySignalling", self->distributorId)
++				    .detail("SignallingTeam", team->getDesc())
++				    .detail("Primary", self->primary);
++			}
++			if (vigil.logs) {
++				TraceEvent("ServerTeamHealthDifference", self->distributorId)
++				    .detail("ServerTeam", team->getDesc())
++				    .detail("LastOptimal", vigil.tracker.optimal == CrustaceanTeamAnswer::Yes)
++				    .detail("LastHealthy", vigil.tracker.healthy == CrustaceanTeamAnswer::Yes)
++				    .detail("Optimal", seen.optimal == CrustaceanTeamAnswer::Yes)
++				    .detail("OptimalTeamCount", self->optimalTeamCount);
++			}
++		}
++	}
++
++	static void prioritizeTeam(DDTeamCollection* self, const Reference<TCTeamInfo>& team, Vigil& vigil, int priority) {
++		const int last = team->getPriority();
++		team->setPriority(priority);
++		if (last != priority) {
++			self->priority_teams[last]--;
++			self->priority_teams[priority]++;
++			if (last == SERVER_KNOBS->PRIORITY_TEAM_0_LEFT && priority < SERVER_KNOBS->PRIORITY_TEAM_0_LEFT) {
++				vigil.zeroServerLeftLogger = Void();
++			}
++			if (vigil.logs) {
++				const bool dataLoss = priority == SERVER_KNOBS->PRIORITY_TEAM_0_LEFT;
++				TraceEvent(dataLoss ? SevWarnAlways : SevInfo, "ServerTeamPriorityChange", self->distributorId)
++				    .detail("Priority", priority)
++				    .detail("Info", team->getDesc())
++				    .detail("ZeroHealthyServerTeams", self->zeroHealthyTeams->get())
++				    .detail("Hint",
++				            dataLoss ? "No replicas remain of some data" : "The priority of this team changed");
++				if (dataLoss) {
++					vigil.zeroServerLeftLogger = zeroServerLeftLoggerActor(self, team);
++				}
++			}
++		}
++	}
++
++	static void followTeam(DDTeamCollection* self,
++	                       const Reference<TCTeamInfo>& team,
++	                       Vigil& vigil,
++	                       const CrustaceanSigns& last,
++	                       const CrustaceanTeamSighting& seen,
++	                       CrustaceanTeamAnswer condemned) {
++		const int serversLeft = seen.signs.left;
++		const bool misconfigured = seen.signs.misconfigured == CrustaceanTeamAnswer::Yes;
++		if (vigil.logs) {
++			TraceEvent("ServerTeamHealthChanged", self->distributorId)
++			    .detail("ServerTeam", team->getDesc())
++			    .detail("ServersLeft", serversLeft)
++			    .detail("LastServersLeft", last.left)
++			    .detail("ContainsUndesiredServer", seen.signs.undesired == CrustaceanTeamAnswer::Yes)
++			    .detail("ContainsWigglingServer", seen.signs.wiggling == CrustaceanTeamAnswer::Yes)
++			    .detail("HealthyTeamsCount", self->healthyTeamCount)
++			    .detail("IsWrongConfiguration", misconfigured);
++		}
++		team->setWrongConfiguration(misconfigured);
++		countTeam(self, team, vigil, seen);
++		prioritizeTeam(self, team, vigil, seen.priority);
++		vigil.tracker.noneHealthy = crustaceanAnswer(self->zeroHealthyTeams->get());
++		if ((self->initialFailureReactionDelay.isReady() && !self->zeroHealthyTeams->get()) ||
++		    condemned == CrustaceanTeamAnswer::Yes) {
++			relocateShards(self, team, vigil, serversLeft, condemned);
++		} else if (vigil.logs) {
++			TraceEvent("ServerTeamHealthNotReady", self->distributorId)
++			    .detail("HealthyServerTeamCount", self->healthyTeamCount)
++			    .detail("ServerTeamID", team->getTeamID());
++		}
++	}
++
++	static std::vector<Future<Void>> inspectTeam(DDTeamCollection* self,
++	                                             const Reference<TCTeamInfo>& team,
++	                                             Vigil& vigil) {
++		if (vigil.logs) {
++			TraceEvent("ServerTeamHealthChangeDetected", self->distributorId)
++			    .detail("ServerTeam", team->getDesc())
++			    .detail("Primary", self->primary)
++			    .detail("IsReady", self->initialFailureReactionDelay.isReady());
++			self->traceTeamCollectionInfo();
++		}
++		std::vector<Future<Void>> change;
++		std::vector<CrustaceanTrouble> troubles;
++		const auto note = [&troubles](bool present, CrustaceanTrouble trouble) {
++			if (present) {
++				troubles.push_back(trouble);
++			}
++		};
++		for (const UID& uid : team->getServerIDs()) {
++			change.push_back(self->server_status.onChange(uid));
++			const auto& status = self->server_status.get(uid);
++			note(status.isFailed, CrustaceanTrouble::Failed);
++			note(status.isUndesired, CrustaceanTrouble::Undesired);
++			note(status.isWrongConfiguration, CrustaceanTrouble::Misconfigured);
++			note(status.isWiggling, CrustaceanTrouble::Wiggling);
++		}
++		const bool ready = self->initialFailureReactionDelay.isReady();
++		if (!ready) {
++			change.push_back(self->initialFailureReactionDelay);
++		}
++		change.push_back(self->zeroHealthyTeams->onChange());
++
++		const auto condemned = crustaceanAnswer(self->teamContainsFailedServer(team));
++		const auto last = vigil.tracker.signs;
++		const auto lastNoneHealthy = vigil.tracker.noneHealthy;
++		const auto seen = crustacean_tracker_observe(&vigil.tracker,
++		                                             team->size(),
++		                                             { troubles.data(), troubles.size() },
++		                                             { crustaceanAnswer(ready),
++		                                               crustaceanAnswer(self->zeroHealthyTeams->get()),
++		                                               condemned,
++		                                               crustaceanAnswer(team->isOptimal()) },
++		                                             crustaceanPriorities());
++		vigil.logs = vigil.logs || seen.signs.left == 0;
++		if (vigil.tracker.duty == CrustaceanDuty::Serving && self->healthyZone.get().present() &&
++		    self->healthyZone.get().get() == ignoreSSFailuresZoneString) {
++			ASSERT_WE_THINK(seen.signs.left == team->size());
++		}
++		const bool healthy = seen.healthy == CrustaceanTeamAnswer::Yes;
++		team->setHealthy(healthy);
++		TraceEvent(SevVerbose, "TeamHealthChangeDetected", self->distributorId)
++		    .detail("Team", team->getDesc())
++		    .detail("ServersLeft", seen.signs.left)
++		    .detail("LastServersLeft", last.left)
++		    .detail("AnyUndesired", seen.signs.undesired == CrustaceanTeamAnswer::Yes)
++		    .detail("LastAnyUndesired", last.undesired == CrustaceanTeamAnswer::Yes)
++		    .detail("AnyWrongConfiguration", seen.signs.misconfigured == CrustaceanTeamAnswer::Yes)
++		    .detail("LastWrongConfiguration", last.misconfigured == CrustaceanTeamAnswer::Yes)
++		    .detail("ContainsWigglingServer", seen.signs.wiggling == CrustaceanTeamAnswer::Yes)
++		    .detail("Recheck", seen.recheck == CrustaceanTeamAnswer::Yes)
++		    .detail("BadTeam", vigil.tracker.duty != CrustaceanDuty::Serving)
++		    .detail("LastZeroHealthy", lastNoneHealthy == CrustaceanTeamAnswer::Yes)
++		    .detail("ZeroHealthyTeam", self->zeroHealthyTeams->get());
++		if (seen.joinedHealthy == CrustaceanTeamAnswer::Yes) {
++			self->healthyTeamCount++;
++			self->zeroHealthyTeams->set(false);
++		}
++		if (seen.joinedOptimal == CrustaceanTeamAnswer::Yes) {
++			self->optimalTeamCount++;
++			self->zeroOptimalTeams.set(false);
++		}
++		if (seen.changed == CrustaceanTeamAnswer::Yes) {
++			followTeam(self, team, vigil, last, seen, condemned);
++		}
++		return change;
++	}
++
++	static void endVigil(DDTeamCollection* self,
++	                     const Reference<TCTeamInfo>& team,
++	                     const Vigil& vigil,
++	                     const Error& e) {
++		if (vigil.logs) {
++			TraceEvent("TeamTrackerStopping", self->distributorId)
++			    .errorUnsuppressed(e)
++			    .detail("ServerPrimary", self->primary)
++			    .detail("Team", team->getDesc())
++			    .detail("Priority", team->getPriority());
++		}
++		self->priority_teams[team->getPriority()]--;
++		const bool counted = vigil.tracker.counting != CrustaceanCounting::Ignored;
++		if (counted && team->isHealthy()) {
++			self->healthyTeamCount--;
++			ASSERT_GE(self->healthyTeamCount, 0);
++			if (self->healthyTeamCount == 0) {
++				TraceEvent(SevWarn, "ZeroTeamsHealthySignalling", self->distributorId)
++				    .detail("ServerPrimary", self->primary)
++				    .detail("SignallingServerTeam", team->getDesc());
++				self->zeroHealthyTeams->set(true);
++			}
++		}
++		if (counted && vigil.tracker.optimal == CrustaceanTeamAnswer::Yes) {
++			self->optimalTeamCount--;
++			ASSERT_GE(self->optimalTeamCount, 0);
++			self->zeroOptimalTeams.set(self->optimalTeamCount == 0);
++		}
++	}
++
++	ACTOR static Future<Void> teamTracker(DDTeamCollection* self,
++	                                      Reference<TCTeamInfo> team,
++	                                      IsBadTeam badTeam,
++	                                      IsRedundantTeam redundantTeam) {
++		state Vigil vigil = startVigil(self, *team, dutyOf(badTeam, redundantTeam));
++		if (vigil.logs) {
++			TraceEvent("ServerTeamTrackerStarting", self->distributorId)
++			    .detail("Reason", "Initial wait complete (sc)")
++			    .detail("ServerTeam", team->getDesc());
++		}
++		self->priority_teams[team->getPriority()]++;
++		try {
++			loop {
++				state std::vector<Future<Void>> change = inspectTeam(self, team, vigil);
++				wait(quorum(change, 1));
++				wait(yield());
++			}
++		} catch (Error& e) {
++			endVigil(self, team, vigil, e);
++			throw;
++		}
++	}
++#else
+ 	// Track a team and issue RelocateShards when the level of degradation changes
+ 	// A badTeam can be unhealthy or just a redundantTeam removed by machineTeamRemover() or serverTeamRemover()
+ 	ACTOR static Future<Void> teamTracker(DDTeamCollection* self,
+@@ -1214,9 +1941,336 @@
+ 				}
+ 			}
+ 			throw;
++		}
++	}
++
++#endif
++
++#ifdef CRUSTACEAN
++	static bool isOutranked(DDTeamCollection* self, TCServerInfo* server, std::vector<Future<Void>>* otherChanges) {
++		const auto shardsOn = [&](UID id) { return size_t(self->shardsAffectedByTeamFailure->getNumberOfShards(id)); };
++		const auto address = server->getLastKnownInterface().address();
++		std::vector<Promise<Void>> yielding;
++		bool outranked = false;
++		for (const auto& [id, other] : self->server_and_tss_info) {
++			if (other.getPtr() != server && other->getLastKnownInterface().address() == address) {
++				const auto standing = self->server_status.get(id);
++				const auto ownShards = shardsOn(server->getId()), otherShards = shardsOn(id);
++				TraceEvent("SameAddress", self->distributorId)
++				    .detail("Failed", standing.isFailed)
++				    .detail("Undesired", standing.isUndesired)
++				    .detail("Server", server->getId())
++				    .detail("OtherServer", id)
++				    .detail("Address", address)
++				    .detail("NumShards", ownShards)
++				    .detail("OtherNumShards", otherShards)
++				    .detail("OtherHealthy", !standing.isUnhealthy());
++				otherChanges->push_back(self->server_status.onChange(id));
++				const auto rivalry =
++				    crustacean_fitness_rivalry(crustaceanAnswer(!standing.isUnhealthy()), otherShards, ownShards);
++				if (rivalry == CrustaceanRivalry::Prevailing) {
++					TraceEvent(SevWarn, "UndesiredStorageServer", self->distributorId)
++					    .detail("Server", server->getId())
++					    .detail("Address", address)
++					    .detail("OtherServer", id)
++					    .detail("NumShards", ownShards)
++					    .detail("OtherNumShards", otherShards);
++					outranked = true;
++				}
++				if (rivalry == CrustaceanRivalry::Yielding) {
++					yielding.push_back(other->wakeUpTracker);
++				}
++			}
++		}
++		for (auto& tracker : yielding) {
++			if (!tracker.isSet()) {
++				tracker.send(Void());
++			}
++		}
++		return outranked;
++	}
++
++	static bool isMisplaced(DDTeamCollection* self, TCServerInfo* server, std::vector<Future<Void>>* otherChanges) {
++		const auto fitness = server->getLastKnownClass().machineClassFitness(ProcessClass::Storage);
++		const bool unfit = fitness > ProcessClass::UnsetFit;
++		const bool misplaced = unfit && self->optimalTeamCount > 0;
++		if (misplaced) {
++			TraceEvent(SevWarn, "UndesiredStorageServer", self->distributorId)
++			    .detail("Server", server->getId())
++			    .detail("OptimalTeamCount", self->optimalTeamCount)
++			    .detail("Fitness", fitness);
++		}
++		if (unfit) {
++			otherChanges->push_back(self->zeroOptimalTeams.onChange());
++		}
++		return misplaced;
++	}
++
++	static std::vector<AddressExclusion> exclusionsCovering(const StorageServerInterface& interface) {
++		const auto primary = interface.address();
++		std::vector<AddressExclusion> covering{ AddressExclusion(primary.ip, primary.port), AddressExclusion(primary.ip) };
++		if (interface.secondaryAddress().present()) {
++			const auto secondary = interface.secondaryAddress().get();
++			covering.push_back(AddressExclusion(secondary.ip, secondary.port));
++			covering.push_back(AddressExclusion(secondary.ip));
++		}
++		return covering;
++	}
++
++	static CrustaceanBan banOn(DDTeamCollection* self,
++	                           TCServerInfo* server,
++	                           const AddressExclusion& covering,
++	                           const AddressExclusion& own) {
++		const auto listed = self->excludedServers.get(covering);
++		const bool wiggled = self->wigglingId.present() && server->getId() == self->wigglingId.get();
++		const bool stale = listed == DDTeamCollection::Status::WIGGLING && !wiggled;
++		if (stale) {
++			TraceEvent(SevInfo, "InvalidWiggleServer", self->distributorId)
++			    .detail("Address", own.toString())
++			    .detail("ServerId", server->getId())
++			    .detail("WigglingId", self->wigglingId.present() ? self->wigglingId.get().toString() : "");
+ 		}
++		return stale ? CrustaceanBan::None : CrustaceanBan(listed);
+ 	}
+ 
++	static ServerFate inspectServer(DDTeamCollection* self,
++	                                TCServerInfo* server,
++	                                bool isTss,
++	                                bool hasWrongDC,
++	                                bool hasInvalidLocality,
++	                                ServerStatus* status,
++	                                std::vector<Future<Void>>* otherChanges) {
++		const bool outranked = isOutranked(self, server, otherChanges);
++		const bool misplaced = isMisplaced(self, server, otherChanges);
++		if (hasWrongDC || hasInvalidLocality) {
++			TraceEvent(SevWarn, "UndesiredDCOrLocality", self->distributorId)
++			    .detail("Server", server->getId())
++			    .detail("WrongDC", hasWrongDC)
++			    .detail("InvalidLocality", hasInvalidLocality);
++		}
++		if (server->wrongStoreTypeToRemove.get()) {
++			TraceEvent(SevWarn, "WrongStoreTypeToRemove", self->distributorId)
++			    .detail("Server", server->getId())
++			    .detail("StoreType", "?");
++		}
++		const auto covering = exclusionsCovering(server->getLastKnownInterface());
++		std::vector<CrustaceanBan> bans;
++		for (const auto& exclusion : covering) {
++			bans.push_back(banOn(self, server, exclusion, covering.front()));
++			otherChanges->push_back(self->excludedServers.onChange(exclusion));
++		}
++		const auto verdict = crustacean_fitness_worst_ban({ bans.data(), bans.size() });
++		const auto worst = covering[verdict.address].toString();
++		const auto fitness = crustacean_fitness_judge(
++		    { crustaceanAnswer(status->isUndesired),
++		      crustaceanAnswer(outranked),
++		      crustaceanAnswer(misplaced),
++		      crustaceanAnswer(hasWrongDC || hasInvalidLocality || server->wrongStoreTypeToRemove.get()),
++		      verdict.ban,
++		      crustaceanCalling(isTss) });
++		status->isUndesired = fitness.undesired == CrustaceanTeamAnswer::Yes;
++		status->isWrongConfiguration = fitness.misconfigured == CrustaceanTeamAnswer::Yes;
++		status->isWiggling = fitness.fate == ServerFate::Wiggles;
++		if (verdict.ban != CrustaceanBan::None) {
++			TraceEvent(SevWarn, "UndesiredStorageServer", self->distributorId)
++			    .detail("Server", server->getId())
++			    .detail("Excluded", worst);
++		}
++		if (fitness.fate == ServerFate::Wiggles) {
++			TraceEvent("PerpetualStorageWiggleSS", self->distributorId)
++			    .detail("Primary", self->primary)
++			    .detail("Server", server->getId())
++			    .detail("ProcessId", server->getLastKnownInterface().locality.processId())
++			    .detail("Address", worst);
++		}
++		if (fitness.fate == ServerFate::Expelled) {
++			TraceEvent(SevWarn, "FailedServerRemoveKeys", self->distributorId)
++			    .detail("Server", server->getId())
++			    .detail("Excluded", worst);
++		}
++		return fitness.fate;
++	}
++
++	static bool needsTeamsAgain(DDTeamCollection* self,
++	                            TCServerInfo* server,
++	                            bool lastIsUnhealthy,
++	                            const ServerStatus& status,
++	                            bool isTss,
++	                            int targetTeamNumPerServer) {
++		return crustacean_fitness_needs_teams({ crustaceanAnswer(lastIsUnhealthy),
++		                                        crustaceanAnswer(status.isUnhealthy()),
++		                                        crustaceanCalling(isTss),
++		                                        server->getTeams().size(),
++		                                        size_t(targetTeamNumPerServer),
++		                                        crustaceanAnswer(self->lastBuildTeamsFailed) }) ==
++		       CrustaceanTeamAnswer::Yes;
++	}
++#else
++	static ServerFate inspectServer(DDTeamCollection* self,
++	                                TCServerInfo* server,
++	                                bool isTss,
++	                                bool hasWrongDC,
++	                                bool hasInvalidLocality,
++	                                ServerStatus* status,
++	                                std::vector<Future<Void>>* otherChanges) {
++		std::vector<Promise<Void>> wakeUpTrackers;
++		for (const auto& i : self->server_and_tss_info) {
++			if (i.second.getPtr() != server &&
++			    i.second->getLastKnownInterface().address() == server->getLastKnownInterface().address()) {
++				auto& statusInfo = self->server_status.get(i.first);
++				TraceEvent("SameAddress", self->distributorId)
++				    .detail("Failed", statusInfo.isFailed)
++				    .detail("Undesired", statusInfo.isUndesired)
++				    .detail("Server", server->getId())
++				    .detail("OtherServer", i.second->getId())
++				    .detail("Address", server->getLastKnownInterface().address())
++				    .detail("NumShards", self->shardsAffectedByTeamFailure->getNumberOfShards(server->getId()))
++				    .detail("OtherNumShards",
++				            self->shardsAffectedByTeamFailure->getNumberOfShards(i.second->getId()))
++				    .detail("OtherHealthy", !self->server_status.get(i.second->getId()).isUnhealthy());
++				// wait for the server's ip to be changed
++				otherChanges->push_back(self->server_status.onChange(i.second->getId()));
++				if (!self->server_status.get(i.second->getId()).isUnhealthy()) {
++					if (self->shardsAffectedByTeamFailure->getNumberOfShards(i.second->getId()) >=
++					    self->shardsAffectedByTeamFailure->getNumberOfShards(server->getId())) {
++						TraceEvent(SevWarn, "UndesiredStorageServer", self->distributorId)
++						    .detail("Server", server->getId())
++						    .detail("Address", server->getLastKnownInterface().address())
++						    .detail("OtherServer", i.second->getId())
++						    .detail("NumShards",
++						            self->shardsAffectedByTeamFailure->getNumberOfShards(server->getId()))
++						    .detail("OtherNumShards",
++						            self->shardsAffectedByTeamFailure->getNumberOfShards(i.second->getId()));
++
++						status->isUndesired = true;
++					} else
++						wakeUpTrackers.push_back(i.second->wakeUpTracker);
++				}
++			}
++		}
++
++		for (auto& p : wakeUpTrackers) {
++			if (!p.isSet())
++				p.send(Void());
++		}
++
++		if (server->getLastKnownClass().machineClassFitness(ProcessClass::Storage) > ProcessClass::UnsetFit) {
++			// NOTE: Should not use self->healthyTeamCount > 0 in if statement, which will cause status bouncing
++			// between healthy and unhealthy and result in OOM (See PR#2228).
++
++			if (self->optimalTeamCount > 0) {
++				TraceEvent(SevWarn, "UndesiredStorageServer", self->distributorId)
++				    .detail("Server", server->getId())
++				    .detail("OptimalTeamCount", self->optimalTeamCount)
++				    .detail("Fitness", server->getLastKnownClass().machineClassFitness(ProcessClass::Storage));
++				status->isUndesired = true;
++			}
++			otherChanges->push_back(self->zeroOptimalTeams.onChange());
++		}
++
++		// If this storage server has the wrong key-value store type, then mark it undesired so it will be
++		// replaced with a server having the correct type
++		if (hasWrongDC || hasInvalidLocality) {
++			TraceEvent(SevWarn, "UndesiredDCOrLocality", self->distributorId)
++			    .detail("Server", server->getId())
++			    .detail("WrongDC", hasWrongDC)
++			    .detail("InvalidLocality", hasInvalidLocality);
++			status->isUndesired = true;
++			status->isWrongConfiguration = true;
++		}
++		if (server->wrongStoreTypeToRemove.get()) {
++			TraceEvent(SevWarn, "WrongStoreTypeToRemove", self->distributorId)
++			    .detail("Server", server->getId())
++			    .detail("StoreType", "?");
++			status->isUndesired = true;
++			status->isWrongConfiguration = true;
++		}
++
++		// An invalid wiggle server should set itself the right status. Otherwise, it cannot be re-included by
++		// wiggler.
++		auto invalidWiggleServer =
++		    [](const AddressExclusion& addr, const DDTeamCollection* tc, const TCServerInfo* server) {
++			    return !tc->wigglingId.present() || server->getId() != tc->wigglingId.get();
++		    };
++		// If the storage server is in the excluded servers list, it is undesired
++		NetworkAddress a = server->getLastKnownInterface().address();
++		AddressExclusion worstAddr(a.ip, a.port);
++		DDTeamCollection::Status worstStatus = self->excludedServers.get(worstAddr);
++
++		if (worstStatus == DDTeamCollection::Status::WIGGLING && invalidWiggleServer(worstAddr, self, server)) {
++			TraceEvent(SevInfo, "InvalidWiggleServer", self->distributorId)
++			    .detail("Address", worstAddr.toString())
++			    .detail("ServerId", server->getId())
++			    .detail("WigglingId", self->wigglingId.present() ? self->wigglingId.get().toString() : "");
++			worstStatus = DDTeamCollection::Status::NONE;
++		}
++		otherChanges->push_back(self->excludedServers.onChange(worstAddr));
++
++		for (int i = 0; i < 3; i++) {
++			if (i > 0 && !server->getLastKnownInterface().secondaryAddress().present()) {
++				break;
++			}
++			AddressExclusion testAddr;
++			if (i == 0)
++				testAddr = AddressExclusion(a.ip);
++			else if (i == 1)
++				testAddr = AddressExclusion(server->getLastKnownInterface().secondaryAddress().get().ip,
++				                            server->getLastKnownInterface().secondaryAddress().get().port);
++			else if (i == 2)
++				testAddr = AddressExclusion(server->getLastKnownInterface().secondaryAddress().get().ip);
++			DDTeamCollection::Status testStatus = self->excludedServers.get(testAddr);
++
++			if (testStatus == DDTeamCollection::Status::WIGGLING &&
++			    invalidWiggleServer(testAddr, self, server)) {
++				TraceEvent(SevInfo, "InvalidWiggleServer", self->distributorId)
++				    .detail("Address", worstAddr.toString())
++				    .detail("ServerId", server->getId())
++				    .detail("WigglingId", self->wigglingId.present() ? self->wigglingId.get().toString() : "");
++				testStatus = DDTeamCollection::Status::NONE;
++			}
++
++			if (testStatus > worstStatus) {
++				worstStatus = testStatus;
++				worstAddr = testAddr;
++			}
++			otherChanges->push_back(self->excludedServers.onChange(testAddr));
++		}
++
++		if (worstStatus != DDTeamCollection::Status::NONE) {
++			TraceEvent(SevWarn, "UndesiredStorageServer", self->distributorId)
++			    .detail("Server", server->getId())
++			    .detail("Excluded", worstAddr.toString());
++			status->isUndesired = true;
++			status->isWrongConfiguration = true;
++
++			if (worstStatus == DDTeamCollection::Status::WIGGLING && !isTss) {
++				status->isWiggling = true;
++				TraceEvent("PerpetualStorageWiggleSS", self->distributorId)
++				    .detail("Primary", self->primary)
++				    .detail("Server", server->getId())
++				    .detail("ProcessId", server->getLastKnownInterface().locality.processId())
++				    .detail("Address", worstAddr.toString());
++			} else if (worstStatus == DDTeamCollection::Status::FAILED && !isTss) {
++				TraceEvent(SevWarn, "FailedServerRemoveKeys", self->distributorId)
++				    .detail("Server", server->getId())
++				    .detail("Excluded", worstAddr.toString());
++				return ServerFate::Expelled;
++			}
++		}
++		return ServerFate::Stays;
++	}
++
++	static bool needsTeamsAgain(DDTeamCollection* self,
++	                            TCServerInfo* server,
++	                            bool lastIsUnhealthy,
++	                            const ServerStatus& status,
++	                            bool isTss,
++	                            int targetTeamNumPerServer) {
++		return lastIsUnhealthy && !status.isUnhealthy() && !isTss &&
++		       (server->getTeams().size() < targetTeamNumPerServer || self->lastBuildTeamsFailed);
++	}
++#endif
++
+ 	ACTOR static Future<Void> storageServerTracker(
+ 	    DDTeamCollection* self,
+ 	    TCServerInfo* server, // This actor is owned by this TCServerInfo, point to server_info[id]
+@@ -1249,166 +2303,25 @@
+ 				// eventually be eliminated. This samAddress checking must be redo whenever the server's state (e.g.,
+ 				// storeType, dcLocation, interface) is changed.
+ 				state std::vector<Future<Void>> otherChanges;
+-				std::vector<Promise<Void>> wakeUpTrackers;
+-				for (const auto& i : self->server_and_tss_info) {
+-					if (i.second.getPtr() != server &&
+-					    i.second->getLastKnownInterface().address() == server->getLastKnownInterface().address()) {
+-						auto& statusInfo = self->server_status.get(i.first);
+-						TraceEvent("SameAddress", self->distributorId)
+-						    .detail("Failed", statusInfo.isFailed)
+-						    .detail("Undesired", statusInfo.isUndesired)
+-						    .detail("Server", server->getId())
+-						    .detail("OtherServer", i.second->getId())
+-						    .detail("Address", server->getLastKnownInterface().address())
+-						    .detail("NumShards", self->shardsAffectedByTeamFailure->getNumberOfShards(server->getId()))
+-						    .detail("OtherNumShards",
+-						            self->shardsAffectedByTeamFailure->getNumberOfShards(i.second->getId()))
+-						    .detail("OtherHealthy", !self->server_status.get(i.second->getId()).isUnhealthy());
+-						// wait for the server's ip to be changed
+-						otherChanges.push_back(self->server_status.onChange(i.second->getId()));
+-						if (!self->server_status.get(i.second->getId()).isUnhealthy()) {
+-							if (self->shardsAffectedByTeamFailure->getNumberOfShards(i.second->getId()) >=
+-							    self->shardsAffectedByTeamFailure->getNumberOfShards(server->getId())) {
+-								TraceEvent(SevWarn, "UndesiredStorageServer", self->distributorId)
+-								    .detail("Server", server->getId())
+-								    .detail("Address", server->getLastKnownInterface().address())
+-								    .detail("OtherServer", i.second->getId())
+-								    .detail("NumShards",
+-								            self->shardsAffectedByTeamFailure->getNumberOfShards(server->getId()))
+-								    .detail("OtherNumShards",
+-								            self->shardsAffectedByTeamFailure->getNumberOfShards(i.second->getId()));
+-
+-								status.isUndesired = true;
+-							} else
+-								wakeUpTrackers.push_back(i.second->wakeUpTracker);
+-						}
+-					}
+-				}
+-
+-				for (auto& p : wakeUpTrackers) {
+-					if (!p.isSet())
+-						p.send(Void());
+-				}
+-
+-				if (server->getLastKnownClass().machineClassFitness(ProcessClass::Storage) > ProcessClass::UnsetFit) {
+-					// NOTE: Should not use self->healthyTeamCount > 0 in if statement, which will cause status bouncing
+-					// between healthy and unhealthy and result in OOM (See PR#2228).
+-
+-					if (self->optimalTeamCount > 0) {
+-						TraceEvent(SevWarn, "UndesiredStorageServer", self->distributorId)
+-						    .detail("Server", server->getId())
+-						    .detail("OptimalTeamCount", self->optimalTeamCount)
+-						    .detail("Fitness", server->getLastKnownClass().machineClassFitness(ProcessClass::Storage));
+-						status.isUndesired = true;
++				if (inspectServer(self, server, isTss, hasWrongDC, hasInvalidLocality, &status, &otherChanges) ==
++				    ServerFate::Expelled) {
++					wait(delay(0.0)); // Do not throw an error while still inside trackExcludedServers
++					while (!ddEnabledState->isDDEnabled()) {
++						wait(delay(1.0));
+ 					}
+-					otherChanges.push_back(self->zeroOptimalTeams.onChange());
+-				}
+-
+-				// If this storage server has the wrong key-value store type, then mark it undesired so it will be
+-				// replaced with a server having the correct type
+-				if (hasWrongDC || hasInvalidLocality) {
+-					TraceEvent(SevWarn, "UndesiredDCOrLocality", self->distributorId)
+-					    .detail("Server", server->getId())
+-					    .detail("WrongDC", hasWrongDC)
+-					    .detail("InvalidLocality", hasInvalidLocality);
+-					status.isUndesired = true;
+-					status.isWrongConfiguration = true;
+-				}
+-				if (server->wrongStoreTypeToRemove.get()) {
+-					TraceEvent(SevWarn, "WrongStoreTypeToRemove", self->distributorId)
+-					    .detail("Server", server->getId())
+-					    .detail("StoreType", "?");
+-					status.isUndesired = true;
+-					status.isWrongConfiguration = true;
+-				}
+-
+-				// An invalid wiggle server should set itself the right status. Otherwise, it cannot be re-included by
+-				// wiggler.
+-				auto invalidWiggleServer =
+-				    [](const AddressExclusion& addr, const DDTeamCollection* tc, const TCServerInfo* server) {
+-					    return !tc->wigglingId.present() || server->getId() != tc->wigglingId.get();
+-				    };
+-				// If the storage server is in the excluded servers list, it is undesired
+-				NetworkAddress a = server->getLastKnownInterface().address();
+-				AddressExclusion worstAddr(a.ip, a.port);
+-				DDTeamCollection::Status worstStatus = self->excludedServers.get(worstAddr);
+-
+-				if (worstStatus == DDTeamCollection::Status::WIGGLING && invalidWiggleServer(worstAddr, self, server)) {
+-					TraceEvent(SevInfo, "InvalidWiggleServer", self->distributorId)
+-					    .detail("Address", worstAddr.toString())
+-					    .detail("ServerId", server->getId())
+-					    .detail("WigglingId", self->wigglingId.present() ? self->wigglingId.get().toString() : "");
+-					worstStatus = DDTeamCollection::Status::NONE;
+-				}
+-				otherChanges.push_back(self->excludedServers.onChange(worstAddr));
+-
+-				for (int i = 0; i < 3; i++) {
+-					if (i > 0 && !server->getLastKnownInterface().secondaryAddress().present()) {
+-						break;
++					if (self->removeFailedServer.canBeSet()) {
++						self->removeFailedServer.send(server->getId());
+ 					}
+-					AddressExclusion testAddr;
+-					if (i == 0)
+-						testAddr = AddressExclusion(a.ip);
+-					else if (i == 1)
+-						testAddr = AddressExclusion(server->getLastKnownInterface().secondaryAddress().get().ip,
+-						                            server->getLastKnownInterface().secondaryAddress().get().port);
+-					else if (i == 2)
+-						testAddr = AddressExclusion(server->getLastKnownInterface().secondaryAddress().get().ip);
+-					DDTeamCollection::Status testStatus = self->excludedServers.get(testAddr);
+-
+-					if (testStatus == DDTeamCollection::Status::WIGGLING &&
+-					    invalidWiggleServer(testAddr, self, server)) {
+-						TraceEvent(SevInfo, "InvalidWiggleServer", self->distributorId)
+-						    .detail("Address", worstAddr.toString())
+-						    .detail("ServerId", server->getId())
+-						    .detail("WigglingId", self->wigglingId.present() ? self->wigglingId.get().toString() : "");
+-						testStatus = DDTeamCollection::Status::NONE;
+-					}
+-
+-					if (testStatus > worstStatus) {
+-						worstStatus = testStatus;
+-						worstAddr = testAddr;
+-					}
+-					otherChanges.push_back(self->excludedServers.onChange(testAddr));
++					throw movekeys_conflict();
+ 				}
+ 
+-				if (worstStatus != DDTeamCollection::Status::NONE) {
+-					TraceEvent(SevWarn, "UndesiredStorageServer", self->distributorId)
+-					    .detail("Server", server->getId())
+-					    .detail("Excluded", worstAddr.toString());
+-					status.isUndesired = true;
+-					status.isWrongConfiguration = true;
+-
+-					if (worstStatus == DDTeamCollection::Status::WIGGLING && !isTss) {
+-						status.isWiggling = true;
+-						TraceEvent("PerpetualStorageWiggleSS", self->distributorId)
+-						    .detail("Primary", self->primary)
+-						    .detail("Server", server->getId())
+-						    .detail("ProcessId", server->getLastKnownInterface().locality.processId())
+-						    .detail("Address", worstAddr.toString());
+-					} else if (worstStatus == DDTeamCollection::Status::FAILED && !isTss) {
+-						TraceEvent(SevWarn, "FailedServerRemoveKeys", self->distributorId)
+-						    .detail("Server", server->getId())
+-						    .detail("Excluded", worstAddr.toString());
+-						wait(delay(0.0)); // Do not throw an error while still inside trackExcludedServers
+-						while (!ddEnabledState->isDDEnabled()) {
+-							wait(delay(1.0));
+-						}
+-						if (self->removeFailedServer.canBeSet()) {
+-							self->removeFailedServer.send(server->getId());
+-						}
+-						throw movekeys_conflict();
+-					}
+-				}
+-
+ 				failureTracker = storageServerFailureTracker(self, server, &status, addedVersion);
+ 				// We need to recruit new storage servers if the key value store type has changed
+ 				if (hasWrongDC || hasInvalidLocality || server->wrongStoreTypeToRemove.get()) {
+ 					self->restartRecruiting.trigger();
+ 				}
+ 
+-				if (lastIsUnhealthy && !status.isUnhealthy() && !isTss &&
+-				    (server->getTeams().size() < targetTeamNumPerServer || self->lastBuildTeamsFailed)) {
++				if (needsTeamsAgain(self, server, lastIsUnhealthy, status, isTss, targetTeamNumPerServer)) {
+ 					self->doBuildTeams = true;
+ 					self->restartTeamBuilder
+ 					    .trigger(); // This does not trigger building teams if there exist healthy teams
+@@ -1467,9 +2380,10 @@
+ 							// the server's machine locality is changed
+ 							if (machineLocalityChanged) {
+ 								// First handle the impact on the machine of the server on the old locality
+-								Reference<TCMachineInfo> machine = server->machine;
+-								ASSERT_GE(machine->serversOnMachine.size(), 1);
+-								if (machine->serversOnMachine.size() == 1) {
++								Reference<TCMachineInfo> machine = machineOf(*self, *server);
++								const size_t residents = residentsOf(*self, *machine).size();
++								ASSERT_GE(residents, 1);
++								if (residents == 1) {
+ 									// When server is the last server on the machine,
+ 									// remove the machine and the related machine team
+ 									self->removeMachine(machine);
+@@ -1477,18 +2391,7 @@
+ 								} else {
+ 									// we remove the server from the machine, and
+ 									// update locality entry for the machine and the global machineLocalityMap
+-									int serverIndex = -1;
+-									for (int i = 0; i < machine->serversOnMachine.size(); ++i) {
+-										if (machine->serversOnMachine[i].getPtr() == server) {
+-											// NOTE: now the machine's locality is wrong. Need update it whenever uses
+-											// it.
+-											serverIndex = i;
+-											machine->serversOnMachine[i] = machine->serversOnMachine.back();
+-											machine->serversOnMachine.pop_back();
+-											break; // Invariant: server only appear on the machine once
+-										}
+-									}
+-									ASSERT(serverIndex != -1);
++									leaveMachine(*self, *machine, server);
+ 									// NOTE: we do not update the machine's locality map even when
+ 									// its representative server is changed.
+ 								}
+@@ -1513,7 +2416,7 @@
+ 									Reference<TCMachineTeamInfo> machineTeam =
+ 									    self->checkAndCreateMachineTeam(serverTeam);
+ 									ASSERT(machineTeam.isValid());
+-									serverTeam->machineTeam = machineTeam;
++									moveIn(*serverTeam, machineTeam);
+ 								}
+ 							}
+ 
+@@ -1555,6 +2458,7 @@
+ 						recordTeamCollectionInfo = true;
+ 						// Restart the storeTracker for the new interface. This will cancel the previous
+ 						// keyValueStoreTypeTracker
++						VERIFY_ROSTER(self);
+ 						storageMetadataTracker = self->updateStorageMetadata(server);
+ 						hasWrongDC = !self->isCorrectDC(*server);
+ 						hasInvalidLocality = !self->isValidLocality(self->configuration.storagePolicy,
+@@ -1581,7 +2485,7 @@
+ 					when(wait(server->ssVersionTooFarBehind.onChange())) {}
+ 					when(wait(self->disableFailingLaggingServers.onChange())) {}
+ 					when(wait(server->longStorageQueue.onChange())) {
+-						int64_t threshold = calculateTeamStorageQueueThreshold(self->teams);
++						int64_t threshold = calculateTeamStorageQueueThreshold(self);
+ 						// threshold represents the queue length of majority teams
+ 						// team queue length is defined as the max queue size among all SSes of the team
+ 						if (server->longStorageQueue.get() < threshold) {
+@@ -1675,6 +2579,167 @@
+ 
+ 	// NOTE: this actor returns when the cluster is healthy and stable (no server is expected to be removed in a period)
+ 	// processingWiggle and processingUnhealthy indicate that some servers are going to be removed.
++#ifdef CRUSTACEAN
++	static void discardTeam(DDTeamCollection* self, Reference<TCTeamInfo> team) {
++		const bool found = self->removeTeam(team);
++		ASSERT(found);
++		self->addTeam(team->getServers(), IsInitialTeam::True, IsRedundantTeam::True);
++	}
++
++	static void restartBadTeamRemover(DDTeamCollection* self) {
++		self->doBuildTeams = true;
++		if (self->badTeamRemover.isReady()) {
++			self->badTeamRemover = removeBadTeams(self);
++			self->addActor.send(self->badTeamRemover);
++		}
++	}
++
++	static void reportBareServers(DDTeamCollection* self, const TCTeamInfo& team) {
++		for (const auto& server : team.getServers()) {
++			if (server->getTeams().empty()) {
++				TraceEvent(SevError, "MachineTeamRemoverTooAggressive", self->distributorId)
++				    .detail("Server", server->getId())
++				    .detail("ServerTeam", team.getDesc());
++				self->traceAllInfo(true);
++			}
++		}
++	}
++
++	static void discardMachineTeam(DDTeamCollection* self, CrustaceanSurplus surplus) {
++		Reference<TCMachineTeamInfo> machineTeam = self->machineTeams[surplus.position];
++		const CrustaceanTenancy tenancy(self);
++		for (auto team = tenancy.firstLodger(*machineTeam); team; team = tenancy.firstLodger(*machineTeam)) {
++			reportBareServers(self, *team);
++			discardTeam(self, team);
++			CODE_PROBE(true, "Removed machine team");
++		}
++		restartBadTeamRemover(self);
++		TraceEvent("MachineTeamRemover", self->distributorId)
++		    .detail("MachineTeamIDToRemove", machineTeam->id().shortString())
++		    .detail("MachineTeamToRemove", machineTeam->getMachineIDsStr())
++		    .detail("NumProcessTeamsOnTheMachineTeam", surplus.count)
++		    .detail("CurrentMachineTeams", self->machineTeams.size())
++		    .detail("DesiredMachineTeams", surplus.desired);
++		const bool found = self->removeMachineTeam(machineTeam);
++		ASSERT(found);
++	}
++
++	static void discardServerTeam(DDTeamCollection* self, CrustaceanSurplus surplus) {
++		Reference<TCTeamInfo> team = self->teams[surplus.position];
++		discardTeam(self, team);
++		CODE_PROBE(true, "Marked team as a bad team");
++		restartBadTeamRemover(self);
++		TraceEvent("ServerTeamRemover", self->distributorId)
++		    .detail("ServerTeamToRemove", team->getServerIDsStr())
++		    .detail("ServerTeamID", team->getTeamID())
++		    .detail("NumProcessTeamsOnTheServerTeam", surplus.count)
++		    .detail("CurrentServerTeams", surplus.teams)
++		    .detail("DesiredServerTeams", surplus.desired)
++		    .detail("Primary", self->primary);
++	}
++
++	static void finishMachineTeams(DDTeamCollection* self, CrustaceanClosing closing) {
++		TraceEvent("MachineTeamRemoverDone", self->distributorId)
++		    .detail("HealthyMachines", closing.healthy)
++		    .detail("CurrentMachineTeams", self->machineTeams.size())
++		    .detail("DesiredMachineTeams", closing.desired)
++		    .detail("NumMachineTeamsRemoved", closing.removed);
++		self->traceTeamCollectionInfo();
++	}
++
++	static void finishServerTeams(DDTeamCollection* self, CrustaceanClosing closing) {
++		TraceEvent("ServerTeamRemoverDone", self->distributorId)
++		    .detail("CurrentServerTeams", self->teams.size())
++		    .detail("DesiredServerTeams", closing.desired)
++		    .detail("NumServerTeamRemoved", closing.removed)
++		    .detail("Primary", self->primary);
++		self->traceTeamCollectionInfo();
++	}
++
++	static CrustaceanTeamStock takeStock(DDTeamCollection* self, CrustaceanKind kind) {
++		return kind == CrustaceanKind::Machines
++		           ? CrustaceanTeamStock{ self->machine_info.size(),
++			                          size_t(self->calculateHealthyMachineCount()),
++			                          self->machineTeams.size() }
++		           : CrustaceanTeamStock{ self->server_info.size(), self->server_info.size(), self->teams.size() };
++	}
++
++	static CrustaceanPick findSpare(DDTeamCollection* self, CrustaceanKind kind) {
++		const CrustaceanPlan plan(self->configuration);
++		const auto emptiest = [&]() {
++			return crustacean_roster_emptiest_machine_team(
++			    self, validationIsEnabled(BuggifyType::General) ? P_EXPENSIVE_VALIDATION : 0);
++		};
++		const auto machineTeam = [&]() {
++			return SERVER_KNOBS->TR_FLAG_REMOVE_MT_WITH_MOST_TEAMS
++			           ? crustacean_roster_most_shared_machine_team(self, plan)
++			           : emptiest();
++		};
++		return kind == CrustaceanKind::Machines ? machineTeam() : crustacean_roster_most_shared_team(self, plan);
++	}
++
++	static CrustaceanTeamPace crustaceanPace() {
++		return { SERVER_KNOBS->TR_REMOVE_MACHINE_TEAM_DELAY,
++			     SERVER_KNOBS->TR_REMOVE_SERVER_TEAM_DELAY / (g_network->isSimulated() ? 100 : 1),
++			     SERVER_KNOBS->TR_REMOVE_SERVER_TEAM_EXTRA_DELAY,
++			     SERVER_KNOBS->DD_STALL_CHECK_DELAY,
++			     double(SERVER_KNOBS->TR_LOW_SPACE_PIVOT_DELAY_SEC),
++			     SERVER_KNOBS->TARGET_AVAILABLE_SPACE_RATIO,
++			     SERVER_KNOBS->TR_REDUNDANT_TEAM_PERCENTAGE_THRESHOLD,
++			     size_t(SERVER_KNOBS->DESIRED_TEAMS_PER_SERVER),
++			     crustaceanAnswer(SERVER_KNOBS->PERPETUAL_WIGGLE_DISABLE_REMOVER) };
++	}
++
++	static CrustaceanTeamGround crustaceanGround(DDTeamCollection const* collection) {
++		using Self = DDTeamCollection*;
++		return { const_cast<Self>(collection),
++			     crustaceanServer(collection->distributorId),
++			     crustaceanAnswer(collection->primary),
++			     crustaceanPace(),
++			     [](void* self) -> CrustaceanPressure {
++			         return { crustaceanAnswer(Self(self)->zeroHealthyTeams->get()),
++				              crustaceanAnswer(Self(self)->processingUnhealthy->get()),
++				              crustaceanAnswer(Self(self)->processingWiggle->get()) };
++			     },
++			     [](void* self) {
++			         return toOperation(Self(self)->zeroHealthyTeams->onChange() ||
++				                        Self(self)->processingUnhealthy->onChange() ||
++				                        Self(self)->processingWiggle->onChange());
++			     },
++			     [](void* self) {
++			         const auto& pause = Self(self)->pauseWiggle;
++			         return !pause         ? CrustaceanWatch::Absent
++			                : pause->get() ? CrustaceanWatch::Paused
++			                               : CrustaceanWatch::Running;
++			     },
++			     [](void* self) { return toOperation(Self(self)->pauseWiggle->onChange()); },
++			     [](void* self) { return toOperation(Self(self)->initialFailureReactionDelay); },
++			     [](void* self) { return toOperation(Self(self)->addSubsetComplete.getFuture()); },
++			     [](void* self) { return toOperation(Self(self)->badTeamRemover); },
++			     [](void* self) {
++			         for (auto& team : Self(self)->badTeams) {
++				         team->tracker.cancel();
++			         }
++			         Self(self)->badTeams.clear();
++			     },
++			     [](void* self) { return Self(self)->teamPivots.pivotAvailableSpaceRatio; },
++			     [](void* self, CrustaceanKind kind) { return takeStock(Self(self), kind); },
++			     [](void* self, CrustaceanKind kind) { return findSpare(Self(self), kind); },
++			     [](void* self, CrustaceanKind kind, CrustaceanSurplus surplus) {
++			         (kind == CrustaceanKind::Machines ? discardMachineTeam : discardServerTeam)(Self(self), surplus);
++			     },
++			     [](void* self, CrustaceanKind kind, CrustaceanClosing closing) {
++			         (kind == CrustaceanKind::Machines ? finishMachineTeams : finishServerTeams)(Self(self), closing);
++			     } };
++	}
++
++	static Future<Void> waitUntilHealthy(DDTeamCollection const* self, double extraDelay, WaitWiggle waitWiggle) {
++		const auto wiggles = waitWiggle ? CrustaceanWiggles::Awaited : CrustaceanWiggles::Tolerated;
++		return CrustaceanActor<Void>::run([&](CrustaceanCompletion completion) {
++			return crustacean_thinning_calm(crustaceanGround(self), extraDelay, wiggles, completion);
++		});
++	}
++#else
+ 	ACTOR static Future<Void> waitUntilHealthy(DDTeamCollection const* self, double extraDelay, WaitWiggle waitWiggle) {
+ 		state int waitCount = 0;
+ 		loop {
+@@ -1708,7 +2773,15 @@
+ 			}
+ 		}
+ 	}
++#endif
+ 
++#ifdef CRUSTACEAN
++	static Future<Void> removeBadTeams(DDTeamCollection* self) {
++		return CrustaceanActor<Void>::run([&](CrustaceanCompletion completion) {
++			return crustacean_thinning_clear_discarded(crustaceanGround(self), completion);
++		});
++	}
++#else
+ 	ACTOR static Future<Void> removeBadTeams(DDTeamCollection* self) {
+ 		wait(self->initialFailureReactionDelay);
+ 		wait(self->waitUntilHealthy());
+@@ -1720,6 +2793,7 @@
+ 		self->badTeams.clear();
+ 		return Void();
+ 	}
++#endif
+ 
+ 	ACTOR static Future<Void> zeroServerLeftLoggerActor(DDTeamCollection* self, Reference<TCTeamInfo> team) {
+ 		wait(delay(SERVER_KNOBS->DD_TEAM_ZERO_SERVER_LEFT_LOG_DELAY));
+@@ -1796,6 +2870,7 @@
+ 				}
+ 			}
+ 
++			ROSTER(assess(self, crustaceanServer(interf.id()), status->isUnhealthy()));
+ 			self->server_status.set(interf.id(), *status);
+ 			if (status->isFailed) {
+ 				TraceEvent("RestartRecruiting", self->distributorId)
+@@ -1886,6 +2961,18 @@
+ 		}
+ 	}
+ 
++#ifdef CRUSTACEAN
++	static Future<Void> thinTeams(DDTeamCollection* self, CrustaceanKind kind) {
++		return CrustaceanActor<Void>::run([&](CrustaceanCompletion completion) {
++			return crustacean_thinning_run(crustaceanGround(self), kind, completion);
++		});
++	}
++
++	static Future<Void> machineTeamRemover(DDTeamCollection* self) {
++		return SERVER_KNOBS->TR_FLAG_DISABLE_MACHINE_TEAM_REMOVER ? Future<Void>(Void())
++		                                                          : thinTeams(self, CrustaceanKind::Machines);
++	}
++#else
+ 	ACTOR static Future<Void> machineTeamRemover(DDTeamCollection* self) {
+ 		state int numMachineTeamRemoved = 0;
+ 		loop {
+@@ -2012,7 +3099,14 @@
+ 			}
+ 		}
+ 	}
++#endif
+ 
++#ifdef CRUSTACEAN
++	static Future<Void> serverTeamRemover(DDTeamCollection* self) {
++		return SERVER_KNOBS->TR_FLAG_DISABLE_SERVER_TEAM_REMOVER ? Future<Void>(Void())
++		                                                         : thinTeams(self, CrustaceanKind::Servers);
++	}
++#else
+ 	ACTOR static Future<Void> serverTeamRemover(DDTeamCollection* self) {
+ 		state int numServerTeamRemoved = 0;
+ 		loop {
+@@ -2100,6 +3194,7 @@
+ 			}
+ 		}
+ 	}
++#endif
+ 
+ 	ACTOR static Future<Void> fixUnderReplicationLoop(DDTeamCollection* self) {
+ 		loop {
+@@ -2286,6 +3381,36 @@
+ 		return Void();
+ 	}
+ 
++#ifdef CRUSTACEAN
++	static bool pausesWiggle(DDTeamCollection* self, int count, int* extraTeamCount, int* pausePenalty) {
++		CrustaceanCaution caution{ *extraTeamCount, *pausePenalty };
++		const auto pause = crustacean_caution_judge(
++		    &caution,
++		    { count, self->healthyTeamCount, self->bestTeamKeepStuckCount, int32_t(self->teams.size()) },
++		    { SERVER_KNOBS->DD_STORAGE_WIGGLE_PAUSE_THRESHOLD, SERVER_KNOBS->DD_STORAGE_WIGGLE_STUCK_THRESHOLD },
++		    self->pauseWiggle->get() ? CrustaceanPause::Paused : CrustaceanPause::Running);
++		*extraTeamCount = caution.reserve;
++		*pausePenalty = caution.penalty;
++		return pause == CrustaceanPause::Paused;
++	}
++#else
++	static bool pausesWiggle(DDTeamCollection* self, int count, int* extraTeamCount, int* pausePenalty) {
++		const bool pauses = count >= SERVER_KNOBS->DD_STORAGE_WIGGLE_PAUSE_THRESHOLD || self->healthyTeamCount <= *extraTeamCount ||
++		                    self->bestTeamKeepStuckCount > SERVER_KNOBS->DD_STORAGE_WIGGLE_STUCK_THRESHOLD;
++		if (pauses) {
++			// if we pause wiggle not because the reason a, increase extraTeamCount. This helps avoid oscillation
++			// between pause and non-pause status.
++			if ((self->healthyTeamCount <= *extraTeamCount ||
++			     self->bestTeamKeepStuckCount > SERVER_KNOBS->DD_STORAGE_WIGGLE_PAUSE_THRESHOLD) &&
++			    !self->pauseWiggle->get()) {
++				*extraTeamCount = std::min(*extraTeamCount + *pausePenalty, (int)self->teams.size());
++				*pausePenalty = std::min(*pausePenalty * 2, (int)self->teams.size());
++			}
++		}
++		return pauses;
++	}
++#endif
++
+ 	ACTOR static Future<Void> clusterHealthCheckForPerpetualWiggle(DDTeamCollection* self, int* extraTeamCount) {
+ 		state int pausePenalty = 1;
+ 		loop {
+@@ -2296,16 +3421,7 @@
+ 			// a. DDQueue is busy with unhealthy relocation request
+ 			// b. healthy teams are not enough
+ 			// c. the overall disk space is not enough
+-			if (count >= SERVER_KNOBS->DD_STORAGE_WIGGLE_PAUSE_THRESHOLD || self->healthyTeamCount <= *extraTeamCount ||
+-			    self->bestTeamKeepStuckCount > SERVER_KNOBS->DD_STORAGE_WIGGLE_STUCK_THRESHOLD) {
+-				// if we pause wiggle not because the reason a, increase extraTeamCount. This helps avoid oscillation
+-				// between pause and non-pause status.
+-				if ((self->healthyTeamCount <= *extraTeamCount ||
+-				     self->bestTeamKeepStuckCount > SERVER_KNOBS->DD_STORAGE_WIGGLE_PAUSE_THRESHOLD) &&
+-				    !self->pauseWiggle->get()) {
+-					*extraTeamCount = std::min(*extraTeamCount + pausePenalty, (int)self->teams.size());
+-					pausePenalty = std::min(pausePenalty * 2, (int)self->teams.size());
+-				}
++			if (pausesWiggle(self, count, extraTeamCount, &pausePenalty)) {
+ 				self->pauseWiggle->set(true);
+ 				TraceEvent("PerpetualWigglePausedDueToClusterHealth")
+ 				    .detail("UnhealthyRelocation", count)
+@@ -2788,6 +3904,177 @@
+ 		return Void();
+ 	}
+ 
++#ifdef CRUSTACEAN
++	static std::vector<AddressExclusion> exclusionsForRecruiting(DDTeamCollection* self,
++	                                                             std::map<AddressExclusion, int>* numSSPerAddr) {
++		std::vector<CrustaceanTeamResident> residents;
++		for (const auto& [id, server] : self->server_and_tss_info) {
++			const auto interface = server->getLastKnownInterface();
++			const AddressExclusion home(interface.stableAddress().ip, interface.stableAddress().port);
++			const bool blocks = self->server_status.get(interface.id()).excludeOnRecruit();
++			if (blocks) {
++				TraceEvent(SevDebug, "DDRecruitExcl1")
++				    .detail("Primary", self->primary)
++				    .detail("Excluding", interface.address());
++				(*numSSPerAddr)[home]++;
++			}
++			residents.push_back(
++			    { toCrustacean(home), blocks ? CrustaceanOccupation::Blocking : CrustaceanOccupation::Ignored });
++		}
++		std::vector<CrustaceanTeamAddress> barred;
++		for (const auto& address : self->recruitingLocalities) {
++			barred.push_back(toCrustacean(AddressExclusion(address.ip, address.port)));
++		}
++		for (const auto& listed : self->excludedServers.getKeys()) {
++			if (self->excludedServers.get(listed) != DDTeamCollection::Status::NONE) {
++				TraceEvent(SevDebug, "DDRecruitExcl2")
++				    .detail("Primary", self->primary)
++				    .detail("Excluding", listed.toString());
++				barred.push_back(toCrustacean(listed));
++			}
++		}
++		for (const auto& invalid : self->invalidLocalityAddr) {
++			TraceEvent(SevDebug, "DDRecruitExclInvalidAddr").detail("Excluding", invalid.toString());
++			barred.push_back(toCrustacean(invalid));
++		}
++		struct Listing {
++			bool primary;
++			std::vector<AddressExclusion> excluded;
++		} listing{ self->primary, {} };
++		crustacean_recruiting_exclusions(
++		    { residents.data(), residents.size() },
++		    { barred.data(), barred.size() },
++		    { &listing,
++		      [](void* listing, CrustaceanTeamAddress address, size_t ignored) {
++			      TraceEvent(SevDebug, "DDRecruitExcl3")
++			          .detail("Primary", static_cast<Listing*>(listing)->primary)
++			          .detail("Excluding", toExclusion(address).toString())
++			          .detail("IgnoredCount", ignored);
++		      },
++		      [](void* listing, CrustaceanTeamAddress address) {
++			      static_cast<Listing*>(listing)->excluded.push_back(toExclusion(address));
++		      } });
++		return listing.excluded;
++	}
++
++	static CrustaceanTwins crustaceanTwins(DDTeamCollection* self, int tssToRecruit) {
++		return { tssToRecruit,
++			     self->tss_info_by_pair.size(),
++			     crustaceanAnswer(self->isTssRecruiting),
++			     crustaceanAnswer(self->zeroHealthyTeams->get()) };
++	}
++
++	static bool needsTwinAudit(DDTeamCollection* self, int tssToRecruit) {
++		return crustacean_twins_need_audit(crustaceanTwins(self, tssToRecruit)) == CrustaceanTeamAnswer::Yes;
++	}
++
++	static bool needsTwinAuditWhenUnhealthy(DDTeamCollection* self, int tssToRecruit) {
++		return crustacean_twins_need_audit_when_unhealthy(crustaceanTwins(self, tssToRecruit)) == CrustaceanTeamAnswer::Yes;
++	}
++
++	static TwinAssignment assignCandidate(DDTeamCollection* self,
++	                                      int tssToRecruit,
++	                                      bool hasHealthyTeam,
++	                                      const TSSPairState& held,
++	                                      const LocalityData& locality) {
++		const auto place = !held.active                ? CrustaceanTeamHeld::Nothing
++		                   : held.inDataZone(locality) ? CrustaceanTeamHeld::Here
++		                                               : CrustaceanTeamHeld::Elsewhere;
++		return crustacean_twins_assign(crustaceanTwins(self, tssToRecruit), crustaceanAnswer(hasHealthyTeam), place);
++	}
++
++	static TwinAudit auditTwins(DDTeamCollection* self, int tssToRecruit) {
++		return crustacean_twins_audit(crustaceanTwins(self, tssToRecruit));
++	}
++#else
++	static std::vector<AddressExclusion> exclusionsForRecruiting(DDTeamCollection* self,
++	                                                             std::map<AddressExclusion, int>* numSSPerAddr) {
++		std::map<AddressExclusion, int> numSSIgnoredPerAddr;
++		std::set<AddressExclusion> exclusions;
++		// Exclude existing servers running SS from being recruited again.
++		for (auto s = self->server_and_tss_info.begin(); s != self->server_and_tss_info.end(); ++s) {
++			auto serverStatus = self->server_status.get(s->second->getLastKnownInterface().id());
++			auto addr = s->second->getLastKnownInterface().stableAddress();
++			AddressExclusion addrExcl(addr.ip, addr.port);
++			if (serverStatus.excludeOnRecruit()) {
++				TraceEvent(SevDebug, "DDRecruitExcl1")
++				    .detail("Primary", self->primary)
++				    .detail("Excluding", s->second->getLastKnownInterface().address());
++				exclusions.insert(addrExcl);
++				(*numSSPerAddr)[addrExcl]++; // increase from 0
++			} else {
++				numSSIgnoredPerAddr[addrExcl]++;
++			}
++		}
++		for (auto addr : self->recruitingLocalities) {
++			exclusions.insert(AddressExclusion(addr.ip, addr.port));
++		}
++
++		auto excl = self->excludedServers.getKeys();
++		for (const auto& s : excl) {
++			if (self->excludedServers.get(s) != DDTeamCollection::Status::NONE) {
++				TraceEvent(SevDebug, "DDRecruitExcl2")
++				    .detail("Primary", self->primary)
++				    .detail("Excluding", s.toString());
++				exclusions.insert(s);
++			}
++		}
++
++		// Exclude workers that have invalid locality
++		for (auto& addr : self->invalidLocalityAddr) {
++			TraceEvent(SevDebug, "DDRecruitExclInvalidAddr").detail("Excluding", addr.toString());
++			exclusions.insert(addr);
++		}
++
++		for (auto& it : numSSIgnoredPerAddr) {
++			if (it.second > 2) {
++				// In this case, we know initialize storage will skip recruiting this host due to too many
++				// storages already on the process. Exclude it from the request to the CC to try to find a
++				// better fit, especially in the critical recruitment case. This is temporary while storages are
++				// in this state. Either these failed storages will eventually have data moved away, which will
++				// trigger restartRecruiting again, or the host will become healthy again, in which case we
++				// won't need to recruit on it and it would be counted with Excl1.
++				exclusions.insert(it.first);
++				TraceEvent(SevDebug, "DDRecruitExcl3")
++				    .detail("Primary", self->primary)
++				    .detail("Excluding", it.first.toString())
++				    .detail("IgnoredCount", it.second);
++			}
++		}
++		return std::vector<AddressExclusion>(exclusions.begin(), exclusions.end());
++	}
++
++	static bool needsTwinAudit(DDTeamCollection* self, int tssToRecruit) {
++		return (tssToRecruit < 0 || self->zeroHealthyTeams->get()) &&
++		       (self->isTssRecruiting || (self->zeroHealthyTeams->get() && self->tss_info_by_pair.size() > 0));
++	}
++
++	static bool needsTwinAuditWhenUnhealthy(DDTeamCollection* self, int tssToRecruit) {
++		return self->zeroHealthyTeams->get() && (self->isTssRecruiting || self->tss_info_by_pair.size() > 0);
++	}
++
++	static TwinAssignment assignCandidate(DDTeamCollection* self,
++	                                      int tssToRecruit,
++	                                      bool hasHealthyTeam,
++	                                      const TSSPairState& held,
++	                                      const LocalityData& locality) {
++		const bool pairs = held.active && held.inDataZone(locality);
++		const bool holds = hasHealthyTeam && !held.active && tssToRecruit > 0;
++		return holds ? TwinAssignment::Hold : pairs ? TwinAssignment::Pair : TwinAssignment::Alone;
++	}
++
++	static TwinAudit auditTwins(DDTeamCollection* self, int tssToRecruit) {
++		const bool cancels = self->isTssRecruiting && (tssToRecruit < 0 || self->zeroHealthyTeams->get());
++		const int kills = std::min((int)self->tss_info_by_pair.size(),
++		                           std::max(-tssToRecruit, self->zeroHealthyTeams->get() ? 1 : 0));
++		return { cancels                   ? TwinResponse::Cancel
++			     : kills > 0               ? TwinResponse::Kill
++			     : self->isTssRecruiting ? TwinResponse::Recheck
++			                               : TwinResponse::Rest,
++			     size_t(kills) };
++	}
++#endif
++
+ 	ACTOR static Future<Void> storageRecruiter(
+ 	    DDTeamCollection* self,
+ 	    Reference<IAsyncListener<RequestStream<RecruitStorageRequest>>> recruitStorage,
+@@ -2796,7 +4083,6 @@
+ 		state RecruitStorageRequest lastRequest;
+ 		state bool hasHealthyTeam;
+ 		state std::map<AddressExclusion, int> numSSPerAddr;
+-		state std::map<AddressExclusion, int> numSSIgnoredPerAddr;
+ 
+ 		// tss-specific recruitment state
+ 		state int32_t targetTSSInDC = 0;
+@@ -2827,73 +4113,15 @@
+ 
+ 					// if we need to get rid of some TSS processes, signal to either cancel recruitment or kill existing
+ 					// TSS processes
+-					if (!pendingTSSCheck && (tssToRecruit < 0 || self->zeroHealthyTeams->get()) &&
+-					    (self->isTssRecruiting ||
+-					     (self->zeroHealthyTeams->get() && self->tss_info_by_pair.size() > 0))) {
++					if (!pendingTSSCheck && needsTwinAudit(self, tssToRecruit)) {
+ 						checkTss = self->initialFailureReactionDelay;
+ 					}
+ 				}
+ 				numSSPerAddr.clear();
+-				numSSIgnoredPerAddr.clear();
+ 				hasHealthyTeam = (self->healthyTeamCount != 0);
+ 				RecruitStorageRequest rsr;
+-				std::set<AddressExclusion> exclusions;
+-				// Exclude existing servers running SS from being recruited again.
+-				for (auto s = self->server_and_tss_info.begin(); s != self->server_and_tss_info.end(); ++s) {
+-					auto serverStatus = self->server_status.get(s->second->getLastKnownInterface().id());
+-					auto addr = s->second->getLastKnownInterface().stableAddress();
+-					AddressExclusion addrExcl(addr.ip, addr.port);
+-					if (serverStatus.excludeOnRecruit()) {
+-						TraceEvent(SevDebug, "DDRecruitExcl1")
+-						    .detail("Primary", self->primary)
+-						    .detail("Excluding", s->second->getLastKnownInterface().address());
+-						exclusions.insert(addrExcl);
+-						numSSPerAddr[addrExcl]++; // increase from 0
+-					} else {
+-						numSSIgnoredPerAddr[addrExcl]++;
+-					}
+-				}
+-				for (auto addr : self->recruitingLocalities) {
+-					exclusions.insert(AddressExclusion(addr.ip, addr.port));
+-				}
+-
+-				auto excl = self->excludedServers.getKeys();
+-				for (const auto& s : excl) {
+-					if (self->excludedServers.get(s) != DDTeamCollection::Status::NONE) {
+-						TraceEvent(SevDebug, "DDRecruitExcl2")
+-						    .detail("Primary", self->primary)
+-						    .detail("Excluding", s.toString());
+-						exclusions.insert(s);
+-					}
+-				}
+-
+-				// Exclude workers that have invalid locality
+-				for (auto& addr : self->invalidLocalityAddr) {
+-					TraceEvent(SevDebug, "DDRecruitExclInvalidAddr").detail("Excluding", addr.toString());
+-					exclusions.insert(addr);
+-				}
+-
+-				for (auto& it : numSSIgnoredPerAddr) {
+-					if (it.second > 2) {
+-						// In this case, we know initialize storage will skip recruiting this host due to too many
+-						// storages already on the process. Exclude it from the request to the CC to try to find a
+-						// better fit, especially in the critical recruitment case. This is temporary while storages are
+-						// in this state. Either these failed storages will eventually have data moved away, which will
+-						// trigger restartRecruiting again, or the host will become healthy again, in which case we
+-						// won't need to recruit on it and it would be counted with Excl1.
+-						exclusions.insert(it.first);
+-						TraceEvent(SevDebug, "DDRecruitExcl3")
+-						    .detail("Primary", self->primary)
+-						    .detail("Excluding", it.first.toString())
+-						    .detail("IgnoredCount", it.second);
+-					}
+-				}
+-
++				rsr.excludeAddresses = exclusionsForRecruiting(self, &numSSPerAddr);
+ 				rsr.criticalRecruitment = !hasHealthyTeam;
+-				for (auto it : exclusions) {
+-					rsr.excludeAddresses.push_back(it);
+-				}
+-
+ 				rsr.includeDCs = self->includedDCs;
+ 
+ 				TraceEvent(rsr.criticalRecruitment ? SevWarn : SevInfo, "DDRecruiting")
+@@ -2929,7 +4157,9 @@
+ 							    .detail("NumExistingSS", numExistingSS);
+ 						}
+ 
+-						if (hasHealthyTeam && !tssState->active && tssToRecruit > 0) {
++						const TwinAssignment assignment =
++						    assignCandidate(self, tssToRecruit, hasHealthyTeam, *tssState, candidateWorker.worker.locality);
++						if (assignment == TwinAssignment::Hold) {
+ 							TraceEvent("TSS_Recruit", self->distributorId)
+ 							    .detail("Stage", "HoldTSS")
+ 							    .detail("Addr", candidateSSAddr.toString())
+@@ -2945,7 +4175,7 @@
+ 							    initializeStorage(self, candidateWorker, ddEnabledState, true, tssState));
+ 							checkTss = self->initialFailureReactionDelay;
+ 						} else {
+-							if (tssState->active && tssState->inDataZone(candidateWorker.worker.locality)) {
++							if (assignment == TwinAssignment::Pair) {
+ 								CODE_PROBE(true, "TSS recruits pair in same dc/datahall");
+ 								self->isTssRecruiting = false;
+ 								TraceEvent("TSS_Recruit", self->distributorId)
+@@ -2970,18 +4200,13 @@
+ 						fCandidateWorker = Future<RecruitStorageReply>();
+ 					}
+ 					when(wait(self->zeroHealthyTeams->onChange())) {
+-						if (!pendingTSSCheck && self->zeroHealthyTeams->get() &&
+-						    (self->isTssRecruiting || self->tss_info_by_pair.size() > 0)) {
++						if (!pendingTSSCheck && needsTwinAuditWhenUnhealthy(self, tssToRecruit)) {
+ 							checkTss = self->initialFailureReactionDelay;
+ 						}
+ 					}
+ 					when(wait(checkTss)) {
+-						bool cancelTss = self->isTssRecruiting && (tssToRecruit < 0 || self->zeroHealthyTeams->get());
+-						// Can't kill more tss' than we have. Kill 1 if zero healthy teams, otherwise kill enough to get
+-						// back to the desired amount
+-						int tssToKill = std::min((int)self->tss_info_by_pair.size(),
+-						                         std::max(-tssToRecruit, self->zeroHealthyTeams->get() ? 1 : 0));
+-						if (cancelTss) {
++						const TwinAudit audit = auditTwins(self, tssToRecruit);
++						if (audit.response == TwinResponse::Cancel) {
+ 							CODE_PROBE(tssToRecruit < 0, "tss recruitment cancelled due to too many TSS");
+ 							CODE_PROBE(self->zeroHealthyTeams->get(),
+ 							           "tss recruitment cancelled due zero healthy teams");
+@@ -2994,9 +4219,9 @@
+ 
+ 							pendingTSSCheck = true;
+ 							checkTss = delay(SERVER_KNOBS->TSS_DD_CHECK_INTERVAL);
+-						} else if (tssToKill > 0) {
++						} else if (audit.response == TwinResponse::Kill) {
+ 							auto itr = self->tss_info_by_pair.begin();
+-							for (int i = 0; i < tssToKill; i++, itr++) {
++							for (int i = 0; i < audit.kills; i++, itr++) {
+ 								UID tssId = itr->second->getId();
+ 								StorageServerInterface tssi = itr->second->getLastKnownInterface();
+ 
+@@ -3021,7 +4246,7 @@
+ 							// a change to join teams and stuff before killing another TSS
+ 							pendingTSSCheck = true;
+ 							checkTss = delay(SERVER_KNOBS->TSS_DD_CHECK_INTERVAL);
+-						} else if (self->isTssRecruiting) {
++						} else if (audit.response == TwinResponse::Recheck) {
+ 							// check again later in case we need to cancel recruitment
+ 							pendingTSSCheck = true;
+ 							checkTss = delay(SERVER_KNOBS->TSS_DD_CHECK_INTERVAL);
+@@ -3453,7 +4678,7 @@
+ 			teams = self->teams;
+ 			// Perform deep copy so we have a consistent snapshot, even if yields are performed
+ 			for (const auto& [machineId, info] : self->machine_info) {
+-				machine_info.emplace(machineId, info->clone());
++				machine_info.emplace(machineId, snapshotOf(*self, *info));
+ 			}
+ 			machineTeams = self->machineTeams;
+ 			// internedLocalityRecordKeyNameStrings = self->machineLocalityMap._keymap->_lookuparray;
+@@ -3491,7 +4716,7 @@
+ 				    .detail("ServerInfoIndex", i)
+ 				    .detail("ServerID", server->first.toString())
+ 				    .detail("ServerTeamOwned", server->second->getTeams().size())
+-				    .detail("MachineID", server->second->machine->machineID.contents().toString())
++				    .detail("MachineID", residenceOf(*self, *server->second).get().contents().toString())
+ 				    .detail("Primary", self->isPrimary())
+ 				    .detail("IsInDesiredDC", server->second->isInDesiredDC())
+ 				    .detail("DataInFlightToServer", server->second->getDataInFlightToServer())
+@@ -3517,10 +4742,9 @@
+ 
+ 				TraceEvent e("ServerStatus", self->getDistributorId());
+ 				e.detail("ServerUID", uid)
+-				    .detail("MachineIsValid", server_info[uid]->machine.isValid())
+-				    .detail("IsMachineHealthy", self->isMachineHealthy(server_info[uid]->machine))
+-				    .detail("MachineTeamSize",
+-				            server_info[uid]->machine.isValid() ? server_info[uid]->machine->machineTeams.size() : -1)
++				    .detail("MachineIsValid", residenceOf(*self, *server_info[uid]).present())
++				    .detail("IsMachineHealthy", self->isMachineHealthy(machineOf(*self, *server_info[uid])))
++				    .detail("MachineTeamSize", machineTeamsNear(*self, *server_info[uid]))
+ 				    .detail("Primary", self->isPrimary());
+ 
+ 				// ServerStatus might not be known if server was very recently added and
+@@ -3632,7 +4856,7 @@
+ 				TraceEvent("MachineTeamInfo", self->getDistributorId())
+ 				    .detail("TeamIndex", i)
+ 				    .detail("MachineIDs", team->getMachineIDsStr())
+-				    .detail("ServerTeams", team->getServerTeams().size())
++				    .detail("ServerTeams", lodgerCount(*self, *team))
+ 				    .detail("Primary", self->isPrimary());
+ 				if (++traceEventsPrinted % SERVER_KNOBS->DD_TEAMS_INFO_PRINT_YIELD_COUNT == 0) {
+ 					wait(yield());
+@@ -3680,6 +4904,7 @@
+ 	}
+ }; // class DDTeamCollectionImpl
+ 
++#ifndef CRUSTACEAN
+ void DDTeamCollection::updateAvailableSpacePivots() {
+ 	std::vector<double> teamAvailableSpace;
+ 	for (int i = 0; i < teams.size(); ++i) {
+@@ -3773,11 +4998,25 @@
+ 	    .detail("PivotCpuRatio", teamPivots.pivotCPU);
+ }
+ 
++#endif
++
+ void DDTeamCollection::updateTeamPivotValues() {
+ 	if (now() - teamPivots.lastPivotValuesUpdate >= SERVER_KNOBS->DD_TEAM_PIVOT_UPDATE_DELAY) {
++#ifdef CRUSTACEAN
++		VERIFY_ROSTER(this);
++		const auto pivots = crustacean_chooser_update_pivots(
++		    this,
++		    crustaceanRules(),
++		    DDTeamCollectionImpl::crustaceanLedger(this),
++		    { teamPivots.pivotAvailableSpaceRatio, teamPivots.pivotCPU, teamPivots.minTeamAvgCPU });
++		teamPivots.pivotAvailableSpaceRatio = pivots.space;
++		teamPivots.pivotCPU = pivots.cpu;
++		teamPivots.minTeamAvgCPU = pivots.leastCpu;
++#else
+ 		updateAvailableSpacePivots();
+ 		updateCpuPivots();
+ 		updateTeamEligibility();
++#endif
+ 		teamPivots.lastPivotValuesUpdate = now();
+ 	}
+ }
+@@ -3804,6 +5043,9 @@
+ 		return Reference<TCMachineTeamInfo>();
+ 	}
+ 
++#ifdef CRUSTACEAN
++	return CrustaceanTenancy(this).machineTeamOf(machineIDs);
++#else
+ 	Standalone<StringRef> machineID = machineIDs[0];
+ 	for (auto& machineTeam : get(machine_info, machineID)->machineTeams) {
+ 		if (machineTeam->getMachineIDs() == machineIDs) {
+@@ -3812,6 +5054,7 @@
+ 	}
+ 
+ 	return Reference<TCMachineTeamInfo>();
++#endif
+ }
+ 
+ void DDTeamCollection::traceServerInfo() const {
+@@ -3823,7 +5066,7 @@
+ 		    .detail("ServerInfoIndex", i++)
+ 		    .detail("ServerID", serverID.toString())
+ 		    .detail("ServerTeamOwned", server->getTeams().size())
+-		    .detail("MachineID", server->machine->machineID.contents().toString())
++		    .detail("MachineID", residenceOf(*this, *server).get().contents().toString())
+ 		    .detail("StoreType", server->getStoreType().toString())
+ 		    .detail("InDesiredDC", server->isInDesiredDC());
+ 	}
+@@ -3836,11 +5079,8 @@
+ 		    .detail("ServerID", serverID)
+ 		    .detail("Healthy", !status.isUnhealthy())
+ 		    .detail("StatusString", status.toString())
+-		    .detail("MachineIsValid", get(server_info, serverID)->machine.isValid())
+-		    .detail("MachineTeamSize",
+-		            get(server_info, serverID)->machine.isValid()
+-		                ? get(server_info, serverID)->machine->machineTeams.size()
+-		                : -1);
++		    .detail("MachineIsValid", residenceOf(*this, *server.second).present())
++		    .detail("MachineTeamSize", machineTeamsNear(*this, *server.second));
+ 	}
+ }
+ 
+@@ -3874,6 +5114,9 @@
+ }
+ 
+ bool DDTeamCollection::isMachineHealthy(Reference<TCMachineInfo> const& machine) const {
++#ifdef CRUSTACEAN
++	return machine.isValid() && CrustaceanTenancy(this).isHealthy(machine->machineID);
++#else
+ 	if (!machine.isValid() || machine_info.find(machine->machineID) == machine_info.end() ||
+ 	    machine->serversOnMachine.empty()) {
+ 		return false;
+@@ -3887,6 +5130,7 @@
+ 	}
+ 
+ 	return false;
++#endif
+ }
+ 
+ bool DDTeamCollection::teamContainsFailedServer(Reference<TCTeamInfo> team) const {
+@@ -3910,6 +5154,7 @@
+ 	return false;
+ }
+ 
++#ifndef CRUSTACEAN
+ Optional<Reference<IDataDistributionTeam>> DDTeamCollection::findTeamFromServers(const std::vector<UID>& servers,
+                                                                                  bool wantHealthy) {
+ 	const std::set<UID> completeSources(servers.begin(), servers.end());
+@@ -3935,6 +5180,8 @@
+ 	return Optional<Reference<IDataDistributionTeam>>();
+ }
+ 
++#endif
++
+ Future<Void> DDTeamCollection::logOnCompletion(Future<Void> signal) {
+ 	return DDTeamCollectionImpl::logOnCompletion(this, signal);
+ }
+@@ -3997,6 +5244,16 @@
+ }
+ 
+ bool DDTeamCollection::allServersHaveMinAvailableSpace(double minAvailableSpaceRatio) const {
++#ifdef CRUSTACEAN
++	const auto room = crustacean_upkeep_room(this, minAvailableSpaceRatio);
++	const UID server(room.server.high, room.server.low);
++	if (room.found == CrustaceanFound::Unmeasured) {
++		TraceEvent(SevDebug, "AllServersHaveMinAvailableSpaceNoMetrics").detail("Server", server);
++	} else if (room.found == CrustaceanFound::Lacking) {
++		TraceEvent(SevDebug, "AllServersHaveMinAvailableSpaceNotTrue").detail("Server", server);
++	}
++	return room.found == CrustaceanFound::Idle;
++#else
+ 	for (auto& [id, s] : server_info) {
+ 		// If a healthy SS don't have storage metrics, skip this round
+ 		if (server_status.get(s->getId()).isUnhealthy() || !s->metricsPresent()) {
+@@ -4011,9 +5268,25 @@
+ 	}
+ 
+ 	return true;
++#endif
+ }
+ 
+ double DDTeamCollection::loadBytesBalanceRatio(int64_t smallLoadThreshold) const {
++#ifdef CRUSTACEAN
++	const auto [found, server, loads] = crustacean_upkeep_balance(this, smallLoadThreshold, 0);
++	if (found == CrustaceanFound::Unmeasured) {
++		TraceEvent(SevDebug, "LoadBytesBalanceRatioNoMetrics").detail("Server", UID(server.high, server.low));
++	} else {
++		TraceEvent(SevDebug, "LoadBytesBalanceRatioMetrics")
++		    .detail("TotalLoad", loads.total)
++		    .detail("MinLoadBytes", loads.least)
++		    .detail("SmallLoadThreshold", smallLoadThreshold)
++		    .detail("Count", loads.servers);
++	}
++	CODE_PROBE(found == CrustaceanFound::Idle, "The cluster load is small enough to ignore load bytes balance.");
++	const double measured = found == CrustaceanFound::Idle ? 1 : loads.least / loads.average;
++	return found == CrustaceanFound::Unmeasured ? 0 : measured;
++#else
+ 	double minLoadBytes = std::numeric_limits<double>::max();
+ 	double totalLoadBytes = 0;
+ 	int count = 0;
+@@ -4044,9 +5317,29 @@
+ 	}
+ 
+ 	return minLoadBytes / avgLoad;
++#endif
+ }
+ 
+ int DDTeamCollection::numSSToBeLoadBytesBalanced(int64_t smallLoadThreshold) const {
++#ifdef CRUSTACEAN
++	const auto [found, server, loads] = crustacean_upkeep_balance(
++	    this, smallLoadThreshold, SERVER_KNOBS->PERPETUAL_WIGGLE_MIN_BYTES_BALANCE_RATIO);
++	int light = INT_MAX;
++	if (found == CrustaceanFound::Unmeasured) {
++		TraceEvent(SevDebug, "NumSSToBeLoadBytesBalancedNoMetrics").detail("Server", UID(server.high, server.low));
++	} else if (found == CrustaceanFound::Loaded) {
++		light = loads.light;
++		TraceEvent(SevDebug, "NumSSToBeLoadBytesBalancedMetrics")
++		    .detail("NumSSToBeLoadBytesBalanced", light)
++		    .detail("TotalLoad", loads.total)
++		    .detail("AvgLoad", loads.average)
++		    .detail("SmallLoadThreshold", smallLoadThreshold)
++		    .detail("Count", loads.servers);
++	} else if (loads.servers > 0) {
++		light = 0;
++	}
++	return light;
++#else
+ 	double totalLoadBytes = 0;
+ 	int count = 0;
+ 	for (auto& [id, s] : server_info) {
+@@ -4091,6 +5384,7 @@
+ 	    .detail("Count", count);
+ 
+ 	return numSSToBeLoadBytesBalanced;
++#endif
+ }
+ 
+ Future<Void> DDTeamCollection::storageServerFailureTracker(TCServerInfo* server,
+@@ -4257,6 +5551,9 @@
+ }
+ 
+ void DDTeamCollection::resetLocalitySet() {
++#ifdef CRUSTACEAN
++	crustacean_roster_redraw(this);
++#else
+ 	storageServerSet = Reference<LocalitySet>(new LocalityMap<UID>());
+ 	LocalityMap<UID>* storageServerMap = (LocalityMap<UID>*)storageServerSet.getPtr();
+ 
+@@ -4264,9 +5561,17 @@
+ 		it.second->localityEntry =
+ 		    storageServerMap->add(it.second->getLastKnownInterface().locality, &it.second->getId());
+ 	}
++#endif
+ }
+ 
+ bool DDTeamCollection::satisfiesPolicy(const std::vector<Reference<TCServerInfo>>& team, int amount) const {
++#ifdef CRUSTACEAN
++	std::vector<CrustaceanServer> servers;
++	for (int i = 0; i < (amount == -1 ? team.size() : amount); i++) {
++		servers.push_back(crustaceanServer(team[i]->getId()));
++	}
++	return crustacean_roster_satisfies(this, CrustaceanPlan(configuration), { servers.data(), servers.size() });
++#else
+ 	std::vector<LocalityEntry> forcedEntries, resultEntries;
+ 	if (amount == -1) {
+ 		amount = team.size();
+@@ -4279,6 +5584,7 @@
+ 
+ 	bool result = storageServerSet->selectReplicas(configuration.storagePolicy, forcedEntries, resultEntries);
+ 	return result && resultEntries.size() == 0;
++#endif
+ }
+ 
+ DDTeamCollection::DDTeamCollection(DDTeamCollectionInitParams const& params)
+@@ -4303,6 +5609,7 @@
+         makeReference<EventCacheHolder>("StorageServerRecruitment_" + params.distributorId.toString())),
+     primary(params.primary), distributorId(params.distributorId), underReplication(false),
+     configuration(params.configuration), storageServerSet(new LocalityMap<UID>()) {
++	ROSTER(open(this));
+ 
+ 	if (!primary || configuration.usableRegions == 1) {
+ 		TraceEvent("DDTrackerStarting", distributorId)
+@@ -4367,6 +5674,7 @@
+ 	}
+ 
+ 	storageWiggler->teamCollection = nullptr;
++	ROSTER(close(this));
+ 	// TraceEvent("DDTeamCollectionDestructed", distributorId)
+ 	//    .detail("Primary", primary)
+ 	//    .detail("ServerTrackerDestroyed", server_info.size());
+@@ -4394,6 +5702,11 @@
+ }
+ 
+ std::vector<UID> DDTeamCollection::getRandomHealthyTeam(const UID& excludeServer) {
++#ifdef CRUSTACEAN
++	std::vector<UID> members;
++	crustacean_roster_random_team_without(this, crustaceanServer(excludeServer), &members, crustaceanCollect);
++	return members;
++#else
+ 	std::vector<int> candidates, backup;
+ 	for (int i = 0; i < teams.size(); ++i) {
+ 		if (teams[i]->isHealthy() && !teams[i]->hasServer(excludeServer)) {
+@@ -4423,6 +5736,7 @@
+ 	}
+ 
+ 	return std::vector<UID>();
++#endif
+ }
+ 
+ int64_t DDTeamCollection::getDebugTotalDataInFlight() const {
+@@ -4453,6 +5767,11 @@
+ }
+ 
+ void DDTeamCollection::evaluateTeamQuality() const {
++#ifdef CRUSTACEAN
++	ASSERT_EQ(allServers.size(), server_info.size());
++	const bool lenient = !SERVER_KNOBS->DD_VALIDATE_SERVER_TEAM_COUNT_AFTER_BUILD_TEAM || lastBuildTeamsFailed;
++	crustacean_roster_report_quality(this, CrustaceanPlan(configuration), crustaceanServer(distributorId), lenient);
++#else
+ 	int teamCount = teams.size(), serverCount = allServers.size();
+ 	double teamsPerServer = (double)teamCount * configuration.storageTeamSize / serverCount;
+ 	const int targetTeamNumPerServer =
+@@ -4502,8 +5821,10 @@
+ 	    .detail("ServerMaxTeams", maxTeams)
+ 	    .detail("MachineMinTeams", minMachineTeams)
+ 	    .detail("MachineMaxTeams", maxMachineTeams);
++#endif
+ }
+ 
++#ifndef CRUSTACEAN
+ int DDTeamCollection::overlappingMembers(const std::vector<UID>& team) const {
+ 	if (team.empty()) {
+ 		return 0;
+@@ -4575,6 +5896,8 @@
+ 	return maxMatchingServers;
+ }
+ 
++#endif
++
+ void DDTeamCollection::cleanupLargeTeams() {
+ 	for (int t = 0; t < std::min<int>(largeTeams.size(), SERVER_KNOBS->DD_MAXIMUM_LARGE_TEAM_CLEANUP); t++) {
+ 		if (!shardsAffectedByTeamFailure->hasShards(
+@@ -4600,6 +5923,7 @@
+ 	return healthy.size();
+ }
+ 
++#ifndef CRUSTACEAN
+ struct ServerPriority {
+ 	int healthyShards = 0;
+ 	int unhealthyShards = 0;
+@@ -4623,9 +5947,55 @@
+ 		}
+ 	}
+ };
++#endif
+ 
+ Reference<TCTeamInfo> DDTeamCollection::buildLargeTeam(int teamSize) {
++#ifdef CRUSTACEAN
+ 	cleanupLargeTeams();
++	std::vector<std::vector<CrustaceanServer>> servers;
++	std::vector<CrustaceanLargeTeam> known;
++	for (const auto& team : largeTeams) {
++		servers.push_back(crustaceanServers(team->getServerIDs()));
++		const int shards = shardsAffectedByTeamFailure->getNumberOfShards(
++		    ShardsAffectedByTeamFailure::Team(team->getServerIDs(), primary));
++		known.push_back({ { servers.back().data(), servers.back().size() }, size_t(shards), !team->isHealthy() });
++	}
++	std::vector<UID> members;
++	const auto gathered =
++	    crustacean_roster_gather(this,
++	                             CrustaceanPlan(configuration),
++	                             { size_t(teamSize), size_t(std::max(0, SERVER_KNOBS->DD_MAX_SHARDS_ON_LARGE_TEAMS)) },
++	                             { known.data(), known.size() },
++	                             &members,
++	                             crustaceanCollect);
++	const auto existing = std::find_if(
++	    largeTeams.begin(), largeTeams.end(), [&members](const auto& team) { return team->getServerIDs() == members; });
++	Reference<TCTeamInfo> large;
++	if (gathered.outcome == CrustaceanHarvest::Crowded) {
++		TraceEvent(SevWarnAlways, "TooManyShardsOnLargeTeams", distributorId)
++		    .suppressFor(1.0)
++		    .detail("TeamCount", largeTeams.size())
++		    .detail("ShardCount", gathered.count);
++	} else if (gathered.outcome == CrustaceanHarvest::TooFew) {
++		TraceEvent(SevWarnAlways, "TooFewServersForLargeTeam", distributorId)
++		    .suppressFor(1.0)
++		    .detail("TeamSize", gathered.count)
++		    .detail("Desired", teamSize)
++		    .detail("SatisfiesPolicy", bool(gathered.satisfied));
++	} else if (existing != largeTeams.end()) {
++		large = *existing;
++	} else {
++		std::vector<Reference<TCServerInfo>> enlisted;
++		for (const auto& id : members) {
++			enlisted.push_back(server_info[id]);
++		}
++		large = makeReference<TCTeamInfo>(enlisted, Optional<Reference<TCTenantInfo>>());
++		large->tracker = teamTracker(large, IsBadTeam::False, IsRedundantTeam::False);
++		largeTeams.push_back(large);
++	}
++	return large;
++#else
++	cleanupLargeTeams();
+ 
+ 	std::map<UID, ServerPriority> server_priority;
+ 	for (auto& [serverID, server] : server_info) {
+@@ -4698,12 +6068,13 @@
+ 		Reference<LocalitySet> tempSet = Reference<LocalitySet>(new LocalityMap<UID>());
+ 		LocalityMap<UID>* tempMap = (LocalityMap<UID>*)tempSet.getPtr();
+ 		tempSet->clear();
++		ATLAS(tempSet.getPtr());
+ 		for (auto& it : candidateTeam) {
+-			tempMap->add(it->getLastKnownInterface().locality, &it->getId());
++			crustaceanAdd(tempMap, it->getLastKnownInterface().locality, &it->getId());
+ 		}
+ 
+ 		std::vector<LocalityEntry> resultEntries, forcedEntries;
+-		bool result = tempSet->selectReplicas(configuration.storagePolicy, forcedEntries, resultEntries);
++		bool result = crustaceanSelect(tempSet.getPtr(), configuration.storagePolicy, forcedEntries, resultEntries);
+ 		ASSERT(result && resultEntries.size() == configuration.storageTeamSize);
+ 
+ 		for (auto& it : resultEntries) {
+@@ -4737,6 +6108,7 @@
+ 	teamInfo->tracker = teamTracker(teamInfo, IsBadTeam::False, IsRedundantTeam::False);
+ 	largeTeams.push_back(teamInfo);
+ 	return teamInfo;
++#endif
+ }
+ 
+ void DDTeamCollection::addTeam(const std::vector<Reference<TCServerInfo>>& newTeamServers,
+@@ -4763,16 +6135,20 @@
+ 
+ 	// For a good team, we add it to teams and create machine team for it when necessary
+ 	teams.push_back(teamInfo);
++#ifdef CRUSTACEAN
++	const auto members = crustaceanServers(teamInfo->getServerIDs());
++	crustacean_roster_raise_team(this, teamInfo.getPtr(), { members.data(), members.size() });
++#else
+ 	for (auto& server : newTeamServers) {
+ 		server->addTeam(teamInfo);
+ 	}
++#endif
+ 
+ 	// Find or create machine team for the server team
+ 	// Add the reference of machineTeam (with machineIDs) into process team
+ 	std::vector<Standalone<StringRef>> machineIDs;
+ 	for (auto& server : newTeamServers) {
+-		ASSERT_WE_THINK(server->machine.isValid());
+-		machineIDs.push_back(server->machine->machineID);
++		machineIDs.push_back(residenceOf(*this, *server).get());
+ 	}
+ 	sort(machineIDs.begin(), machineIDs.end());
+ 	Reference<TCMachineTeamInfo> machineTeamInfo = findMachineTeam(machineIDs);
+@@ -4793,8 +6169,12 @@
+ 		    .detail("TeamInfo", teamInfo->getDesc());
+ 	}
+ 
++#ifdef CRUSTACEAN
++	crustacean_roster_settle(this, teamInfo.getPtr(), machineTeamInfo.getPtr());
++#else
+ 	teamInfo->machineTeam = machineTeamInfo;
+ 	machineTeamInfo->addServerTeam(teamInfo);
++#endif
+ 	if (g_network->isSimulated()) {
+ 		// Update server team information for consistency check in simulation
+ 		traceTeamCollectionInfo();
+@@ -4805,12 +6185,20 @@
+ 	auto machineTeamInfo = makeReference<TCMachineTeamInfo>(machines);
+ 	machineTeams.push_back(machineTeamInfo);
+ 
++#ifdef CRUSTACEAN
++	std::vector<CrustaceanKey> members;
++	for (const auto& machine : machines) {
++		members.push_back(toCrustacean(machine->machineID));
++	}
++	crustacean_roster_raise_machine_team(this, machineTeamInfo.getPtr(), { members.data(), members.size() });
++#else
+ 	// Assign machine teams to machine
+ 	for (auto machine : machines) {
+ 		// A machine's machineTeams vector should not hold duplicate machineTeam members
+ 		ASSERT_WE_THINK(std::count(machine->machineTeams.begin(), machine->machineTeams.end(), machineTeamInfo) == 0);
+ 		machine->machineTeams.push_back(machineTeamInfo);
+ 	}
++#endif
+ 
+ 	return machineTeamInfo;
+ }
+@@ -4868,7 +6256,8 @@
+ 	int i = 0;
+ 
+ 	TraceEvent("MachineInfo").detail("Size", machine_info.size());
+-	for (auto& [machineName, machineInfo] : machine_info) {
++	for (auto& [machineName, info] : machine_info) {
++		const auto machineInfo = snapshotOf(*this, *info);
+ 		TraceEvent("MachineInfo", distributorId)
+ 		    .detail("MachineInfoIndex", i++)
+ 		    .detail("Healthy", isMachineHealthy(machineInfo))
+@@ -4887,7 +6276,7 @@
+ 		TraceEvent("MachineTeamInfo", distributorId)
+ 		    .detail("TeamIndex", i++)
+ 		    .detail("MachineIDs", team->getMachineIDsStr())
+-		    .detail("ServerTeams", team->getServerTeams().size());
++		    .detail("ServerTeams", lodgerCount(*this, *team));
+ 	}
+ }
+ 
+@@ -4947,7 +6336,8 @@
+ void DDTeamCollection::rebuildMachineLocalityMap() {
+ 	machineLocalityMap.clear();
+ 	for (auto& [_, machine] : machine_info) {
+-		if (machine->serversOnMachine.empty()) {
++		const auto residents = residentsOf(*this, *machine);
++		if (residents.empty()) {
+ 			TraceEvent(SevWarn, "RebuildMachineLocalityMapError")
+ 			    .detail("Machine", machine->machineID.toString())
+ 			    .detail("NumServersOnMachine", 0);
+@@ -4956,7 +6346,7 @@
+ 		if (!isMachineHealthy(machine)) {
+ 			continue;
+ 		}
+-		Reference<TCServerInfo> representativeServer = machine->serversOnMachine[0];
++		Reference<TCServerInfo> representativeServer = residents[0];
+ 		auto& locality = representativeServer->getLastKnownInterface().locality;
+ 		if (!isValidLocality(configuration.storagePolicy, locality)) {
+ 			TraceEvent(SevWarn, "RebuildMachineLocalityMapError")
+@@ -4970,6 +6360,10 @@
+ }
+ 
+ int DDTeamCollection::addBestMachineTeams(int machineTeamsToBuild) {
++#ifdef CRUSTACEAN
++	return crustacean_roster_raise_machine_teams(
++	    this, CrustaceanPlan(configuration), DDTeamCollectionImpl::crustaceanYard(this), machineTeamsToBuild);
++#else
+ 	int addedMachineTeams = 0;
+ 
+ 	ASSERT_GE(machineTeamsToBuild, 0);
+@@ -5115,8 +6509,10 @@
+ 	}
+ 
+ 	return addedMachineTeams;
++#endif
+ }
+ 
++#ifndef CRUSTACEAN
+ Reference<TCServerInfo> DDTeamCollection::findOneLeastUsedServer() const {
+ 	std::vector<Reference<TCServerInfo>> leastUsedServers;
+ 	int minTeams = std::numeric_limits<int>::max();
+@@ -5168,7 +6564,12 @@
+ 	return Reference<TCMachineTeamInfo>();
+ }
+ 
++#endif
++
+ bool DDTeamCollection::isOnSameMachineTeam(TCTeamInfo const& team) const {
++#ifdef CRUSTACEAN
++	return CrustaceanTenancy(this).isHoused(team);
++#else
+ 	std::vector<Standalone<StringRef>> machineIDs;
+ 	for (const auto& server : team.getServers()) {
+ 		if (!server->machine.isValid())
+@@ -5187,6 +6588,7 @@
+ 		}
+ 	}
+ 	return (numExistence == team.size());
++#endif
+ }
+ 
+ bool DDTeamCollection::sanityCheckTeams() const {
+@@ -5200,6 +6602,9 @@
+ }
+ 
+ int DDTeamCollection::calculateHealthyServerCount() const {
++#ifdef CRUSTACEAN
++	return crustacean_roster_census(this).healthyServers;
++#else
+ 	int serverCount = 0;
+ 	for (const auto& [id, _] : server_info) {
+ 		if (!server_status.get(id).isUnhealthy()) {
+@@ -5207,9 +6612,13 @@
+ 		}
+ 	}
+ 	return serverCount;
++#endif
+ }
+ 
+ int DDTeamCollection::calculateHealthyMachineCount() const {
++#ifdef CRUSTACEAN
++	return crustacean_roster_census(this).healthyMachines;
++#else
+ 	int totalHealthyMachineCount = 0;
+ 	for (auto& m : machine_info) {
+ 		if (isMachineHealthy(m.second)) {
+@@ -5218,9 +6627,14 @@
+ 	}
+ 
+ 	return totalHealthyMachineCount;
++#endif
+ }
+ 
+ std::pair<int64_t, int64_t> DDTeamCollection::calculateMinMaxServerTeamsOnServer() const {
++#ifdef CRUSTACEAN
++	const auto spread = crustacean_roster_census(this).teamsOnServer;
++	return std::make_pair(spread.least, spread.most);
++#else
+ 	int64_t minTeams = std::numeric_limits<int64_t>::max();
+ 	int64_t maxTeams = 0;
+ 	for (auto& [serverID, server] : server_info) {
+@@ -5231,9 +6645,14 @@
+ 		maxTeams = std::max((int64_t)server->getTeams().size(), maxTeams);
+ 	}
+ 	return std::make_pair(minTeams, maxTeams);
++#endif
+ }
+ 
+ std::pair<int64_t, int64_t> DDTeamCollection::calculateMinMaxMachineTeamsOnMachine() const {
++#ifdef CRUSTACEAN
++	const auto spread = crustacean_roster_census(this).machineTeamsOnMachine;
++	return std::make_pair(spread.least, spread.most);
++#else
+ 	int64_t minTeams = std::numeric_limits<int64_t>::max();
+ 	int64_t maxTeams = 0;
+ 	for (auto& [_, machine] : machine_info) {
+@@ -5244,8 +6663,10 @@
+ 		maxTeams = std::max<int64_t>((int64_t)machine->machineTeams.size(), maxTeams);
+ 	}
+ 	return std::make_pair(minTeams, maxTeams);
++#endif
+ }
+ 
++#ifndef CRUSTACEAN
+ bool DDTeamCollection::isServerTeamCountCorrect(Reference<TCMachineTeamInfo> const& mt) const {
+ 	int num = 0;
+ 	bool ret = true;
+@@ -5264,7 +6685,14 @@
+ 	return ret;
+ }
+ 
++#endif
++
+ std::pair<Reference<TCMachineTeamInfo>, int> DDTeamCollection::getMachineTeamWithLeastProcessTeams() const {
++#ifdef CRUSTACEAN
++	const auto pick = crustacean_roster_emptiest_machine_team(
++	    this, validationIsEnabled(BuggifyType::General) ? P_EXPENSIVE_VALIDATION : 0);
++	return std::make_pair(pick.position < 0 ? Reference<TCMachineTeamInfo>() : machineTeams[pick.position], int(pick.count));
++#else
+ 	Reference<TCMachineTeamInfo> retMT;
+ 	int minNumProcessTeams = std::numeric_limits<int>::max();
+ 
+@@ -5280,9 +6708,14 @@
+ 	}
+ 
+ 	return std::pair<Reference<TCMachineTeamInfo>, int>(retMT, minNumProcessTeams);
++#endif
+ }
+ 
+ std::pair<Reference<TCMachineTeamInfo>, int> DDTeamCollection::getMachineTeamWithMostMachineTeams() const {
++#ifdef CRUSTACEAN
++	const auto pick = crustacean_roster_most_shared_machine_team(this, CrustaceanPlan(configuration));
++	return std::make_pair(pick.position < 0 ? Reference<TCMachineTeamInfo>() : machineTeams[pick.position], int(pick.count));
++#else
+ 	Reference<TCMachineTeamInfo> retMT;
+ 	int maxNumMachineTeams = 0;
+ 	int targetMachineTeamNumPerMachine =
+@@ -5303,9 +6736,14 @@
+ 	}
+ 
+ 	return std::pair<Reference<TCMachineTeamInfo>, int>(retMT, maxNumMachineTeams);
++#endif
+ }
+ 
+ std::pair<Reference<TCTeamInfo>, int> DDTeamCollection::getServerTeamWithMostProcessTeams() const {
++#ifdef CRUSTACEAN
++	const auto pick = crustacean_roster_most_shared_team(this, CrustaceanPlan(configuration));
++	return std::make_pair(pick.position < 0 ? Reference<TCTeamInfo>() : teams[pick.position], int(pick.count));
++#else
+ 	Reference<TCTeamInfo> retST;
+ 	int maxNumProcessTeams = 0;
+ 	int targetTeamNumPerServer = (SERVER_KNOBS->DESIRED_TEAMS_PER_SERVER * (configuration.storageTeamSize + 1)) / 2;
+@@ -5325,9 +6763,13 @@
+ 	}
+ 
+ 	return std::pair<Reference<TCTeamInfo>, int>(retST, maxNumProcessTeams);
++#endif
+ }
+ 
+ int DDTeamCollection::getHealthyMachineTeamCount() const {
++#ifdef CRUSTACEAN
++	return crustacean_roster_healthy_machine_teams(this, CrustaceanPlan(configuration));
++#else
+ 	int healthyTeamCount = 0;
+ 	for (const auto& mt : machineTeams) {
+ 		ASSERT_EQ(mt->getMachines().size(), configuration.storageTeamSize);
+@@ -5338,8 +6780,10 @@
+ 	}
+ 
+ 	return healthyTeamCount;
++#endif
+ }
+ 
++#ifndef CRUSTACEAN
+ bool DDTeamCollection::notEnoughMachineTeamsForAMachine() const {
+ 	// If we want to remove the machine team with most machine teams, we use the same logic as
+ 	// notEnoughTeamsForAServer
+@@ -5360,7 +6804,12 @@
+ 	return false;
+ }
+ 
++#endif
++
+ bool DDTeamCollection::notEnoughTeamsForAServer() const {
++#ifdef CRUSTACEAN
++	return crustacean_roster_lacks_teams(this, CrustaceanPlan(configuration));
++#else
+ 	// We build more teams than we finally want so that we can use serverTeamRemover() actor to remove the teams
+ 	// whose member belong to too many teams. This allows us to get a more balanced number of teams per server.
+ 	// We want to ensure every server has targetTeamNumPerServer teams.
+@@ -5377,9 +6826,22 @@
+ 	}
+ 
+ 	return false;
++#endif
+ }
+ 
+ int DDTeamCollection::addTeamsBestOf(int teamsToBuild, int desiredTeams, int maxTeams) {
++#ifdef CRUSTACEAN
++	const auto built = crustacean_roster_raise_teams(this,
++	                                                 CrustaceanPlan(configuration),
++	                                                 DDTeamCollectionImpl::crustaceanYard(this),
++	                                                 std::max(0, teamsToBuild));
++	const int addedTeams = built.teams;
++	const int desiredMachineTeams = built.desiredMachineTeams;
++	const int maxMachineTeams = built.mostMachineTeams;
++	const int totalHealthyMachineCount = built.healthyMachines;
++	int healthyMachineTeamCount;
++	VERIFY_ROSTER(this);
++#else
+ 	ASSERT_GE(teamsToBuild, 0);
+ 	ASSERT_WE_THINK(machine_info.size() > 0 || server_info.size() == 0);
+ 	ASSERT_WE_THINK(SERVER_KNOBS->DESIRED_TEAMS_PER_SERVER >= 1 && configuration.storageTeamSize >= 1);
+@@ -5530,6 +6992,7 @@
+ 		addedTeams++;
+ 	}
+ 
++#endif
+ 	healthyMachineTeamCount = getHealthyMachineTeamCount();
+ 
+ 	auto [minTeamsOnServer, maxTeamsOnServer] = calculateMinMaxServerTeamsOnServer();
+@@ -5688,6 +7151,9 @@
+ 
+ bool DDTeamCollection::removeTeam(Reference<TCTeamInfo> team) {
+ 	TraceEvent("RemovedServerTeam", distributorId).detail("Team", team->getDesc());
++#ifdef CRUSTACEAN
++	const bool found = takeOut(teams, crustacean_roster_remove_team(this, team.getPtr()));
++#else
+ 	bool found = false;
+ 	for (int t = 0; t < teams.size(); t++) {
+ 		if (teams[t] == team) {
+@@ -5706,6 +7172,7 @@
+ 	bool foundInMachineTeam = team->machineTeam->removeServerTeam(team);
+ 
+ 	ASSERT_WE_THINK(foundInMachineTeam);
++#endif
+ 	team->tracker.cancel();
+ 	team->setHealthy(false);
+ 	if (g_network->isSimulated()) {
+@@ -5730,10 +7197,15 @@
+ 		machine_info.insert(std::make_pair(machine_id, machineInfo));
+ 	} else {
+ 		machineInfo = machine_info.find(machine_id)->second;
++#ifndef CRUSTACEAN
+ 		machineInfo->serversOnMachine.push_back(server);
++#endif
+ 	}
++#ifndef CRUSTACEAN
+ 	server->machine = machineInfo;
++#endif
+ 	ASSERT(machineInfo->machineID == machine_id); // invariant for TC to work
++	ROSTER(house(this, crustaceanServer(server->getId())));
+ 
+ 	return machineInfo;
+ }
+@@ -5741,8 +7213,7 @@
+ Reference<TCMachineTeamInfo> DDTeamCollection::checkAndCreateMachineTeam(Reference<TCTeamInfo> serverTeam) {
+ 	std::vector<Standalone<StringRef>> machineIDs;
+ 	for (auto& server : serverTeam->getServers()) {
+-		Reference<TCMachineInfo> machine = server->machine;
+-		machineIDs.push_back(machine->machineID);
++		machineIDs.push_back(residenceOf(*this, *server).get());
+ 	}
+ 
+ 	std::sort(machineIDs.begin(), machineIDs.end());
+@@ -5751,12 +7222,23 @@
+ 		machineTeam = addMachineTeam(machineIDs.begin(), machineIDs.end());
+ 	}
+ 
++#ifdef CRUSTACEAN
++	crustacean_roster_settle(this, serverTeam.getPtr(), machineTeam.getPtr());
++#else
+ 	machineTeam->addServerTeam(serverTeam);
++#endif
+ 
+ 	return machineTeam;
+ }
+ 
+ void DDTeamCollection::removeMachine(Reference<TCMachineInfo> removedMachineInfo) {
++#ifdef CRUSTACEAN
++	std::vector<size_t> positions;
++	crustacean_roster_remove_machine(this, toCrustacean(removedMachineInfo->machineID), &positions, collectPosition);
++	for (const size_t position : positions) {
++		takeOut(machineTeams, position);
++	}
++#else
+ 	// Find machines that share teams with the removed machine
+ 	std::set<Standalone<StringRef>> machinesWithAjoiningTeams;
+ 	for (auto& machineTeam : removedMachineInfo->machineTeams) {
+@@ -5787,6 +7269,7 @@
+ 			t--;
+ 		}
+ 	}
++#endif
+ 
+ 	// Remove removedMachineInfo from machine's global info
+ 	machine_info.erase(removedMachineInfo->machineID);
+@@ -5798,6 +7281,9 @@
+ }
+ 
+ bool DDTeamCollection::removeMachineTeam(Reference<TCMachineTeamInfo> targetMT) {
++#ifdef CRUSTACEAN
++	return takeOut(machineTeams, crustacean_roster_remove_machine_team(this, targetMT.getPtr()));
++#else
+ 	bool foundMachineTeam = false;
+ 	for (int i = 0; i < machineTeams.size(); i++) {
+ 		Reference<TCMachineTeamInfo> mt = machineTeams[i];
+@@ -5820,6 +7306,7 @@
+ 	}
+ 
+ 	return foundMachineTeam;
++#endif
+ }
+ 
+ void DDTeamCollection::removeTSS(UID removedServer) {
+@@ -5842,6 +7329,9 @@
+ 	storageWiggler->removeServer(removedServer);
+ 
+ 	// Step: Remove server team that relate to removedServer
++#ifdef CRUSTACEAN
++	crustacean_roster_part(this, crustaceanServer(removedServer));
++#else
+ 	// Find all servers with which the removedServer shares teams
+ 	std::set<UID> serversWithAjoiningTeams;
+ 	auto const& sharedTeams = removedServerInfo->getTeams();
+@@ -5856,22 +7346,20 @@
+ 	for (auto it = serversWithAjoiningTeams.begin(); it != serversWithAjoiningTeams.end(); ++it) {
+ 		server_info[*it]->removeTeamsContainingServer(removedServer);
+ 	}
++#endif
+ 
+ 	// Step: Remove all teams that contain removedServer
+ 	// SOMEDAY: can we avoid walking through all teams, since we have an index of teams in which removedServer
+ 	// participated
+ 	int removedCount = 0;
+-	for (int t = 0; t < teams.size(); t++) {
+-		if (std::count(teams[t]->getServerIDs().begin(), teams[t]->getServerIDs().end(), removedServer)) {
+-			TraceEvent("ServerTeamRemoved")
+-			    .detail("Primary", primary)
+-			    .detail("TeamServerIDs", teams[t]->getServerIDsStr())
+-			    .detail("TeamID", teams[t]->getTeamID());
+-			// removeTeam also needs to remove the team from the machine team info.
+-			removeTeam(teams[t]);
+-			t--;
+-			removedCount++;
+-		}
++	for (int64_t t = firstTeamWith(*this, removedServer, 0); t >= 0; t = firstTeamWith(*this, removedServer, t)) {
++		TraceEvent("ServerTeamRemoved")
++		    .detail("Primary", primary)
++		    .detail("TeamServerIDs", teams[t]->getServerIDsStr())
++		    .detail("TeamID", teams[t]->getTeamID());
++		// removeTeam also needs to remove the team from the machine team info.
++		removeTeam(teams[t]);
++		removedCount++;
+ 	}
+ 
+ 	if (removedCount == 0) {
+@@ -5898,7 +7386,10 @@
+ 
+ 	// Step: Remove machine info related to removedServer
+ 	// Remove the server from its machine
+-	Reference<TCMachineInfo> removedMachineInfo = removedServerInfo->machine;
++	Reference<TCMachineInfo> removedMachineInfo = machineOf(*this, *removedServerInfo);
++#ifdef CRUSTACEAN
++	crustacean_roster_leave(this, crustaceanServer(removedServer));
++#else
+ 	for (int i = 0; i < removedMachineInfo->serversOnMachine.size(); ++i) {
+ 		if (removedMachineInfo->serversOnMachine[i] == removedServerInfo) {
+ 			// Safe even when removedServerInfo is the last one
+@@ -5907,10 +7398,11 @@
+ 			break;
+ 		}
+ 	}
++#endif
+ 	// Remove machine if no server on it
+ 	// Note: Remove machine (and machine team) after server teams have been removed, because
+ 	// we remove a machine team only when the server teams on it have been removed
+-	if (removedMachineInfo->serversOnMachine.size() == 0) {
++	if (residentsOf(*this, *removedMachineInfo).empty()) {
+ 		removeMachine(removedMachineInfo);
+ 	}
+ 
+@@ -5934,6 +7426,10 @@
+ 		}
+ 	}
+ 	server_info.erase(removedServer);
++#ifdef CRUSTACEAN
++	crustacean_roster_remove_server(this, crustaceanServer(removedServer));
++	machineLocalityMap.clear();
++#endif
+ 	server_and_tss_info.erase(removedServer);
+ 
+ 	if (server_status.get(removedServer).initialized && server_status.get(removedServer).isUnhealthy()) {
+@@ -5947,6 +7443,8 @@
+ 	doBuildTeams = true;
+ 	restartTeamBuilder.trigger();
+ 
++	VERIFY_ROSTER(this);
++
+ 	TraceEvent("DataDistributionTeamCollectionUpdate", distributorId)
+ 	    .detail("ServerTeams", teams.size())
+ 	    .detail("BadServerTeams", badTeams.size())
+@@ -6013,6 +7511,19 @@
+ }
+ 
+ bool DDTeamCollection::exclusionSafetyCheck(std::vector<UID>& excludeServerIDs) {
++#ifdef CRUSTACEAN
++	std::sort(excludeServerIDs.begin(), excludeServerIDs.end());
++	const auto excluded = crustaceanServers(excludeServerIDs);
++	const int64_t exposed = crustacean_upkeep_first_exposed(
++	    this, { excluded.data(), excluded.size() }, std::max(0, SERVER_KNOBS->DD_EXCLUDE_MIN_REPLICAS));
++	const size_t inspected = exposed < 0 ? teams.size() : exposed + 1;
++	for (size_t i = 0; i < inspected; i++) {
++		TraceEvent(SevDebug, "DDExclusionSafetyCheck", distributorId)
++		    .detail("Excluding", describe(excludeServerIDs))
++		    .detail("Existing", teams[i]->getDesc());
++	}
++	return exposed < 0;
++#else
+ 	std::sort(excludeServerIDs.begin(), excludeServerIDs.end());
+ 	for (const auto& team : teams) {
+ 		std::vector<UID> teamServerIDs = team->getServerIDs();
+@@ -6033,6 +7544,7 @@
+ 		}
+ 	}
+ 	return true;
++#endif
+ }
+ 
+ std::pair<StorageWiggler::State, double> DDTeamCollection::getStorageWigglerState() const {
+@@ -6097,6 +7609,7 @@
+ 			interface.locality.set("data_hall"_sr, Standalone<StringRef>(std::to_string(id % 3)));
+ 			collection->server_info[uid] = makeReference<TCServerInfo>(
+ 			    interface, collection.get(), ProcessClass(), true, collection->storageServerSet);
++			ROSTER(assess(collection.get(), crustaceanServer(uid), false));
+ 			collection->server_status.set(uid, ServerStatus(false, false, false, interface.locality));
+ 			collection->checkAndCreateMachine(collection->server_info[uid]);
+ 		}
+@@ -6165,6 +7678,7 @@
+ 			collection->server_info[uid] = makeReference<TCServerInfo>(
+ 			    interface, collection.get(), ProcessClass(), true, collection->storageServerSet);
+ 
++			ROSTER(assess(collection.get(), crustaceanServer(uid), false));
+ 			collection->server_status.set(uid, ServerStatus(false, false, false, interface.locality));
+ 		}
+ 
+@@ -6333,9 +7847,13 @@
+ 		collection->setCheckTeamDelay();
+ 
+ 		collection->server_info[UID(1, 0)]->setMetrics(mid_avail);
++		MEASURE(collection->server_info[UID(1, 0)]);
+ 		collection->server_info[UID(2, 0)]->setMetrics(high_avail);
++		MEASURE(collection->server_info[UID(2, 0)]);
+ 		collection->server_info[UID(3, 0)]->setMetrics(high_avail);
++		MEASURE(collection->server_info[UID(3, 0)]);
+ 		collection->server_info[UID(4, 0)]->setMetrics(high_avail);
++		MEASURE(collection->server_info[UID(4, 0)]);
+ 
+ 		/*
+ 		 * Suppose  1, 2 and 3 are complete sources, i.e., they have all shards in
+@@ -6387,9 +7905,13 @@
+ 		collection->setCheckTeamDelay();
+ 
+ 		collection->server_info[UID(1, 0)]->setMetrics(mid_avail);
++		MEASURE(collection->server_info[UID(1, 0)]);
+ 		collection->server_info[UID(2, 0)]->setMetrics(high_avail);
++		MEASURE(collection->server_info[UID(2, 0)]);
+ 		collection->server_info[UID(3, 0)]->setMetrics(high_avail);
++		MEASURE(collection->server_info[UID(3, 0)]);
+ 		collection->server_info[UID(4, 0)]->setMetrics(high_avail);
++		MEASURE(collection->server_info[UID(4, 0)]);
+ 		collection->server_info[UID(1, 0)]->markTeamUnhealthy(0);
+ 
+ 		/*
+@@ -6447,9 +7969,13 @@
+ 		 */
+ 
+ 		collection->server_info[UID(1, 0)]->setMetrics(mid_avail);
++		MEASURE(collection->server_info[UID(1, 0)]);
+ 		collection->server_info[UID(2, 0)]->setMetrics(high_avail);
++		MEASURE(collection->server_info[UID(2, 0)]);
+ 		collection->server_info[UID(3, 0)]->setMetrics(high_avail);
++		MEASURE(collection->server_info[UID(3, 0)]);
+ 		collection->server_info[UID(4, 0)]->setMetrics(high_avail);
++		MEASURE(collection->server_info[UID(4, 0)]);
+ 
+ 		std::vector<UID> completeSources{ UID(1, 0), UID(2, 0), UID(3, 0) };
+ 
+@@ -6495,9 +8021,13 @@
+ 		collection->setCheckTeamDelay();
+ 
+ 		collection->server_info[UID(1, 0)]->setMetrics(mid_avail);
++		MEASURE(collection->server_info[UID(1, 0)]);
+ 		collection->server_info[UID(2, 0)]->setMetrics(high_avail);
++		MEASURE(collection->server_info[UID(2, 0)]);
+ 		collection->server_info[UID(3, 0)]->setMetrics(high_avail);
++		MEASURE(collection->server_info[UID(3, 0)]);
+ 		collection->server_info[UID(4, 0)]->setMetrics(high_avail);
++		MEASURE(collection->server_info[UID(4, 0)]);
+ 
+ 		/*
+ 		 * Among server teams that have healthy space available, pick the team that is
+@@ -6547,9 +8077,13 @@
+ 		collection->setCheckTeamDelay();
+ 
+ 		collection->server_info[UID(1, 0)]->setMetrics(high_avail);
++		MEASURE(collection->server_info[UID(1, 0)]);
+ 		collection->server_info[UID(2, 0)]->setMetrics(low_avail);
++		MEASURE(collection->server_info[UID(2, 0)]);
+ 		collection->server_info[UID(3, 0)]->setMetrics(high_avail);
++		MEASURE(collection->server_info[UID(3, 0)]);
+ 		collection->server_info[UID(4, 0)]->setMetrics(low_avail);
++		MEASURE(collection->server_info[UID(4, 0)]);
+ 		collection->server_info[UID(1, 0)]->markTeamUnhealthy(0);
+ 
+ 		/*
+@@ -6605,10 +8139,15 @@
+ 		collection->setCheckTeamDelay();
+ 
+ 		collection->server_info[UID(1, 0)]->setMetrics(high_avail);
++		MEASURE(collection->server_info[UID(1, 0)]);
+ 		collection->server_info[UID(2, 0)]->setMetrics(low_avail);
++		MEASURE(collection->server_info[UID(2, 0)]);
+ 		collection->server_info[UID(3, 0)]->setMetrics(high_avail);
++		MEASURE(collection->server_info[UID(3, 0)]);
+ 		collection->server_info[UID(4, 0)]->setMetrics(low_avail);
++		MEASURE(collection->server_info[UID(4, 0)]);
+ 		collection->server_info[UID(5, 0)]->setMetrics(high_avail);
++		MEASURE(collection->server_info[UID(5, 0)]);
+ 		collection->server_info[UID(1, 0)]->markTeamUnhealthy(0);
+ 
+ 		/*
+@@ -6655,6 +8194,7 @@
+ 			metrics[i].load.bytes = load_bytes[i];
+ 			collection->addTeam(std::set<UID>({ UID(i + 1, 0) }), IsInitialTeam::True);
+ 			collection->server_info[UID(i + 1, 0)]->setMetrics(metrics[i]);
++			MEASURE(collection->server_info[UID(i + 1, 0)]);
+ 		}
+ 
+ 		collection->disableBuildingTeams();
+@@ -6730,9 +8270,13 @@
+ 		collection->setCheckTeamDelay();
+ 
+ 		collection->server_info[UID(1, 0)]->setMetrics(mid_avail);
++		MEASURE(collection->server_info[UID(1, 0)]);
+ 		collection->server_info[UID(2, 0)]->setMetrics(high_avail);
++		MEASURE(collection->server_info[UID(2, 0)]);
+ 		collection->server_info[UID(3, 0)]->setMetrics(high_avail);
++		MEASURE(collection->server_info[UID(3, 0)]);
+ 		collection->server_info[UID(4, 0)]->setMetrics(high_avail);
++		MEASURE(collection->server_info[UID(4, 0)]);
+ 
+ 		collection->wigglingId = UID(4, 0);
+ 		collection->pauseWiggle = makeReference<AsyncVar<bool>>(true);
+@@ -6813,19 +8357,27 @@
+ 		// high space, low cpu, high read (in pool)
+ 		collection->addTeam(std::set<UID>({ UID(1, 0) }), IsInitialTeam::True);
+ 		collection->server_info[UID(1, 0)]->setMetrics(high_s_high_r);
++		MEASURE(collection->server_info[UID(1, 0)]);
+ 		collection->server_info[UID(1, 0)]->setStorageStats(low_cpu);
++		MEASURE(collection->server_info[UID(1, 0)]);
+ 		// high space, mid cpu, low read (in pool)
+ 		collection->addTeam(std::set<UID>({ UID(2, 0) }), IsInitialTeam::True);
+ 		collection->server_info[UID(2, 0)]->setMetrics(high_s_low_r);
++		MEASURE(collection->server_info[UID(2, 0)]);
+ 		collection->server_info[UID(2, 0)]->setStorageStats(mid_cpu);
++		MEASURE(collection->server_info[UID(2, 0)]);
+ 		// low space, low cpu, low read (not in pool)
+ 		collection->addTeam(std::set<UID>({ UID(3, 0) }), IsInitialTeam::True);
+ 		collection->server_info[UID(3, 0)]->setMetrics(low_s_low_r);
++		MEASURE(collection->server_info[UID(3, 0)]);
+ 		collection->server_info[UID(3, 0)]->setStorageStats(low_cpu);
++		MEASURE(collection->server_info[UID(3, 0)]);
+ 		// high space, high cpu, low read (not in pool)
+ 		collection->addTeam(std::set<UID>({ UID(4, 0) }), IsInitialTeam::True);
+ 		collection->server_info[UID(4, 0)]->setMetrics(high_s_low_r);
++		MEASURE(collection->server_info[UID(4, 0)]);
+ 		collection->server_info[UID(4, 0)]->setStorageStats(high_cpu);
++		MEASURE(collection->server_info[UID(4, 0)]);
+ 
+ 		collection->disableBuildingTeams();
+ 		collection->setCheckTeamDelay();

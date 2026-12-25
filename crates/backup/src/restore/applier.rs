@@ -61,6 +61,7 @@ pub struct Knobs {
     pub initial_write_megabytes: f64,
     pub atomic_weight: i64,
     pub traced_requests: i64,
+    pub longest_value: i64,
     pub persistence: Persistence,
 }
 
@@ -627,6 +628,7 @@ impl<E: Surroundings> Writing<E> {
         Observer {
             host: self.host(),
             batch: self.number,
+            longest_value: usize::try_from(self.knobs.longest_value).unwrap_or(0),
         }
     }
 

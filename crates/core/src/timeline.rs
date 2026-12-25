@@ -72,7 +72,11 @@ impl Keys {
     }
 
     fn overlapping(&self, interval: Interval) -> Range<usize> {
-        let started = self.count_while(|key| key <= interval.begin());
+        let begin = interval.begin();
+        let started = match interval.is_empty() {
+            true => self.count_while(|key| key < begin),
+            false => self.count_while(|key| key <= begin),
+        };
         started.saturating_sub(1)..self.advance(started, |key| key < interval.end())
     }
 }

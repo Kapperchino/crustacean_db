@@ -1,20 +1,18 @@
 #include "CrustaceanClusterRecovery.h"
 #include "CrustaceanEpoch.h"
+#include "CrustaceanFounding.h"
 #include "CrustaceanGeneration.h"
+#include "CrustaceanInduction.h"
 #include "CrustaceanLogRecovery.h"
 #include "CrustaceanRebuild.h"
 #include "CrustaceanRegistrar.h"
-#include "fdbclient/BackupAgent.actor.h"
-#include "fdbclient/SystemData.h"
 #include "fdbrpc/sim_validation.h"
-#include "fdbserver/ApplyMetadataMutation.h"
 #include "fdbserver/WaitFailure.h"
 #include "flow/ProtocolVersion.h"
 #include "flow/genericactors.actor.h"
 
 Future<Void> triggerUpdates(Reference<ClusterRecoveryData> const&, Reference<ILogSystem> const&);
 Future<Void> discardCommit(IKeyValueStore* const&, LogSystemDiskQueueAdapter* const&);
-Future<Void> sendInitialCommitToResolvers(Reference<ClusterRecoveryData> const&);
 Future<Void> changeCoordinators(Reference<ClusterRecoveryData> const&);
 Future<Void> configurationMonitor(Reference<ClusterRecoveryData> const&, Database const&);
 Future<Void> recruitBackupWorkers(Reference<ClusterRecoveryData> const&, Database const&);
@@ -23,93 +21,6 @@ Future<Void> waitGrvProxyFailure(std::vector<GrvProxyInterface> const&);
 Future<Void> waitResolverFailure(std::vector<ResolverInterface> const&);
 
 namespace {
-
-class RecoveryTransaction : NonCopyable {
-public:
-	explicit RecoveryTransaction(ClusterRecoveryData& recovery)
-	  : recovery(recovery), arena(request.arena), transaction(request.transaction) {
-		request.flags = request.flags | CommitTransactionRequest::FLAG_IS_LOCK_AWARE;
-	}
-
-	void continueFrom(Version lastEpochEnd) {
-		const Optional<Value> snapshot = recovery.txnStateStore->readValue(writeRecoveryKey).get();
-		TraceEvent(getRecoveryEventName(ClusterRecoveryEventType::CLUSTER_RECOVERY_SNAPSHOT_CHECK_EVENT_NAME).c_str())
-		    .detail("SnapRecoveryFlag", snapshot.present() ? snapshot.get().toString() : "N/A")
-		    .detail("LastEpochEnd", lastEpochEnd);
-		if (snapshot.present()) {
-			TraceEvent(
-			    getRecoveryEventName(ClusterRecoveryEventType::CLUSTER_RECOVERY_PAUSE_AGENT_BACKUP_EVENT_NAME).c_str())
-			    .log();
-			transaction.set(arena, snapshotEndVersionKey, encoded(lastEpochEnd));
-			transaction.set(arena, FileBackupAgent::getPauseKey(), StringRef());
-			transaction.clear(arena, singleKeyRange(writeRecoveryKey));
-		}
-		if (recovery.forceRecovery) {
-			transaction.set(arena, killStorageKey, encoded(recovery.safeLocality));
-		}
-		transaction.set(arena, lastEpochEndKey, encoded(lastEpochEnd));
-		if (recovery.forceRecovery) {
-			transaction.set(arena, rebootWhenDurableKey, StringRef());
-			transaction.set(arena, moveKeysLockOwnerKey, encoded(deterministicRandom()->randomUniqueID()));
-		}
-	}
-
-	void begin(const std::vector<StorageServerInterface>& seedServers) {
-		seedShardServers(arena, transaction, seedServers);
-	}
-
-	void adopt(const Standalone<CommitTransactionRef>& change) {
-		transaction.mutations.append_deep(arena, change.mutations.begin(), change.mutations.size());
-		transaction.write_conflict_ranges.append_deep(
-		    arena, change.write_conflict_ranges.begin(), change.write_conflict_ranges.size());
-	}
-
-	void describeCluster() {
-		const std::string coordinators = recovery.coordinators.ccr->getConnectionString().toString();
-		transaction.set(arena, primaryLocalityKey, encoded(recovery.primaryLocality));
-		transaction.set(arena, backupVersionKey, backupVersionValue);
-		const Optional<Value> former = recovery.txnStateStore->readValue(coordinatorsKey).get();
-		if (former.present() && former.get() != coordinators) {
-			transaction.set(arena, previousCoordinatorsKey, former.get());
-		}
-		transaction.set(arena, coordinatorsKey, coordinators);
-		transaction.set(arena, logsKey, recovery.logSystem->getLogsValue());
-		const auto& home = recovery.controllerData->clusterControllerDcId;
-		transaction.set(arena, primaryDatacenterKey, home.present() ? StringRef(home.get()) : StringRef());
-		transaction.clear(arena, tLogDatacentersKeys);
-		listDatacenters(recovery.primaryDcId);
-		if (recovery.configuration.usableRegions > 1) {
-			listDatacenters(recovery.remoteDcIds);
-		}
-	}
-
-	CommitTransactionRequest finish() {
-		applyMetadataMutations(SpanContext(),
-		                       recovery.dbgid,
-		                       arena,
-		                       transaction.mutations.slice(0, transaction.mutations.size()),
-		                       recovery.txnStateStore);
-		transaction.read_snapshot = recovery.recoveryTransactionVersion;
-		return request;
-	}
-
-private:
-	template <class T>
-	static Value encoded(const T& value) {
-		return BinaryWriter::toValue(value, Unversioned());
-	}
-
-	void listDatacenters(const std::vector<Optional<Key>>& datacenters) {
-		for (const auto& datacenter : datacenters) {
-			transaction.set(arena, tLogDatacentersKeyFor(datacenter), StringRef());
-		}
-	}
-
-	ClusterRecoveryData& recovery;
-	CommitTransactionRequest request;
-	Arena& arena;
-	CommitTransactionRef& transaction;
-};
 
 struct Realm {
 	explicit Realm(Reference<ClusterRecoveryData> recovery) : recovery(recovery) {
@@ -255,23 +166,9 @@ struct Realm {
 		return recovery->neverCreated;
 	}
 
-	CommitTransactionRequest transaction() const {
-		RecoveryTransaction transaction(*recovery);
-		if (recovery->lastEpochEnd != 0) {
-			transaction.continueFrom(recovery->lastEpochEnd);
-		} else {
-			transaction.begin(seedServers);
-		}
-		for (const auto& change : changes) {
-			transaction.adopt(change);
-		}
-		transaction.describeCluster();
-		return transaction.finish();
-	}
-
 	void commit() {
 		rolledBack = debug_checkMinRestoredVersion(UID(), recovery->lastEpochEnd, "DBRecovery", SevWarn);
-		const CommitTransactionRequest request = transaction();
+		const CommitTransactionRequest request = crustaceanFound(*recovery, seedServers, changes);
 		event(ClusterRecoveryEventType::CLUSTER_RECOVERY_COMMIT_EVENT_NAME).log();
 		commitment = recovery->commitProxies[0].commit.tryGetReply(request);
 		auto& actors = recovery->addActor;
@@ -285,7 +182,7 @@ struct Realm {
 	}
 
 	CrustaceanOperation* confirmation() const {
-		return toOperation(map(success(commitment) && sendInitialCommitToResolvers(recovery),
+		return toOperation(map(success(commitment) && crustaceanInduct(recovery),
 		                       [this](const Void&) -> int64_t { return !commitment.get().isError(); }));
 	}
 

@@ -3,6 +3,7 @@ pub mod backlog;
 pub mod blocks;
 pub mod child;
 pub mod commit;
+pub mod edition;
 pub mod entry;
 pub mod facility;
 pub mod founding;

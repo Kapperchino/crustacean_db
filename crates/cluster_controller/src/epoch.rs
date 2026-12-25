@@ -1,5 +1,6 @@
 use std::{ffi::CStr, future::pending, ops::Range};
 
+use crustacean_core::version::Version;
 use crustacean_runtime::{
     event::Event,
     fault::Fault,
@@ -99,9 +100,6 @@ impl Backlog {
         Ok(self.network(host.setting()))
     }
 }
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Version(pub i64);
 
 #[derive(Clone, Copy, Debug)]
 pub struct Succession {

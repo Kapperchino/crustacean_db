@@ -1,0 +1,15 @@
+--- x/fdbserver/RkTagThrottleCollection.cpp
++++ x/fdbserver/RkTagThrottleCollection.cpp
+@@ -22,6 +22,7 @@
+ #include "fdbserver/Knobs.h"
+ #include "fdbserver/RkTagThrottleCollection.h"
+ 
++#ifndef CRUSTACEAN
+ double RkTagThrottleCollection::RkTagThrottleData::getTargetRate(Optional<double> requestRate) const {
+ 	if (limits.tpsRate == 0.0 || !requestRate.present() || requestRate.get() == 0.0 || !rateSet) {
+ 		return limits.tpsRate;
+@@ -359,3 +360,4 @@
+ 		TraceEvent(SevWarn, "UnsetTagThrottledReason");
+ 	}
+ }
++#endif

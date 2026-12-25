@@ -1,19 +1,16 @@
 #pragma once
-#include "CrustaceanAttempt.h"
-#include "fdbserver/ClusterController.actor.h"
-#include "fdbserver/ClusterRecovery.actor.h"
-
-using CrustaceanTransactions = std::vector<Standalone<CommitTransactionRef>>;
+#include "CrustaceanMuster.h"
+#include "CrustaceanRecollection.h"
+#include "CrustaceanRegent.h"
 
 struct CrustaceanWorkshop {
 	void* context;
 	int32_t (*begin)(void* context);
 	CrustaceanOperation* (*popped)(void* context);
-	CrustaceanOperation* (*readSystem)(void* context);
+	CrustaceanAnnals* (*annals)(void* context);
 	int32_t (*adopt)(void* context);
-	int32_t (*recruit)(void* context);
-	CrustaceanOperation* (*recruits)(void* context);
-	CrustaceanOperation* (*emergency)(void* context, double seconds);
+	CrustaceanMuster (*muster)(void* context);
+	CrustaceanRegency* (*throne)(void* context, double seconds);
 	CrustaceanAnswer (*amend)(void* context);
 	int32_t (*conclude)(void* context);
 	void (*release)(void* context);

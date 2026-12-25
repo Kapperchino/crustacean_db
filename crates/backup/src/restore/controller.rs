@@ -8,6 +8,7 @@ use std::{
 use bytes::Bytes;
 use crustacean_core::{key::KeyRange, version::Version};
 use crustacean_runtime::{
+    crew::Crew,
     event::{Event, Severity},
     fault::Fault,
     host::{Host, Operation, Setting},
@@ -28,7 +29,6 @@ use super::{
 };
 use crate::{
     actor::Actor,
-    crew::Crew,
     database::{Database, Dialect, Privilege, Transaction, persevere},
     keys::INVALID,
     trace::{Bounds, blame, unsigned},
@@ -315,9 +315,9 @@ impl<F: Fleet> Controller<F> {
     async fn work(self: Rc<Self>) -> Result<(), Fault> {
         self.recruit().await?;
         let crew = Crew::default();
-        crew.enlist(self.clone().check_liveness());
-        crew.enlist(self.role.clone().refresh_usage());
-        crew.enlist(self.role.clone().report_usage());
+        crew.rely_on(self.clone().check_liveness());
+        crew.rely_on(self.role.clone().refresh_usage());
+        crew.rely_on(self.role.clone().report_usage());
         let work = Box::pin(self.clone().process_orders(&crew));
         select(work, crew.failure()).await.factor_first().0
     }
@@ -543,7 +543,7 @@ impl<F: Fleet> Controller<F> {
         plan.describe(self.host());
         let release = self.choose_release();
         let batches = self.arrange(plan, &release);
-        crew.enlist(self.clone().monitor(order.description.clone()));
+        crew.rely_on(self.clone().monitor(order.description.clone()));
         let mut launched = Vec::new();
         let total = batches.len();
         for batch in batches {

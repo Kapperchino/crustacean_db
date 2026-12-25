@@ -1,4 +1,4 @@
-use std::ffi::c_void;
+use std::{ffi::c_void, ops::Range};
 
 use bytes::Bytes;
 use crustacean_core::{error::ErrorCode, interval::Interval, key::KeyRange};
@@ -42,11 +42,30 @@ impl<T> Items<T> {
         self.first
     }
 
+    pub const NONE: Self = Self {
+        first: std::ptr::null(),
+        count: 0,
+    };
+
     pub unsafe fn as_slice(&self) -> &[T] {
+        unsafe { self.detached() }
+    }
+
+    pub unsafe fn detached<'a>(&self) -> &'a [T] {
         match self.count {
             0 => &[],
             count => unsafe { std::slice::from_raw_parts(self.first, count) },
         }
+    }
+}
+
+impl<T: Copy> Items<T> {
+    pub unsafe fn to_vec(&self) -> Vec<T> {
+        unsafe { self.unaligned() }.collect()
+    }
+
+    pub unsafe fn unaligned(&self) -> impl Iterator<Item = T> + '_ {
+        (0..self.count).map(|index| unsafe { self.first.add(index).read_unaligned() })
     }
 }
 
@@ -77,6 +96,15 @@ impl From<Option<&[u8]>> for Items<u8> {
     }
 }
 
+impl Items<Items<u8>> {
+    pub unsafe fn to_keys(&self) -> Vec<Bytes> {
+        unsafe { self.as_slice() }
+            .iter()
+            .map(|key| unsafe { key.to_bytes() })
+            .collect()
+    }
+}
+
 impl Items<Span> {
     pub unsafe fn intervals(&self) -> Vec<Interval<'_>> {
         unsafe { self.as_slice() }
@@ -97,8 +125,8 @@ impl<T> From<&[T]> for Items<T> {
 
 #[repr(C)]
 pub struct Span {
-    begin: Items<u8>,
-    end: Items<u8>,
+    pub begin: Items<u8>,
+    pub end: Items<u8>,
 }
 
 impl From<&KeyRange> for Span {
@@ -110,7 +138,20 @@ impl From<&KeyRange> for Span {
     }
 }
 
+impl From<&Range<Bytes>> for Span {
+    fn from(range: &Range<Bytes>) -> Self {
+        Self {
+            begin: Items::from(range.start.as_ref()),
+            end: Items::from(range.end.as_ref()),
+        }
+    }
+}
+
 impl Span {
+    pub unsafe fn as_slices(&self) -> (&[u8], &[u8]) {
+        unsafe { (self.begin.as_slice(), self.end.as_slice()) }
+    }
+
     pub unsafe fn to_range(&self) -> KeyRange {
         let (begin, end) = unsafe { (self.begin.to_bytes(), self.end.to_bytes()) };
         KeyRange::new(begin, end).expect("ranges are ordered")

@@ -1,0 +1,291 @@
+--- x/fdbserver/Status.actor.cpp
++++ x/fdbserver/Status.actor.cpp
+@@ -49,6 +49,10 @@
+ #include "fdbserver/Knobs.h"
+ #include "fdbclient/JsonBuilder.h"
+ #include "fdbclient/StorageWiggleMetrics.actor.h"
++#ifdef CRUSTACEAN
++#include "CrustaceanStatusDocument.h"
++#include "CrustaceanStatusTwin.h"
++#endif
+ #include "flow/actorcompiler.h" // This must be the last #include.
+ 
+ const char* RecoveryStatus::names[] = { "reading_coordinated_state",
+@@ -1789,12 +1793,14 @@
+ 	}
+ 	return statusObj;
+ }
++
++static JsonBuilderObject dataStatus(const std::vector<TraceEventFields>& dataInfo,
++                                    const DatabaseConfiguration& configuration,
++                                    int* minStorageReplicasRemaining);
+ 
+ ACTOR static Future<JsonBuilderObject> dataStatusFetcher(WorkerDetails ddWorker,
+                                                          DatabaseConfiguration configuration,
+                                                          int* minStorageReplicasRemaining) {
+-	state JsonBuilderObject statusObjData;
+-
+ 	try {
+ 		std::vector<Future<TraceEventFields>> futures;
+ 
+@@ -1811,7 +1817,21 @@
+ 		    timeoutError(ddWorker.interf.eventLogRequest.getReply(EventLogRequest("TotalDataInFlightRemote"_sr)), 1.0));
+ 
+ 		std::vector<TraceEventFields> dataInfo = wait(getAll(futures));
++		return dataStatus(dataInfo, configuration, minStorageReplicasRemaining);
++	} catch (Error& e) {
++		if (e.code() == error_code_actor_cancelled)
++			throw;
++	}
+ 
++	return JsonBuilderObject();
++}
++
++static JsonBuilderObject dataStatusUpstream(const std::vector<TraceEventFields>& dataInfo,
++                                            const DatabaseConfiguration& configuration,
++                                            int* minStorageReplicasRemaining) {
++	JsonBuilderObject statusObjData;
++
++	try {
+ 		TraceEventFields startingStats = dataInfo[0];
+ 		TraceEventFields dataStats = dataInfo[1];
+ 
+@@ -1959,6 +1979,19 @@
+ 	return statusObjData;
+ }
+ 
++static JsonBuilderObject dataStatus(const std::vector<TraceEventFields>& dataInfo,
++                                    const DatabaseConfiguration& configuration,
++                                    int* minStorageReplicasRemaining) {
++#ifdef CRUSTACEAN
++	return crustaceanAgreed(
++	    minStorageReplicasRemaining,
++	    [&](int* replicas) { return crustaceanDataState(dataInfo, configuration.storageTeamSize, replicas); },
++	    [&](int* replicas) { return dataStatusUpstream(dataInfo, configuration, replicas); });
++#else
++	return dataStatusUpstream(dataInfo, configuration, minStorageReplicasRemaining);
++#endif
++}
++
+ ACTOR template <class iface>
+ static Future<std::vector<std::pair<iface, EventMap>>> getServerMetrics(
+     std::vector<iface> servers,
+@@ -2048,8 +2081,8 @@
+ 
+ // Returns the number of zones eligible for recruiting new tLogs after zone failures, to maintain the current
+ // replication factor.
+-static int getExtraTLogEligibleZones(const std::vector<WorkerDetails>& workers,
+-                                     const DatabaseConfiguration& configuration) {
++static int getExtraTLogEligibleZonesUpstream(const std::vector<WorkerDetails>& workers,
++                                             const DatabaseConfiguration& configuration) {
+ 	std::set<StringRef> allZones;
+ 	std::map<Key, std::set<StringRef>> dcId_zone;
+ 	for (auto const& worker : workers) {
+@@ -2097,7 +2130,17 @@
+ 	return extraTlogEligibleZones;
+ }
+ 
+-JsonBuilderObject getPerfLimit(TraceEventFields const& ratekeeper, double transPerSec, double tpsLimit) {
++static int getExtraTLogEligibleZones(const std::vector<WorkerDetails>& workers,
++                                     const DatabaseConfiguration& configuration) {
++#ifdef CRUSTACEAN
++	return crustaceanAgreed([&]() { return crustaceanSpareLogZones(workers, configuration); },
++	                        [&]() { return getExtraTLogEligibleZonesUpstream(workers, configuration); });
++#else
++	return getExtraTLogEligibleZonesUpstream(workers, configuration);
++#endif
++}
++
++JsonBuilderObject getPerfLimitUpstream(TraceEventFields const& ratekeeper, double transPerSec, double tpsLimit) {
+ 	int reason = ratekeeper.getInt("Reason");
+ 	JsonBuilderObject perfLimit;
+ 
+@@ -2118,6 +2161,15 @@
+ 	}
+ 
+ 	return perfLimit;
++}
++
++JsonBuilderObject getPerfLimit(TraceEventFields const& ratekeeper, double transPerSec, double tpsLimit) {
++#ifdef CRUSTACEAN
++	return crustaceanAgreed([&]() { return crustaceanPerfLimit(ratekeeper, transPerSec, tpsLimit); },
++	                        [&]() { return getPerfLimitUpstream(ratekeeper, transPerSec, tpsLimit); });
++#else
++	return getPerfLimitUpstream(ratekeeper, transPerSec, tpsLimit);
++#endif
+ }
+ 
+ ACTOR static Future<JsonBuilderObject> workloadStatusFetcher(
+@@ -2608,9 +2660,10 @@
+ 	return statusObj;
+ }
+ 
+-static JsonBuilderArray tlogFetcher(int* logFaultTolerance,
+-                                    Reference<AsyncVar<ServerDBInfo>> db,
+-                                    std::unordered_map<NetworkAddress, WorkerInterface> const& address_workers) {
++static JsonBuilderArray tlogFetcherUpstream(
++    int* logFaultTolerance,
++    Reference<AsyncVar<ServerDBInfo>> db,
++    std::unordered_map<NetworkAddress, WorkerInterface> const& address_workers) {
+ 	JsonBuilderArray tlogsArray;
+ 	JsonBuilderObject tlogsStatus;
+ 
+@@ -2635,15 +2688,28 @@
+ 	return tlogsArray;
+ }
+ 
+-static JsonBuilderObject faultToleranceStatusFetcher(DatabaseConfiguration configuration,
+-                                                     ServerCoordinators coordinators,
+-                                                     const std::vector<NetworkAddress>& coordinatorAddresses,
+-                                                     const std::vector<WorkerDetails>& workers,
+-                                                     int extraTlogEligibleZones,
+-                                                     int minStorageReplicasRemaining,
+-                                                     int oldLogFaultTolerance,
+-                                                     int fullyReplicatedRegions,
+-                                                     bool underMaintenance) {
++static JsonBuilderArray tlogFetcher(int* logFaultTolerance,
++                                    Reference<AsyncVar<ServerDBInfo>> db,
++                                    std::unordered_map<NetworkAddress, WorkerInterface> const& address_workers) {
++#ifdef CRUSTACEAN
++	return crustaceanAgreed(
++	    logFaultTolerance,
++	    [&](int* tolerance) { return crustaceanLogDocument(db->get().logSystemConfig, address_workers, tolerance); },
++	    [&](int* tolerance) { return tlogFetcherUpstream(tolerance, db, address_workers); });
++#else
++	return tlogFetcherUpstream(logFaultTolerance, db, address_workers);
++#endif
++}
++
++static JsonBuilderObject faultToleranceStatusFetcherUpstream(DatabaseConfiguration configuration,
++                                                             ServerCoordinators coordinators,
++                                                             const std::vector<NetworkAddress>& coordinatorAddresses,
++                                                             const std::vector<WorkerDetails>& workers,
++                                                             int extraTlogEligibleZones,
++                                                             int minStorageReplicasRemaining,
++                                                             int oldLogFaultTolerance,
++                                                             int fullyReplicatedRegions,
++                                                             bool underMaintenance) {
+ 	JsonBuilderObject statusObj;
+ 
+ 	// without losing data
+@@ -2696,6 +2762,51 @@
+ 	statusObj["max_zone_failures_without_losing_availability"] = std::max(
+ 	    std::min(maxAvaiabilityZoneFailures, std::min(extraTlogEligibleZones, zoneFailuresWithoutLosingData)), -1);
+ 	return statusObj;
++}
++
++static JsonBuilderObject faultToleranceStatusFetcher(DatabaseConfiguration configuration,
++                                                     ServerCoordinators coordinators,
++                                                     const std::vector<NetworkAddress>& coordinatorAddresses,
++                                                     const std::vector<WorkerDetails>& workers,
++                                                     int extraTlogEligibleZones,
++                                                     int minStorageReplicasRemaining,
++                                                     int oldLogFaultTolerance,
++                                                     int fullyReplicatedRegions,
++                                                     bool underMaintenance) {
++#ifdef CRUSTACEAN
++	return crustaceanAgreed(
++	    [&]() {
++		    return crustaceanFaultTolerance(configuration,
++		                                    { coordinators, coordinatorAddresses },
++		                                    workers,
++		                                    { extraTlogEligibleZones,
++		                                      minStorageReplicasRemaining,
++		                                      oldLogFaultTolerance,
++		                                      fullyReplicatedRegions,
++		                                      underMaintenance });
++	    },
++	    [&]() {
++		    return faultToleranceStatusFetcherUpstream(configuration,
++		                                               coordinators,
++		                                               coordinatorAddresses,
++		                                               workers,
++		                                               extraTlogEligibleZones,
++		                                               minStorageReplicasRemaining,
++		                                               oldLogFaultTolerance,
++		                                               fullyReplicatedRegions,
++		                                               underMaintenance);
++	    });
++#else
++	return faultToleranceStatusFetcherUpstream(configuration,
++	                                           coordinators,
++	                                           coordinatorAddresses,
++	                                           workers,
++	                                           extraTlogEligibleZones,
++	                                           minStorageReplicasRemaining,
++	                                           oldLogFaultTolerance,
++	                                           fullyReplicatedRegions,
++	                                           underMaintenance);
++#endif
+ }
+ 
+ static std::string getIssueDescription(std::string name) {
+@@ -3976,7 +4087,68 @@
+ 		       expected.c_str(),
+ 		       result.c_str());
+ 		ASSERT(false);
++	}
++
++	return Void();
++}
++
++#ifdef CRUSTACEAN_SHADOW
++static JsonBuilderObject talliedStatus(const std::vector<std::string>& texts) {
++	StatusCounter total;
++	for (const auto& text : texts) {
++		total.updateValues(StatusCounter(text));
++	}
++	return total.getStatus();
++}
++
++static JsonBuilderObject perfLimitOf(const CrustaceanStatusCase& question) {
++	try {
++		return getPerfLimit(question.ratekeeper, question.released, question.limit);
++	} catch (Error&) {
++		return JsonBuilderObject();
+ 	}
++}
+ 
++static JsonBuilderObject statusOf(const CrustaceanStatusCase& question) {
++	JsonBuilderObject cluster, qos;
++	int copiesRemaining = question.copiesRemaining;
++	int logTolerance = question.survivors.logTolerance;
++	cluster["data"] = dataStatus(question.dataEvents, question.configuration, &copiesRemaining);
++	cluster["logs"] = tlogFetcher(&logTolerance, question.db, question.seats);
++	cluster["fault_tolerance"] = faultToleranceStatusFetcher(question.configuration,
++	                                                         question.coordinators,
++	                                                         question.coordinatorAddresses,
++	                                                         question.scattered,
++	                                                         question.survivors.spareLogZones,
++	                                                         question.survivors.replicasRemaining,
++	                                                         question.survivors.logTolerance,
++	                                                         question.survivors.fullyReplicatedRegions,
++	                                                         question.survivors.underMaintenance);
++	getExtraTLogEligibleZones(question.workers, question.configuration);
++	qos["performance_limited_by"] = perfLimitOf(question);
++	qos["batch_performance_limited_by"] = perfLimitOf(question);
++	cluster["qos"] = qos;
++	return cluster;
++}
++
++TEST_CASE("Lcrustacean/status/writer") {
++	for (int i = 0; i < 100000; i++) {
++		crustaceanRehearse(talliedStatus);
++	}
+ 	return Void();
+ }
++
++TEST_CASE("Lcrustacean/status/sound") {
++	for (int i = 0; i < 5000; i++) {
++		crustaceanConform(statusOf(CrustaceanStatusCase::sound()));
++	}
++	return Void();
++}
++
++TEST_CASE("Lcrustacean/status/damaged") {
++	for (int i = 0; i < 20000; i++) {
++		statusOf(CrustaceanStatusCase::damaged());
++	}
++	return Void();
++}
++#endif

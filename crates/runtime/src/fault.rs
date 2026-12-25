@@ -21,6 +21,7 @@ impl Fault {
     pub const IO: Self = Self::genuine(ErrorCode::IO_ERROR);
     pub const INTERNAL: Self = Self::genuine(ErrorCode::INTERNAL_ERROR);
     pub const MISSING: Self = Self::genuine(ErrorCode::FILE_NOT_FOUND);
+    pub const ABANDONED: Self = Self::genuine(ErrorCode::BROKEN_PROMISE);
 
     pub const fn genuine(code: ErrorCode) -> Self {
         Self {

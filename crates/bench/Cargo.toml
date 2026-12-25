@@ -1,0 +1,8 @@
+[package]
+name = "crustacean-bench"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+crustacean-runtime.workspace = true
+futures.workspace = true

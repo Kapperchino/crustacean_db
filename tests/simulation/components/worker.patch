@@ -1,0 +1,1509 @@
+--- x/fdbserver/worker.actor.cpp
++++ x/fdbserver/worker.actor.cpp
+@@ -92,6 +92,16 @@
+ #include <thread>
+ #include <execinfo.h>
+ #endif
++#ifdef CRUSTACEAN
++#include "CrustaceanWorkerDesk.h"
++#include "CrustaceanWorkerHealth.h"
++#include "CrustaceanWorkerIdentity.h"
++#include "CrustaceanWorkerRelay.h"
++#include "CrustaceanWorkerRoles.h"
++#include "CrustaceanWorkerSnapshots.h"
++#include "CrustaceanWorkerStorage.h"
++#include "CrustaceanWorkerStores.h"
++#endif
+ #include "flow/actorcompiler.h" // This must be the last #include.
+ 
+ #if CENABLED(0, NOT_IN_CLEAN)
+@@ -123,6 +133,18 @@
+ RoleLineageCollector roleLineageCollector;
+ }
+ 
++#ifdef CRUSTACEAN
++Future<std::vector<Endpoint>> broadcastDBInfoRequest(UpdateServerDBInfoRequest const& req,
++                                                     int const& sendAmount,
++                                                     Optional<Endpoint> const& sender,
++                                                     bool const& sendReply) {
++	auto relayed = crustaceanWorkerRelay(req, sendAmount, sender);
++	return !sendReply ? relayed : map(relayed, [reply = req.reply](const std::vector<Endpoint>& notUpdated) {
++		reply.send(notUpdated);
++		return notUpdated;
++	});
++}
++#else
+ ACTOR Future<std::vector<Endpoint>> tryDBInfoBroadcast(RequestStream<UpdateServerDBInfoRequest> stream,
+                                                        UpdateServerDBInfoRequest req) {
+ 	ErrorOr<std::vector<Endpoint>> rep =
+@@ -166,6 +188,7 @@
+ 	}
+ 	return notUpdated;
+ }
++#endif
+ 
+ ACTOR static Future<Void> extractClientInfo(Reference<AsyncVar<ServerDBInfo> const> db,
+                                             Reference<AsyncVar<ClientDBInfo>> info) {
+@@ -239,6 +262,26 @@
+ 	}
+ }
+ 
++#ifdef CRUSTACEAN
++Future<Void> handleIOErrors(Future<Void> actor, IClosable* store, UID id, Future<Void> onClosed = Void()) {
++	return crustaceanWorkerSupervise(actor, actor.isReady() ? Never() : store->getError(), onClosed, id);
++}
++
++extern "C" int32_t crustacean_worker_disk_timed_out() {
++	return checkIOTimeout(Error()).code() == error_code_io_timeout;
++}
++
++ACTOR Future<Void> workerHandleErrors(FutureStream<ErrorInfo> errors) {
++	loop {
++		ErrorInfo err = waitNext(errors);
++		CrustaceanWorkerVerdict verdict = crustaceanWorkerVerdict(err.role, err.error);
++		endRole(err.role, err.id, "Error", verdict.expected, verdict.error);
++		if (verdict.stopsWorker) {
++			throw verdict.error;
++		}
++	}
++}
++#else
+ ACTOR Future<Void> handleIOErrors(Future<Void> actor, IClosable* store, UID id, Future<Void> onClosed = Void()) {
+ 	state Future<ErrorOr<Void>> storeError = actor.isReady() ? Never() : errorOr(store->getError());
+ 	choose {
+@@ -302,6 +345,7 @@
+ 		}
+ 	}
+ }
++#endif
+ 
+ // Improve simulation code coverage by sometimes deferring the destruction of workerInterface (and therefore "endpoint
+ // not found" responses to clients
+@@ -330,6 +374,70 @@
+ 	}
+ }
+ 
++#ifdef CRUSTACEAN
++StringRef testingStoragePrefix = "testingstorage-"_sr;
++StringRef tlogQueueExtension = "fdq"_sr;
++std::string validationFilename = "_validate";
++
++struct TLogOptions {
++	TLogOptions() = default;
++	TLogOptions(TLogVersion v, TLogSpillType s) : version(v), spillType(s) {}
++	operator CrustaceanWorkerLogOptions() const { return { uint32_t(version), uint32_t(spillType) }; }
++	DiskQueueVersion getDiskQueueVersion() const { return crustaceanWorkerQueueVersion(*this); }
++
++	TLogVersion version = TLogVersion::DEFAULT;
++	TLogSpillType spillType = TLogSpillType::UNSET;
++};
++
++TLogFn tLogFnForOptions(TLogOptions options) {
++	switch (crustaceanWorkerLogServer(options)) {
++	case CrustaceanWorkerLogServer::Before61:
++		return oldTLog_6_0::tLog;
++	case CrustaceanWorkerLogServer::Before63:
++		return oldTLog_6_2::tLog;
++	case CrustaceanWorkerLogServer::Current:
++		return tLog;
++	}
++	UNREACHABLE();
++}
++
++struct DiskStore {
++	enum COMPONENT { TLogData, Storage, BlobWorker, UNSET };
++
++	UID storeID = UID();
++	std::string filename = "";
++	std::string logQueue = "";
++	COMPONENT storedComponent = UNSET;
++	KeyValueStoreType storeType = KeyValueStoreType::END;
++	TLogOptions tLogOptions;
++};
++
++DiskStore::COMPONENT storedComponent(CrustaceanWorkerComponent component) {
++	switch (component) {
++	case CrustaceanWorkerComponent::Storage:
++	case CrustaceanWorkerComponent::TestingStorage:
++		return DiskStore::Storage;
++	case CrustaceanWorkerComponent::Log:
++		return DiskStore::TLogData;
++	case CrustaceanWorkerComponent::BlobWorker:
++		return DiskStore::BlobWorker;
++	}
++	UNREACHABLE();
++}
++
++std::vector<DiskStore> getDiskStores(std::string folder) {
++	std::vector<DiskStore> result;
++	for (const auto& found : crustaceanWorkerStores(folder)) {
++		result.push_back({ found.id,
++		                   joinPath(folder, found.file),
++		                   joinPath(folder, found.queue),
++		                   storedComponent(found.component),
++		                   found.engine,
++		                   TLogOptions(found.logVersion, found.spill) });
++	}
++	return result;
++}
++#else
+ StringRef fileStoragePrefix = "storage-"_sr;
+ StringRef testingStoragePrefix = "testingstorage-"_sr;
+ StringRef fileLogDataPrefix = "log-"_sr;
+@@ -578,7 +686,164 @@
+ 	result.insert(result.end(), result6.begin(), result6.end());
+ 	return result;
+ }
++#endif
+ 
++#ifdef CRUSTACEAN
++std::string storageFileName(std::string folder, bool isTss, KeyValueStoreType type, UID id) {
++	return joinPath(folder,
++	                crustaceanWorkerStoreFile(isTss ? CrustaceanWorkerComponent::TestingStorage
++	                                                : CrustaceanWorkerComponent::Storage,
++	                                          type,
++	                                          id));
++}
++
++std::string blobWorkerFileName(std::string folder, KeyValueStoreType type, UID id) {
++	return joinPath(folder, crustaceanWorkerStoreFile(CrustaceanWorkerComponent::BlobWorker, type, id));
++}
++
++std::string logFileName(std::string folder, TLogOptions options, KeyValueStoreType type, UID id) {
++	return joinPath(folder, crustaceanWorkerLogFile(options, type, id));
++}
++
++std::string logQueueName(std::string folder, TLogOptions options, UID id) {
++	return joinPath(folder, crustaceanWorkerLogQueue(options, id));
++}
++
++std::string restoredLogQueueName(std::string folder, const DiskStore& store) {
++	return store.logQueue;
++}
++
++std::vector<UID> storesOnDisk(std::string folder, bool includePartialStores) {
++	return crustaceanWorkerStoreIds(
++	    folder, includePartialStores ? CrustaceanWorkerSelection::All : CrustaceanWorkerSelection::Complete);
++}
++#else
++std::string storageFileName(std::string folder, bool isTss, KeyValueStoreType type, UID id) {
++	return filenameFromId(type, folder, isTss ? testingStoragePrefix.toString() : fileStoragePrefix.toString(), id);
++}
++
++std::string blobWorkerFileName(std::string folder, KeyValueStoreType type, UID id) {
++	return filenameFromId(type, folder, fileBlobWorkerPrefix.toString(), id);
++}
++
++std::string logFileName(std::string folder, TLogOptions options, KeyValueStoreType type, UID id) {
++	const StringRef prefix = options.version > TLogVersion::V2 ? fileVersionedLogDataPrefix : fileLogDataPrefix;
++	return filenameFromId(type, folder, prefix.toString() + options.toPrefix(), id);
++}
++
++std::string logQueueName(std::string folder, TLogOptions options, UID id) {
++	return joinPath(folder, fileLogQueuePrefix.toString() + options.toPrefix() + id.toString() + "-");
++}
++
++std::string restoredLogQueueName(std::string folder, const DiskStore& s) {
++	std::string logQueueBasename;
++	const std::string filename = basename(s.filename);
++	if (StringRef(filename).startsWith(fileLogDataPrefix)) {
++		logQueueBasename = fileLogQueuePrefix.toString();
++	} else {
++		StringRef optionsString = StringRef(filename).removePrefix(fileVersionedLogDataPrefix).eat("-");
++		logQueueBasename = fileLogQueuePrefix.toString() + optionsString.toString() + "-";
++	}
++	return joinPath(folder, logQueueBasename + s.storeID.toString() + "-");
++}
++
++std::vector<UID> storesOnDisk(std::string folder, bool includePartialStores) {
++	std::vector<UID> ids;
++	for (DiskStore d : getDiskStores(folder)) {
++		bool included = true;
++		if (!includePartialStores) {
++			if (d.storeType == KeyValueStoreType::SSD_BTREE_V1) {
++				included = fileExists(d.filename + ".fdb-wal");
++			} else if (d.storeType == KeyValueStoreType::SSD_BTREE_V2) {
++				included = fileExists(d.filename + ".sqlite-wal");
++			} else if (d.storeType == KeyValueStoreType::SSD_REDWOOD_V1) {
++				included = fileExists(d.filename + "0.pagerlog") && fileExists(d.filename + "1.pagerlog");
++			} else if (d.storeType == KeyValueStoreType::SSD_ROCKSDB_V1) {
++				included = fileExists(joinPath(d.filename, "CURRENT")) &&
++				           fileExists(joinPath(d.filename, "IDENTITY"));
++			} else if (d.storeType == KeyValueStoreType::SSD_SHARDED_ROCKSDB) {
++				included = fileExists(joinPath(d.filename, "CURRENT")) &&
++				           fileExists(joinPath(d.filename, "IDENTITY"));
++			} else if (d.storeType == KeyValueStoreType::MEMORY) {
++				included = fileExists(d.filename + "1.fdq");
++			} else {
++				ASSERT(d.storeType == KeyValueStoreType::MEMORY_RADIXTREE);
++				included = fileExists(d.filename + "1.fdr");
++			}
++			if (d.storedComponent == DiskStore::COMPONENT::TLogData && included) {
++				included = false;
++				// The previous code assumed that d.filename is a filename.  But that is not true.
++				// d.filename is a path. Removing a prefix and adding a new one just makes a broken
++				// directory name.  So fileExists would always return false.
++				// Weirdly, this doesn't break anything, as tested by taking a clean check of FDB,
++				// setting included to false always, and then running correctness.  So I'm just
++				// improving the situation by actually marking it as broken.
++				// FIXME: this whole thing
++				/*
++				std::string logDataBasename;
++				StringRef filename = d.filename;
++				if (filename.startsWith(fileLogDataPrefix)) {
++				    logDataBasename = fileLogQueuePrefix.toString() +
++				d.filename.substr(fileLogDataPrefix.size()); } else { StringRef optionsString =
++				filename.removePrefix(fileVersionedLogDataPrefix).eat("-"); logDataBasename =
++				fileLogQueuePrefix.toString() + optionsString.toString() + "-";
++				}
++				TraceEvent("DiskStoreRequest").detail("FilenameBasename", logDataBasename);
++				if (fileExists(logDataBasename + "0.fdq") && fileExists(logDataBasename + "1.fdq")) {
++				    included = true;
++				}
++				*/
++			}
++		}
++		if (included) {
++			ids.push_back(d.storeID);
++		}
++	}
++	return ids;
++}
++#endif
++
++#ifdef CRUSTACEAN
++Future<Void> registrationClient(
++    Reference<AsyncVar<Optional<ClusterControllerFullInterface>> const> ccInterface,
++    WorkerInterface interf,
++    Reference<AsyncVar<ClusterControllerPriorityInfo>> asyncPriorityInfo,
++    ProcessClass initialClass,
++    Reference<AsyncVar<Optional<DataDistributorInterface>> const> ddInterf,
++    Reference<AsyncVar<Optional<RatekeeperInterface>> const> rkInterf,
++    Reference<AsyncVar<Optional<std::pair<int64_t, BlobManagerInterface>>> const> bmInterf,
++    Reference<AsyncVar<Optional<BlobMigratorInterface>> const> blobMigratorInterf,
++    Reference<AsyncVar<Optional<EncryptKeyProxyInterface>> const> ekpInterf,
++    Reference<AsyncVar<Optional<ConsistencyScanInterface>> const> csInterf,
++    Reference<AsyncVar<bool> const> degraded,
++    Reference<IClusterConnectionRecord> connRecord,
++    Reference<AsyncVar<std::set<std::string>> const> issues,
++    Reference<ConfigNode> configNode,
++    Reference<LocalConfiguration> localConfig,
++    ConfigBroadcastInterface configBroadcastInterface,
++    Reference<AsyncVar<ServerDBInfo>> dbInfo,
++    Promise<Void> recoveredDiskFiles,
++    Reference<AsyncVar<Optional<UID>>> clusterId) {
++	return crustaceanWorkerRegister({ ccInterface,
++	                                  interf,
++	                                  asyncPriorityInfo,
++	                                  initialClass,
++	                                  ddInterf,
++	                                  rkInterf,
++	                                  bmInterf,
++	                                  blobMigratorInterf,
++	                                  ekpInterf,
++	                                  csInterf,
++	                                  degraded,
++	                                  connRecord,
++	                                  issues,
++	                                  localConfig,
++	                                  configBroadcastInterface,
++	                                  dbInfo,
++	                                  recoveredDiskFiles,
++	                                  clusterId });
++}
++#else
+ // Register the worker interf to cluster controller (cc) and
+ // re-register the worker when key roles interface, e.g., cc, dd, ratekeeper, change.
+ ACTOR Future<Void> registrationClient(
+@@ -741,9 +1006,81 @@
+ 		}
+ 	}
+ }
++#endif
+ 
++#ifdef CRUSTACEAN
++Future<Void> receiveDBInfo(UpdateServerDBInfoRequest req,
++                           const ServerDBInfo& localInfo,
++                           const WorkerInterface& interf,
++                           Reference<AsyncVar<Optional<ClusterControllerFullInterface>> const> ccInterface,
++                           Reference<AsyncVar<ServerDBInfo>> dbInfo) {
++	const auto receipt = crustaceanWorkerReceive(localInfo, dbInfo->get(), ccInterface->get());
++	const Endpoint reader = interf.updateServerDBInfo.getEndpoint();
++	switch (receipt) {
++	case CrustaceanWorkerReceipt::Outdated:
++		req.broadcastInfo.push_back(reader);
++		req.reply.send(req.broadcastInfo);
++		return Future<Void>();
++	case CrustaceanWorkerReceipt::New:
++		crustaceanWorkerAnnounce(localInfo);
++		dbInfo->set(localInfo);
++		break;
++	case CrustaceanWorkerReceipt::FromAnotherController:
++	case CrustaceanWorkerReceipt::Known:
++		break;
++	}
++	const bool current = receipt != CrustaceanWorkerReceipt::FromAnotherController;
++	return success(broadcastDBInfoRequest(
++	    req, SERVER_KNOBS->DBINFO_SEND_AMOUNT, current ? Optional<Endpoint>() : reader, true));
++}
++#else
++Future<Void> receiveDBInfo(UpdateServerDBInfoRequest req,
++                           const ServerDBInfo& localInfo,
++                           const WorkerInterface& interf,
++                           Reference<AsyncVar<Optional<ClusterControllerFullInterface>> const> ccInterface,
++                           Reference<AsyncVar<ServerDBInfo>> dbInfo) {
++	if (localInfo.infoGeneration < dbInfo->get().infoGeneration &&
++	    localInfo.clusterInterface == dbInfo->get().clusterInterface) {
++		std::vector<Endpoint> rep = req.broadcastInfo;
++		rep.push_back(interf.updateServerDBInfo.getEndpoint());
++		req.reply.send(rep);
++		return Future<Void>();
++	} else {
++		Optional<Endpoint> notUpdated;
++		if (!ccInterface->get().present() || localInfo.clusterInterface != ccInterface->get().get()) {
++			notUpdated = interf.updateServerDBInfo.getEndpoint();
++		} else if (localInfo.infoGeneration > dbInfo->get().infoGeneration ||
++		           dbInfo->get().clusterInterface != ccInterface->get().get()) {
++			TraceEvent("GotServerDBInfoChange")
++			    .detail("ChangeID", localInfo.id)
++			    .detail("InfoGeneration", localInfo.infoGeneration)
++			    .detail("MasterID", localInfo.master.id())
++			    .detail("RatekeeperID",
++			            localInfo.ratekeeper.present() ? localInfo.ratekeeper.get().id() : UID())
++			    .detail("DataDistributorID",
++			            localInfo.distributor.present() ? localInfo.distributor.get().id() : UID())
++			    .detail("BlobManagerID",
++			            localInfo.blobManager.present() ? localInfo.blobManager.get().id() : UID())
++			    .detail("BlobMigratorID",
++			            localInfo.blobMigrator.present() ? localInfo.blobMigrator.get().id() : UID())
++			    .detail("EncryptKeyProxyID",
++			            localInfo.client.encryptKeyProxy.present()
++			                ? localInfo.client.encryptKeyProxy.get().id()
++			                : UID());
++			dbInfo->set(localInfo);
++		}
++		return success(broadcastDBInfoRequest(req, SERVER_KNOBS->DBINFO_SEND_AMOUNT, notUpdated, true));
++	}
++}
++#endif
++
+ // Returns true if `address` is used in the db (indicated by `dbInfo`) transaction system and in the db's primary DC.
++#ifdef CRUSTACEAN
+ bool addressInDbAndPrimaryDc(const NetworkAddress& address, Reference<AsyncVar<ServerDBInfo> const> dbInfo) {
++	return crustaceanWorkerLivesIn(CrustaceanWorkerQuarter::Primary, address, dbInfo->get());
++}
++#else
++bool addressInDbAndPrimaryDc(const NetworkAddress& address, Reference<AsyncVar<ServerDBInfo> const> dbInfo) {
+ 	const auto& dbi = dbInfo->get();
+ 
+ 	if (dbi.master.addresses().contains(address)) {
+@@ -819,6 +1156,7 @@
+ 	return addressInDbAndPrimaryDc(addresses.address, dbInfo) ||
+ 	       (addresses.secondaryAddress.present() && addressInDbAndPrimaryDc(addresses.secondaryAddress.get(), dbInfo));
+ }
++#endif
+ 
+ namespace {
+ 
+@@ -880,6 +1218,11 @@
+ 
+ // Returns true if `address` is used in the db (indicated by `dbInfo`) transaction system and in the db's primary
+ // satellite DC.
++#ifdef CRUSTACEAN
++bool addressInDbAndPrimarySatelliteDc(const NetworkAddress& address, Reference<AsyncVar<ServerDBInfo> const> dbInfo) {
++	return crustaceanWorkerLivesIn(CrustaceanWorkerQuarter::Satellite, address, dbInfo->get());
++}
++#else
+ bool addressInDbAndPrimarySatelliteDc(const NetworkAddress& address, Reference<AsyncVar<ServerDBInfo> const> dbInfo) {
+ 	for (const auto& logSet : dbInfo->get().logSystemConfig.tLogs) {
+ 		if (logSet.isLocal && logSet.locality == tagLocalitySatellite) {
+@@ -900,6 +1243,7 @@
+ 	       (addresses.secondaryAddress.present() &&
+ 	        addressInDbAndPrimarySatelliteDc(addresses.secondaryAddress.get(), dbInfo));
+ }
++#endif
+ 
+ namespace {
+ 
+@@ -954,7 +1298,12 @@
+ 
+ } // namespace
+ 
++#ifdef CRUSTACEAN
+ bool addressInDbAndRemoteDc(const NetworkAddress& address, Reference<AsyncVar<ServerDBInfo> const> dbInfo) {
++	return crustaceanWorkerLivesIn(CrustaceanWorkerQuarter::Remote, address, dbInfo->get());
++}
++#else
++bool addressInDbAndRemoteDc(const NetworkAddress& address, Reference<AsyncVar<ServerDBInfo> const> dbInfo) {
+ 	const auto& dbi = dbInfo->get();
+ 
+ 	for (const auto& logSet : dbi.logSystemConfig.tLogs) {
+@@ -981,6 +1330,7 @@
+ 	return addressInDbAndRemoteDc(addresses.address, dbInfo) ||
+ 	       (addresses.secondaryAddress.present() && addressInDbAndRemoteDc(addresses.secondaryAddress.get(), dbInfo));
+ }
++#endif
+ 
+ namespace {
+ 
+@@ -1036,6 +1386,11 @@
+ 
+ } // namespace
+ 
++#ifdef CRUSTACEAN
++bool addressIsRemoteLogRouter(const NetworkAddress& address, Reference<AsyncVar<ServerDBInfo> const> dbInfo) {
++	return crustaceanWorkerLivesIn(CrustaceanWorkerQuarter::RemoteRouters, address, dbInfo->get());
++}
++#else
+ bool addressIsRemoteLogRouter(const NetworkAddress& address, Reference<AsyncVar<ServerDBInfo> const> dbInfo) {
+ 	const auto& dbi = dbInfo->get();
+ 
+@@ -1051,6 +1406,7 @@
+ 
+ 	return false;
+ }
++#endif
+ 
+ namespace {
+ 
+@@ -1097,6 +1453,15 @@
+ 
+ } // namespace
+ 
++#ifdef CRUSTACEAN
++Future<Void> healthMonitor(Reference<AsyncVar<Optional<ClusterControllerFullInterface>> const> ccInterface,
++                           WorkerInterface interf,
++                           LocalityData locality,
++                           Reference<AsyncVar<ServerDBInfo> const> dbInfo,
++                           Reference<AsyncVar<bool>> enablePrimaryTxnSystemHealthCheck) {
++	return crustaceanWorkerWatchPeers(ccInterface, interf.addresses(), dbInfo, enablePrimaryTxnSystemHealthCheck);
++}
++#else
+ // Returns true if the `peer` has enough measurement samples that should be checked by the health monitor.
+ bool shouldCheckPeer(Reference<Peer> peer) {
+ 	if (peer->connectFailedCount != 0) {
+@@ -1392,6 +1757,7 @@
+ 		}
+ 	}
+ }
++#endif
+ 
+ #if (defined(__linux__) || defined(__FreeBSD__)) && defined(USE_GPERFTOOLS)
+ // A set of threads that should be profiled
+@@ -1544,6 +1910,41 @@
+ 	return Void();
+ }
+ 
++#ifdef CRUSTACEAN
++using StorageDiskCleaner = CrustaceanWorkerCleaner;
++
++Future<Void> storageServerRollbackRebooter(CrustaceanWorkerTenants* runningStorages,
++                                           CrustaceanWorkerCleaners* storageCleaners,
++                                           Future<Void> prevStorageServer,
++                                           KeyValueStoreType storeType,
++                                           std::string filename,
++                                           UID id,
++                                           LocalityData locality,
++                                           bool isTss,
++                                           Reference<AsyncVar<ServerDBInfo> const> db,
++                                           std::string folder,
++                                           ActorCollection* filesClosed,
++                                           int64_t memoryLimit,
++                                           IKeyValueStore* store,
++                                           bool validateDataFiles,
++                                           Promise<Void>* rebootKVStore) {
++	return crustaceanWorkerKeepStorage({ runningStorages,
++	                                     storageCleaners,
++	                                     storeType,
++	                                     filename,
++	                                     id,
++	                                     locality,
++	                                     isTss,
++	                                     db,
++	                                     folder,
++	                                     filesClosed,
++	                                     memoryLimit,
++	                                     store,
++	                                     validateDataFiles,
++	                                     rebootKVStore },
++	                                   prevStorageServer);
++}
++#else
+ struct StorageDiskCleaner {
+ 	KeyValueStoreType storeType;
+ 	LocalityData locality;
+@@ -1680,6 +2081,7 @@
+ 		prevStorageServer = handleIOErrors(prevStorageServer, store, id, store->onClosed());
+ 	}
+ }
++#endif
+ 
+ ACTOR Future<Void> storageCacheRollbackRebooter(Future<Void> prevStorageCache,
+                                                 UID id,
+@@ -1719,9 +2121,42 @@
+ 	}
+ }
+ 
++#ifndef CRUSTACEAN
+ // FIXME:  This will not work correctly in simulation as all workers would share the same roles map
+ std::set<std::pair<std::string, std::string>> g_roles;
++#endif
+ 
++#ifdef CRUSTACEAN
++void publishRoles() {
++	StringMetricHandle("Roles"_sr) = Standalone<StringRef>(crustaceanWorkerRoles());
++	StringMetricHandle("RolesWithIDs"_sr) = Standalone<StringRef>(crustaceanWorkerRolesWithIds());
++}
++
++void startRole(const Role& role,
++               UID roleId,
++               UID workerId,
++               const std::map<std::string, std::string>& details,
++               const std::string& origination) {
++	if (role.includeInTraceRoles) {
++		addTraceRole(role.abbreviation);
++	}
++	if (g_network->isSimulated())
++		g_simulator->addRole(g_network->getLocalAddress(), role.roleName);
++	crustaceanWorkerRoleBegins(role, roleId, workerId, details, origination);
++	publishRoles();
++}
++
++void endRole(const Role& role, UID id, std::string reason, bool ok, Error e) {
++	crustaceanWorkerRoleEnds(role, id, reason, ok, e);
++	latestEventCache.clear(id.shortString());
++	publishRoles();
++	if (g_network->isSimulated())
++		g_simulator->removeRole(g_network->getLocalAddress(), role.roleName);
++	if (role.includeInTraceRoles) {
++		removeTraceRole(role.abbreviation);
++	}
++}
++#else
+ Standalone<StringRef> roleString(std::set<std::pair<std::string, std::string>> roles, bool with_ids) {
+ 	std::string result;
+ 	for (auto& r : roles) {
+@@ -1796,6 +2231,7 @@
+ 		removeTraceRole(role.abbreviation);
+ 	}
+ }
++#endif
+ 
+ ACTOR Future<Void> traceRole(Role role, UID roleId) {
+ 	loop {
+@@ -1804,6 +2240,9 @@
+ 	}
+ }
+ 
++#ifdef CRUSTACEAN
++using WorkerSnapshots = CrustaceanWorkerSnapshots;
++#else
+ ACTOR Future<Void> workerSnapCreate(
+     WorkerSnapRequest snapReq,
+     std::string snapFolder,
+@@ -1843,6 +2282,75 @@
+ 	return Void();
+ }
+ 
++struct WorkerSnapshots {
++	WorkerSnapshots(const std::string& folder, const std::string& coordFolder)
++	  : folder(folder), coordFolder(coordFolder) {}
++
++	Future<Void> receive(WorkerSnapRequest snapReq) {
++		Future<Void> started;
++		std::string snapReqKey = snapReq.snapUID.toString() + snapReq.role.toString();
++		if (snapReqResultMap.count(snapReqKey)) {
++			CODE_PROBE(true, "Worker received a duplicate finished snapshot request", probe::decoration::rare);
++			auto result = snapReqResultMap[snapReqKey];
++			result.isError() ? snapReq.reply.sendError(result.getError()) : snapReq.reply.send(result.get());
++			TraceEvent("RetryFinishedWorkerSnapRequest")
++			    .detail("SnapUID", snapReq.snapUID.toString())
++			    .detail("Role", snapReq.role)
++			    .detail("Result", result.isError() ? result.getError().code() : success().code());
++		} else if (snapReqMap.count(snapReqKey)) {
++			CODE_PROBE(true, "Worker received a duplicate ongoing snapshot request", probe::decoration::rare);
++			TraceEvent("RetryOngoingWorkerSnapRequest")
++			    .detail("SnapUID", snapReq.snapUID.toString())
++			    .detail("Role", snapReq.role);
++			ASSERT(snapReq.role == snapReqMap[snapReqKey].role);
++			ASSERT(snapReq.snapPayload == snapReqMap[snapReqKey].snapPayload);
++			// Discard the old request if a duplicate new request is received
++			// In theory, the old request should be discarded when we send this error since DD won't resend a
++			// request unless for a network error, where the old request is discarded before sending the
++			// duplicate request.
++			snapReqMap[snapReqKey].reply.sendError(duplicate_snapshot_request());
++			snapReqMap[snapReqKey] = snapReq;
++		} else {
++			snapReqMap[snapReqKey] = snapReq; // set map point to the request
++			if (g_network->isSimulated() && (now() - lastSnapTime) < SERVER_KNOBS->SNAP_MINIMUM_TIME_GAP) {
++				// duplicate snapshots on the same process for the same role is not allowed
++				auto okay = lastSnapReq.snapUID != snapReq.snapUID || lastSnapReq.role != snapReq.role;
++				TraceEvent(okay ? SevInfo : SevError, "RapidSnapRequestsOnSameProcess")
++				    .detail("CurrSnapUID", snapReq.snapUID)
++				    .detail("PrevSnapUID", lastSnapReq.snapUID)
++				    .detail("CurrRole", snapReq.role)
++				    .detail("PrevRole", lastSnapReq.role)
++				    .detail("GapTime", now() - lastSnapTime);
++			}
++			auto* snapReqResultMapPtr = &snapReqResultMap;
++			started = fmap(
++			    [snapReqResultMapPtr, snapReqKey](Void _) {
++				    snapReqResultMapPtr->erase(snapReqKey);
++				    return Void();
++			    },
++			    delayed(workerSnapCreate(snapReq,
++			                             snapReq.role.toString() == "coord" ? coordFolder : folder,
++			                             &snapReqMap,
++			                             &snapReqResultMap),
++			            SERVER_KNOBS->SNAP_MINIMUM_TIME_GAP));
++			if (g_network->isSimulated()) {
++				lastSnapReq = snapReq;
++				lastSnapTime = now();
++			}
++		}
++		return started;
++	}
++
++private:
++	std::string folder, coordFolder;
++	WorkerSnapRequest lastSnapReq;
++	// Here the key is UID+role, as we still send duplicate requests to a process which is both storage and tlog
++	std::map<std::string, WorkerSnapRequest> snapReqMap;
++	std::map<std::string, ErrorOr<Void>> snapReqResultMap;
++	double lastSnapTime = -SERVER_KNOBS->SNAP_MINIMUM_TIME_GAP; // always successful for the first Snap Request
++};
++#endif
++
+ // TODO: `issues` is right now only updated by `monitorTraceLogIssues` and thus is being `set` on every update.
+ // It could be changed to `insert` and `trigger` later if we want to use it as a generic way for the caller of this
+ // function to report issues to cluster controller.
+@@ -1940,6 +2448,11 @@
+ 
+ static const std::string clusterIdFilename = "clusterId";
+ 
++#ifdef CRUSTACEAN
++Future<Void> createClusterIdFile(std::string folder, UID clusterId) {
++	return crustaceanWorkerKeepClusterId(folder, clusterId);
++}
++#else
+ ACTOR Future<Void> createClusterIdFile(std::string folder, UID clusterId) {
+ 	state std::string clusterIdPath = joinPath(folder, clusterIdFilename);
+ 	if (fileExists(clusterIdPath)) {
+@@ -1981,6 +2494,7 @@
+ 		}
+ 	}
+ }
++#endif
+ 
+ // Updates this processes cluster ID based off the cluster ID received in the
+ // ServerDBInfo. Persists the cluster ID to disk if it does not already exist.
+@@ -1992,6 +2506,23 @@
+ 	return Void();
+ }
+ 
++#ifdef CRUSTACEAN
++Future<Void> deleteStorageFile(KeyValueStoreType storeType,
++                               std::string filename,
++                               UID storeID,
++                               int64_t memoryLimit,
++                               Reference<AsyncVar<ServerDBInfo>> dbInfo) {
++	return crustaceanWorkerDeleteStore(storeType, filename, storeID, memoryLimit, dbInfo);
++}
++
++Future<Void> cleanupStaleStorageDisk(Reference<AsyncVar<ServerDBInfo>> dbInfo,
++                                     CrustaceanWorkerCleaners* cleaners,
++                                     UID storeID,
++                                     StorageDiskCleaner cleaner,
++                                     int64_t memoryLimit) {
++	return crustaceanWorkerClean(dbInfo, cleaners, storeID, cleaner, memoryLimit);
++}
++#else
+ ACTOR Future<Void> deleteStorageFile(KeyValueStoreType storeType,
+                                      std::string filename,
+                                      UID storeID,
+@@ -2045,6 +2576,7 @@
+ 		wait(delay(SERVER_KNOBS->STORAGE_DISK_CLEANUP_RETRY_INTERVAL));
+ 	}
+ }
++#endif
+ 
+ // Delete storage server data files if it's not alive anymore
+ void cleanupStorageDisks(Reference<AsyncVar<ServerDBInfo>> dbInfo,
+@@ -2056,8 +2588,283 @@
+ 			cleaner.second.future =
+ 			    cleanupStaleStorageDisk(dbInfo, &storageCleaners, cleaner.first, cleaner.second, memoryLimit);
+ 		}
++	}
++}
++
++#ifdef CRUSTACEAN
++void startStorage(const CrustaceanWorkerStorageRequest& asked,
++                  InitializeStorageRequest req,
++                  const WorkerInterface& interf,
++                  const LocalityData& locality,
++                  const std::string& folder,
++                  int64_t memoryLimit,
++                  Reference<AsyncVar<ServerDBInfo>> dbInfo,
++                  PromiseStream<ErrorInfo> errors,
++                  std::set<std::pair<UID, KeyValueStoreType>>* runningStorages,
++                  std::unordered_map<UID, StorageDiskCleaner>* storageCleaners,
++                  WorkerCache<InitializeStorageReply>* storageCache,
++                  ActorCollection* errorForwarders,
++                  ActorCollection* filesClosed,
++                  Promise<Void>* rebootKVStore) {
++	ASSERT(req.initialClusterVersion >= 0);
++	LocalLineage _;
++	getCurrentLineage()->modify(&RoleLineage::role) = ProcessClass::ClusterRole::Storage;
++	cleanupStorageDisks(dbInfo, *storageCleaners, memoryLimit);
++
++	const bool isTss = req.tssPairIDAndVersion.present();
++	StorageServerInterface recruited(req.interfaceId);
++	recruited.locality = locality;
++	recruited.tssPairID = isTss ? req.tssPairIDAndVersion.get().first : Optional<UID>();
++	recruited.initEndpoints();
++
++	const Role role = isTss ? Role::TESTING_STORAGE_SERVER : Role::STORAGE_SERVER;
++	startRole(role,
++	          recruited.id(),
++	          interf.id(),
++	          { { "StorageEngine", req.storeType.toString() }, { "IsTSS", std::to_string(isTss) } });
++	crustacean_worker_storage_started(asked);
++	crustaceanWorkerDumpTokens(recruited);
++
++	const std::string filename = storageFileName(folder, isTss, req.storeType, recruited.id());
++	IKeyValueStore* data = openKVStore(req.storeType,
++	                                   filename,
++	                                   recruited.id(),
++	                                   memoryLimit,
++	                                   false,
++	                                   false,
++	                                   crustaceanWorkerStartsApart(req.storeType),
++	                                   dbInfo,
++	                                   req.encryptMode);
++	crustacean_worker_storage_opened(asked);
++
++	Future<Void> closed = data->onClosed() || rebootKVStore->getFuture();
++	filesClosed->add(closed);
++	ReplyPromise<InitializeStorageReply> ready = req.reply;
++	storageCache->set(req.reqId, ready.getFuture());
++	Future<Void> server = storageServer(data,
++	                                    recruited,
++	                                    req.seedTag,
++	                                    req.initialClusterVersion,
++	                                    isTss ? req.tssPairIDAndVersion.get().second : 0,
++	                                    ready,
++	                                    dbInfo,
++	                                    folder);
++	server = handleIOErrors(server, data, recruited.id(), closed);
++	server = storageCache->removeOnReady(req.reqId, server);
++	server = storageServerRollbackRebooter(runningStorages,
++	                                       storageCleaners,
++	                                       server,
++	                                       req.storeType,
++	                                       filename,
++	                                       recruited.id(),
++	                                       recruited.locality,
++	                                       isTss,
++	                                       dbInfo,
++	                                       folder,
++	                                       filesClosed,
++	                                       memoryLimit,
++	                                       data,
++	                                       false,
++	                                       rebootKVStore);
++	errorForwarders->add(forwardError(errors, role, recruited.id(), server));
++}
++
++void initializeStorage(InitializeStorageRequest req,
++                       const WorkerInterface& interf,
++                       const LocalityData& locality,
++                       const std::string& folder,
++                       int64_t memoryLimit,
++                       Reference<AsyncVar<ServerDBInfo>> dbInfo,
++                       PromiseStream<ErrorInfo> errors,
++                       std::set<std::pair<UID, KeyValueStoreType>>* runningStorages,
++                       std::unordered_map<UID, StorageDiskCleaner>* storageCleaners,
++                       WorkerCache<InitializeStorageReply>* storageCache,
++                       ActorCollection* errorForwarders,
++                       ActorCollection* filesClosed,
++                       Promise<Void>* rebootKVSPromise2) {
++	const auto considered =
++	    crustaceanWorkerConsiderStorage(req, interf.id(), *runningStorages, storageCache->exists(req.reqId));
++	switch (considered.recruitment) {
++	case CrustaceanWorkerRecruitment::Start:
++		startStorage(considered.request,
++		             req,
++		             interf,
++		             locality,
++		             folder,
++		             memoryLimit,
++		             dbInfo,
++		             errors,
++		             runningStorages,
++		             storageCleaners,
++		             storageCache,
++		             errorForwarders,
++		             filesClosed,
++		             rebootKVSPromise2);
++		break;
++	case CrustaceanWorkerRecruitment::Repeat:
++		forwardPromise(req.reply, storageCache->get(req.reqId));
++		break;
++	case CrustaceanWorkerRecruitment::Refuse:
++		errorForwarders->add(map(delay(0.5), [reply = req.reply](Void) {
++			reply.sendError(recruitment_failed());
++			return Void();
++		}));
++		break;
++	}
++}
++#else
++void initializeStorage(InitializeStorageRequest req,
++                       const WorkerInterface& interf,
++                       const LocalityData& locality,
++                       const std::string& folder,
++                       int64_t memoryLimit,
++                       Reference<AsyncVar<ServerDBInfo>> dbInfo,
++                       PromiseStream<ErrorInfo> errors,
++                       std::set<std::pair<UID, KeyValueStoreType>>* runningStorages,
++                       std::unordered_map<UID, StorageDiskCleaner>* storageCleaners,
++                       WorkerCache<InitializeStorageReply>* storageCache,
++                       ActorCollection* errorForwarders,
++                       ActorCollection* filesClosed,
++                       Promise<Void>* rebootKVSPromise2) {
++	TraceEvent e("StorageServerInitProgress", req.interfaceId);
++	e.detail("Step", "1.RequestReceived");
++	e.detail("ReqID", req.reqId);
++	e.detail("WorkerID", interf.id());
++	e.detail("StorageType", req.storeType.toString());
++	e.detail("SeedTag", req.seedTag.toString());
++	e.detail("IsTssPair", req.tssPairIDAndVersion.present());
++	if (req.tssPairIDAndVersion.present()) {
++		e.detail("TssPairID", req.tssPairIDAndVersion.get().first);
++	}
++	int j = 0;
++	for (const auto& runningStorage : *runningStorages) {
++		e.detail("RunningStorageIDOnSameWorker" + std::to_string(j), runningStorage.first);
++		e.detail("RunningStorageEngineOnSameWorker" + std::to_string(j), runningStorage.second);
++		j++;
++	}
++	// We want to prevent double recruiting on a worker unless we try to recruit something
++	// with a different storage engine (otherwise storage migration won't work for certain
++	// configuration). Additionally we also need to allow double recruitment for seed servers.
++	// The reason for this is that a storage will only remove itself if after it was able
++	// to read the system key space. But if recovery fails right after a `configure new ...`
++	// was run it won't be able to do so.
++	if (!storageCache->exists(req.reqId) &&
++	    (std::all_of(runningStorages->begin(),
++	                 runningStorages->end(),
++	                 [&req](const auto& p) { return p.second != req.storeType; }) ||
++	     req.seedTag != invalidTag)) {
++		ASSERT(req.initialClusterVersion >= 0);
++		LocalLineage _;
++		getCurrentLineage()->modify(&RoleLineage::role) = ProcessClass::ClusterRole::Storage;
++
++		// When a new storage server is recruited, we need to check if any other storage
++		// server has run on this worker process(a.k.a double recruitment). The previous storage
++		// server may have leftover disk files if it stopped with io_error or io_timeout. Now DD
++		// already repairs the team and it's time to start the cleanup
++		cleanupStorageDisks(dbInfo, *storageCleaners, memoryLimit);
++
++		bool isTss = req.tssPairIDAndVersion.present();
++		StorageServerInterface recruited(req.interfaceId);
++		recruited.locality = locality;
++		recruited.tssPairID = isTss ? req.tssPairIDAndVersion.get().first : Optional<UID>();
++		recruited.initEndpoints();
++
++		std::map<std::string, std::string> details;
++		details["StorageEngine"] = req.storeType.toString();
++		details["IsTSS"] = std::to_string(isTss);
++		Role ssRole = isTss ? Role::TESTING_STORAGE_SERVER : Role::STORAGE_SERVER;
++		startRole(ssRole, recruited.id(), interf.id(), details);
++		TraceEvent("StorageServerInitProgress", recruited.id())
++		    .detail("ReqID", req.reqId)
++		    .detail("StorageType", req.storeType.toString())
++		    .detail("Step", "2.RoleStarted")
++		    .detail("WorkerID", interf.id());
++
++		DUMPTOKEN(recruited.getValue);
++		DUMPTOKEN(recruited.getKey);
++		DUMPTOKEN(recruited.getKeyValues);
++		DUMPTOKEN(recruited.getMappedKeyValues);
++		DUMPTOKEN(recruited.getShardState);
++		DUMPTOKEN(recruited.waitMetrics);
++		DUMPTOKEN(recruited.splitMetrics);
++		DUMPTOKEN(recruited.getReadHotRanges);
++		DUMPTOKEN(recruited.getRangeSplitPoints);
++		DUMPTOKEN(recruited.getStorageMetrics);
++		DUMPTOKEN(recruited.waitFailure);
++		DUMPTOKEN(recruited.getQueuingMetrics);
++		DUMPTOKEN(recruited.getKeyValueStoreType);
++		DUMPTOKEN(recruited.watchValue);
++		DUMPTOKEN(recruited.getKeyValuesStream);
++		DUMPTOKEN(recruited.changeFeedStream);
++		DUMPTOKEN(recruited.changeFeedPop);
++		DUMPTOKEN(recruited.changeFeedVersionUpdate);
++
++		std::string filename = storageFileName(folder, isTss, req.storeType, recruited.id());
++		IKeyValueStore* data = openKVStore(
++		    req.storeType,
++		    filename,
++		    recruited.id(),
++		    memoryLimit,
++		    false,
++		    false,
++		    SERVER_KNOBS->REMOTE_KV_STORE && /* testing mixed mode in simulation if remote kvs enabled */
++		        (g_network->isSimulated()
++		             ? (/* Disable for RocksDB */ req.storeType != KeyValueStoreType::SSD_ROCKSDB_V1 &&
++		                req.storeType != KeyValueStoreType::SSD_SHARDED_ROCKSDB &&
++		                deterministicRandom()->coinflip())
++		             : true),
++		    dbInfo,
++		    req.encryptMode);
++		TraceEvent("StorageServerInitProgress", recruited.id())
++		    .detail("ReqID", req.reqId)
++		    .detail("StorageType", req.storeType.toString())
++		    .detail("Step", "3.KVStoreOpened")
++		    .detail("WorkerID", interf.id());
++
++		Future<Void> kvClosed =
++		    data->onClosed() ||
++		    rebootKVSPromise2
++		        ->getFuture() /* clear the onClosed() Future in actorCollection when rebooting */;
++		filesClosed->add(kvClosed);
++		ReplyPromise<InitializeStorageReply> storageReady = req.reply;
++		storageCache->set(req.reqId, storageReady.getFuture());
++		Future<Void> s = storageServer(data,
++		                               recruited,
++		                               req.seedTag,
++		                               req.initialClusterVersion,
++		                               isTss ? req.tssPairIDAndVersion.get().second : 0,
++		                               storageReady,
++		                               dbInfo,
++		                               folder);
++		s = handleIOErrors(s, data, recruited.id(), kvClosed);
++		s = storageCache->removeOnReady(req.reqId, s);
++		s = storageServerRollbackRebooter(runningStorages,
++		                                  storageCleaners,
++		                                  s,
++		                                  req.storeType,
++		                                  filename,
++		                                  recruited.id(),
++		                                  recruited.locality,
++		                                  isTss,
++		                                  dbInfo,
++		                                  folder,
++		                                  filesClosed,
++		                                  memoryLimit,
++		                                  data,
++		                                  false,
++		                                  rebootKVSPromise2);
++		errorForwarders->add(forwardError(errors, ssRole, recruited.id(), s));
++	} else if (storageCache->exists(req.reqId)) {
++		forwardPromise(req.reply, storageCache->get(req.reqId));
++	} else {
++		TraceEvent("AttemptedDoubleRecruitment", interf.id()).detail("ForRole", "StorageServer");
++		errorForwarders->add(map(delay(0.5), [reply = req.reply](Void) {
++			reply.sendError(recruitment_failed());
++			return Void();
++		}));
+ 	}
+ }
++#endif
+ 
+ ACTOR Future<Void> workerServer(Reference<IClusterConnectionRecord> connRecord,
+                                 Reference<AsyncVar<Optional<ClusterControllerFullInterface>> const> ccInterface,
+@@ -2113,12 +2920,8 @@
+ 	state WorkerCache<InitializeBackupReply> backupWorkerCache;
+ 	state Future<Void> blobWorkerFuture = Void();
+ 
+-	state WorkerSnapRequest lastSnapReq;
+-	// Here the key is UID+role, as we still send duplicate requests to a process which is both storage and tlog
+-	state std::map<std::string, WorkerSnapRequest> snapReqMap;
+-	state std::map<std::string, ErrorOr<Void>> snapReqResultMap;
+-	state double lastSnapTime = -SERVER_KNOBS->SNAP_MINIMUM_TIME_GAP; // always successful for the first Snap Request
+ 	state std::string coordFolder = abspath(_coordFolder);
++	state WorkerSnapshots snapshots(abspath(folder), coordFolder);
+ 
+ 	state WorkerInterface interf(locality);
+ 
+@@ -2313,14 +3116,6 @@
+ 			} else if (s.storedComponent == DiskStore::TLogData) {
+ 				LocalLineage _;
+ 				getCurrentLineage()->modify(&RoleLineage::role) = ProcessClass::ClusterRole::TLog;
+-				std::string logQueueBasename;
+-				const std::string filename = basename(s.filename);
+-				if (StringRef(filename).startsWith(fileLogDataPrefix)) {
+-					logQueueBasename = fileLogQueuePrefix.toString();
+-				} else {
+-					StringRef optionsString = StringRef(filename).removePrefix(fileVersionedLogDataPrefix).eat("-");
+-					logQueueBasename = fileLogQueuePrefix.toString() + optionsString.toString() + "-";
+-				}
+ 				ASSERT_WE_THINK(abspath(parentDirectory(s.filename)) == folder);
+ 				IKeyValueStore* kv = openKVStore(s.storeType,
+ 				                                 s.filename,
+@@ -2334,7 +3129,7 @@
+ 				const DiskQueueVersion dqv = s.tLogOptions.getDiskQueueVersion();
+ 				const int64_t diskQueueWarnSize =
+ 				    s.tLogOptions.spillType == TLogSpillType::VALUE ? 10 * SERVER_KNOBS->TARGET_BYTES_PER_TLOG : -1;
+-				IDiskQueue* queue = openDiskQueue(joinPath(folder, logQueueBasename + s.storeID.toString() + "-"),
++				IDiskQueue* queue = openDiskQueue(restoredLogQueueName(folder, s),
+ 				                                  tlogQueueExtension.toString(),
+ 				                                  s.storeID,
+ 				                                  dqv,
+@@ -2514,37 +3309,9 @@
+ 				    req.serializedDbInfo, AssumeVersion(g_network->protocolVersion()));
+ 				localInfo.myLocality = locality;
+ 
+-				if (localInfo.infoGeneration < dbInfo->get().infoGeneration &&
+-				    localInfo.clusterInterface == dbInfo->get().clusterInterface) {
+-					std::vector<Endpoint> rep = req.broadcastInfo;
+-					rep.push_back(interf.updateServerDBInfo.getEndpoint());
+-					req.reply.send(rep);
+-				} else {
+-					Optional<Endpoint> notUpdated;
+-					if (!ccInterface->get().present() || localInfo.clusterInterface != ccInterface->get().get()) {
+-						notUpdated = interf.updateServerDBInfo.getEndpoint();
+-					} else if (localInfo.infoGeneration > dbInfo->get().infoGeneration ||
+-					           dbInfo->get().clusterInterface != ccInterface->get().get()) {
+-						TraceEvent("GotServerDBInfoChange")
+-						    .detail("ChangeID", localInfo.id)
+-						    .detail("InfoGeneration", localInfo.infoGeneration)
+-						    .detail("MasterID", localInfo.master.id())
+-						    .detail("RatekeeperID",
+-						            localInfo.ratekeeper.present() ? localInfo.ratekeeper.get().id() : UID())
+-						    .detail("DataDistributorID",
+-						            localInfo.distributor.present() ? localInfo.distributor.get().id() : UID())
+-						    .detail("BlobManagerID",
+-						            localInfo.blobManager.present() ? localInfo.blobManager.get().id() : UID())
+-						    .detail("BlobMigratorID",
+-						            localInfo.blobMigrator.present() ? localInfo.blobMigrator.get().id() : UID())
+-						    .detail("EncryptKeyProxyID",
+-						            localInfo.client.encryptKeyProxy.present()
+-						                ? localInfo.client.encryptKeyProxy.get().id()
+-						                : UID());
+-						dbInfo->set(localInfo);
+-					}
+-					errorForwarders.add(
+-					    success(broadcastDBInfoRequest(req, SERVER_KNOBS->DBINFO_SEND_AMOUNT, notUpdated, true)));
++				Future<Void> relayed = receiveDBInfo(req, localInfo, interf, ccInterface, dbInfo);
++				if (relayed.isValid()) {
++					errorForwarders.add(relayed);
+ 
+ 					if (!updateClusterIdFuture.isValid() && !clusterId->get().present() &&
+ 					    localInfo.client.clusterId.isValid()) {
+@@ -2884,10 +3651,7 @@
+ 					// different role type for the shared actor
+ 					startRole(Role::SHARED_TRANSACTION_LOG, logId, interf.id(), details);
+ 
+-					const StringRef prefix =
+-					    req.logVersion > TLogVersion::V2 ? fileVersionedLogDataPrefix : fileLogDataPrefix;
+-					std::string filename =
+-					    filenameFromId(req.storeType, folder, prefix.toString() + tLogOptions.toPrefix(), logId);
++					std::string filename = logFileName(folder, tLogOptions, req.storeType, logId);
+ 					IKeyValueStore* data = openKVStore(req.storeType,
+ 					                                   filename,
+ 					                                   logId,
+@@ -2899,11 +3663,7 @@
+ 					                                   EncryptionAtRestMode());
+ 					const DiskQueueVersion dqv = tLogOptions.getDiskQueueVersion();
+ 					IDiskQueue* queue = openDiskQueue(
+-					    joinPath(folder,
+-					             fileLogQueuePrefix.toString() + tLogOptions.toPrefix() + logId.toString() + "-"),
+-					    tlogQueueExtension.toString(),
+-					    logId,
+-					    dqv);
++					    logQueueName(folder, tLogOptions, logId), tlogQueueExtension.toString(), logId, dqv);
+ 					filesClosed.add(data->onClosed());
+ 					filesClosed.add(queue->onClosed());
+ 
+@@ -2932,147 +3692,19 @@
+ 				activeSharedTLog->set(logData.back().uid);
+ 			}
+ 			when(InitializeStorageRequest req = waitNext(interf.storage.getFuture())) {
+-				TraceEvent e("StorageServerInitProgress", req.interfaceId);
+-				e.detail("Step", "1.RequestReceived");
+-				e.detail("ReqID", req.reqId);
+-				e.detail("WorkerID", interf.id());
+-				e.detail("StorageType", req.storeType.toString());
+-				e.detail("SeedTag", req.seedTag.toString());
+-				e.detail("IsTssPair", req.tssPairIDAndVersion.present());
+-				if (req.tssPairIDAndVersion.present()) {
+-					e.detail("TssPairID", req.tssPairIDAndVersion.get().first);
+-				}
+-				int j = 0;
+-				for (const auto& runningStorage : runningStorages) {
+-					e.detail("RunningStorageIDOnSameWorker" + std::to_string(j), runningStorage.first);
+-					e.detail("RunningStorageEngineOnSameWorker" + std::to_string(j), runningStorage.second);
+-					j++;
+-				}
+-				// We want to prevent double recruiting on a worker unless we try to recruit something
+-				// with a different storage engine (otherwise storage migration won't work for certain
+-				// configuration). Additionally we also need to allow double recruitment for seed servers.
+-				// The reason for this is that a storage will only remove itself if after it was able
+-				// to read the system key space. But if recovery fails right after a `configure new ...`
+-				// was run it won't be able to do so.
+-				if (!storageCache.exists(req.reqId) &&
+-				    (std::all_of(runningStorages.begin(),
+-				                 runningStorages.end(),
+-				                 [&req](const auto& p) { return p.second != req.storeType; }) ||
+-				     req.seedTag != invalidTag)) {
+-					ASSERT(req.initialClusterVersion >= 0);
+-					LocalLineage _;
+-					getCurrentLineage()->modify(&RoleLineage::role) = ProcessClass::ClusterRole::Storage;
+-
+-					// When a new storage server is recruited, we need to check if any other storage
+-					// server has run on this worker process(a.k.a double recruitment). The previous storage
+-					// server may have leftover disk files if it stopped with io_error or io_timeout. Now DD
+-					// already repairs the team and it's time to start the cleanup
+-					cleanupStorageDisks(dbInfo, storageCleaners, memoryLimit);
+-
+-					bool isTss = req.tssPairIDAndVersion.present();
+-					StorageServerInterface recruited(req.interfaceId);
+-					recruited.locality = locality;
+-					recruited.tssPairID = isTss ? req.tssPairIDAndVersion.get().first : Optional<UID>();
+-					recruited.initEndpoints();
+-
+-					std::map<std::string, std::string> details;
+-					details["StorageEngine"] = req.storeType.toString();
+-					details["IsTSS"] = std::to_string(isTss);
+-					Role ssRole = isTss ? Role::TESTING_STORAGE_SERVER : Role::STORAGE_SERVER;
+-					startRole(ssRole, recruited.id(), interf.id(), details);
+-					TraceEvent("StorageServerInitProgress", recruited.id())
+-					    .detail("ReqID", req.reqId)
+-					    .detail("StorageType", req.storeType.toString())
+-					    .detail("Step", "2.RoleStarted")
+-					    .detail("WorkerID", interf.id());
+-
+-					DUMPTOKEN(recruited.getValue);
+-					DUMPTOKEN(recruited.getKey);
+-					DUMPTOKEN(recruited.getKeyValues);
+-					DUMPTOKEN(recruited.getMappedKeyValues);
+-					DUMPTOKEN(recruited.getShardState);
+-					DUMPTOKEN(recruited.waitMetrics);
+-					DUMPTOKEN(recruited.splitMetrics);
+-					DUMPTOKEN(recruited.getReadHotRanges);
+-					DUMPTOKEN(recruited.getRangeSplitPoints);
+-					DUMPTOKEN(recruited.getStorageMetrics);
+-					DUMPTOKEN(recruited.waitFailure);
+-					DUMPTOKEN(recruited.getQueuingMetrics);
+-					DUMPTOKEN(recruited.getKeyValueStoreType);
+-					DUMPTOKEN(recruited.watchValue);
+-					DUMPTOKEN(recruited.getKeyValuesStream);
+-					DUMPTOKEN(recruited.changeFeedStream);
+-					DUMPTOKEN(recruited.changeFeedPop);
+-					DUMPTOKEN(recruited.changeFeedVersionUpdate);
+-
+-					std::string filename =
+-					    filenameFromId(req.storeType,
+-					                   folder,
+-					                   isTss ? testingStoragePrefix.toString() : fileStoragePrefix.toString(),
+-					                   recruited.id());
+-					IKeyValueStore* data = openKVStore(
+-					    req.storeType,
+-					    filename,
+-					    recruited.id(),
+-					    memoryLimit,
+-					    false,
+-					    false,
+-					    SERVER_KNOBS->REMOTE_KV_STORE && /* testing mixed mode in simulation if remote kvs enabled */
+-					        (g_network->isSimulated()
+-					             ? (/* Disable for RocksDB */ req.storeType != KeyValueStoreType::SSD_ROCKSDB_V1 &&
+-					                req.storeType != KeyValueStoreType::SSD_SHARDED_ROCKSDB &&
+-					                deterministicRandom()->coinflip())
+-					             : true),
+-					    dbInfo,
+-					    req.encryptMode);
+-					TraceEvent("StorageServerInitProgress", recruited.id())
+-					    .detail("ReqID", req.reqId)
+-					    .detail("StorageType", req.storeType.toString())
+-					    .detail("Step", "3.KVStoreOpened")
+-					    .detail("WorkerID", interf.id());
+-
+-					Future<Void> kvClosed =
+-					    data->onClosed() ||
+-					    rebootKVSPromise2
+-					        .getFuture() /* clear the onClosed() Future in actorCollection when rebooting */;
+-					filesClosed.add(kvClosed);
+-					ReplyPromise<InitializeStorageReply> storageReady = req.reply;
+-					storageCache.set(req.reqId, storageReady.getFuture());
+-					Future<Void> s = storageServer(data,
+-					                               recruited,
+-					                               req.seedTag,
+-					                               req.initialClusterVersion,
+-					                               isTss ? req.tssPairIDAndVersion.get().second : 0,
+-					                               storageReady,
+-					                               dbInfo,
+-					                               folder);
+-					s = handleIOErrors(s, data, recruited.id(), kvClosed);
+-					s = storageCache.removeOnReady(req.reqId, s);
+-					s = storageServerRollbackRebooter(&runningStorages,
+-					                                  &storageCleaners,
+-					                                  s,
+-					                                  req.storeType,
+-					                                  filename,
+-					                                  recruited.id(),
+-					                                  recruited.locality,
+-					                                  isTss,
+-					                                  dbInfo,
+-					                                  folder,
+-					                                  &filesClosed,
+-					                                  memoryLimit,
+-					                                  data,
+-					                                  false,
+-					                                  &rebootKVSPromise2);
+-					errorForwarders.add(forwardError(errors, ssRole, recruited.id(), s));
+-				} else if (storageCache.exists(req.reqId)) {
+-					forwardPromise(req.reply, storageCache.get(req.reqId));
+-				} else {
+-					TraceEvent("AttemptedDoubleRecruitment", interf.id()).detail("ForRole", "StorageServer");
+-					errorForwarders.add(map(delay(0.5), [reply = req.reply](Void) {
+-						reply.sendError(recruitment_failed());
+-						return Void();
+-					}));
+-				}
++				initializeStorage(req,
++				                  interf,
++				                  locality,
++				                  folder,
++				                  memoryLimit,
++				                  dbInfo,
++				                  errors,
++				                  &runningStorages,
++				                  &storageCleaners,
++				                  &storageCache,
++				                  &errorForwarders,
++				                  &filesClosed,
++				                  &rebootKVSPromise2);
+ 			}
+ 			when(InitializeBlobWorkerRequest req = waitNext(interf.blobWorker.getFuture())) {
+ 				if (blobWorkerFuture.isReady()) {
+@@ -3094,8 +3726,7 @@
+ 
+ 					IKeyValueStore* data = nullptr;
+ 					if (SERVER_KNOBS->BLOB_WORKER_DISK_ENABLED && req.storeType != KeyValueStoreType::END) {
+-						std::string filename =
+-						    filenameFromId(req.storeType, folder, fileBlobWorkerPrefix.toString(), recruited.id());
++						std::string filename = blobWorkerFileName(folder, req.storeType, recruited.id());
+ 						data = openKVStore(req.storeType,
+ 						                   filename,
+ 						                   recruited.id(),
+@@ -3243,55 +3874,8 @@
+ 			}
+ 			when(DiskStoreRequest req = waitNext(interf.diskStoreRequest.getFuture())) {
+ 				Standalone<VectorRef<UID>> ids;
+-				for (DiskStore d : getDiskStores(folder)) {
+-					bool included = true;
+-					if (!req.includePartialStores) {
+-						if (d.storeType == KeyValueStoreType::SSD_BTREE_V1) {
+-							included = fileExists(d.filename + ".fdb-wal");
+-						} else if (d.storeType == KeyValueStoreType::SSD_BTREE_V2) {
+-							included = fileExists(d.filename + ".sqlite-wal");
+-						} else if (d.storeType == KeyValueStoreType::SSD_REDWOOD_V1) {
+-							included = fileExists(d.filename + "0.pagerlog") && fileExists(d.filename + "1.pagerlog");
+-						} else if (d.storeType == KeyValueStoreType::SSD_ROCKSDB_V1) {
+-							included = fileExists(joinPath(d.filename, "CURRENT")) &&
+-							           fileExists(joinPath(d.filename, "IDENTITY"));
+-						} else if (d.storeType == KeyValueStoreType::SSD_SHARDED_ROCKSDB) {
+-							included = fileExists(joinPath(d.filename, "CURRENT")) &&
+-							           fileExists(joinPath(d.filename, "IDENTITY"));
+-						} else if (d.storeType == KeyValueStoreType::MEMORY) {
+-							included = fileExists(d.filename + "1.fdq");
+-						} else {
+-							ASSERT(d.storeType == KeyValueStoreType::MEMORY_RADIXTREE);
+-							included = fileExists(d.filename + "1.fdr");
+-						}
+-						if (d.storedComponent == DiskStore::COMPONENT::TLogData && included) {
+-							included = false;
+-							// The previous code assumed that d.filename is a filename.  But that is not true.
+-							// d.filename is a path. Removing a prefix and adding a new one just makes a broken
+-							// directory name.  So fileExists would always return false.
+-							// Weirdly, this doesn't break anything, as tested by taking a clean check of FDB,
+-							// setting included to false always, and then running correctness.  So I'm just
+-							// improving the situation by actually marking it as broken.
+-							// FIXME: this whole thing
+-							/*
+-							std::string logDataBasename;
+-							StringRef filename = d.filename;
+-							if (filename.startsWith(fileLogDataPrefix)) {
+-							    logDataBasename = fileLogQueuePrefix.toString() +
+-							d.filename.substr(fileLogDataPrefix.size()); } else { StringRef optionsString =
+-							filename.removePrefix(fileVersionedLogDataPrefix).eat("-"); logDataBasename =
+-							fileLogQueuePrefix.toString() + optionsString.toString() + "-";
+-							}
+-							TraceEvent("DiskStoreRequest").detail("FilenameBasename", logDataBasename);
+-							if (fileExists(logDataBasename + "0.fdq") && fileExists(logDataBasename + "1.fdq")) {
+-							    included = true;
+-							}
+-							*/
+-						}
+-					}
+-					if (included) {
+-						ids.push_back(ids.arena(), d.storeID);
+-					}
++				for (UID id : storesOnDisk(folder, req.includePartialStores)) {
++					ids.push_back(ids.arena(), id);
+ 				}
+ 				req.reply.send(ids);
+ 			}
+@@ -3300,55 +3884,9 @@
+ 				loggingTrigger = delay(loggingDelay, TaskPriority::FlushTrace);
+ 			}
+ 			when(state WorkerSnapRequest snapReq = waitNext(interf.workerSnapReq.getFuture())) {
+-				std::string snapReqKey = snapReq.snapUID.toString() + snapReq.role.toString();
+-				if (snapReqResultMap.count(snapReqKey)) {
+-					CODE_PROBE(true, "Worker received a duplicate finished snapshot request", probe::decoration::rare);
+-					auto result = snapReqResultMap[snapReqKey];
+-					result.isError() ? snapReq.reply.sendError(result.getError()) : snapReq.reply.send(result.get());
+-					TraceEvent("RetryFinishedWorkerSnapRequest")
+-					    .detail("SnapUID", snapReq.snapUID.toString())
+-					    .detail("Role", snapReq.role)
+-					    .detail("Result", result.isError() ? result.getError().code() : success().code());
+-				} else if (snapReqMap.count(snapReqKey)) {
+-					CODE_PROBE(true, "Worker received a duplicate ongoing snapshot request", probe::decoration::rare);
+-					TraceEvent("RetryOngoingWorkerSnapRequest")
+-					    .detail("SnapUID", snapReq.snapUID.toString())
+-					    .detail("Role", snapReq.role);
+-					ASSERT(snapReq.role == snapReqMap[snapReqKey].role);
+-					ASSERT(snapReq.snapPayload == snapReqMap[snapReqKey].snapPayload);
+-					// Discard the old request if a duplicate new request is received
+-					// In theory, the old request should be discarded when we send this error since DD won't resend a
+-					// request unless for a network error, where the old request is discarded before sending the
+-					// duplicate request.
+-					snapReqMap[snapReqKey].reply.sendError(duplicate_snapshot_request());
+-					snapReqMap[snapReqKey] = snapReq;
+-				} else {
+-					snapReqMap[snapReqKey] = snapReq; // set map point to the request
+-					if (g_network->isSimulated() && (now() - lastSnapTime) < SERVER_KNOBS->SNAP_MINIMUM_TIME_GAP) {
+-						// duplicate snapshots on the same process for the same role is not allowed
+-						auto okay = lastSnapReq.snapUID != snapReq.snapUID || lastSnapReq.role != snapReq.role;
+-						TraceEvent(okay ? SevInfo : SevError, "RapidSnapRequestsOnSameProcess")
+-						    .detail("CurrSnapUID", snapReq.snapUID)
+-						    .detail("PrevSnapUID", lastSnapReq.snapUID)
+-						    .detail("CurrRole", snapReq.role)
+-						    .detail("PrevRole", lastSnapReq.role)
+-						    .detail("GapTime", now() - lastSnapTime);
+-					}
+-					auto* snapReqResultMapPtr = &snapReqResultMap;
+-					errorForwarders.add(fmap(
+-					    [snapReqResultMapPtr, snapReqKey](Void _) {
+-						    snapReqResultMapPtr->erase(snapReqKey);
+-						    return Void();
+-					    },
+-					    delayed(workerSnapCreate(snapReq,
+-					                             snapReq.role.toString() == "coord" ? coordFolder : folder,
+-					                             &snapReqMap,
+-					                             &snapReqResultMap),
+-					            SERVER_KNOBS->SNAP_MINIMUM_TIME_GAP)));
+-					if (g_network->isSimulated()) {
+-						lastSnapReq = snapReq;
+-						lastSnapTime = now();
+-					}
++				Future<Void> snapshot = snapshots.receive(snapReq);
++				if (snapshot.isValid()) {
++					errorForwarders.add(snapshot);
+ 				}
+ 			}
+ 			when(wait(errorForwarders.getResult())) {}
+@@ -3444,6 +3982,29 @@
+ 	}
+ }
+ 
++#ifdef CRUSTACEAN
++ClusterControllerPriorityInfo getCCPriorityInfo(std::string filePath, ProcessClass processClass) {
++	ClusterControllerPriorityInfo initial(ProcessClass(processClass.classType(), ProcessClass::CommandLineSource)
++	                                          .machineClassFitness(ProcessClass::ClusterController),
++	                                      false,
++	                                      ClusterControllerPriorityInfo::FitnessUnknown);
++	if (!fileExists(filePath)) {
++		return initial;
++	}
++	auto saved = crustaceanWorkerReadPriority(filePath, readFileBytes(filePath, 1000));
++	return saved.readable
++	           ? ClusterControllerPriorityInfo(saved.classFitness, saved.excluded, saved.dataCenterFitness)
++	           : initial;
++}
++
++ACTOR Future<Void> monitorAndWriteCCPriorityInfo(std::string filePath,
++                                                 Reference<AsyncVar<ClusterControllerPriorityInfo>> asyncPriorityInfo) {
++	loop {
++		wait(asyncPriorityInfo->onChange());
++		atomicReplace(filePath, crustaceanWorkerWritePriority(asyncPriorityInfo->get()), false);
++	}
++}
++#else
+ ClusterControllerPriorityInfo getCCPriorityInfo(std::string filePath, ProcessClass processClass) {
+ 	if (!fileExists(filePath))
+ 		return ClusterControllerPriorityInfo(ProcessClass(processClass.classType(), ProcessClass::CommandLineSource)
+@@ -3479,9 +4040,26 @@
+ 		atomicReplace(filePath, contents, false);
+ 	}
+ }
++#endif
+ 
+ static const std::string versionFileName = "sw-version";
+ 
++#ifdef CRUSTACEAN
++Future<SWVersion> testSoftwareVersionCompatibility(std::string folder, ProtocolVersion currentVersion) {
++	return crustaceanWorkerCompatible(folder, currentVersion);
++}
++
++Future<Void> updateNewestSoftwareVersion(std::string folder,
++                                         ProtocolVersion currentVersion,
++                                         ProtocolVersion latestVersion,
++                                         ProtocolVersion minCompatibleVersion) {
++	return crustaceanWorkerRecordVersion(folder, SWVersion(latestVersion, currentVersion, minCompatibleVersion));
++}
++
++Future<Void> testAndUpdateSoftwareVersionCompatibility(std::string dataFolder, UID processIDUid) {
++	return crustaceanWorkerCheckVersion(dataFolder, processIDUid);
++}
++#else
+ ACTOR Future<SWVersion> testSoftwareVersionCompatibility(std::string folder, ProtocolVersion currentVersion) {
+ 	try {
+ 		state std::string versionFilePath = joinPath(folder, versionFileName);
+@@ -3610,6 +4188,7 @@
+ 
+ 	return Void();
+ }
++#endif
+ 
+ static const std::string swversionTestDirName = "sw-version-test";
+ 
+@@ -3795,6 +4374,12 @@
+ 	return Void();
+ }
+ 
++#ifdef CRUSTACEAN
++Future<UID> createAndLockProcessIdFile(std::string folder) {
++	platform::createDirectory(folder);
++	return crustaceanWorkerProcessId(folder);
++}
++#else
+ ACTOR Future<UID> createAndLockProcessIdFile(std::string folder) {
+ 	state UID processIDUid;
+ 	platform::createDirectory(folder);
+@@ -3850,6 +4435,7 @@
+ 		}
+ 	}
+ }
++#endif
+ 
+ ACTOR Future<MonitorLeaderInfo> monitorLeaderWithDelayedCandidacyImplOneGeneration(
+     Reference<IClusterConnectionRecord> connRecord,
+@@ -4037,11 +4623,15 @@
+ 	if (!fileExists(filePath)) {
+ 		return Optional<UID>();
+ 	}
++#ifdef CRUSTACEAN
++	return crustaceanWorkerReadId(readFileBytes(filePath, 10000));
++#else
+ 	std::string contents(readFileBytes(filePath, 10000));
+ 	BinaryReader br(StringRef(contents), IncludeVersion());
+ 	UID clusterId;
+ 	br >> clusterId;
+ 	return clusterId;
++#endif
+ }
+ 
+ ACTOR Future<Void> fdbd(Reference<IClusterConnectionRecord> connRecord,

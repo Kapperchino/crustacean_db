@@ -2,7 +2,7 @@ use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    atomic::AtomicOp,
+    atomic::{AtomicOp, VALUE_SIZE_LIMIT},
     error::ErrorCode,
     key::{KeyRange, prefixed, successor},
     store::Snapshot,
@@ -43,10 +43,12 @@ impl Mutation {
         match self {
             Self::Set { key, value } => snapshot.insert(key.clone(), value.clone()),
             Self::ClearRange(range) => snapshot.without(range),
-            Self::Atomic { op, key, operand } => match op.apply(snapshot.get(key), operand) {
-                Some(value) => snapshot.insert(key.clone(), value),
-                None => snapshot.without(&KeyRange::single(key.clone())),
-            },
+            Self::Atomic { op, key, operand } => {
+                match op.apply(snapshot.get(key), operand, VALUE_SIZE_LIMIT) {
+                    Some(value) => snapshot.insert(key.clone(), value),
+                    None => snapshot.without(&KeyRange::single(key.clone())),
+                }
+            }
         }
     }
 }

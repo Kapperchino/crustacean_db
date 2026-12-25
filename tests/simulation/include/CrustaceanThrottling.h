@@ -1,0 +1,41 @@
+#pragma once
+#include "fdbserver/Knobs.h"
+
+struct CrustaceanTagKnobs {
+	double smoothingWindow = CLIENT_KNOBS->TAG_THROTTLE_SMOOTHING_WINDOW;
+	int64_t mostTags = SERVER_KNOBS->MAX_AUTO_THROTTLED_TRANSACTION_TAGS;
+	double aggregationTime = SERVER_KNOBS->AUTO_TAG_THROTTLE_START_AGGREGATION_TIME;
+	double updateInterval = SERVER_KNOBS->AUTO_TAG_THROTTLE_UPDATE_FREQUENCY;
+	double duration = SERVER_KNOBS->AUTO_TAG_THROTTLE_DURATION;
+	double rampUpTime = SERVER_KNOBS->AUTO_TAG_THROTTLE_RAMP_UP_TIME;
+	double targetBusyness = SERVER_KNOBS->AUTO_THROTTLE_TARGET_TAG_BUSYNESS;
+	uint8_t automation = SERVER_KNOBS->AUTO_TAG_THROTTLING_ENABLED;
+	int64_t mostManualTags = SERVER_KNOBS->MAX_MANUAL_THROTTLED_TRANSACTION_TAGS;
+	double cleanupInterval = SERVER_KNOBS->TAG_THROTTLE_EXPIRED_CLEANUP_INTERVAL;
+	double leastCost = SERVER_KNOBS->MIN_TAG_COST;
+	int64_t longestQueue = SERVER_KNOBS->AUTO_TAG_THROTTLE_STORAGE_QUEUE_BYTES;
+	int64_t longestLag = SERVER_KNOBS->AUTO_TAG_THROTTLE_DURABILITY_LAG_VERSIONS;
+};
+
+struct CrustaceanQuotaKnobs {
+	double costFoldingTime = SERVER_KNOBS->GLOBAL_TAG_THROTTLING_COST_FOLDING_TIME;
+	double countFoldingTime = SERVER_KNOBS->GLOBAL_TAG_THROTTLING_TRANSACTION_COUNT_FOLDING_TIME;
+	double rateFoldingTime = SERVER_KNOBS->GLOBAL_TAG_THROTTLING_TRANSACTION_RATE_FOLDING_TIME;
+	double targetFoldingTime = SERVER_KNOBS->GLOBAL_TAG_THROTTLING_TARGET_RATE_FOLDING_TIME;
+	double leastRate = SERVER_KNOBS->GLOBAL_TAG_THROTTLING_MIN_RATE;
+	double traceInterval = SERVER_KNOBS->GLOBAL_TAG_THROTTLING_TRACE_INTERVAL;
+	int64_t expireAfter = SERVER_KNOBS->GLOBAL_TAG_THROTTLING_TAG_EXPIRE_AFTER;
+	int64_t mostTags = SERVER_KNOBS->GLOBAL_TAG_THROTTLING_MAX_TAGS_TRACKED;
+	int64_t pageSize = CLIENT_KNOBS->TAG_THROTTLING_PAGE_SIZE;
+};
+
+struct CrustaceanLimit {
+	double rate, expiration;
+};
+
+struct CrustaceanRateCensus {
+	int64_t automatic;
+	uint32_t busyReads, busyWrites;
+	int64_t manual;
+	uint8_t automation;
+};

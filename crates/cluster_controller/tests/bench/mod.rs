@@ -144,8 +144,8 @@ impl Host for Bench {
         ready(left.map(|_| ()).ok_or(Fault::CANCELLED)).boxed_local()
     }
 
-    fn pause_about(&self, _seconds: f64, _priority: Priority) -> Operation<()> {
-        unused()
+    fn pause_about(&self, seconds: f64, priority: Priority) -> Operation<()> {
+        self.pause(seconds, priority)
     }
 
     fn hand_over(&self, _priority: Priority) -> Operation<()> {

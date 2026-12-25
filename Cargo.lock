@@ -191,6 +191,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "crustacean-bench"
+version = "0.1.0"
+dependencies = [
+ "crustacean-runtime",
+ "futures",
+]
+
+[[package]]
+name = "crustacean-blob"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "crustacean-core",
+ "crustacean-runtime",
+ "futures",
+]
+
+[[package]]
 name = "crustacean-client"
 version = "0.1.0"
 dependencies = [
@@ -211,6 +229,9 @@ dependencies = [
 name = "crustacean-cluster-controller"
 version = "0.1.0"
 dependencies = [
+ "bytes",
+ "crustacean-backup",
+ "crustacean-commit-proxy",
  "crustacean-core",
  "crustacean-runtime",
  "futures",
@@ -224,6 +245,37 @@ dependencies = [
  "crustacean-core",
  "crustacean-runtime",
  "fastrand",
+ "futures",
+]
+
+[[package]]
+name = "crustacean-configuration"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "crustacean-coordination",
+ "crustacean-core",
+ "crustacean-runtime",
+ "futures",
+]
+
+[[package]]
+name = "crustacean-consistency"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "crustacean-core",
+ "crustacean-runtime",
+ "futures",
+]
+
+[[package]]
+name = "crustacean-coordination"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "crustacean-core",
+ "crustacean-runtime",
  "futures",
 ]
 
@@ -247,6 +299,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "crustacean-encryption"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "crustacean-core",
+ "crustacean-runtime",
+ "futures",
+]
+
+[[package]]
 name = "crustacean-exported"
 version = "0.1.0"
 dependencies = [
@@ -267,6 +329,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "crustacean-grv-proxy"
+version = "0.1.0"
+dependencies = [
+ "crustacean-bench",
+ "crustacean-core",
+ "crustacean-ratekeeper",
+ "crustacean-runtime",
+ "futures",
+]
+
+[[package]]
 name = "crustacean-log"
 version = "0.1.0"
 dependencies = [
@@ -276,6 +349,15 @@ dependencies = [
  "crustacean-storage",
  "futures",
  "itertools",
+]
+
+[[package]]
+name = "crustacean-log-cursor"
+version = "0.1.0"
+dependencies = [
+ "crustacean-core",
+ "crustacean-runtime",
+ "futures",
 ]
 
 [[package]]
@@ -290,11 +372,77 @@ dependencies = [
 ]
 
 [[package]]
+name = "crustacean-old-log"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "crustacean-core",
+ "crustacean-log",
+ "crustacean-runtime",
+ "crustacean-storage",
+ "futures",
+]
+
+[[package]]
+name = "crustacean-ratekeeper"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "crustacean-core",
+ "crustacean-runtime",
+ "futures",
+]
+
+[[package]]
+name = "crustacean-redwood-pager"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "crustacean-core",
+ "crustacean-runtime",
+ "futures",
+ "xxhash-rust",
+]
+
+[[package]]
+name = "crustacean-redwood-tree"
+version = "0.1.0"
+dependencies = [
+ "crustacean-core",
+ "crustacean-runtime",
+ "futures",
+]
+
+[[package]]
+name = "crustacean-resolver"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "crustacean-bench",
+ "crustacean-core",
+ "crustacean-runtime",
+ "futures",
+ "itertools",
+]
+
+[[package]]
 name = "crustacean-runtime"
 version = "0.1.0"
 dependencies = [
  "bytes",
  "crustacean-core",
+ "futures",
+]
+
+[[package]]
+name = "crustacean-sequencer"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "crustacean-bench",
+ "crustacean-core",
+ "crustacean-resolver",
+ "crustacean-runtime",
  "futures",
 ]
 
@@ -317,20 +465,69 @@ dependencies = [
 ]
 
 [[package]]
+name = "crustacean-shard-movement"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "crustacean-core",
+ "crustacean-runtime",
+ "futures",
+]
+
+[[package]]
+name = "crustacean-shard-teams"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bytes",
+ "crustacean-core",
+ "crustacean-runtime",
+ "futures",
+]
+
+[[package]]
 name = "crustacean-simulation"
 version = "0.1.0"
 dependencies = [
  "bytes",
  "crustacean-backup",
+ "crustacean-blob",
  "crustacean-cluster-controller",
  "crustacean-commit-proxy",
+ "crustacean-configuration",
+ "crustacean-consistency",
+ "crustacean-coordination",
  "crustacean-core",
+ "crustacean-encryption",
  "crustacean-exported",
+ "crustacean-grv-proxy",
  "crustacean-log",
+ "crustacean-log-cursor",
  "crustacean-log-system",
+ "crustacean-old-log",
+ "crustacean-ratekeeper",
+ "crustacean-redwood-pager",
+ "crustacean-redwood-tree",
+ "crustacean-resolver",
  "crustacean-runtime",
+ "crustacean-sequencer",
+ "crustacean-shard-movement",
+ "crustacean-shard-teams",
+ "crustacean-status",
  "crustacean-storage",
+ "crustacean-storage-server",
+ "crustacean-wire",
+ "crustacean-worker",
  "futures",
+]
+
+[[package]]
+name = "crustacean-status"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "crustacean-core",
+ "crustacean-runtime",
 ]
 
 [[package]]
@@ -346,6 +543,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "crustacean-storage-server"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "crustacean-core",
+ "crustacean-runtime",
+ "crustacean-storage",
+ "futures",
+]
+
+[[package]]
 name = "crustacean-wire"
 version = "0.1.0"
 dependencies = [
@@ -357,6 +565,20 @@ dependencies = [
  "tokio",
  "tokio-util",
  "xxhash-rust",
+]
+
+[[package]]
+name = "crustacean-worker"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bytes",
+ "crustacean-core",
+ "crustacean-log",
+ "crustacean-runtime",
+ "crustacean-storage",
+ "crustacean-wire",
+ "futures",
 ]
 
 [[package]]

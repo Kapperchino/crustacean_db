@@ -1,4 +1,4 @@
-use crustacean_cluster_controller::epoch::{Backlog, Network, Succession, Tolerance, Version};
+use crustacean_cluster_controller::epoch::{Backlog, Network, Tolerance};
 use crustacean_exported::exported;
 use futures::FutureExt;
 
@@ -42,15 +42,4 @@ pub extern "C-unwind" fn crustacean_hold_for_old_generations(
             Network::Unreliable => {}
         })
     }))
-}
-
-#[exported]
-pub extern "C-unwind" fn crustacean_first_version(previous_end: i64, gap: i64, floor: i64) -> i64 {
-    let succession = Succession {
-        previous_end: Version(previous_end),
-        gap,
-        floor: Version(floor),
-    };
-    let Version(first) = succession.first_version(&FlowHost { id: [0, 0] });
-    first
 }

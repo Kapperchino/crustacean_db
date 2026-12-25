@@ -1,6 +1,10 @@
 use std::ffi::c_void;
 
-use crustacean_cluster_controller::rebuild::{Amendment, Forbearance, Rebuild, Workshop};
+use crustacean_cluster_controller::{
+    muster::Muster,
+    rebuild::{Amendment, Forbearance, Rebuild, Workshop},
+    recollection::Recollection,
+};
 use crustacean_exported::exported;
 use crustacean_runtime::{fault::Fault, host::Operation};
 
@@ -8,6 +12,9 @@ use crate::{
     flow::{RawCompletion, RawOperation, finished},
     host::FlowHost,
     memory::{RawAnswer, completed},
+    muster::{FlowYard, RawMuster},
+    recollection::{FlowAnnals, RawAnnals, recollection},
+    regent::{FlowThrone, RawThrone},
 };
 
 type Act = extern "C-unwind" fn(*mut c_void);
@@ -19,11 +26,10 @@ pub struct RawWorkshop {
     context: *mut c_void,
     begin: Ask,
     popped: Begin,
-    read_system: Begin,
+    annals: extern "C-unwind" fn(*mut c_void) -> *mut RawAnnals,
     adopt: Ask,
-    recruit: Ask,
-    recruits: Begin,
-    emergency: extern "C-unwind" fn(*mut c_void, f64) -> *mut RawOperation,
+    muster: extern "C-unwind" fn(*mut c_void) -> RawMuster,
+    throne: extern "C-unwind" fn(*mut c_void, f64) -> *mut RawThrone,
     amend: extern "C-unwind" fn(*mut c_void) -> RawAnswer,
     conclude: Ask,
     release: Act,
@@ -49,6 +55,9 @@ struct FlowWorkshop {
 
 impl Workshop for FlowWorkshop {
     type Host = FlowHost;
+    type Yard = FlowYard;
+    type Throne = FlowThrone;
+    type Annals = FlowAnnals;
 
     fn host(&self) -> &FlowHost {
         &self.host
@@ -62,24 +71,20 @@ impl Workshop for FlowWorkshop {
         finished((self.raw.popped)(self.raw.context))
     }
 
-    fn read_system(&self) -> Operation<()> {
-        finished((self.raw.read_system)(self.raw.context))
+    fn recollection(&self) -> Recollection<FlowAnnals> {
+        recollection((self.raw.annals)(self.raw.context))
     }
 
     fn adopt(&self) -> Result<(), Fault> {
         completed((self.raw.adopt)(self.raw.context))
     }
 
-    fn recruit(&self) -> Result<(), Fault> {
-        completed((self.raw.recruit)(self.raw.context))
+    fn muster(&self) -> Muster<FlowYard> {
+        Muster::from((self.raw.muster)(self.raw.context))
     }
 
-    fn recruits(&self) -> Operation<()> {
-        finished((self.raw.recruits)(self.raw.context))
-    }
-
-    fn emergency(&self, seconds: f64) -> Operation<()> {
-        finished((self.raw.emergency)(self.raw.context, seconds))
+    fn throne(&self, seconds: f64) -> FlowThrone {
+        FlowThrone::from((self.raw.throne)(self.raw.context, seconds))
     }
 
     fn amend(&self) -> Result<Amendment, Fault> {

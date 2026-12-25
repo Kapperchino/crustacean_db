@@ -121,6 +121,10 @@ impl KeyRange {
         self.begin <= *key && *key < self.end
     }
 
+    pub fn intersects(&self, other: &Self) -> bool {
+        self.begin < other.end && other.begin < self.end
+    }
+
     pub fn is_empty(&self) -> bool {
         self.begin == self.end
     }

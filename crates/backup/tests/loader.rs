@@ -26,7 +26,9 @@ use crustacean_backup::{
     },
     uid::Uid,
 };
-use crustacean_core::{error::ErrorCode, key::KeyRange, version::Version};
+use crustacean_core::{
+    atomic::VALUE_SIZE_LIMIT, error::ErrorCode, key::KeyRange, version::Version,
+};
 use crustacean_runtime::{event::Event, fault::Fault, host::Operation, promise::Promise};
 use futures::{FutureExt, TryFutureExt, future::try_join_all};
 
@@ -467,6 +469,7 @@ fn restored(seed: u64, sampling_failure: ErrorCode) -> Vec<Event> {
                     .filter(|(at, _)| at.version <= version)
                     .cloned()
                     .collect::<Vec<_>>(),
+                VALUE_SIZE_LIMIT,
             );
             expected.retain(|dated| dated.at.version > version);
             expected.extend(

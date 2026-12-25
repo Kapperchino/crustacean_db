@@ -10,15 +10,17 @@ use crustacean_storage::{excerpt::Extent, location::Location, queue::Recovery};
 use futures::future::{Either, select};
 
 use crate::{
-    entry::Entry, generation::Generation, packet::Packet, shared::Shared, station::Milestone,
+    edition::{Retention, Wording},
+    entry::Entry,
+    generation::Generation,
+    packet::Packet,
+    shared::Shared,
+    station::Milestone,
     upkeep::Upkeep,
 };
 
 const LARGEST_PAYLOAD: usize = 100 << 20;
-const SMALL_MEMORY: Site = Site {
-    component: "TLogServer",
-    number: 15,
-};
+const SMALL_MEMORY: u32 = 15;
 const ABANDONED: Fault = Fault::genuine(ErrorCode::WORKER_REMOVED);
 
 struct Placed {
@@ -93,9 +95,14 @@ impl<H: Host> EmptyCheck<H> {
     pub async fn run(self) -> Result<(), Fault> {
         let Shared { host, queue, .. } = self.0.as_ref();
         host.report(Event::info(c"TLogCheckEmptyQueueBegin"));
-        match queue.clone().initialize(Location::START).await? {
-            Recovery::Complete => Ok(()),
-            Recovery::Underway => match Reader(self.0.clone()).next().await? {
+        let recovery = queue.clone().initialize(Location::START).await?;
+        match (recovery, self.0.edition.wording) {
+            (Recovery::Complete, Wording::Full) => Ok(()),
+            (Recovery::Complete, Wording::Brief) => {
+                host.report(Event::info(c"TLogCheckEmptyQueueEnd"));
+                Ok(())
+            }
+            (Recovery::Underway, _) => match Reader(self.0.clone()).next().await? {
                 Some(_) => Err(Fault::violated("the queue of a new log is empty")),
                 None => {
                     host.report(Event::info(c"TLogCheckEmptyQueueEnd"));
@@ -116,12 +123,13 @@ impl<H: Host> Replay<H> {
     pub async fn run(mut self) -> Result<(), Fault> {
         let memory_limit = self.memory_limit();
         let reader = Reader(self.shared.clone());
-        let recovery = self
-            .shared
-            .queue
-            .clone()
-            .initialize(self.recover_at)
-            .await?;
+        let queue = self.shared.queue.clone();
+        let start = self.recover_at;
+        let initialized = async move { queue.initialize(start).await };
+        let recovery = match self.shared.edition.records.retention() {
+            Retention::Referenced => initialized.await?,
+            Retention::Spilled => self.unless_abandoned(initialized).await?,
+        };
         let mut placed = match recovery {
             Recovery::Complete => None,
             Recovery::Underway => self.next(&reader).await?,
@@ -135,7 +143,11 @@ impl<H: Host> Replay<H> {
 
     fn memory_limit(&self) -> f64 {
         let (host, tuning) = (&self.shared.host, &self.shared.tuning);
-        match host.misbehaves(SMALL_MEMORY, Odds::Usual) {
+        let site = Site {
+            component: self.shared.edition.component,
+            number: SMALL_MEMORY,
+        };
+        match host.misbehaves(site, Odds::Usual) {
             true => tuning
                 .erratic_recovery_memory
                 .max(tuning.spill_threshold as f64),
@@ -144,29 +156,40 @@ impl<H: Host> Replay<H> {
     }
 
     async fn next(&mut self, reader: &Reader<H>) -> Result<Option<Placed>, Fault> {
-        let reading = std::pin::pin!(reader.next());
-        match select(&mut self.abandoned, reading).await {
+        self.unless_abandoned(reader.next()).await
+    }
+
+    async fn unless_abandoned<T>(
+        &mut self,
+        work: impl Future<Output = Result<T, Fault>>,
+    ) -> Result<T, Fault> {
+        match select(&mut self.abandoned, std::pin::pin!(work)).await {
             Either::Left((abandoned, _)) => abandoned.and(Err(ABANDONED)),
-            Either::Right((read, _)) => read,
+            Either::Right((finished, _)) => finished,
         }
     }
 
     async fn restore(&mut self, placed: Placed, memory_limit: f64) -> Result<(), Fault> {
         let Placed { entry, place } = placed;
-        match self.shared.registry.get(entry.id) {
+        let registry = &self.shared.registry;
+        let retention = self.shared.edition.records.retention();
+        let owner = registry.get(entry.id);
+        if owner.is_some() || retention == Retention::Spilled {
+            registry.append_to_spill(entry.id);
+        }
+        match owner {
             None => Ok(()),
             Some(generation) => {
                 generation.note_entry(entry.version, place);
-                self.shared.registry.append_to_spill(entry.id);
                 let known = &generation.marks.known_committed;
                 known.set(known.get().max(entry.known_committed));
                 let order = entry.version.cmp(&generation.version.get());
-                match (order, self.shared.host.setting()) {
-                    (Ordering::Greater, _) => self.apply(&generation, entry, memory_limit).await,
-                    (Ordering::Less, Setting::Simulated) => {
+                match (order, retention, self.shared.host.setting()) {
+                    (Ordering::Greater, ..) => self.apply(&generation, entry, memory_limit).await,
+                    (Ordering::Less, Retention::Referenced, Setting::Simulated) => {
                         Err(Fault::violated("replayed versions never go back"))
                     }
-                    (Ordering::Equal, _) | (Ordering::Less, Setting::Real) => Ok(()),
+                    (Ordering::Equal | Ordering::Less, ..) => Ok(()),
                 }
             }
         }
@@ -190,9 +213,13 @@ impl<H: Host> Replay<H> {
 
     fn report_flush(&self, generation: &Generation<H>) {
         let bytes = &self.shared.bytes;
+        let flushing = Event::info(c"FlushLargeQueueDuringRecovery");
+        let flushing = match self.shared.edition.wording {
+            Wording::Brief => flushing,
+            Wording::Full => flushing.detail(c"LogId", generation.settings.id),
+        };
         self.shared.host.report(
-            Event::info(c"FlushLargeQueueDuringRecovery")
-                .detail(c"LogId", generation.settings.id)
+            flushing
                 .detail(c"BytesInput", bytes.input.get())
                 .detail(c"BytesDurable", bytes.durable.get())
                 .detail(c"Version", generation.version.get().0)

@@ -24,7 +24,7 @@ use crate::{
     world::{FlowContact, FlowWorld, RawContact},
 };
 
-type FlowCatalog = Catalog<FlowWorld>;
+pub type FlowCatalog = Catalog<FlowWorld>;
 
 #[repr(C)]
 pub struct RawAttendant {
@@ -69,7 +69,7 @@ unsafe extern "C-unwind" {
     fn crustacean_attendant_forget_from(attendant: *mut RawAttendant, first: Items<u8>);
 }
 
-struct FlowAttendant(*mut RawAttendant);
+pub struct FlowAttendant(pub *mut RawAttendant);
 
 impl Attendant for FlowAttendant {
     fn retire(&self, tag: Tag, version: Version) {
@@ -292,16 +292,6 @@ pub unsafe extern "C-unwind" fn crustacean_catalog_backups(
 }
 
 #[exported]
-pub unsafe extern "C-unwind" fn crustacean_catalog_tenant(
-    catalog: *const FlowCatalog,
-    name: Items<u8>,
-    id: Collector<i64>,
-) {
-    let (catalog, name) = unsafe { (&*catalog, name.as_slice()) };
-    id.extend(catalog.tenants.id(name));
-}
-
-#[exported]
 pub unsafe extern "C-unwind" fn crustacean_catalog_has_tenant(
     catalog: *const FlowCatalog,
     id: i64,
@@ -415,40 +405,6 @@ pub unsafe extern "C-unwind" fn crustacean_catalog_locate_containing(
 ) {
     let (catalog, key) = unsafe { (&*catalog, key.as_slice()) };
     visitor.show(&catalog.locate(Search::Containing(key)));
-}
-
-#[exported]
-pub unsafe extern "C-unwind" fn crustacean_catalog_locate_before(
-    catalog: *const FlowCatalog,
-    key: Items<u8>,
-    visitor: RawVisitor,
-) {
-    let (catalog, key) = unsafe { (&*catalog, key.as_slice()) };
-    visitor.show(&catalog.locate(Search::Before(key)));
-}
-
-#[exported]
-pub unsafe extern "C-unwind" fn crustacean_catalog_locate_upwards(
-    catalog: *const FlowCatalog,
-    begin: Items<u8>,
-    end: Items<u8>,
-    limit: usize,
-    visitor: RawVisitor,
-) {
-    let (catalog, begin, end) = unsafe { (&*catalog, begin.as_slice(), end.as_slice()) };
-    visitor.show(&catalog.locate(Search::Upwards { begin, end, limit }));
-}
-
-#[exported]
-pub unsafe extern "C-unwind" fn crustacean_catalog_locate_downwards(
-    catalog: *const FlowCatalog,
-    begin: Items<u8>,
-    end: Items<u8>,
-    limit: usize,
-    visitor: RawVisitor,
-) {
-    let (catalog, begin, end) = unsafe { (&*catalog, begin.as_slice(), end.as_slice()) };
-    visitor.show(&catalog.locate(Search::Downwards { begin, end, limit }));
 }
 
 const SYSTEM_DOMAIN: i32 = 0;

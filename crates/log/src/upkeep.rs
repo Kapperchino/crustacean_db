@@ -10,6 +10,7 @@ use futures::future::try_join_all;
 
 use crate::{
     child::Child,
+    edition::Threshold,
     generation::{Generation, Readiness},
     pop::Pop,
     shared::Shared,
@@ -61,7 +62,7 @@ impl<H: Host> Upkeep<H> {
 
     async fn rest(&self, idleness: Idleness) -> Result<(), Fault> {
         let site = Site {
-            component: "TLogServer",
+            component: self.0.edition.component,
             number: idleness as u32,
         };
         let (host, tuning) = (&self.0.host, &self.0.tuning);
@@ -98,7 +99,7 @@ impl<H: Host> Upkeep<H> {
                     tag: Tag::CACHE,
                     to,
                 })
-                .map(|pop| Child::spawn(pop.request()))
+                .map(|pop| Child::spawn((self.0.edition.pop)(pop)))
                 .collect();
             try_join_all(pops).await?;
         }
@@ -161,7 +162,8 @@ impl<H: Host> Upkeep<H> {
         let limit = self.0.tuning.spill_bytes;
         let volatile = self.0.volatile_bytes.get();
         assert!(
-            !generation.messages.has_sizes()
+            self.0.edition.running_threshold == Threshold::Lowered
+                || !generation.messages.has_sizes()
                 || self.0.host.setting() == Setting::Real
                 || volatile == self.0.tuning.spill_threshold,
             "a running generation spills at the usual threshold"

@@ -10,8 +10,16 @@ use crustacean_runtime::{
 };
 
 use crate::{
-    backlog::Backlog, blocks::BlockRules, facility::Facility, generation::Generation, queue::Queue,
-    registry::Registry, sessions::SessionRules, station::Milestone, storage::Storage,
+    backlog::Backlog,
+    blocks::BlockRules,
+    edition::{DeadlineUse, Edition},
+    facility::Facility,
+    generation::Generation,
+    queue::Queue,
+    registry::Registry,
+    sessions::SessionRules,
+    station::Milestone,
+    storage::{Deadline, Storage},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -140,6 +148,7 @@ impl PopGate {
 
 pub struct Shared<H: Host> {
     pub host: H,
+    pub edition: Edition<H>,
     pub tuning: Tuning,
     pub bytes: Balance,
     pub overhead: Balance,
@@ -176,6 +185,7 @@ impl<H: Host> Shared<H> {
             volatile_bytes: Cell::new(tuning.spill_threshold),
             recovery_version: Cell::new(None),
             host,
+            edition: Edition::default(),
             tuning,
             bytes: Balance::default(),
             overhead: Balance::default(),
@@ -201,6 +211,17 @@ impl<H: Host> Shared<H> {
             generation.reach(Milestone::QueueCommitted, Version::LAST);
         }
         remaining
+    }
+
+    pub async fn commit(&self, occasion: DeadlineUse, seconds: f64) -> Result<(), Fault> {
+        let committed = match self.edition.deadline == occasion {
+            true => self.storage.commit_within(Deadline {
+                seconds,
+                activity: c"TLogCommit",
+            }),
+            false => self.storage.commit(),
+        };
+        committed.await
     }
 
     pub async fn step_aside(&self, priority: Priority) -> Result<(), Fault> {

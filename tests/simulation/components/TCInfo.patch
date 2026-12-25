@@ -1,0 +1,338 @@
+--- x/fdbserver/TCInfo.actor.cpp
++++ x/fdbserver/TCInfo.actor.cpp
+@@ -21,10 +21,19 @@
+ #include "fdbclient/ServerKnobs.h"
+ #include "fdbserver/DDTeamCollection.h"
+ #include "fdbserver/TCInfo.h"
++#ifdef CRUSTACEAN
++#include "CrustaceanTenancy.h"
++#endif
+ #include "flow/actorcompiler.h" // This must be the last #include.
+ 
+ class TCServerInfoImpl {
+ public:
++	static void measure(const TCServerInfo& server) {
++#ifdef CRUSTACEAN
++		crustaceanMeasure(server.collection, server);
++#endif
++	}
++
+ 	ACTOR static Future<Void> updateServerMetrics(TCServerInfo* server) {
+ 		state StorageServerInterface ssi = server->lastKnownInterface;
+ 		state Future<ErrorOr<GetStorageMetricsReply>> metricsRequest =
+@@ -38,6 +47,7 @@
+ 				when(ErrorOr<GetStorageMetricsReply> rep = wait(metricsRequest)) {
+ 					if (rep.present()) {
+ 						server->metrics = rep;
++						measure(*server);
+ 						if (server->updated.canBeSet()) {
+ 							server->updated.send(Void());
+ 						}
+@@ -119,12 +129,19 @@
+ 		return Void();
+ 	}
+ 
++	ACTOR static Future<Void> storeStats(TCServerInfo* server, Future<Optional<HealthMetrics::StorageStats>> pending) {
++		Optional<HealthMetrics::StorageStats> stats = wait(pending);
++		server->storageStats = stats;
++		measure(*server);
++		return Void();
++	}
++
+ 	ACTOR static Future<Void> serverMetricsPolling(TCServerInfo* server, Reference<IDDTxnProcessor> txnProcessor) {
+ 		state double lastUpdate = now();
+ 		loop {
+ 			wait(server->updateServerMetrics() &&
+-			     store(server->storageStats,
+-			           txnProcessor->getStorageStats(server->getId(), SERVER_KNOBS->DETAILED_METRIC_UPDATE_RATE)));
++			     storeStats(server,
++			                txnProcessor->getStorageStats(server->getId(), SERVER_KNOBS->DETAILED_METRIC_UPDATE_RATE)));
+ 			wait(delayUntil(lastUpdate + SERVER_KNOBS->STORAGE_METRICS_POLLING_DELAY +
+ 			                    SERVER_KNOBS->STORAGE_METRICS_RANDOM_DELAY * deterministicRandom()->random01(),
+ 			                TaskPriority::DataDistributionLaunch));
+@@ -156,7 +173,12 @@
+     onInterfaceChanged(interfaceChanged.getFuture()), onRemoved(removed.getFuture()), onTSSPairRemoved(Never()) {
+ 
+ 	if (!ssi.isTss()) {
++#ifdef CRUSTACEAN
++		const auto site = crustaceanAttributes(ssi.locality);
++		crustacean_roster_admit(collection, crustaceanServer(id), { site.data(), site.size() });
++#else
+ 		localityEntry = ((LocalityMap<UID>*)storageServerSet.getPtr())->add(ssi.locality, &id);
++#endif
+ 	}
+ }
+ 
+@@ -241,6 +263,10 @@
+ void TCServerInfo::updateLastKnown(StorageServerInterface const& ssi, ProcessClass processClass) {
+ 	lastKnownInterface = ssi;
+ 	lastKnownClass = processClass;
++#ifdef CRUSTACEAN
++	const auto site = crustaceanAttributes(ssi.locality);
++	crustacean_roster_relocate(collection, crustaceanServer(id), { site.data(), site.size() });
++#endif
+ }
+ 
+ Future<Void> TCServerInfo::updateStoreType() {
+@@ -291,10 +317,21 @@
+ }
+ 
+ void TCServerInfo::markTeamUnhealthy(int teamIndex) {
+-	teams[teamIndex]->setHealthy(false);
++	getTeams()[teamIndex]->setHealthy(false);
+ }
+ 
++std::vector<Reference<TCTeamInfo>> TCServerInfo::getTeams() const {
++#ifdef CRUSTACEAN
++	return CrustaceanTenancy(collection).teamsOf(id);
++#else
++	return teams;
++#endif
++}
++
+ TCServerInfo::~TCServerInfo() {
++#ifdef CRUSTACEAN
++	crustacean_roster_forget(collection, crustaceanServer(id));
++#endif
+ 	if (collection && ssVersionTooFarBehind.get() && !lastKnownInterface.isTss()) {
+ 		collection->removeLaggingStorageServer(lastKnownInterface.locality.zoneId().get());
+ 	}
+@@ -326,8 +363,10 @@
+ }
+ 
+ TCMachineInfo::TCMachineInfo(Reference<TCServerInfo> server, const LocalityEntry& entry) : localityEntry(entry) {
++#ifndef CRUSTACEAN
+ 	ASSERT(serversOnMachine.empty());
+ 	serversOnMachine.push_back(server);
++#endif
+ 
+ 	LocalityData const& locality = server->getLastKnownInterface().locality;
+ 	ASSERT(locality.zoneId().present());
+@@ -378,8 +417,65 @@
+ 	for (int i = 0; i < servers.size(); i++) {
+ 		serverIDs.push_back(servers[i]->getId());
+ 	}
++#ifdef CRUSTACEAN
++	crustacean_team_open(this, SERVER_KNOBS->PRIORITY_TEAM_HEALTHY);
++#endif
+ }
+ 
++TCTeamInfo::~TCTeamInfo() {
++#ifdef CRUSTACEAN
++	crustacean_team_close(this);
++#endif
++}
++
++bool TCTeamInfo::isWrongConfiguration() const {
++#ifdef CRUSTACEAN
++	return crustacean_team_configuration(this) == CrustaceanTeamAnswer::Yes;
++#else
++	return wrongConfiguration;
++#endif
++}
++
++void TCTeamInfo::setWrongConfiguration(bool wrongConfiguration) {
++#ifdef CRUSTACEAN
++	crustacean_team_configure(this, crustaceanAnswer(wrongConfiguration));
++#else
++	this->wrongConfiguration = wrongConfiguration;
++#endif
++}
++
++bool TCTeamInfo::isHealthy() const {
++#ifdef CRUSTACEAN
++	return !crustacean_team_unhealthy(this);
++#else
++	return healthy;
++#endif
++}
++
++void TCTeamInfo::setHealthy(bool h) {
++#ifdef CRUSTACEAN
++	crustacean_team_assess(this, !h);
++#else
++	healthy = h;
++#endif
++}
++
++int TCTeamInfo::getPriority() const {
++#ifdef CRUSTACEAN
++	return crustacean_team_priority(this);
++#else
++	return priority;
++#endif
++}
++
++void TCTeamInfo::setPriority(int p) {
++#ifdef CRUSTACEAN
++	crustacean_team_prioritize(this, p);
++#else
++	priority = p;
++#endif
++}
++
+ // static
+ std::string TCTeamInfo::serversToString(std::vector<UID> servers) {
+ 	if (servers.empty()) {
+@@ -409,13 +505,17 @@
+ }
+ 
+ void TCTeamInfo::addDataInFlightToTeam(int64_t delta) {
+-	for (int i = 0; i < servers.size(); i++)
++	for (int i = 0; i < servers.size(); i++) {
+ 		servers[i]->incrementDataInFlightToServer(delta);
++		TCServerInfoImpl::measure(*servers[i]);
++	}
+ }
+ 
+ void TCTeamInfo::addReadInFlightToTeam(int64_t delta) {
+-	for (int i = 0; i < servers.size(); i++)
++	for (int i = 0; i < servers.size(); i++) {
+ 		servers[i]->incrementReadInFlightToServer(delta);
++		TCServerInfoImpl::measure(*servers[i]);
++	}
+ }
+ 
+ int64_t TCTeamInfo::getDataInFlightToTeam() const {
+@@ -435,6 +535,10 @@
+ }
+ 
+ Optional<int64_t> TCTeamInfo::getLongestStorageQueueSize() const {
++#ifdef CRUSTACEAN
++	const int64_t longest = crustacean_crew_longest_queue(CrustaceanTeamMembers(servers));
++	return longest < 0 ? Optional<int64_t>() : longest;
++#else
+ 	int64_t longestQueueSize = 0;
+ 	for (const auto& server : servers) {
+ 		if (server->metricsPresent()) {
+@@ -444,9 +548,13 @@
+ 		}
+ 	}
+ 	return longestQueueSize;
++#endif
+ }
+ 
+ int64_t TCTeamInfo::getLoadBytes(bool includeInFlight, double inflightPenalty) const {
++#ifdef CRUSTACEAN
++	return crustacean_crew_load(CrustaceanTeamMembers(servers), includeInFlight, inflightPenalty, crustaceanSpaceRules());
++#else
+ 	int64_t physicalBytes = getLoadAverage();
+ 	double minAvailableSpaceRatio = getMinAvailableSpaceRatio(includeInFlight);
+ 	int64_t inFlightBytes = includeInFlight ? getDataInFlightToTeam() / servers.size() : 0;
+@@ -464,10 +572,14 @@
+ 	}
+ 
+ 	return (physicalBytes + (inflightPenalty * inFlightBytes)) * availableSpaceMultiplier;
++#endif
+ }
+ 
+ // average read bandwidth within a team
+ double TCTeamInfo::getReadLoad(bool includeInFlight, double inflightPenalty) const {
++#ifdef CRUSTACEAN
++	return crustacean_crew_read_load(CrustaceanTeamMembers(servers), includeInFlight, inflightPenalty);
++#else
+ 	// FIXME: consider team load variance
+ 	double sum = 0;
+ 	int size = 0;
+@@ -481,9 +593,13 @@
+ 	}
+ 	return (size == 0 ? 0 : sum / size) +
+ 	       (includeInFlight ? inflightPenalty * getReadInFlightToTeam() / servers.size() : 0);
++#endif
+ }
+ 
+ double TCTeamInfo::getAverageCPU() const {
++#ifdef CRUSTACEAN
++	return crustacean_crew_average_cpu(CrustaceanTeamMembers(servers));
++#else
+ 	double sum = 0;
+ 	for (const auto& server : servers) {
+ 		auto& stats = server->getStorageStats();
+@@ -492,9 +608,13 @@
+ 		sum += stats.present() ? stats.get().cpuUsage : 100.0;
+ 	}
+ 	return servers.empty() ? 0.0 : sum / servers.size();
++#endif
+ }
+ 
+ int64_t TCTeamInfo::getMinAvailableSpace(bool includeInFlight) const {
++#ifdef CRUSTACEAN
++	return crustacean_crew_least_space(CrustaceanTeamMembers(servers), includeInFlight);
++#else
+ 	int64_t minAvailableSpace = std::numeric_limits<int64_t>::max();
+ 	for (const auto& server : servers) {
+ 		if (server->metricsPresent()) {
+@@ -504,10 +624,14 @@
+ 	}
+ 
+ 	return minAvailableSpace; // Could be negative
++#endif
+ }
+ 
+ // return the min ratio of servers in this team
+ double TCTeamInfo::getMinAvailableSpaceRatio(bool includeInFlight) const {
++#ifdef CRUSTACEAN
++	return crustacean_crew_least_ratio(CrustaceanTeamMembers(servers), includeInFlight);
++#else
+ 	double minRatio = 1.0;
+ 	for (const auto& server : servers) {
+ 		if (server->metricsPresent()) {
+@@ -522,6 +646,7 @@
+ 	}
+ 
+ 	return minRatio;
++#endif
+ }
+ 
+ bool TCTeamInfo::allServersHaveHealthyAvailableSpace() const {
+@@ -539,8 +664,12 @@
+ }
+ 
+ bool TCTeamInfo::hasHealthyAvailableSpace(double minRatio) const {
++#ifdef CRUSTACEAN
++	return crustacean_crew_has_room(CrustaceanTeamMembers(servers), minRatio, crustaceanSpaceRules());
++#else
+ 	return getMinAvailableSpaceRatio() >= minRatio && getMinAvailableSpace() > SERVER_KNOBS->MIN_AVAILABLE_SPACE &&
+ 	       allServersHaveHealthyAvailableSpace();
++#endif
+ }
+ 
+ bool TCTeamInfo::isOptimal() const {
+--- x/fdbserver/include/fdbserver/TCInfo.h
++++ x/fdbserver/include/fdbserver/TCInfo.h
+@@ -108,7 +108,7 @@
+ 	void incrementDataInFlightToServer(int64_t bytes) { dataInFlightToServer += bytes; }
+ 	void incrementReadInFlightToServer(int64_t readBytes) { readInFlightToServer += readBytes; }
+ 	void cancel();
+-	std::vector<Reference<TCTeamInfo>> const& getTeams() const { return teams; }
++	std::vector<Reference<TCTeamInfo>> getTeams() const;
+ 	void addTeam(Reference<TCTeamInfo> team) { teams.push_back(team); }
+ 	void removeTeamsContainingServer(UID removedServer);
+ 	void removeTeam(Reference<TCTeamInfo>);
+@@ -198,6 +198,7 @@
+ 	Future<Void> tracker;
+ 
+ 	explicit TCTeamInfo(std::vector<Reference<TCServerInfo>> const& servers, Optional<Reference<TCTenantInfo>> tenant);
++	~TCTeamInfo();
+ 
+ 	Optional<Reference<TCTenantInfo>>& getTenant() { return tenant; }
+ 
+@@ -252,12 +253,12 @@
+ 
+ 	bool isOptimal() const override;
+ 
+-	bool isWrongConfiguration() const override { return wrongConfiguration; }
+-	void setWrongConfiguration(bool wrongConfiguration) override { this->wrongConfiguration = wrongConfiguration; }
+-	bool isHealthy() const override { return healthy; }
+-	void setHealthy(bool h) override { healthy = h; }
+-	int getPriority() const override { return priority; }
+-	void setPriority(int p) override { priority = p; }
++	bool isWrongConfiguration() const override;
++	void setWrongConfiguration(bool wrongConfiguration) override;
++	bool isHealthy() const override;
++	void setHealthy(bool h) override;
++	int getPriority() const override;
++	void setPriority(int p) override;
+ 	void addref() const override { ReferenceCounted<TCTeamInfo>::addref(); }
+ 	void delref() const override { ReferenceCounted<TCTeamInfo>::delref(); }
+ 

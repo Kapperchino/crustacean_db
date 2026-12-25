@@ -167,6 +167,18 @@ pub struct LogOptions {
     tuning: Tuning,
 }
 
+impl LogOptions {
+    pub unsafe fn open(self) -> Log {
+        Shared::new(
+            FlowHost { id: self.id },
+            self.tuning,
+            Rc::new(FlowRows::new(self.store)),
+            unsafe { shared::<Queue>(self.queue) },
+            Rc::new(FlowFacility(self.facility)),
+        )
+    }
+}
+
 #[repr(C)]
 pub struct GenerationOptions {
     id: [u64; 2],
@@ -218,7 +230,7 @@ impl Legacy {
     }
 }
 
-unsafe fn text(bytes: Items<u8>) -> String {
+pub unsafe fn text(bytes: Items<u8>) -> String {
     String::from_utf8_lossy(unsafe { bytes.as_slice() }).into_owned()
 }
 
@@ -230,13 +242,7 @@ impl Delivery for Version {
 
 #[exported]
 pub unsafe extern "C-unwind" fn crustacean_log_open(options: LogOptions) -> *const Log {
-    Rc::into_raw(Rc::new(Shared::new(
-        FlowHost { id: options.id },
-        options.tuning,
-        Rc::new(FlowRows::new(options.store)),
-        unsafe { shared::<Queue>(options.queue) },
-        Rc::new(FlowFacility(options.facility)),
-    )))
+    Rc::into_raw(Rc::new(unsafe { options.open() }))
 }
 
 #[exported]

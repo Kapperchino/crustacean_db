@@ -31,6 +31,7 @@ public:
 	virtual ~CrustaceanOperation() {}
 	virtual CrustaceanOutcome outcome() = 0;
 	virtual void listen(CrustaceanWaker*) = 0;
+	virtual void rest() {}
 };
 
 inline uint64_t encode(const Void&) {
@@ -42,12 +43,16 @@ inline uint64_t encode(const int& number) {
 inline uint64_t encode(const int64_t& number) {
 	return number;
 }
+inline uint64_t encode(const uint32_t& number) {
+	return number;
+}
 inline uint64_t encode(const Standalone<StringRef>& text) {
 	return reinterpret_cast<uint64_t>(new Standalone<StringRef>(text));
 }
 inline uint64_t encode(const Optional<Standalone<StringRef>>& text) {
 	return text.present() ? encode(text.get()) : 0;
 }
+uint64_t encode(const Reference<class IAsyncFile>&);
 
 inline CrustaceanOutcome failed(const Error& error) {
 	return { 0, CrustaceanState::Failed, uint16_t(error.code()), uint16_t(error.isInjectedFault()) };
@@ -145,6 +150,18 @@ CrustaceanOperation* toOperation(Future<T> future) {
 	return awaited(future);
 }
 
+class IAsyncFile;
+CrustaceanOperation* crustaceanOpened(Future<Reference<IAsyncFile>>);
+
+template <class T>
+struct CrustaceanDecoded {
+	static T decode(uint64_t value) { return T(value); }
+};
+template <class T>
+struct CrustaceanDecoded<Reference<T>> {
+	static Reference<T> decode(uint64_t value) { return Reference<T>(reinterpret_cast<T*>(value)); }
+};
+
 template <class T>
 class CrustaceanActor final : public SAV<T>, public FastAllocated<CrustaceanActor<T>> {
 public:
@@ -182,7 +199,7 @@ private:
 		} else if constexpr (std::is_same_v<T, Void>) {
 			actor->sendAndDelPromiseRef(Void());
 		} else {
-			actor->sendAndDelPromiseRef(T(outcome.value));
+			actor->sendAndDelPromiseRef(CrustaceanDecoded<T>::decode(outcome.value));
 		}
 	}
 

@@ -10,17 +10,12 @@ use crustacean_runtime::{
 use futures::future::{Either, select};
 
 use crate::{
-    backlog::Load, facility::Pace, generation::Generation, shared::Shared, station::Milestone,
+    backlog::Load, edition::CommitLoop, facility::Pace, generation::Generation, shared::Shared,
+    station::Milestone,
 };
 
-const STUCK_COMMIT: Site = Site {
-    component: "TLogServer",
-    number: 1,
-};
-const LATE_COMMIT: Site = Site {
-    component: "TLogServer",
-    number: 2,
-};
+const STUCK_COMMIT: u32 = 1;
+const LATE_COMMIT: u32 = 2;
 const RARELY: Odds = Odds::Chance(0.0001);
 
 struct QueueCommit<H: Host> {
@@ -29,6 +24,26 @@ struct QueueCommit<H: Host> {
 }
 
 impl<H: Host> QueueCommit<H> {
+    async fn stall(&self) -> Result<(), Fault> {
+        let Shared {
+            host,
+            edition,
+            facility,
+            ..
+        } = self.generation.shared.as_ref();
+        let stuck = Site {
+            component: edition.component,
+            number: STUCK_COMMIT,
+        };
+        let stalls = edition.commit_loop == CommitLoop::Prioritized
+            && facility.pace() == Pace::Unhurried
+            && host.misbehaves(stuck, RARELY);
+        match stalls {
+            true => host.pause(6.0, Priority::DEFAULT_DELAY).await,
+            false => Ok(()),
+        }
+    }
+
     async fn run(self) -> Result<(), Fault> {
         let generation = &self.generation;
         let (shared, marks) = (&generation.shared, &generation.marks);
@@ -38,13 +53,13 @@ impl<H: Host> QueueCommit<H> {
         let known_committed = marks.known_committed.get();
         shared.commits_begun.set(number);
         marks.queue_committing.set(version);
-        host.set_priority(Priority::TLOG_COMMIT_REPLY);
+        if shared.edition.commit_loop == CommitLoop::Prioritized {
+            host.set_priority(Priority::TLOG_COMMIT_REPLY);
+        }
         let committed = shared.facility.commit_queue();
         shared.backlog.clear();
         committed.await?;
-        if shared.facility.pace() == Pace::Unhurried && host.misbehaves(STUCK_COMMIT, RARELY) {
-            host.pause(6.0, Priority::DEFAULT_DELAY).await?;
-        }
+        self.stall().await?;
         shared.commits.at_least(number.previous()).await?;
         if let Some(rest) = host.breathe() {
             rest.await?;
@@ -130,10 +145,7 @@ impl<H: Host> Committing<H> {
 
     async fn serve(&mut self, generation: &Rc<Generation<H>>) -> Result<Turn, Fault> {
         let (version, committed) = (&generation.version, &generation.queue_committed);
-        let host = &self.shared.host;
-        if host.misbehaves(LATE_COMMIT, RARELY) && self.shared.facility.pace() == Pace::Unhurried {
-            host.pause(1.0, Priority::DEFAULT_DELAY).await?;
-        }
+        self.linger().await?;
         let finished =
             generation.stopped.is_settled() && version.get() == generation.committing_up_to();
         match (finished, committed.get() == Version::LAST) {
@@ -152,6 +164,21 @@ impl<H: Host> Committing<H> {
                     Either::Right((enrolled, _)) => enrolled.map(|()| Turn::Again),
                 }
             }
+        }
+    }
+
+    async fn linger(&self) -> Result<(), Fault> {
+        let Shared { host, edition, .. } = self.shared.as_ref();
+        let late = Site {
+            component: edition.component,
+            number: LATE_COMMIT,
+        };
+        let lingers = edition.commit_loop == CommitLoop::Prioritized
+            && host.misbehaves(late, RARELY)
+            && self.shared.facility.pace() == Pace::Unhurried;
+        match lingers {
+            true => host.pause(1.0, Priority::DEFAULT_DELAY).await,
+            false => Ok(()),
         }
     }
 

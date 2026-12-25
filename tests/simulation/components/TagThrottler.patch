@@ -1,0 +1,15 @@
+--- x/fdbserver/TagThrottler.actor.cpp
++++ x/fdbserver/TagThrottler.actor.cpp
+@@ -23,6 +23,7 @@
+ #include "fdbserver/RkTagThrottleCollection.h"
+ #include "flow/actorcompiler.h" // must be last include
+ 
++#ifndef CRUSTACEAN
+ class TagThrottlerImpl {
+ 	Database db;
+ 	UID id;
+@@ -235,3 +236,4 @@
+ Future<Void> TagThrottler::tryUpdateAutoThrottling(StorageQueueInfo const& ss) {
+ 	return impl->tryUpdateAutoThrottling(ss);
+ }
++#endif

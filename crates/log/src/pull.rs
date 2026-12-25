@@ -14,7 +14,7 @@ use futures::{
     poll,
 };
 
-use crate::{generation::Generation, packet::Packet, station::Milestone};
+use crate::{edition::Wording, generation::Generation, packet::Packet, station::Milestone};
 
 pub struct Arrival {
     pub version: Version,
@@ -82,7 +82,10 @@ impl<H: Host> Pull<H> {
 
     fn announce(&self) {
         let generation = &self.generation;
-        if let Some(end) = self.end {
+        let end = self
+            .end
+            .filter(|_| generation.shared.edition.wording == Wording::Full);
+        if let Some(end) = end {
             generation.shared.host.report(
                 Event::info(c"TLogRestoreReplicationFactor")
                     .detail(c"LogId", generation.settings.id)
@@ -169,10 +172,15 @@ impl<H: Host> Stream<'_, H> {
             Some(cursor) => cursor.more(),
             None => pending().boxed_local(),
         };
+        let longest = generation.shared.tuning.longest_pull;
         let alarm = pin!(async {
-            let due = since + generation.shared.tuning.longest_pull;
-            let rest = due - generation.host.now();
-            generation.host.pause(rest, Priority::DEFAULT_DELAY).await
+            match longest.is_finite() {
+                true => {
+                    let rest = since + longest - generation.host.now();
+                    generation.host.pause(rest, Priority::DEFAULT_DELAY).await
+                }
+                false => pending().await,
+            }
         });
         let mut first = select(more, select(self.pull.source.changed(), alarm));
         let at_once = poll!(&mut first);

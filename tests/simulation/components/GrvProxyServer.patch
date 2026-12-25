@@ -1,0 +1,77 @@
+--- x/fdbserver/GrvProxyServer.actor.cpp
++++ x/fdbserver/GrvProxyServer.actor.cpp
+@@ -37,9 +37,15 @@
+ #include "flow/IRandom.h"
+ #include "flow/Trace.h"
+ #include "flow/flow.h"
++#ifdef CRUSTACEAN
++#include "CrustaceanGrvProxy.h"
++#endif
+ #include "flow/actorcompiler.h" // This must be the last #include.
+ #include "flow/genericactors.actor.h"
+ 
++#ifdef CRUSTACEAN
++using GrvProxyData = CrustaceanGrvProxy;
++#else
+ struct GrvProxyStats {
+ 	CounterCollection cc;
+ 	Counter txnRequestIn, txnRequestOut, txnRequestErrors;
+@@ -225,6 +231,8 @@
+ 		}
+ 	}
+ };
++
++#endif
+ 
+ ACTOR Future<Void> healthMetricsRequestServer(GrvProxyInterface grvProxy,
+                                               GetHealthMetricsReply* healthMetricsReply,
+@@ -364,6 +372,7 @@
+ 	}
+ }
+ 
++#ifndef CRUSTACEAN
+ // Get transaction rate info from RateKeeper.
+ ACTOR Future<Void> getRate(UID myID,
+                            Reference<AsyncVar<ServerDBInfo> const> db,
+@@ -780,6 +789,8 @@
+ 
+ 	return Void();
+ }
++
++#endif
+ 
+ ACTOR Future<Void> monitorDDMetricsChanges(int64_t* midShardSize, Reference<AsyncVar<ServerDBInfo> const> db) {
+ 	state Future<Void> nextRequestTimer = Never();
+@@ -824,8 +835,23 @@
+ 			nextReply = Never();
+ 		}
+ 	}
++}
++
++#ifdef CRUSTACEAN
++static Future<Void> transactionStarter(GrvProxyInterface proxy,
++                                       Reference<AsyncVar<ServerDBInfo> const> db,
++                                       PromiseStream<Future<Void>> addActor,
++                                       GrvProxyData* grvProxyData,
++                                       GetHealthMetricsReply* healthMetricsReply,
++                                       GetHealthMetricsReply* detailedHealthMetricsReply) {
++	addActor.send(monitorDDMetricsChanges(&grvProxyData->midShardSize, db));
++	return grvProxyData->serve(proxy, addActor, healthMetricsReply, detailedHealthMetricsReply);
+ }
+ 
++static Future<Void> lastCommitUpdater(GrvProxyData* grvProxyData, PromiseStream<Future<Void>>) {
++	return grvProxyData->keepLease();
++}
++#else
+ ACTOR static Future<Void> transactionStarter(GrvProxyInterface proxy,
+                                              Reference<AsyncVar<ServerDBInfo> const> db,
+                                              PromiseStream<Future<Void>> addActor,
+@@ -1066,6 +1092,8 @@
+ 		    batchQueueSize ? (double)batchGRVProcessed / batchQueueSize : 1;
+ 	}
+ }
++
++#endif
+ 
+ ACTOR Future<Void> grvProxyServerCore(GrvProxyInterface proxy,
+                                       MasterInterface master,

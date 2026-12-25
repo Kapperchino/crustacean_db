@@ -3,7 +3,7 @@
 #include "flow/genericactors.actor.h"
 #include "flow/actorcompiler.h"
 
-static uint64_t encode(const Reference<IAsyncFile>& file) {
+uint64_t encode(const Reference<IAsyncFile>& file) {
 	return reinterpret_cast<uint64_t>(Reference<IAsyncFile>(file).extractPtr());
 }
 
@@ -39,6 +39,10 @@ const int64_t ATOMIC = DIRECT | IAsyncFile::OPEN_ATOMIC_WRITE_AND_CREATE | IAsyn
 
 } // namespace
 
+CrustaceanOperation* crustaceanOpened(Future<Reference<IAsyncFile>> file) {
+	return awaited(file);
+}
+
 enum class CrustaceanValue : int32_t { Number, Real, Text };
 
 struct CrustaceanDetail {
@@ -56,9 +60,11 @@ struct CrustaceanEvent {
 	int32_t severity;
 	double quietSeconds;
 	CrustaceanOutcome fault;
+	size_t preceding;
 	const CrustaceanDetail* details;
 	size_t count;
 	int32_t longest;
+	int32_t longestDetail;
 	CrustaceanKey topic;
 };
 
@@ -83,6 +89,9 @@ CrustaceanOutcome crustacean_operation_outcome(CrustaceanOperation* operation) {
 }
 void crustacean_operation_listen(CrustaceanOperation* operation, CrustaceanWaker* waker) {
 	operation->listen(waker);
+}
+void crustacean_operation_rest(CrustaceanOperation* operation) {
+	operation->rest();
 }
 void crustacean_operation_drop(CrustaceanOperation* operation) {
 	delete operation;
@@ -115,6 +124,9 @@ void crustacean_text_drop(Standalone<StringRef>* text) {
 double crustacean_now() {
 	return now();
 }
+double crustacean_timer() {
+	return g_network->timer();
+}
 int32_t crustacean_priority() {
 	return int32_t(g_network->getCurrentTask());
 }
@@ -140,6 +152,9 @@ CrustaceanOperation* crustacean_give_way(int32_t priority) {
 CrustaceanOperation* crustacean_breathe() {
 	TaskPriority task = g_network->getCurrentTask();
 	return g_network->check_yield(task) ? awaited(delay(0, task)) : nullptr;
+}
+int32_t crustacean_pressed(int32_t priority) {
+	return check_yield(TaskPriority(priority));
 }
 
 CrustaceanOperation* crustacean_file_open(CrustaceanKey path, int32_t atomic) {
@@ -202,13 +217,19 @@ void crustacean_report(const CrustaceanEvent* event) {
 	if (event->longest) {
 		trace.setMaxEventLength(event->longest);
 	}
+	if (event->longestDetail) {
+		trace.setMaxFieldLength(event->longestDetail);
+	}
+	for (size_t i = 0; i < event->preceding; i++) {
+		addDetail(trace, event->details[i]);
+	}
 	if (event->fault.state == CrustaceanState::Failed) {
 		trace.errorUnsuppressed(toError(event->fault));
 	}
 	if (event->quietSeconds > 0) {
 		trace.suppressFor(event->quietSeconds);
 	}
-	for (size_t i = 0; i < event->count; i++) {
+	for (size_t i = event->preceding; i < event->count; i++) {
 		addDetail(trace, event->details[i]);
 	}
 	if (event->topic.count) {
@@ -218,6 +239,20 @@ void crustacean_report(const CrustaceanEvent* event) {
 
 int32_t crustacean_notices(int32_t severity) {
 	return severity >= FLOW_KNOBS->MIN_TRACE_SEVERITY;
+}
+
+TraceEvent* crustacean_note_open(const char* kind, uint64_t first, uint64_t second, double quiet) {
+	auto note = new TraceEvent(kind, UID(first, second));
+	if (quiet > 0) {
+		note->suppressFor(quiet);
+	}
+	return note;
+}
+void crustacean_note_add(TraceEvent* note, const CrustaceanDetail* detail) {
+	addDetail(*note, *detail);
+}
+void crustacean_note_close(TraceEvent* note) {
+	delete note;
 }
 
 void crustacean_promise_settle(Promise<Void>* promise, CrustaceanOutcome outcome) {

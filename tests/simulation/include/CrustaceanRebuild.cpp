@@ -1,15 +1,7 @@
 #include "CrustaceanRebuild.h"
+#include "CrustaceanFounding.h"
 #include "fdbrpc/sim_validation.h"
 #include "flow/genericactors.actor.h"
-
-Future<Void> readTransactionSystemState(Reference<ClusterRecoveryData> const&,
-                                        Reference<ILogSystem> const&,
-                                        Version const&);
-Future<CrustaceanTransactions> recruitEverything(Reference<ClusterRecoveryData> const&,
-                                                 std::vector<StorageServerInterface>* const&,
-                                                 Reference<ILogSystem> const&);
-Future<Standalone<CommitTransactionRef>> provisionalMaster(Reference<ClusterRecoveryData> const&, Future<Void> const&);
-void updateConfigForForcedRecovery(Reference<ClusterRecoveryData>, CrustaceanTransactions*);
 
 namespace {
 
@@ -34,7 +26,7 @@ struct Workshop {
 
 	void force() const {
 		if (recovery->forceRecovery) {
-			updateConfigForForcedRecovery(recovery, changes);
+			crustaceanForceRegions(*recovery, *changes);
 		}
 	}
 
@@ -47,18 +39,14 @@ struct Workshop {
 		localities = recovery->dcId_locality;
 	}
 
-	void recruit() {
+	CrustaceanMuster muster() {
 		recovery->dcId_locality = localities;
-		recruits = recruitEverything(recovery, seedServers, oldLogSystem);
+		yard = makeReference<CrustaceanMusterYard>(recovery, oldLogSystem, seedServers);
+		yard->addref();
+		return { yard.getPtr(), SERVER_KNOBS->STORAGE_RECRUITMENT_DELAY };
 	}
 
-	CrustaceanOperation* emergency(double seconds) {
-		Future<Standalone<CommitTransactionRef>> provisional = provisionalMaster(recovery, delay(seconds));
-		return toOperation(map(provisional, [this](const Standalone<CommitTransactionRef>& declared) {
-			request = declared;
-			return Void();
-		}));
-	}
+	CrustaceanRegency* throne(double seconds) { return new CrustaceanRegency(recovery, delay(seconds), request); }
 
 	void announceEmergency() const {
 		TraceEvent("EmergencyTransaction", recovery->dbgid).log();
@@ -87,10 +75,7 @@ struct Workshop {
 		return recovery->configuration != former;
 	}
 
-	void conclude() const {
-		const CrustaceanTransactions& recruited = recruits.get();
-		changes->insert(changes->end(), recruited.begin(), recruited.end());
-	}
+	void conclude() const { changes->insert(changes->end(), yard->changes.begin(), yard->changes.end()); }
 
 	Reference<ClusterRecoveryData> recovery;
 	Reference<ILogSystem> oldLogSystem;
@@ -98,7 +83,7 @@ struct Workshop {
 	CrustaceanTransactions* changes;
 	Future<Version> popped;
 	std::map<Optional<Value>, int8_t> localities{};
-	Future<CrustaceanTransactions> recruits{};
+	Reference<CrustaceanMusterYard> yard{};
 	Standalone<CommitTransactionRef> request{};
 };
 
@@ -115,12 +100,11 @@ Future<Void> crustaceanRebuild(Reference<ClusterRecoveryData> recovery,
 		[](void* context) { return toOperation(Workshop::of(context).popped); },
 		[](void* context) {
 		    const Workshop& shop = Workshop::of(context);
-		    return toOperation(readTransactionSystemState(shop.recovery, shop.oldLogSystem, shop.popped.get()));
+		    return crustaceanAnnals(shop.recovery, shop.oldLogSystem, shop.popped.get());
 		},
 		[](void* context) { return crustaceanAttempt([&] { Workshop::of(context).adopt(); }); },
-		[](void* context) { return crustaceanAttempt([&] { Workshop::of(context).recruit(); }); },
-		[](void* context) { return toOperation(success(Workshop::of(context).recruits)); },
-		[](void* context, double seconds) { return Workshop::of(context).emergency(seconds); },
+		[](void* context) { return Workshop::of(context).muster(); },
+		[](void* context, double seconds) { return Workshop::of(context).throne(seconds); },
 		[](void* context) { return crustaceanAsk([&] { return Workshop::of(context).amend(); }); },
 		[](void* context) { return crustaceanAttempt([&] { Workshop::of(context).conclude(); }); },
 		[](void* context) { delete &Workshop::of(context); },

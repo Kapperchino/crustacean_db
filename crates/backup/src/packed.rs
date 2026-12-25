@@ -14,6 +14,24 @@ pub enum Element {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Packed(pub Vec<Element>);
 
+impl From<i64> for Element {
+    fn from(number: i64) -> Self {
+        Self::Number(number)
+    }
+}
+
+impl From<Bytes> for Element {
+    fn from(text: Bytes) -> Self {
+        Self::Text(text)
+    }
+}
+
+impl From<&'static [u8]> for Element {
+    fn from(text: &'static [u8]) -> Self {
+        Self::Text(Bytes::from_static(text))
+    }
+}
+
 impl Element {
     pub fn number(&self) -> Result<i64, Fault> {
         match self {
@@ -131,6 +149,14 @@ fn unescaped(body: &[u8]) -> Option<(Vec<u8>, &[u8])> {
 impl From<&Packed> for Bytes {
     fn from(packed: &Packed) -> Self {
         packed.0.iter().flat_map(Element::encoded).collect()
+    }
+}
+
+impl Packed {
+    pub fn element(&self, index: usize) -> Result<&Element, Fault> {
+        self.0
+            .get(index)
+            .ok_or_else(|| Fault::violated("a packed tuple has the element"))
     }
 }
 

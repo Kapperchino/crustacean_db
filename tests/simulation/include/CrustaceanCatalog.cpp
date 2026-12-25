@@ -154,12 +154,6 @@ void CrustaceanRegistry::visitBackups(const MutationRef& mutation, const BackupV
 	}
 }
 
-Optional<int64_t> CrustaceanRegistry::tenant(TenantNameRef name) const {
-	std::vector<int64_t> ids;
-	crustacean_catalog_tenant(catalog.get(), toCrustacean(name), collectInto<int64_t>(ids));
-	return ids.empty() ? Optional<int64_t>() : ids.front();
-}
-
 EncryptCipherDomainId CrustaceanRegistry::domain(const MutationRef& mutation, CrustaceanKeyring keyring) const {
 	CrustaceanDomain domain = crustacean_catalog_domain(catalog.get(), mutation, keyring);
 	switch (domain.kind) {
@@ -232,39 +226,4 @@ KeyRange CrustaceanRegistry::shardAt(KeyRef key) const {
 		                               } };
 	crustacean_catalog_locate_containing(catalog.get(), toCrustacean(key), visitor);
 	return shard;
-}
-
-GetKeyServerLocationsReply CrustaceanRegistry::locate(GetKeyServerLocationsRequest& req) const {
-	struct Answer {
-		GetKeyServerLocationsRequest& req;
-		GetKeyServerLocationsReply reply;
-	};
-	Answer answer{ req, {} };
-	CrustaceanLocationVisitor visitor{
-		&answer, [](void* context, CrustaceanKey begin, CrustaceanKey end, CrustaceanHosts hosts) {
-		    Answer& answer = *static_cast<Answer*>(context);
-		    std::vector<StorageServerInterface> servers;
-		    std::for_each_n(hosts.first, hosts.count, [&](const CrustaceanHost& host) {
-			    const StorageServerInterface& server = contactOf(host.contact);
-			    servers.push_back(server);
-			    answer.reply.resultsTagMapping.emplace_back(server.id(), toTag(host.tag));
-			    if (host.twin) {
-				    answer.reply.resultsTssMapping.emplace_back(server.id(), contactOf(host.twin));
-			    }
-		    });
-		    answer.reply.results.emplace_back(
-		        KeyRangeRef(answer.reply.arena,
-		                    TenantAPI::clampRangeToTenant(
-		                        KeyRangeRef(toRef(begin), toRef(end)), answer.req.tenant, answer.req.arena)),
-		        servers);
-	    }
-	};
-	if (req.end.present()) {
-		const auto search = req.reverse ? crustacean_catalog_locate_downwards : crustacean_catalog_locate_upwards;
-		search(catalog.get(), toCrustacean(req.begin), toCrustacean(req.end.get()), std::max(0, req.limit), visitor);
-	} else {
-		const auto search = req.reverse ? crustacean_catalog_locate_before : crustacean_catalog_locate_containing;
-		search(catalog.get(), toCrustacean(req.begin), visitor);
-	}
-	return answer.reply;
 }

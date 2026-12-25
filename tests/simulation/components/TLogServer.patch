@@ -279,7 +279,7 @@
  	VersionMetricHandle persistentDataVersion,
  	    persistentDataDurableVersion; // The last version number in the portion of the log (written|durable) to
  	                                  // persistentData
-@@ -528,7 +638,68 @@
+@@ -528,7 +638,69 @@
  	Version queuePoppedVersion; // The disk queue has been popped up until the location which represents this version.
  	Version minPoppedTagVersion;
  	Tag minPoppedTag; // The tag that makes tLog hold its data and cause tLog's disk queue increasing.
@@ -289,7 +289,8 @@
 +	void addref() const { crustacean_generation_retain(generation); }
 +	void delref() const { crustacean_generation_release(generation); }
 +
-+	Counter& counter(CrustaceanMeter meter) override {
++	void count(CrustaceanMeter meter, int64_t amount) override { counter(meter) += amount; }
++	Counter& counter(CrustaceanMeter meter) {
 +		switch (meter) {
 +		case CrustaceanMeter::BytesInput:
 +			return bytesInput;
@@ -348,7 +349,7 @@
  	Deque<std::pair<Version, Standalone<VectorRef<uint8_t>>>> messageBlocks;
  	std::vector<std::vector<Reference<TagData>>> tag_data; // tag.locality | tag.id
  	int unpoppedRecoveredTagCount;
-@@ -564,6 +735,7 @@
+@@ -564,6 +736,7 @@
  	}
  
  	Map<Version, std::pair<int, int>> version_sizes;
@@ -356,7 +357,7 @@
  
  	CounterCollection cc;
  	Counter bytesInput;
-@@ -576,6 +748,13 @@
+@@ -576,6 +749,13 @@
  
  	UID logId;
  	ProtocolVersion protocolVersion;
@@ -370,7 +371,7 @@
  	Version newPersistentDataVersion;
  	Future<Void> removed;
  	PromiseStream<Future<Void>> addActor;
-@@ -583,7 +762,9 @@
+@@ -583,7 +763,9 @@
  	Promise<Void> recoveryComplete, committingQueue;
  	Version unrecoveredBefore, recoveredAt;
  	Version recoveryTxnVersion;
@@ -380,7 +381,7 @@
  	struct PeekTrackerData {
  		std::map<int, Promise<std::pair<Version, bool>>>
  		    sequence_version; // second: Version is peeked begin version. bool is onlySpilled
-@@ -626,23 +807,32 @@
+@@ -626,23 +808,32 @@
  	};
  
  	std::map<UID, PeekTrackerData> peekTracker;
@@ -413,7 +414,7 @@
  
  	explicit LogData(TLogData* tLogData,
  	                 TLogInterface interf,
-@@ -655,18 +845,58 @@
+@@ -655,18 +846,58 @@
  	                 TLogSpillType logSpillType,
  	                 std::vector<Tag> tags,
  	                 std::string context)
@@ -473,7 +474,7 @@
  		startRole(Role::TRANSACTION_LOG,
  		          interf.id(),
  		          tLogData->workerID,
-@@ -674,10 +904,17 @@
+@@ -674,10 +905,17 @@
  		          context);
  		addActor.send(traceRole(Role::TRANSACTION_LOG, interf.id()));
  
@@ -491,7 +492,7 @@
  
  		specialCounter(cc, "Version", [this]() { return this->version.get(); });
  		specialCounter(cc, "QueueCommittedVersion", [this]() { return this->queueCommittedVersion.get(); });
-@@ -689,19 +926,34 @@
+@@ -689,19 +927,34 @@
  		// The locality and id of the tag that is responsible for making the TLog hold onto its oldest piece of data.
  		// If disk queues are growing and no one is sure why, then you shall look at this to find the tag responsible
  		// for why the TLog thinks it can't throw away data.
@@ -526,7 +527,7 @@
  		endRole(Role::TRANSACTION_LOG, logId, "Error", true);
  
  		if (!terminated.isReady()) {
-@@ -740,10 +992,12 @@
+@@ -740,10 +993,12 @@
  				}
  			}
  		}
@@ -539,7 +540,7 @@
  	bool shouldSpillByValue(Tag t) const {
  		switch (logSpillType) {
  		case TLogSpillType::VALUE:
-@@ -769,17 +1023,22 @@
+@@ -769,17 +1024,22 @@
  			waitingTags.clear();
  		}
  	}
@@ -562,7 +563,7 @@
  template <class T>
  void TLogQueue::push(T const& qe, Reference<LogData> logData) {
  	BinaryWriter wr(Unversioned()); // outer framing is not versioned
-@@ -825,7 +1084,22 @@
+@@ -825,7 +1085,22 @@
  		it->second->versionLocation[result.version] = std::make_pair(start, end);
  	}
  }
@@ -585,7 +586,7 @@
  ACTOR Future<Void> tLogLock(TLogData* self, ReplyPromise<TLogLockResult> reply, Reference<LogData> logData) {
  	state Version stopVersion = logData->version.get();
  
-@@ -866,7 +1140,19 @@
+@@ -866,7 +1141,19 @@
  	reply.send(result);
  	return Void();
  }
@@ -605,7 +606,7 @@
  void updatePersistentPopped(TLogData* self, Reference<LogData> logData, Reference<LogData::TagData> data) {
  	if (!data->poppedRecently)
  		return;
-@@ -1337,12 +1623,18 @@
+@@ -1337,12 +1624,18 @@
  	req.reply.send(Void());
  	return Void();
  }
@@ -624,7 +625,7 @@
  ACTOR Future<Void> updateStorage(TLogData* self) {
  	while (self->spillOrder.size() && !self->id_data.count(self->spillOrder.front())) {
  		self->spillOrder.pop_front();
-@@ -1494,7 +1786,27 @@
+@@ -1494,7 +1787,27 @@
  		wait(updateStorage(self));
  	}
  }
@@ -652,7 +653,7 @@
  void commitMessages(TLogData* self,
                      Reference<LogData> logData,
                      Version version,
-@@ -2169,8 +2481,29 @@
+@@ -2169,8 +2482,29 @@
  	replyPromise.send(reply);
  	return Void();
  }
@@ -682,7 +683,7 @@
  ACTOR Future<Void> tLogPeekStream(TLogData* self, TLogPeekStreamRequest req, Reference<LogData> logData) {
  	self->activePeekStreams++;
  
-@@ -2207,11 +2540,96 @@
+@@ -2207,11 +2541,96 @@
  				return Void();
  			} else {
  				throw;
@@ -779,7 +780,7 @@
  ACTOR Future<Void> doQueueCommit(TLogData* self,
                                   Reference<LogData> logData,
                                   std::vector<Reference<LogData>> missingFinalCommit) {
-@@ -2449,7 +2867,13 @@
+@@ -2449,7 +2868,13 @@
  
  	return Void();
  }
@@ -793,7 +794,7 @@
  ACTOR Future<Void> initPersistentState(TLogData* self, Reference<LogData> logData) {
  	wait(self->persistentDataCommitLock.take());
  	state FlowLock::Releaser commitLockReleaser(self->persistentDataCommitLock);
-@@ -2488,6 +2912,7 @@
+@@ -2488,6 +2913,7 @@
  	wait(self->persistentData->commit());
  	return Void();
  }
@@ -801,7 +802,7 @@
  
  ACTOR Future<EncryptionAtRestMode> getEncryptionAtRestMode(TLogData* self) {
  	loop {
-@@ -2512,7 +2937,7 @@
+@@ -2512,7 +2938,7 @@
  ACTOR Future<Void> rejoinClusterController(TLogData* self,
                                             TLogInterface tli,
                                             DBRecoveryCount recoveryCount,
@@ -810,7 +811,7 @@
                                             Future<Void> registerWithCC,
                                             bool isPrimary) {
  	state LifetimeToken lastMasterLifetime;
-@@ -2580,7 +3005,7 @@
+@@ -2580,7 +3006,7 @@
  	}
  }
  
@@ -819,7 +820,7 @@
  	state bool finishedRecovery = true;
  	try {
  		wait(recoveryComplete.getFuture());
-@@ -2609,7 +3034,18 @@
+@@ -2609,7 +3035,18 @@
  	}
  }
  
@@ -838,7 +839,7 @@
  	loop {
  		Version oldestGenerationRecoverAtVersion = invalidVersion;
  		for (const auto& [tag, genVersions] : logData->tagUnpoppedOldGenerations) {
-@@ -2633,6 +3069,7 @@
+@@ -2633,6 +3070,7 @@
  	}
  	return Void();
  }
@@ -846,7 +847,7 @@
  
  ACTOR Future<Void> respondToTrackRecovery(TLogInterface tli, Reference<LogData> logData) {
  	loop {
-@@ -2641,6 +3078,15 @@
+@@ -2641,6 +3079,15 @@
  	}
  }
  
@@ -862,7 +863,7 @@
  ACTOR Future<Void> cleanupPeekTrackers(LogData* logData) {
  	loop {
  		double minTimeUntilExpiration = SERVER_KNOBS->PEEK_TRACKER_EXPIRATION_TIME;
-@@ -2705,6 +3151,7 @@
+@@ -2705,6 +3152,7 @@
  		wait(delay(SERVER_KNOBS->PEEK_LOGGING_DELAY * std::max(1, logCount)));
  	}
  }
@@ -870,7 +871,7 @@
  
  void getQueuingMetrics(TLogData* self, Reference<LogData> logData, TLogQueuingMetricsRequest const& req) {
  	TLogQueuingMetricsReply reply;
-@@ -2718,16 +3165,19 @@
+@@ -2718,16 +3166,19 @@
  	req.reply.send(reply);
  }
  
@@ -896,7 +897,7 @@
  	    .detail("IgnorePopUid", self->ignorePopUid)
  	    .detail("IgnorePopDeadline", self->ignorePopDeadline)
  	    .detail("PersistentDataVersion", logData->persistentDataVersion)
-@@ -2735,11 +3185,56 @@
+@@ -2735,11 +3186,56 @@
  	    .detail("QueueCommittedVersion", logData->queueCommittedVersion.get())
  	    .detail("Version", logData->version.get());
  	self->ignorePopDeadline = 0;
@@ -953,7 +954,7 @@
  ACTOR Future<Void> checkUpdateEncryptionAtRestMode(TLogData* self) {
  	EncryptionAtRestMode encryptionAtRestMode = wait(getEncryptionAtRestMode(self));
  
-@@ -2754,11 +3249,7 @@
+@@ -2754,11 +3250,7 @@
  		}
  	} else {
  		self->encryptionAtRestMode = Optional<EncryptionAtRestMode>(encryptionAtRestMode);
@@ -966,7 +967,7 @@
  		TraceEvent("PersistEncryptionAtRestMode", self->dbgid)
  		    .detail("Mode", self->encryptionAtRestMode.get().toString());
  	}
-@@ -2766,6 +3257,14 @@
+@@ -2766,6 +3258,14 @@
  	return Void();
  }
  
@@ -981,7 +982,7 @@
  ACTOR Future<Void> serveTLogInterface(TLogData* self,
                                        TLogInterface tli,
                                        Reference<LogData> logData,
-@@ -2840,20 +3339,10 @@
+@@ -2840,20 +3340,10 @@
  				req.reply.sendError(tlog_stopped());
  		}
  		when(TLogDisablePopRequest req = waitNext(tli.disablePopRequest.getFuture())) {
@@ -1005,7 +1006,7 @@
  			}
  		}
  		when(TLogEnablePopRequest enablePopReq = waitNext(tli.enablePopRequest.getFuture())) {
-@@ -2861,12 +3350,22 @@
+@@ -2861,12 +3351,22 @@
  		}
  		when(setClusterRecoveryVersionRequest req = waitNext(tli.setClusterRecoveryVersion.getFuture())) {
  			ASSERT(logData->stopped());
@@ -1029,7 +1030,7 @@
  void removeLog(TLogData* self, Reference<LogData> logData) {
  	TraceEvent("TLogRemoved", self->dbgid)
  	    .detail("LogId", logData->logId)
-@@ -2895,8 +3394,51 @@
+@@ -2895,8 +3395,51 @@
  		logData->queueCommittedVersion.set(std::numeric_limits<Version>::max());
  	}
  }
@@ -1081,7 +1082,7 @@
  ACTOR Future<Void> pullAsyncData(TLogData* self,
                                   Reference<LogData> logData,
                                   std::vector<Tag> tags,
-@@ -3048,6 +3590,7 @@
+@@ -3048,6 +3591,7 @@
  	}
  	return Void();
  }
@@ -1089,7 +1090,7 @@
  
  ACTOR Future<Void> tLogCore(TLogData* self,
                              Reference<LogData> logData,
-@@ -3120,8 +3663,17 @@
+@@ -3120,8 +3664,17 @@
  		removeLog(self, logData);
  		return Void();
  	}
@@ -1107,7 +1108,7 @@
  ACTOR Future<Void> checkEmptyQueue(TLogData* self) {
  	TraceEvent("TLogCheckEmptyQueueBegin", self->dbgid).log();
  	try {
-@@ -3153,8 +3705,112 @@
+@@ -3153,8 +3706,112 @@
  	TraceEvent("TLogInitPersistentStorageDone", self->dbgid);
  	return Void();
  }
@@ -1220,7 +1221,7 @@
  ACTOR Future<Void> restorePersistentState(TLogData* self,
                                            LocalityData locality,
                                            Promise<Void> oldLog,
-@@ -3450,6 +4106,14 @@
+@@ -3450,6 +4107,14 @@
  	if (registerWithCC.canBeSet())
  		registerWithCC.send(Void());
  	return Void();
@@ -1235,7 +1236,7 @@
  }
  
  bool tlogTerminated(TLogData* self, IKeyValueStore* persistentData, TLogQueue* persistentQueue, Error const& e) {
-@@ -3530,16 +4194,51 @@
+@@ -3530,16 +4195,51 @@
  				it.second->committingQueue.sendError(worker_removed());
  			}
  		}
@@ -1287,7 +1288,7 @@
  ACTOR Future<Void> tLogStart(TLogData* self, InitializeTLogRequest req, LocalityData locality) {
  	state TLogInterface recruited(self->dbgid, locality);
  	recruited.initEndpoints();
-@@ -3572,14 +4271,14 @@
+@@ -3572,14 +4272,14 @@
  	                                                          req.spillType,
  	                                                          req.allTags,
  	                                                          recovering ? "Recovered" : "Recruited");
@@ -1305,7 +1306,7 @@
  
  	TraceEvent("TLogStart", logData->logId)
  	    .detail("RecoveryCount", logData->recoveryCount)
-@@ -3594,22 +4293,8 @@
+@@ -3594,22 +4294,8 @@
  		}
  
  		if (recovering) {
@@ -1329,7 +1330,7 @@
  			wait(ioTimeoutError(initPersistentState(self, logData) || logData->removed,
  			                    SERVER_KNOBS->TLOG_MAX_CREATE_DURATION,
  			                    "TLogInit"));
-@@ -3631,7 +4316,7 @@
+@@ -3631,7 +4317,7 @@
  			updater = updateLogSystem(self, logData, req.recoverFrom, logData->logSystem);
  
  			logData->initialized = true;
@@ -1338,7 +1339,7 @@
  
  			if ((req.isPrimary || req.recoverFrom.logRouterTags == 0) && !logData->stopped() &&
  			    logData->unrecoveredBefore <= recoverAt) {
-@@ -3665,21 +4350,8 @@
+@@ -3665,21 +4351,8 @@
  
  			state Version lastVersionPrevEpoch = req.recoverAt;
  
@@ -1362,7 +1363,7 @@
  			}
  
  			if (logData->recoveryComplete.isSet()) {
-@@ -3699,7 +4371,7 @@
+@@ -3699,7 +4372,7 @@
  			}
  
  			logData->initialized = true;
@@ -1371,7 +1372,7 @@
  
  			logData->recoveryComplete.send(Void());
  		}
-@@ -3816,7 +4488,7 @@
+@@ -3816,7 +4489,7 @@
  			}
  		}
  	} catch (Error& e) {

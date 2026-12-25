@@ -1,0 +1,465 @@
+--- x/fdbserver/VersionedBTree.actor.cpp
++++ x/fdbserver/VersionedBTree.actor.cpp
+@@ -262,6 +262,7 @@
+ 	}
+ };
+ 
++#ifndef CRUSTACEAN
+ template <typename T, typename Codec = FIFOQueueCodec<T>>
+ class FIFOQueue {
+ public:
+@@ -1346,6 +1347,7 @@
+ 		e.detail(format("%sRecordsPerPage", prefix), numPages > 0 ? (double)numEntries / numPages : 0);
+ 	}
+ };
++#endif
+ 
+ int nextPowerOf2(uint32_t x) {
+ 	return 1 << (32 - clz(x - 1));
+@@ -1514,7 +1516,11 @@
+ 	Level levels[btreeLevels + 1];
+ 	metrics metric;
+ 	// pointer to the priority multi lock used in pager
++#ifdef CRUSTACEAN
++	class CrustaceanPagerTurns* ioLock;
++#else
+ 	PriorityMultiLock* ioLock;
++#endif
+ 
+ 	Reference<Histogram> kvSizeWritten;
+ 	Reference<Histogram> kvSizeReadByGet;
+@@ -1614,6 +1620,7 @@
+ 	}
+ }
+ 
++#ifndef CRUSTACEAN
+ // Holds an index of recently used objects.
+ // ObjectType must have these methods
+ //
+@@ -1878,6 +1885,7 @@
+ 	CacheT cache;
+ 	EvictionOrderT prioritizedEvictions;
+ };
++#endif
+ 
+ ACTOR template <class T>
+ Future<T> forwardError(Future<T> f, Promise<Void> target) {
+@@ -1894,6 +1902,9 @@
+ 
+ constexpr int initialVersion = invalidVersion;
+ 
++#ifdef CRUSTACEAN
++#include "CrustaceanPager.h"
++#else
+ class DWALPagerSnapshot;
+ 
+ // An implementation of IPager2 that supports atomicUpdate() of a page without forcing a change to new page ID.
+@@ -4009,6 +4020,7 @@
+ 	--i;
+ 	return i->snapshot;
+ }
++#endif
+ 
+ // TODO: Move this to a flow header once it is mature.
+ struct SplitStringRef {
+@@ -4660,6 +4672,15 @@
+ 		return r;
+ 	}
+ };
++
++#ifdef CRUSTACEAN
++#include "CrustaceanRedwoodTwin.h"
++#else
++static void crustaceanTestTree(const std::vector<RedwoodRecordRef>&,
++                               const RedwoodRecordRef&,
++                               const RedwoodRecordRef&,
++                               int) {}
++#endif
+ 
+ struct BoundaryRefAndPage {
+ 	Standalone<RedwoodRecordRef> lowerBound;
+@@ -4674,6 +4695,9 @@
+ // DecodeBoundaryVerifier provides simulation-only verification of DeltaTree boundaries between
+ // reads and writes by using a static structure to track boundaries used during DeltaTree generation
+ // for all writes and updates across cold starts and virtual process restarts.
++#ifdef CRUSTACEAN
++#include "CrustaceanRedwoodTree.h"
++#else
+ class DecodeBoundaryVerifier {
+ 	struct DecodeBoundaries {
+ 		Key lower;
+@@ -4859,6 +4883,7 @@
+ 		}
+ 	}
+ };
++#endif
+ 
+ class VersionedBTree {
+ public:
+@@ -4989,7 +5014,11 @@
+ 		++g_redwoodMetrics.metric.opSet;
+ 		g_redwoodMetrics.metric.opSetKeyBytes += keyValue.key.size();
+ 		g_redwoodMetrics.metric.opSetValueBytes += keyValue.value.size();
++#ifdef CRUSTACEAN
++		crustacean_btree_set(m_rust, toCrustacean(keyValue.key), toCrustacean(keyValue.value));
++#else
+ 		m_pBuffer->insert(keyValue.key).mutation().setBoundaryValue(m_pBuffer->copyToArena(keyValue.value));
++#endif
+ 	}
+ 
+ 	void clear(KeyRangeRef clearedRange) {
+@@ -4999,19 +5028,31 @@
+ 		if (clearedRange.singleKeyRange()) {
+ 			++g_redwoodMetrics.metric.opClear;
+ 			++g_redwoodMetrics.metric.opClearKey;
++#ifdef CRUSTACEAN
++			crustacean_btree_clear_key(m_rust, toCrustacean(clearedRange.begin));
++#else
+ 			m_pBuffer->insert(clearedRange.begin).mutation().clearBoundary();
++#endif
+ 			return;
+ 		}
+ 		++g_redwoodMetrics.metric.opClear;
++#ifdef CRUSTACEAN
++		crustacean_btree_clear(m_rust, { toCrustacean(clearedRange.begin), toCrustacean(clearedRange.end) });
++#else
+ 		MutationBuffer::iterator iBegin = m_pBuffer->insert(clearedRange.begin);
+ 		MutationBuffer::iterator iEnd = m_pBuffer->insert(clearedRange.end);
+ 
+ 		iBegin.mutation().clearAll();
+ 		++iBegin;
+ 		m_pBuffer->erase(iBegin, iEnd);
++#endif
+ 	}
+ 
++#ifdef CRUSTACEAN
++	void setOldestReadableVersion(Version v) { crustacean_btree_retain_from(m_rust, v); }
++#else
+ 	void setOldestReadableVersion(Version v) { m_newOldestVersion = v; }
++#endif
+ 
+ 	Version getOldestReadableVersion() const { return m_pager->getOldestReadableVersion(); }
+ 
+@@ -5029,13 +5070,28 @@
+ 	    m_enforceEncodingType(false), m_keyProvider(keyProvider), m_pBuffer(nullptr), m_mutationCount(0), m_name(name),
+ 	    m_logID(logID), m_pBoundaryVerifier(DecodeBoundaryVerifier::getVerifier(name)) {
+ 		m_pDecodeCacheMemory = m_pager->getPageCachePenaltySource();
++#ifdef CRUSTACEAN
++		CrustaceanBTreeOptions options{ toCrustacean(StringRef(m_name)),
++			                            m_pBoundaryVerifier != nullptr,
++			                            SERVER_KNOBS->REDWOOD_NODE_MAX_UNBALANCE,
++			                            SERVER_KNOBS->REDWOOD_PAGE_REBUILD_MAX_SLACK,
++			                            SERVER_KNOBS->REDWOOD_PAGE_REBUILD_SLACK_DISTRIBUTION,
++			                            SERVER_KNOBS->REDWOOD_DECODECACHE_REUSE_MIN_HEIGHT,
++			                            SERVER_KNOBS->REDWOOD_LAZY_CLEAR_BATCH_SIZE_PAGES,
++			                            SERVER_KNOBS->REDWOOD_LAZY_CLEAR_MIN_PAGES,
++			                            SERVER_KNOBS->REDWOOD_LAZY_CLEAR_MAX_PAGES };
++		m_rust = crustacean_btree_open(this, m_pDecodeCacheMemory, &options);
++		m_init = run([&](auto completion) { return crustacean_btree_opened(m_rust, completion); });
++#else
+ 		m_lazyClearActor = 0;
+ 		m_init = init_impl(this);
+ 		m_latestCommit = m_init;
++#endif
+ 	}
+ 
+ 	Future<EncryptionAtRestMode> encryptionMode() { return m_encryptionMode.getFuture(); }
+ 
++#ifndef CRUSTACEAN
+ 	ACTOR static Future<Reference<ArenaPage>> makeEmptyRoot(VersionedBTree* self) {
+ 		state Reference<ArenaPage> page = self->m_pager->newPageBuffer();
+ 		page->init(self->m_encodingType, PageType::BTreeNode, 1);
+@@ -5049,12 +5105,14 @@
+ 		btpage->tree()->build(page->dataSize() - sizeof(BTreePage), nullptr, nullptr, nullptr, nullptr);
+ 		return page;
+ 	}
++#endif
+ 
+ 	void toTraceEvent(TraceEvent& e) const {
+ 		m_pager->toTraceEvent(e);
+ 		m_lazyClearQueue.toTraceEvent(e, "LazyClearQueue");
+ 	}
+ 
++#ifndef CRUSTACEAN
+ 	ACTOR static Future<int> incrementalLazyClear(VersionedBTree* self) {
+ 		ASSERT(self->m_lazyClearActor.isReady());
+ 		self->m_lazyClearStop = false;
+@@ -5157,6 +5215,7 @@
+ 		             self->m_lazyClearQueue.numEntries);
+ 		return freedPages;
+ 	}
++#endif
+ 
+ 	void checkOrUpdateEncodingType(const std::string& event,
+ 	                               const EncryptionAtRestMode& encryptionMode,
+@@ -5220,9 +5279,97 @@
+ 		m_pager->setEncryptionKeyProvider(m_keyProvider);
+ 		if (m_pBoundaryVerifier != nullptr) {
+ 			m_pBoundaryVerifier->setKeyProvider(m_keyProvider);
++		}
++	}
++
++#ifdef CRUSTACEAN
++	template <class Start>
++	static Future<Void> run(Start start) {
++		return CrustaceanActor<Void>::run(start);
++	}
++
++	bool restore() {
++		Value record = m_pager->getCommitRecord();
++		if (record.size() == 0) {
++			create();
++		} else {
++			recover(record);
+ 		}
++		return record.size() != 0;
+ 	}
+ 
++	void create() {
++		if (!m_expectedEncryptionMode.present()) {
++			Error error = storage_engine_not_initialized();
++			throw g_network->isSimulated() && g_simulator->restarted ? error.asInjectedFault() : error;
++		}
++		m_encryptionMode.send(m_expectedEncryptionMode.get());
++		checkOrUpdateEncodingType("NewBTree", m_expectedEncryptionMode.get(), m_encodingType);
++		initEncryptionKeyProvider();
++		m_enforceEncodingType = isEncodingTypeEncrypted(m_encodingType);
++		m_header.formatVersion = BTreeCommitHeader::FORMAT_VERSION;
++		m_header.encodingType = m_encodingType;
++		m_header.height = 1;
++		m_header.encryptionMode = m_expectedEncryptionMode.get();
++	}
++
++	void recover(Value record) {
++		m_header = ObjectReader::fromStringRef<BTreeCommitHeader>(record, Unversioned());
++		if (m_header.formatVersion != BTreeCommitHeader::FORMAT_VERSION) {
++			Error error = unsupported_format_version();
++			TraceEvent(SevWarn, "RedwoodBTreeVersionUnsupported")
++			    .error(error)
++			    .detail("Version", m_header.formatVersion)
++			    .detail("ExpectedVersion", BTreeCommitHeader::FORMAT_VERSION);
++			throw error;
++		}
++		if (m_expectedEncryptionMode.present() && m_header.encryptionMode != m_expectedEncryptionMode.get()) {
++			TraceEvent(SevWarnAlways, "RedwoodBTreeEncryptionModeMismatched")
++			    .detail("InstanceName", m_pager->getName())
++			    .detail("ExpectedEncryptionMode", m_expectedEncryptionMode)
++			    .detail("StoredEncryptionMode", m_header.encryptionMode);
++			throw encrypt_mode_mismatch();
++		}
++		m_expectedEncryptionMode = m_header.encryptionMode;
++		m_encryptionMode.send(m_header.encryptionMode);
++		ASSERT_NE(EncodingType::MAX_ENCODING_TYPE, m_header.encodingType);
++		if (m_encodingType == EncodingType::MAX_ENCODING_TYPE) {
++			m_encodingType = m_header.encodingType;
++		} else if (m_encodingType != m_header.encodingType) {
++			TraceEvent(SevWarn, "RedwoodBTreeUnexpectedEncodingType")
++			    .detail("InstanceName", m_pager->getName())
++			    .detail("UsingEncodingType", m_encodingType)
++			    .detail("ExistingEncodingType", m_header.encodingType);
++			throw unexpected_encoding_type();
++		}
++		checkOrUpdateEncodingType("ExistingBTree", m_header.encryptionMode, m_encodingType);
++		initEncryptionKeyProvider();
++		m_enforceEncodingType = isEncodingTypeEncrypted(m_encodingType);
++		m_lazyClearQueue.recover(m_pager, m_header.lazyDeleteQueue, "LazyClearQueueRecovered");
++	}
++
++	void traceRecovery() {
++		TraceEvent e(SevInfo, "RedwoodRecoveredBTree");
++		e.detail("FileName", m_name);
++		e.detail("OpenedExisting", m_pager->getCommitRecord().size() != 0);
++		e.detail("LatestVersion", m_pager->getLastCommittedVersion());
++		m_lazyClearQueue.toTraceEvent(e, "LazyClearQueue");
++		e.log();
++	}
++
++	ACTOR static Future<Void> auditPages(VersionedBTree* self) {
++		LazyClearQueueT::QueueState s = self->m_lazyClearQueue.getState();
++		ASSERT(s.numEntries == 0);
++		ASSERT(s.numPages == 1);
++		wait(self->m_pager->clearRemapQueue());
++		TraceEvent e("RedwoodDestructiveSanityCheck");
++		self->toTraceEvent(e);
++		e.log();
++		int64_t userPageCount = wait(self->m_pager->getUserPageCount());
++		ASSERT(userPageCount == 2);
++		return Void();
++	}
++#else
+ 	ACTOR static Future<Void> init_impl(VersionedBTree* self) {
+ 		wait(self->m_pager->init());
+ 		self->m_pBuffer.reset(new MutationBuffer());
+@@ -5347,6 +5494,7 @@
+ 
+ 		return Void();
+ 	}
++#endif
+ 
+ 	Future<Void> init() { return m_init; }
+ 
+@@ -5363,17 +5511,67 @@
+ 		// This probably shouldn't be called directly (meaning deleting an instance directly) but it should be safe,
+ 		// it will cancel init and commit and leave the pager alive but with potentially an incomplete set of
+ 		// uncommitted writes so it should not be committed.
++#ifdef CRUSTACEAN
++		crustacean_btree_close(m_rust);
++#else
+ 		m_latestCommit.cancel();
+ 		m_lazyClearActor.cancel();
+ 		m_init.cancel();
++#endif
+ 	}
+ 
++#ifdef CRUSTACEAN
+ 	Future<Void> commit(Version v) {
++		return run([&](auto completion) { return crustacean_btree_commit(m_rust, v, completion); });
++	}
++#else
++	Future<Void> commit(Version v) {
+ 		// Replace latest commit with a new one which waits on the old one
+ 		m_latestCommit = commit_impl(this, v, m_latestCommit);
+ 		return m_latestCommit;
++	}
++#endif
++
++#ifdef CRUSTACEAN
++	Future<Void> clearAllAndCheckSanity() {
++		++g_redwoodMetrics.metric.opClear;
++		return run([&](auto completion) { return crustacean_btree_clear_and_audit(m_rust, completion); });
++	}
++
++	Future<RangeResult> readRange(KeyRangeRef keys,
++	                              int rowLimit,
++	                              int byteLimit,
++	                              PagerEventReasons reason,
++	                              Optional<ReadOptions> options,
++	                              bool prefetch) {
++		CrustaceanTreeRangeQuery query{ { toCrustacean(keys.begin), toCrustacean(keys.end) },
++			                        std::abs(rowLimit),
++			                        byteLimit,
++			                        uint32_t(reason),
++			                        rowLimit < 0,
++			                        options.present() && !options.get().cacheResult,
++			                        prefetch };
++		auto sink = makeReference<CrustaceanTreeRangeSink>();
++		auto read = CrustaceanActor<int>::run([&](auto completion) {
++			return crustacean_btree_read_range(m_rust, &query, sink.getPtr(), completion);
++		});
++		return map(read, [sink](int more) {
++			sink->result.more = more;
++			return sink->result;
++		});
+ 	}
+ 
++	Future<Optional<Value>> readValue(KeyRef key, Optional<ReadOptions> options) {
++		int32_t bypassesCache = options.present() && !options.get().cacheResult;
++		auto sink = makeReference<CrustaceanTreeValueSink>();
++		auto read = run([&](auto completion) {
++			return crustacean_btree_read_value(m_rust, toCrustacean(key), bypassesCache, sink.getPtr(), completion);
++		});
++		return map(read, [sink](Void) { return sink->result; });
++	}
++
++	CrustaceanBTree* m_rust;
++#else
+ 	// Clear all btree data, allow pager remap to fully process its queue, and verify final
+ 	// page counts in pager and queues.
+ 	ACTOR static Future<Void> clearAllAndCheckSanity_impl(VersionedBTree* self) {
+@@ -5421,6 +5619,7 @@
+ 	}
+ 
+ 	Future<Void> clearAllAndCheckSanity() { return clearAllAndCheckSanity_impl(this); }
++#endif
+ 
+ private:
+ 	// Represents a change to a single key - set, clear, or atomic op
+@@ -5581,7 +5780,9 @@
+ 	typedef struct MutationBufferStdMap MutationBuffer;
+ #endif
+ 
++#ifndef CRUSTACEAN
+ private:
++#endif
+ 	/* Mutation Buffer Overview
+ 	 *
+ 	 * This structure's organization is meant to put pending updates for the btree in an order
+@@ -5670,7 +5871,23 @@
+ 	LazyClearQueueT m_lazyClearQueue;
+ 	Future<int> m_lazyClearActor;
+ 	bool m_lazyClearStop;
++
++#ifdef CRUSTACEAN
++	typedef CrustaceanBTreeCursor BTreeCursor;
+ 
++	Future<Void> initBTreeCursor(BTreeCursor* cursor,
++	                             Version snapshotVersion,
++	                             PagerEventReasons reason,
++	                             Optional<ReadOptions> options = Optional<ReadOptions>()) {
++		int32_t bypassesCache = options.present() && !options.get().cacheResult;
++		CrustaceanOutcome outcome{};
++		auto search = crustacean_btree_search(m_rust, snapshotVersion, uint32_t(reason), bypassesCache, &outcome);
++		if (outcome.state == CrustaceanState::Failed) {
++			throw toError(outcome);
++		}
++		return cursor->init(search);
++	}
++#else
+ 	// Describes a range of a vector of records that should be built into a single BTreePage
+ 	struct PageToBuild {
+ 		PageToBuild(int index,
+@@ -7984,9 +8201,13 @@
+ 
+ 		return cursor->init(this, reason, options, snapshot, root);
+ 	}
++#endif
+ };
+ 
+ #include "fdbserver/art_impl.h"
++#ifdef CRUSTACEAN
++#include "CrustaceanRedwoodHost.h"
++#endif
+ 
+ RedwoodRecordRef VersionedBTree::dbBegin(""_sr);
+ RedwoodRecordRef VersionedBTree::dbEnd("\xff\xff\xff\xff\xff"_sr);
+@@ -8128,6 +8349,23 @@
+ 		return catchError(readRange_impl(this, keys, rowLimit, byteLimit, options));
+ 	}
+ 
++#ifdef CRUSTACEAN
++	static Future<RangeResult> readRange_impl(KeyValueStoreRedwood* self,
++	                                          KeyRange keys,
++	                                          int rowLimit,
++	                                          int byteLimit,
++	                                          Optional<ReadOptions> options) {
++		bool isFetch = options.present() && options.get().type == ReadType::FETCH;
++		auto reason = isFetch ? PagerEventReasons::FetchRange : PagerEventReasons::RangeRead;
++		return self->m_tree->readRange(keys, rowLimit, byteLimit, reason, options, self->prefetch);
++	}
++
++	static Future<Optional<Value>> readValue_impl(KeyValueStoreRedwood* self,
++	                                              Key key,
++	                                              Optional<ReadOptions> options) {
++		return self->m_tree->readValue(key, options);
++	}
++#else
+ 	ACTOR static Future<RangeResult> readRange_impl(KeyValueStoreRedwood* self,
+ 	                                                KeyRange keys,
+ 	                                                int rowLimit,
+@@ -8289,6 +8527,7 @@
+ 
+ 		return Optional<Value>();
+ 	}
++#endif
+ 
+ 	Future<Optional<Value>> readValue(KeyRef key, Optional<ReadOptions> options) override {
+ 		return catchError(readValue_impl(this, key, options));
+@@ -9475,6 +9714,8 @@
+ 	// 	printf("Elapsed %f\n", elapsed);
+ 	// }
+ 
++	crustaceanTestTree(items, prev, next, bufferSize);
++
+ 	return Void();
+ }
+ 

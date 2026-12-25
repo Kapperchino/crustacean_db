@@ -67,7 +67,7 @@ pub fn rolled(dice: &Dice) -> Change {
     }
 }
 
-pub fn replayed(rows: &Rows, history: &[(Moment, Change)]) -> Rows {
+pub fn replayed(rows: &Rows, history: &[(Moment, Change)], longest_value: usize) -> Rows {
     let mut cleared = BTreeMap::new();
     let mut rows = rows.clone();
     history.iter().for_each(|(_, change)| match change.kind {
@@ -93,10 +93,10 @@ pub fn replayed(rows: &Rows, history: &[(Moment, Change)]) -> Rows {
             let is_kept = |result: &Bytes| {
                 kind.0 != 20 || rows.contains_key(key) || Some(result) != existing.as_ref()
             };
-            let result = op
-                .expect("a known kind")
-                .1
-                .apply(existing.as_ref(), &change.second);
+            let result =
+                op.expect("a known kind")
+                    .1
+                    .apply(existing.as_ref(), &change.second, longest_value);
             match result.filter(is_kept) {
                 Some(result) => {
                     rows.insert(key.clone(), result);

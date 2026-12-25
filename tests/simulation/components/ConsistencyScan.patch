@@ -1,0 +1,15 @@
+--- x/fdbserver/ConsistencyScan.actor.cpp
++++ x/fdbserver/ConsistencyScan.actor.cpp
+@@ -47,6 +47,7 @@
+ // role's main goal is to simply validate data across all shards, while ConsistencyCheck workload does more than that.
+ // Potentially a re-factor candidate!
+ 
++#ifndef CRUSTACEAN
+ struct ConsistencyScanData {
+ 	UID id;
+ 	Database db;
+@@ -1388,3 +1389,4 @@
+ 		}
+ 	}
+ }
++#endif

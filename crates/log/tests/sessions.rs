@@ -100,6 +100,46 @@ fn idle_sessions_expire_and_fail_their_waiting_turns() {
 }
 
 #[test]
+fn handing_on_a_turn_creates_its_session_again() {
+    let sessions = Sessions::new(RULES);
+    sessions
+        .enter(turn(1, 0), Tag::CACHE, from(5), 0.0)
+        .unwrap();
+    sessions.expire(10.0);
+    let forgotten = sessions.enter(turn(1, 4), Tag::CACHE, from(0), 10.0);
+    assert_eq!(code(forgotten), Some(ErrorCode::OPERATION_OBSOLETE));
+    sessions.hand_on(turn(1, 3), from(9), 10.0);
+    let next = sessions.enter(turn(1, 4), Tag::CACHE, from(0), 10.0);
+    assert_eq!(next.unwrap().outcome(), Some(Ok(from(9))));
+}
+
+#[test]
+fn only_passing_a_turn_on_renews_its_session() {
+    let handed = Sessions::new(RULES);
+    handed.hand_on(turn(1, 3), from(9), 10.0);
+    handed.expire(10.0);
+    let next = handed.enter(turn(1, 4), Tag::CACHE, from(0), 10.0);
+    assert_eq!(code(next), Some(ErrorCode::OPERATION_OBSOLETE));
+    let passed = Sessions::new(RULES);
+    passed.pass_on(turn(1, 3), from(9), 10.0);
+    passed.expire(10.0);
+    let next = passed.enter(turn(1, 4), Tag::CACHE, from(0), 10.0);
+    assert_eq!(next.unwrap().outcome(), Some(Ok(from(9))));
+}
+
+#[test]
+fn handing_on_a_settled_turn_keeps_its_first_result() {
+    let sessions = Sessions::new(RULES);
+    sessions
+        .enter(turn(1, 0), Tag::CACHE, from(5), 0.0)
+        .unwrap();
+    sessions.conclude(turn(1, 0), from(9), 0.0).unwrap();
+    sessions.hand_on(turn(1, 0), from(7), 0.0);
+    let next = sessions.enter(turn(1, 1), Tag::CACHE, from(0), 0.0);
+    assert_eq!(next.unwrap().outcome(), Some(Ok(from(9))));
+}
+
+#[test]
 fn only_the_busiest_sessions_are_summarised() {
     let sessions = Sessions::new(RULES);
     [(1, 1), (2, 3), (3, 2)]

@@ -1,9 +1,16 @@
+use crustacean_backup::actor::Actor;
 use crustacean_runtime::{
     fault::Fault,
     host::{Host, Odds, Operation, Site},
     priority::Priority,
 };
 use futures::future::{Either, select};
+
+use crate::{
+    muster::{Muster, Yard},
+    recollection::{Annals, Recollection},
+    regent::{Throne, reign},
+};
 
 const DAWDLE: Site = Site {
     component: "ClusterRecovery",
@@ -20,14 +27,16 @@ pub enum Amendment {
 
 pub trait Workshop {
     type Host: Host;
+    type Yard: Yard;
+    type Throne: Throne + 'static;
+    type Annals: Annals;
     fn host(&self) -> &Self::Host;
     fn begin(&self) -> Result<(), Fault>;
     fn popped(&self) -> Operation<()>;
-    fn read_system(&self) -> Operation<()>;
+    fn recollection(&self) -> Recollection<Self::Annals>;
     fn adopt(&self) -> Result<(), Fault>;
-    fn recruit(&self) -> Result<(), Fault>;
-    fn recruits(&self) -> Operation<()>;
-    fn emergency(&self, seconds: f64) -> Operation<()>;
+    fn muster(&self) -> Muster<Self::Yard>;
+    fn throne(&self, seconds: f64) -> Self::Throne;
     fn amend(&self) -> Result<Amendment, Fault>;
     fn conclude(&self) -> Result<(), Fault>;
 }
@@ -64,13 +73,13 @@ impl<W: Workshop> Rebuild<W> {
         self.workshop.begin()?;
         self.dawdle().await?;
         self.workshop.popped().await?;
-        self.workshop.read_system().await?;
+        self.workshop.recollection().run().await?;
         self.workshop.adopt()?;
-        self.workshop.recruit()?;
+        let mut recruits = self.recruit();
         let mut forbearance = self.forbearance;
         let mut work = Work::Stalled;
         while work == Work::Stalled {
-            work = self.attempt(forbearance.seconds).await?;
+            work = self.attempt(&mut recruits, forbearance.seconds).await?;
             forbearance = forbearance.extended();
         }
         Ok(())
@@ -84,9 +93,13 @@ impl<W: Workshop> Rebuild<W> {
         }
     }
 
-    async fn attempt(&self, seconds: f64) -> Result<Work, Fault> {
-        let emergency = self.workshop.emergency(seconds);
-        match select(self.workshop.recruits(), emergency).await {
+    fn recruit(&self) -> Actor<()> {
+        Actor::launch(self.workshop.muster().run())
+    }
+
+    async fn attempt(&self, recruits: &mut Actor<()>, seconds: f64) -> Result<Work, Fault> {
+        let emergency = Actor::launch(reign(self.workshop.throne(seconds)));
+        match select(&mut *recruits, emergency).await {
             Either::Left((recruited, _)) => {
                 recruited?;
                 self.workshop.conclude()?;
@@ -95,7 +108,7 @@ impl<W: Workshop> Rebuild<W> {
             Either::Right((declared, _)) => {
                 declared?;
                 if self.workshop.amend()? == Amendment::Material {
-                    self.workshop.recruit()?;
+                    *recruits = self.recruit();
                 }
                 Ok(Work::Stalled)
             }

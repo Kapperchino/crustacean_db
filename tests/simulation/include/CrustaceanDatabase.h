@@ -1,6 +1,7 @@
 #pragma once
 #include "CrustaceanFlow.h"
 #include "fdbclient/NativeAPI.actor.h"
+#include "fdbclient/ReadYourWrites.h"
 
 class CrustaceanBackupTransaction;
 
@@ -9,6 +10,9 @@ void crustacean_database_retain(DatabaseContext*);
 void crustacean_database_release(DatabaseContext*);
 CrustaceanBackupTransaction* crustacean_transaction_begin(DatabaseContext*, int32_t readsItsWrites);
 }
+
+CrustaceanBackupTransaction* toBackupTransaction(const Reference<ReadYourWritesTransaction>&);
+Reference<ReadYourWritesTransaction> toReadYourWrites(CrustaceanBackupTransaction*);
 
 inline uint64_t encode(const RangeResult& rows) {
 	return reinterpret_cast<uint64_t>(new RangeResult(rows));

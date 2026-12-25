@@ -1,0 +1,31 @@
+--- x/fdbserver/masterserver.actor.cpp
++++ x/fdbserver/masterserver.actor.cpp
+@@ -31,6 +31,9 @@
+ #include "flow/ActorCollection.h"
+ #include "flow/Trace.h"
+ #include "fdbclient/VersionVector.h"
++#ifdef CRUSTACEAN
++#include "CrustaceanSequencer.h"
++#endif
+ 
+ #include "flow/actorcompiler.h" // This must be the last #include.
+ 
+@@ -41,6 +44,9 @@
+ // Instantiate ServerDBInfo related tempates
+ template class GetEncryptCipherKeys<struct ServerDBInfo>;
+ 
++#ifdef CRUSTACEAN
++using MasterData = CrustaceanMaster;
++#else
+ struct MasterData : NonCopyable, ReferenceCounted<MasterData> {
+ 	UID dbgid;
+ 
+@@ -371,6 +377,8 @@
+ 	}
+ }
+ 
++#endif
++
+ static std::set<int> const& normalMasterErrors() {
+ 	static std::set<int> s;
+ 	if (s.empty()) {

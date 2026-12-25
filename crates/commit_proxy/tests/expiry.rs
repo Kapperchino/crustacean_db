@@ -1,7 +1,8 @@
 use std::collections::HashMap;
 
 use crustacean_commit_proxy::expiry::{Expiry, IdempotencyKey, Notice, Verdict};
-use crustacean_core::{error::ErrorCode, version::Version};
+use crustacean_core::version::Version;
+use crustacean_runtime::fault::Fault;
 use fastrand::Rng;
 
 fn key(version: i64) -> IdempotencyKey {
@@ -59,7 +60,7 @@ fn old_ids_are_purged_by_the_time_they_were_first_seen() {
 fn an_id_that_expires_too_often_is_an_error() {
     let mut expiry = Expiry::default();
     let mut receive = |id, notice| expiry.receive(key(id), notice, 0.0);
-    let miscounted = Err(ErrorCode::INTERNAL_ERROR);
+    let miscounted = Err(Fault::INTERNAL);
     for _ in 0..3 {
         assert_eq!(receive(1, Notice::Expired), Ok(Verdict::Keep));
     }

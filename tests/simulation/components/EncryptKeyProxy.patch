@@ -1,0 +1,34 @@
+--- x/fdbserver/EncryptKeyProxy.actor.cpp
++++ x/fdbserver/EncryptKeyProxy.actor.cpp
+@@ -50,6 +50,9 @@
+ #include <utility>
+ #include <memory>
+ 
++#ifdef CRUSTACEAN
++#include "CrustaceanKeyProxy.h"
++#endif
+ #include "flow/actorcompiler.h" // This must be the last #include.
+ 
+ namespace {
+@@ -1010,6 +1013,13 @@
+ 	ekpProxyData->addActor.send(ekpProxyData->kmsConnector->connectorCore(kmsConnectorInf));
+ }
+ 
++#ifdef CRUSTACEAN
++Future<Void> encryptKeyProxyServer(EncryptKeyProxyInterface const& ekpInterface,
++                                   Reference<AsyncVar<ServerDBInfo>> const& db,
++                                   EncryptionAtRestMode const& encryptMode) {
++	return crustaceanKeyProxy(ekpInterface, encryptMode);
++}
++#else
+ ACTOR Future<Void> encryptKeyProxyServer(EncryptKeyProxyInterface ekpInterface,
+                                          Reference<AsyncVar<ServerDBInfo>> db,
+                                          EncryptionAtRestMode encryptMode) {
+@@ -1085,6 +1095,7 @@
+ 
+ 	return Void();
+ }
++#endif
+ 
+ void testLookupLatestCipherDetails() {
+ 	Reference<EncryptKeyProxyData> ekpProxyData =

@@ -1,12 +1,21 @@
+use bytes::Bytes;
 use crustacean_core::{
+    error::ErrorCode,
     interval::Interval,
     key::KeyRange,
     tag::{Locality, Tag},
     version::Version,
 };
+use crustacean_runtime::{
+    event::{Event, Reporter, Severity},
+    fault::Fault,
+    host::{Host, Operation},
+};
 
 use crate::{
     fields::Fields,
+    proxy::Proxy,
+    queries::Question,
     server::{TaggedServer, decode_tag, listing_key, tag_of},
     system::{LOCALITIES, SERVER_TAG_HISTORY, SERVER_TAGS},
     uid::Uid,
@@ -60,6 +69,55 @@ impl Rejoin {
                 residence: Residence::of(store, tag, locality),
             }
         })
+    }
+
+    fn surprise(&self, datacenter: Option<Bytes>) -> Option<Event> {
+        let event = |kind| {
+            Event::new(Severity::Alarm, kind)
+                .by(Reporter::Nobody)
+                .detail(c"Tag", self.tag.to_string())
+                .detail(c"DcId", datacenter)
+        };
+        match self.residence {
+            Residence::Settled | Residence::Upgraded(_) | Residence::Founding(_) => None,
+            Residence::Unlisted => Some(event(c"SSRejoinedWithUnknownLocality")),
+            Residence::Moved(locality) => Some(
+                event(c"SSRejoinedWithChangedLocality")
+                    .detail(c"NewLocality", i64::from(locality.0)),
+            ),
+        }
+    }
+}
+
+pub trait RejoinQuery: Question {
+    fn server(&self) -> Uid;
+    fn datacenter(&self) -> Option<Bytes>;
+    fn locality_key(&self) -> Bytes;
+    fn answer(self, rejoin: &Rejoin);
+}
+
+pub trait RejoinDesk: Proxy {
+    type Query: RejoinQuery;
+
+    fn next_rejoin_query(&self) -> Operation<Self::Query>;
+}
+
+pub async fn serve_rejoins<P: RejoinDesk>(proxy: P) -> Result<(), Fault> {
+    proxy.ready().await?;
+    let store = proxy.store();
+    proxy.host().report(Event::info(c"ProxyReadyForReads"));
+    loop {
+        let query = proxy.next_rejoin_query().await?;
+        match Rejoin::of(&store, query.server(), &query.locality_key()) {
+            None => query.refuse(Fault::genuine(ErrorCode::WORKER_REMOVED)),
+            Some(rejoin) => {
+                let surprise = rejoin.surprise(query.datacenter());
+                surprise
+                    .into_iter()
+                    .for_each(|event| proxy.host().report(event));
+                query.answer(&rejoin);
+            }
+        }
     }
 }
 

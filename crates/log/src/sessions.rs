@@ -211,6 +211,13 @@ impl Sessions {
         self.next_handoff(turn, now).settle(Ok(next));
     }
 
+    pub fn hand_on(&self, turn: Turn, next: Handoff, now: f64) {
+        self.with(turn.session, now, |session| {
+            session.handoff(turn.following())
+        })
+        .settle(Ok(next));
+    }
+
     pub fn conclude(&self, turn: Turn, next: Handoff, now: f64) -> Result<(), Fault> {
         let handoff = self.next_handoff(turn, now);
         match handoff.promised().outcome() {
@@ -256,12 +263,12 @@ impl Sessions {
             .fold(self.rules.expiry, f64::min)
     }
 
-    pub fn abandon(&self) {
+    pub fn abandon(&self, reason: ErrorCode) {
         let sessions = self.sessions.take();
         sessions
             .into_values()
             .flat_map(|session| Session::unsettled(session.handoffs))
-            .for_each(|handoff| handoff.settle(Err(EXPIRED)));
+            .for_each(|handoff| handoff.settle(Err(Fault::genuine(reason))));
     }
 
     pub async fn keep_expiring<H: Host>(self: Rc<Self>, host: H) -> Result<(), Fault> {

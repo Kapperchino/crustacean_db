@@ -87,6 +87,7 @@ fn knobs(dice: &Dice) -> Knobs {
         initial_write_megabytes: 1e-6 + dice.below(300) as f64 / 1e6,
         atomic_weight: 1 + dice.below(5) as i64,
         traced_requests: 1 + dice.below(4) as i64,
+        longest_value: dice.below(8) as i64,
         persistence: Persistence::Stored,
     }
 }
@@ -198,7 +199,8 @@ fn every_change_is_applied_once_and_in_order() {
             store: store.clone(),
             memory: [0, 1_000_000_000][dice.below(2) as usize],
         };
-        let applier = Applier::new(machine, Uid([1, 2]), knobs(&dice));
+        let knobs = knobs(&dice);
+        let applier = Applier::new(machine, Uid([1, 2]), knobs);
         let chores: Vec<Actor<()>> = [
             Chore::RefreshUsage,
             Chore::ReportUsage,
@@ -228,9 +230,9 @@ fn every_change_is_applied_once_and_in_order() {
             .collect();
         let all = Actor::launch(async move { try_join_all(restored).await.map(drop) });
         assert_eq!(bench.finish(&all), Ok(()), "seed {seed}");
-        let expected = histories
-            .iter()
-            .fold(rows, |rows, history| replayed(&rows, history));
+        let expected = histories.iter().fold(rows, |rows, history| {
+            replayed(&rows, history, knobs.longest_value as usize)
+        });
         assert_eq!(store.rows(), expected, "seed {seed}");
         assert!(bench.errors().is_empty());
         assert!(chores.iter().all(|chore| chore.outcome().is_none()));

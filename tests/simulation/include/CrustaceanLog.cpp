@@ -4,10 +4,10 @@
 #include "fdbrpc/simulator.h"
 #include "flow/actorcompiler.h"
 
-CrustaceanLogHandle* crustaceanLog(UID id, IKeyValueStore* store, IDiskQueue* queue, CrustaceanFacility* facility) {
+CrustaceanLogOptions crustaceanLogOptions(UID id, IKeyValueStore* store, IDiskQueue* queue, CrustaceanFacility* facility) {
 	auto diskQueue = dynamic_cast<CrustaceanDiskQueue*>(queue);
 	ASSERT(diskQueue);
-	return crustacean_log_open({ { id.first(), id.second() },
+	return { { id.first(), id.second() },
 	                             store,
 	                             diskQueue->handle(),
 	                             facility,
@@ -44,7 +44,11 @@ CrustaceanLogHandle* crustaceanLog(UID id, IKeyValueStore* store, IDiskQueue* qu
 	                               SERVER_KNOBS->TLOG_PULL_ASYNC_DATA_WARNING_TIMEOUT_SECS,
 	                               SERVER_KNOBS->TLOG_IGNORE_POP_AUTO_ENABLE_DELAY,
 	                               SERVER_KNOBS->ENABLE_DETAILED_TLOG_POP_TRACE,
-	                               SERVER_KNOBS->ENABLE_VERSION_VECTOR } });
+	                               SERVER_KNOBS->ENABLE_VERSION_VECTOR } };
+}
+
+CrustaceanLogHandle* crustaceanLog(UID id, IKeyValueStore* store, IDiskQueue* queue, CrustaceanFacility* facility) {
+	return crustacean_log_open(crustaceanLogOptions(id, store, queue, facility));
 }
 
 TLogPeekReply CrustaceanPeekReply::toReply() const {
@@ -86,7 +90,7 @@ void crustacean_station_destroy(CrustaceanStation* station) {
 	delete station;
 }
 void crustacean_station_count(CrustaceanStation* station, CrustaceanMeter meter, int64_t amount) {
-	station->counter(meter) += amount;
+	station->count(meter, amount);
 }
 void crustacean_station_reach(CrustaceanStation* station, CrustaceanMilestone milestone, Version version) {
 	station->metric(milestone) = version;

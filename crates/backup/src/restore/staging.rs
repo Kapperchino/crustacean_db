@@ -105,6 +105,7 @@ impl Occasion {
 pub struct Observer<'a, H: Host> {
     pub host: &'a H,
     pub batch: i32,
+    pub longest_value: usize,
 }
 
 impl<H: Host> Observer<'_, H> {
@@ -189,8 +190,14 @@ impl Staged {
         }
     }
 
-    fn modified(&self, key: &Bytes, op: AtomicOp, operand: &Bytes) -> Buffered {
-        let result = op.apply(self.buffered.value(), operand);
+    fn modified(
+        &self,
+        key: &Bytes,
+        op: AtomicOp,
+        operand: &Bytes,
+        longest_value: usize,
+    ) -> Buffered {
+        let result = op.apply(self.buffered.value(), operand, longest_value);
         match (op, result, &self.buffered) {
             (_, None, _) => Buffered::Cleared(key.clone()),
             (AtomicOp::CompareAndClear, Some(_), unchanged) => unchanged.clone(),
@@ -239,7 +246,9 @@ impl Staged {
         change: &Change,
     ) -> Buffered {
         match Effect::try_from(change.kind) {
-            Ok(Effect::Modify(op)) => self.modified(&change.first, op, &change.second),
+            Ok(Effect::Modify(op)) => {
+                self.modified(&change.first, op, &change.second, observer.longest_value)
+            }
             Ok(Effect::Set | Effect::Clear) => {
                 let kind = c"FastRestoreApplierPrecomputeResultUnexpectedSet";
                 observer.report_unusable(kind, occasion, at, change);

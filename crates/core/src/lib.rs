@@ -1,4 +1,6 @@
+pub mod address;
 pub mod atomic;
+pub mod chained;
 pub mod conflict;
 pub mod error;
 pub mod interval;

@@ -21,6 +21,7 @@ use futures::future::{Either, select, try_join_all};
 
 use crate::{
     child::Child,
+    edition::{Refusals, RouterReads},
     entry::Entry,
     generation::{Gathered, Generation},
     harvest::Harvest,
@@ -247,9 +248,19 @@ impl<H: Host> Peek<H> {
     fn exhaust(self) {
         self.caller.refuse(Fault::genuine(ErrorCode::END_OF_STREAM));
         if let Some(turn) = self.request.turn {
-            self.generation
-                .sessions
-                .pass_on(turn, self.request.asked, self.generation.host.now());
+            let (generation, asked) = (&self.generation, self.request.asked);
+            match generation.shared.edition.refusals {
+                Refusals::RenewSession => {
+                    generation
+                        .sessions
+                        .pass_on(turn, asked, generation.host.now());
+                }
+                Refusals::KeepSessionAge => {
+                    generation
+                        .sessions
+                        .hand_on(turn, asked, generation.host.now());
+                }
+            }
         }
     }
 
@@ -286,8 +297,9 @@ impl<H: Host> Peek<H> {
 
     async fn router_permit(&self) -> Result<Option<Permit<H>>, Fault> {
         let generation = &self.generation;
-        let limited = generation.marks.locality.get() != Locality::SATELLITE
-            && self.request.tag.locality == Locality::LOG_ROUTER;
+        let exempt = generation.shared.edition.router_reads == RouterReads::UnlimitedAtSatellites
+            && generation.marks.locality.get() == Locality::SATELLITE;
+        let limited = !exempt && self.request.tag.locality == Locality::LOG_ROUTER;
         match limited {
             true => {
                 let permits = generation.shared.router_reads.clone();

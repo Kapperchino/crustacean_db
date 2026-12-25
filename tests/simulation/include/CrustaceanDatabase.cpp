@@ -7,9 +7,17 @@
 class CrustaceanBackupTransaction {
 public:
 	virtual ~CrustaceanBackupTransaction() {}
+	virtual ReadYourWritesTransaction* readYourWrites() = 0;
 	virtual void setOption(FDBTransactionOptions::Option) = 0;
+	virtual void debugTransaction(UID) = 0;
 	virtual Future<Optional<Value>> get(const Key&) = 0;
 	virtual Future<RangeResult> getRange(const KeyRange&, int limit) = 0;
+	virtual Future<RangeResult> getRange(const KeySelector& begin,
+	                                     const KeySelector& end,
+	                                     GetRangeLimits,
+	                                     Snapshot,
+	                                     Reverse) = 0;
+	virtual Future<Key> getKey(const KeySelector&, Snapshot) = 0;
 	virtual Future<Version> getReadVersion() = 0;
 	virtual Future<Void> watch(const Key&) = 0;
 	virtual void set(KeyRef, ValueRef) = 0;
@@ -18,6 +26,7 @@ public:
 	virtual void addReadConflictRange(KeyRangeRef) = 0;
 	virtual void addWriteConflictRange(KeyRangeRef) = 0;
 	virtual Future<Void> commit() = 0;
+	virtual Version getCommittedVersion() = 0;
 	virtual Future<Void> onError(const Error&) = 0;
 	virtual void reset() = 0;
 };
@@ -32,15 +41,34 @@ Future<Void> watchKey(ReadYourWritesTransaction& transaction, const Key& key) {
 	return transaction.watch(key);
 }
 
-template <class T>
+ReadYourWritesTransaction* readYourWritesOf(Transaction&) {
+	return nullptr;
+}
+ReadYourWritesTransaction* readYourWritesOf(ReadYourWritesTransaction& transaction) {
+	return &transaction;
+}
+
+template <class Owner>
 class Begun final : public CrustaceanBackupTransaction {
 public:
-	explicit Begun(const Database& database) : transaction(new T(database)) {}
+	explicit Begun(Owner transaction) : transaction(std::move(transaction)) {}
 
+	ReadYourWritesTransaction* readYourWrites() override { return readYourWritesOf(*transaction); }
 	void setOption(FDBTransactionOptions::Option option) override { transaction->setOption(option); }
+	void debugTransaction(UID id) override { transaction->debugTransaction(id); }
 	Future<Optional<Value>> get(const Key& key) override { return transaction->get(key); }
 	Future<RangeResult> getRange(const KeyRange& range, int limit) override {
 		return transaction->getRange(range, limit);
+	}
+	Future<RangeResult> getRange(const KeySelector& begin,
+	                             const KeySelector& end,
+	                             GetRangeLimits limits,
+	                             Snapshot snapshot,
+	                             Reverse reverse) override {
+		return transaction->getRange(begin, end, limits, snapshot, reverse);
+	}
+	Future<Key> getKey(const KeySelector& selector, Snapshot snapshot) override {
+		return transaction->getKey(selector, snapshot);
 	}
 	Future<Version> getReadVersion() override { return transaction->getReadVersion(); }
 	Future<Void> watch(const Key& key) override { return watchKey(*transaction, key); }
@@ -50,11 +78,12 @@ public:
 	void addReadConflictRange(KeyRangeRef range) override { transaction->addReadConflictRange(range); }
 	void addWriteConflictRange(KeyRangeRef range) override { transaction->addWriteConflictRange(range); }
 	Future<Void> commit() override { return transaction->commit(); }
+	Version getCommittedVersion() override { return transaction->getCommittedVersion(); }
 	Future<Void> onError(const Error& error) override { return transaction->onError(error); }
 	void reset() override { transaction->reset(); }
 
 private:
-	std::unique_ptr<T> transaction;
+	Owner transaction;
 };
 
 Optional<Value> copied(const Optional<Value>& value) {
@@ -67,9 +96,36 @@ KeyRange toRange(const CrustaceanSpan& span) {
 
 } // namespace
 
+struct CrustaceanTraceId {
+	uint64_t part[2];
+};
+
 struct CrustaceanBackupRow {
 	CrustaceanKey key, value;
 };
+struct CrustaceanBackupSelector {
+	CrustaceanKey key;
+	int32_t after;
+	int32_t offset;
+};
+struct CrustaceanBackupSelection {
+	CrustaceanBackupSelector begin, end;
+	int32_t rows;
+	int32_t bytes;
+	int32_t snapshot;
+	int32_t reverse;
+};
+
+static KeySelector toSelector(const CrustaceanBackupSelector& selector) {
+	return KeySelector(KeySelectorRef(toRef(selector.key), selector.after, selector.offset));
+}
+
+CrustaceanBackupTransaction* toBackupTransaction(const Reference<ReadYourWritesTransaction>& transaction) {
+	return new Begun<Reference<ReadYourWritesTransaction>>(transaction);
+}
+Reference<ReadYourWritesTransaction> toReadYourWrites(CrustaceanBackupTransaction* transaction) {
+	return Reference<ReadYourWritesTransaction>::addRef(transaction->readYourWrites());
+}
 
 extern "C" {
 
@@ -82,8 +138,8 @@ void crustacean_database_release(DatabaseContext* database) {
 
 CrustaceanBackupTransaction* crustacean_transaction_begin(DatabaseContext* context, int32_t readsItsWrites) {
 	Database database(Reference<DatabaseContext>::addRef(context));
-	return readsItsWrites ? static_cast<CrustaceanBackupTransaction*>(new Begun<ReadYourWritesTransaction>(database))
-	                      : new Begun<Transaction>(database);
+	return readsItsWrites ? toBackupTransaction(makeReference<ReadYourWritesTransaction>(database))
+	                      : new Begun<std::unique_ptr<Transaction>>(std::make_unique<Transaction>(database));
 }
 void crustacean_transaction_discard_unbound() {
 	ReadYourWritesTransaction unbound;
@@ -94,8 +150,16 @@ void crustacean_transaction_end(CrustaceanBackupTransaction* transaction) {
 CrustaceanOutcome crustacean_transaction_claim(CrustaceanBackupTransaction* transaction, int32_t privilege) {
 	constexpr FDBTransactionOptions::Option options[] = { FDBTransactionOptions::PRIORITY_SYSTEM_IMMEDIATE,
 		                                                  FDBTransactionOptions::ACCESS_SYSTEM_KEYS,
-		                                                  FDBTransactionOptions::LOCK_AWARE };
+		                                                  FDBTransactionOptions::LOCK_AWARE,
+		                                                  FDBTransactionOptions::READ_SYSTEM_KEYS,
+		                                                  FDBTransactionOptions::READ_LOCK_AWARE,
+		                                                  FDBTransactionOptions::PRIORITY_BATCH,
+		                                                  FDBTransactionOptions::COMMIT_ON_FIRST_PROXY,
+		                                                  FDBTransactionOptions::NEXT_WRITE_NO_WRITE_CONFLICT_RANGE };
 	return attempted([&] { transaction->setOption(options[privilege]); });
+}
+CrustaceanOutcome crustacean_transaction_trace(CrustaceanBackupTransaction* transaction, CrustaceanTraceId id) {
+	return attempted([&] { transaction->debugTransaction(UID(id.part[0], id.part[1])); });
 }
 CrustaceanOperation* crustacean_transaction_get(CrustaceanBackupTransaction* transaction, CrustaceanKey key) {
 	return toOperation(guarded([&] { return transaction->get(Key(toRef(key))); }));
@@ -108,6 +172,21 @@ CrustaceanOperation* crustacean_transaction_property(CrustaceanBackupTransaction
 }
 CrustaceanOperation* crustacean_transaction_scan(CrustaceanBackupTransaction* transaction, CrustaceanSpan span, int32_t rows) {
 	return toOperation(guarded([&] { return transaction->getRange(toRange(span), rows); }));
+}
+CrustaceanOperation* crustacean_transaction_select(CrustaceanBackupTransaction* transaction,
+                                                   const CrustaceanBackupSelection* selection) {
+	return toOperation(guarded([&] {
+		return transaction->getRange(toSelector(selection->begin),
+		                             toSelector(selection->end),
+		                             GetRangeLimits(selection->rows, selection->bytes),
+		                             Snapshot(selection->snapshot != 0),
+		                             Reverse(selection->reverse != 0));
+	}));
+}
+CrustaceanOperation* crustacean_transaction_resolve(CrustaceanBackupTransaction* transaction,
+                                                    CrustaceanBackupSelector selector,
+                                                    int32_t snapshot) {
+	return toOperation(guarded([&] { return transaction->getKey(toSelector(selector), Snapshot(snapshot != 0)); }));
 }
 CrustaceanOperation* crustacean_transaction_read_version(CrustaceanBackupTransaction* transaction) {
 	return toOperation(guarded([&] { return transaction->getReadVersion(); }));
@@ -132,6 +211,9 @@ CrustaceanOutcome crustacean_transaction_guard_writes(CrustaceanBackupTransactio
 }
 CrustaceanOperation* crustacean_transaction_commit(CrustaceanBackupTransaction* transaction) {
 	return toOperation(guarded([&] { return transaction->commit(); }));
+}
+int64_t crustacean_transaction_committed_version(CrustaceanBackupTransaction* transaction) {
+	return transaction->getCommittedVersion();
 }
 CrustaceanOperation* crustacean_transaction_recover(CrustaceanBackupTransaction* transaction, CrustaceanOutcome outcome) {
 	return toOperation(guarded([&] { return transaction->onError(toError(outcome)); }));

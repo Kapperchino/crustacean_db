@@ -1,0 +1,112 @@
+--- x/fdbserver/Coordination.actor.cpp
++++ x/fdbserver/Coordination.actor.cpp
+@@ -34,11 +34,16 @@
+ #include "flow/IndexedSet.h"
+ #include "fdbclient/MonitorLeader.h"
+ #include "flow/network.h"
++#ifdef CRUSTACEAN
++#include "CrustaceanCoordination.h"
++#include "CrustaceanCoordinators.h"
++#endif
+ 
+ #include "flow/actorcompiler.h" // This must be the last #include.
+ 
+ // This module implements coordinationServer() and the interfaces in CoordinationInterface.h
+ 
++#ifndef CRUSTACEAN
+ namespace {
+ 
+ class LivenessChecker {
+@@ -64,6 +69,7 @@
+ };
+ 
+ } // namespace
++#endif
+ 
+ struct GenerationRegVal {
+ 	UniqueGeneration readGen, writeGen;
+@@ -118,6 +124,11 @@
+ 	}
+ }
+ 
++#ifdef CRUSTACEAN
++Future<Void> localGenerationReg(const GenerationRegInterface& interf, OnDemandStore* store) {
++	return crustaceanRegistry(interf, store);
++}
++#else
+ ACTOR Future<Void> localGenerationReg(GenerationRegInterface interf, OnDemandStore* pstore) {
+ 	state GenerationRegVal v;
+ 	state OnDemandStore& store = *pstore;
+@@ -171,6 +182,7 @@
+ 		}
+ 	}
+ }
++#endif
+ 
+ TEST_CASE("/fdbserver/Coordination/localGenerationReg/simple") {
+ 	state GenerationRegInterface reg;
+@@ -215,6 +227,7 @@
+ 	return Void();
+ }
+ 
++#ifndef CRUSTACEAN
+ ACTOR Future<Void> openDatabase(ClientData* db,
+                                 int* clientCount,
+                                 Reference<AsyncVar<bool>> hasConnectedClients,
+@@ -488,6 +501,7 @@
+ 		when(wait(actors.getResult())) {}
+ 	}
+ }
++#endif
+ 
+ // Generation register values are stored without prefixing in the coordinated state, but always begin with an
+ // alphanumeric character (they are always derived from a ClusterConnectionString key). Forwarding values are stored in
+@@ -502,6 +516,14 @@
+                               "fwdTime"_sr,
+                               "\xff"
+                               "fwdTimf"_sr);
++#ifdef CRUSTACEAN
++Future<Void> leaderServer(const LeaderElectionRegInterface& interf,
++                          OnDemandStore* store,
++                          const UID& id,
++                          const Reference<IClusterConnectionRecord>& ccr) {
++	return crustaceanChamber(interf, store, id, ccr);
++}
++#else
+ struct LeaderRegisterCollection {
+ 	// SOMEDAY: Factor this into a generic tool?  Extend ActorCollection to support removal actions?  What?
+ 	ActorCollection actors;
+@@ -754,6 +776,7 @@
+ 		}
+ 	}
+ }
++#endif
+ 
+ ACTOR Future<Void> coordinationServer(std::string dataFolder,
+                                       Reference<IClusterConnectionRecord> ccr,
+@@ -788,9 +811,17 @@
+ 	}
+ }
+ 
++#ifdef CRUSTACEAN
+ ACTOR Future<Void> changeClusterDescription(std::string datafolder, KeyRef newClusterKey, KeyRef oldClusterKey) {
+ 	state UID myID = deterministicRandom()->randomUniqueID();
+ 	state OnDemandStore store(datafolder, myID, "coordination-");
++	wait(crustaceanRename(&store, oldClusterKey, newClusterKey));
++	return Void();
++}
++#else
++ACTOR Future<Void> changeClusterDescription(std::string datafolder, KeyRef newClusterKey, KeyRef oldClusterKey) {
++	state UID myID = deterministicRandom()->randomUniqueID();
++	state OnDemandStore store(datafolder, myID, "coordination-");
+ 	RangeResult res = wait(store->readRange(allKeys));
+ 	// Context, in coordinators' kv-store
+ 	// cluster description and the random id are always appear together as the clusterKey
+@@ -834,6 +865,7 @@
+ 	wait(store->commit());
+ 	return Void();
+ }
++#endif
+ 
+ Future<Void> coordChangeClusterKey(std::string dataFolder, KeyRef newClusterKey, KeyRef oldClusterKey) {
+ 	TraceEvent(SevInfo, "CoordChangeClusterKey")

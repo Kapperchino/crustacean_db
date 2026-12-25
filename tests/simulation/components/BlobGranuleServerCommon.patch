@@ -1,0 +1,20 @@
+--- x/fdbserver/BlobGranuleServerCommon.actor.cpp
++++ x/fdbserver/BlobGranuleServerCommon.actor.cpp
+@@ -138,6 +138,9 @@
+ 	}
+ }
+ 
++#ifdef CRUSTACEAN
++#include "CrustaceanBlobGranuleSelection.h"
++#else
+ // Normally a beginVersion != 0 means the caller wants all mutations between beginVersion and readVersion, instead of
+ // the latest snapshot before readVersion + deltas after the snapshot. When canCollapse is set, the beginVersion is
+ // essentially just an optimization hint. The caller is still concerned with reconstructing rows at readVersion, it just
+@@ -247,6 +250,7 @@
+ 	}
+ 	chunk.includedVersion = lastIncluded;
+ }
++#endif
+ 
+ static std::string makeTestFileName(Version v) {
+ 	return "test" + std::to_string(v);

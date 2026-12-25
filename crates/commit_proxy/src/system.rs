@@ -6,6 +6,7 @@ pub const DATABASE_END: &[u8] = b"\xff\xff";
 
 pub const COORDINATORS: &[u8] = b"\xff/coordinators";
 pub const PREVIOUS_COORDINATORS: &[u8] = b"\xff/previousCoordinators";
+pub const LOG_ANTI_QUORUM: &[u8] = b"\xff/conf/log_anti_quorum";
 pub const DATABASE_LOCKED: &[u8] = b"\xff/dbLocked";
 pub const METADATA_VERSION: &[u8] = b"\xff/metadataVersion";
 pub const MUST_CONTAIN_SYSTEM_MUTATIONS: &[u8] = b"\xff/mustContainSystemMutations";
@@ -20,6 +21,7 @@ pub const CACHE_SERVERS: &[u8] = b"\xff\x02/cacheKeys/";
 pub const CHECKPOINTS: &[u8] = b"\xff/checkpoint/";
 pub const SERVER_KEYS: &[u8] = b"\xff/serverKeys/";
 pub const CHANGE_FEEDS: &[u8] = b"\xff\x02/feed/";
+pub const BLOB_WORKERS: &[u8] = b"\xff\x02/bwList/";
 pub const CLIENT_INFO: &[u8] = b"\xff\x02/fdbClientInfo/";
 pub const RESTORE_BEGINS: &[u8] = b"\xff/applyMutationsBegin/";
 pub const RESTORE_ADDED_PREFIXES: &[u8] = b"\xff/applyMutationsAddPrefix/";

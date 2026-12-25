@@ -1,0 +1,470 @@
+#include "CrustaceanStatusTwin.h"
+
+#ifdef CRUSTACEAN_SHADOW
+#include <variant>
+#include "fdbclient/ManagementAPI.actor.h"
+#include "fdbclient/Schemas.h"
+#include "fdbclient/SystemData.h"
+#include "fdbserver/Knobs.h"
+
+extern "C" void crustacean_status_rehearse(CrustaceanKey script, CrustaceanCollector<CrustaceanKey>);
+
+namespace {
+
+IRandom& chance() {
+	return *deterministicRandom();
+}
+
+template <class T>
+T anyOf(const std::vector<T>& choices) {
+	return choices[chance().randomInt(0, choices.size())];
+}
+
+bool rarely() {
+	return chance().random01() < 0.1;
+}
+
+std::string strangeNumber() {
+	return anyOf<std::string>({ "",      "-",    "nan",   "inf",      "-inf", "inform", "in",
+	                            "abc",   "-a",   "12x",   " 5",       "1e5",  "-3",     "0007",
+	                            "1.5",   ".5",   "5.",    "-.e",      "0a",   "0e5",    "1.2.3",
+	                            "3e+",   "5 ",   "+4",    "-001.0e2", "NaN",  "000.",   "99999999999999999999",
+	                            "-0",    "1e-7", "1e400", "-1e400",   "--1",  "\n6",    "2147483648",
+	                            "1.0a",  "-0.0", "INF",   "00",       "7e-3", "-in",    "-99999999999999999999" });
+}
+
+double strangeReal() {
+	uint64_t bits = chance().randomUInt64();
+	double raw;
+	memcpy(&raw, &bits, sizeof(raw));
+	double scaled = (chance().random01() - 0.5) * pow(10.0, chance().randomInt(-12, 13));
+	return anyOf<double>({ raw,
+	                       scaled,
+	                       scaled,
+	                       round(scaled),
+	                       0.0,
+	                       -0.0,
+	                       999999.5,
+	                       999999.4,
+	                       0.0001,
+	                       0.00001,
+	                       100000.0,
+	                       1000000.0,
+	                       std::numeric_limits<double>::infinity(),
+	                       -std::numeric_limits<double>::infinity(),
+	                       std::numeric_limits<double>::quiet_NaN(),
+	                       std::numeric_limits<double>::denorm_min(),
+	                       std::numeric_limits<double>::max() });
+}
+
+std::string strangeText() {
+	std::string text;
+	int length = chance().randomInt(0, 12);
+	for (int i = 0; i < length; i++) {
+		text.push_back(chance().coinflip() ? char(chance().randomInt(0, 256)) : anyOf<char>({ '"', '\\', '\n', 'a' }));
+	}
+	return text;
+}
+
+std::string counterText() {
+	double rate = rarely() ? 0 : chance().random01() * anyOf<double>({ 1, 100, 1e7 });
+	return format("%g %g %lld", rate, chance().random01() * 50 - 1, (long long)chance().randomInt64(0, 1LL << 50));
+}
+
+enum class Act {
+	Text,
+	Int,
+	Whole,
+	Unsigned,
+	Real,
+	Flag,
+	Verbatim,
+	Tally,
+	ReadInt,
+	ReadWhole,
+	ReadReal,
+	OpenObject,
+	OpenArray,
+	Close,
+	Absorb,
+	End
+};
+
+class Rehearsal {
+	using Draft = std::variant<JsonBuilderObject, JsonBuilderArray>;
+
+public:
+	explicit Rehearsal(const CrustaceanStatusTally& tally) : tally(tally) {}
+
+	void play() {
+		Act act = Act(chance().randomInt(0, int(Act::End)));
+		if (act == Act::Verbatim && !std::holds_alternative<JsonBuilderObject>(drafts.back())) {
+			return;
+		}
+		steps++;
+		name = strangeText();
+		writer << StringRef(name) << int32_t(act);
+		perform(act);
+	}
+
+	void compare() {
+		BinaryWriter script(AssumeVersion(defaultProtocolVersion));
+		script << int32_t(steps);
+		script.serializeBytes(writer.toValue());
+		Value question = script.toValue();
+		CrustaceanSection section;
+		crustacean_status_rehearse(toCrustacean(question), { &section, [](void* section, CrustaceanKey answer) {
+			                                                    *static_cast<CrustaceanSection*>(section) =
+			                                                        CrustaceanSection::read(toRef(answer));
+		                                                    } });
+		CrustaceanStatement upstream, ported;
+		std::visit([&](const auto& draft) { upstream.describe(draft); }, drafts.back());
+		if (std::holds_alternative<JsonBuilderObject>(drafts.back())) {
+			ported.describe(CrustaceanFragment<JsonBuilderObject>(section));
+		} else {
+			ported.describe(CrustaceanFragment<JsonBuilderArray>(section));
+		}
+		crustaceanCompare(upstream, ported);
+	}
+
+private:
+	template <class T>
+	void add(const T& value) {
+		if (auto object = std::get_if<JsonBuilderObject>(&drafts.back())) {
+			object->setKey(StringRef(name), value);
+		} else {
+			std::get<JsonBuilderArray>(drafts.back()).push_back(value);
+		}
+	}
+	template <class T>
+	void tell(const T& value) {
+		writer << value;
+		add(value);
+	}
+	template <class Read>
+	void addRead(Read read) {
+		std::string text = chance().coinflip() ? strangeNumber() : std::to_string(chance().randomInt64(-1000, 1000));
+		writer << StringRef(text);
+		TraceEventFields fields;
+		fields.addField("N", std::string(text));
+		try {
+			add(read(fields));
+		} catch (Error& error) {
+			add(error.code());
+		}
+	}
+	void enclose(const Draft& nested) {
+		std::visit([&](const auto& draft) { add(draft); }, nested);
+	}
+	template <class Merge>
+	void leave(Merge merge) {
+		if (drafts.size() > 1) {
+			Draft nested = drafts.back();
+			drafts.pop_back();
+			merge(nested);
+		}
+	}
+	void absorb(const Draft& other) {
+		if (other.index() != drafts.back().index()) {
+			enclose(other);
+		} else if (auto object = std::get_if<JsonBuilderObject>(&drafts.back())) {
+			object->addContents(std::get<JsonBuilderObject>(other));
+		} else {
+			std::get<JsonBuilderArray>(drafts.back()).addContents(std::get<JsonBuilderArray>(other));
+		}
+	}
+
+	void perform(Act act) {
+		switch (act) {
+		case Act::Text: {
+			std::string text = strangeText();
+			return tell(StringRef(text));
+		}
+		case Act::Int:
+			return tell(int(chance().randomUInt32()));
+		case Act::Whole:
+			return tell(int64_t(chance().randomUInt64()));
+		case Act::Unsigned:
+			return tell(uint64_t(chance().randomUInt64()));
+		case Act::Real:
+			return tell(strangeReal());
+		case Act::Flag:
+			return tell(chance().coinflip());
+		case Act::Verbatim: {
+			std::string text = rarely() ? strangeText() : strangeNumber();
+			writer << StringRef(text);
+			std::get<JsonBuilderObject>(drafts.back()).setKeyRawNumber(StringRef(name), StringRef(text));
+			return;
+		}
+		case Act::Tally: {
+			std::vector<std::string> texts(chance().randomInt(0, 4));
+			writer << int32_t(texts.size());
+			for (auto& text : texts) {
+				text = counterText();
+				writer << StringRef(text);
+			}
+			return add(tally(texts));
+		}
+		case Act::ReadInt:
+			return addRead([](const TraceEventFields& fields) { return fields.getInt("N"); });
+		case Act::ReadWhole:
+			return addRead([](const TraceEventFields& fields) { return fields.getInt64("N"); });
+		case Act::ReadReal:
+			return addRead([](const TraceEventFields& fields) { return fields.getDouble("N"); });
+		case Act::OpenObject:
+			drafts.push_back(JsonBuilderObject());
+			return;
+		case Act::OpenArray:
+			drafts.push_back(JsonBuilderArray());
+			return;
+		case Act::Close:
+			return leave([&](const Draft& nested) { enclose(nested); });
+		case Act::Absorb:
+			return leave([&](const Draft& nested) { absorb(nested); });
+		case Act::End:
+			return;
+		}
+	}
+
+	const CrustaceanStatusTally& tally;
+	BinaryWriter writer{ AssumeVersion(defaultProtocolVersion) };
+	std::vector<Draft> drafts{ JsonBuilderObject() };
+	std::string name;
+	int steps = 0;
+};
+
+TraceEventFields fieldsOf(const std::vector<std::pair<std::string, std::string>>& pairs) {
+	TraceEventFields fields;
+	for (const auto& [name, value] : pairs) {
+		fields.addField(std::string(name), std::string(value));
+	}
+	return fields;
+}
+
+std::string urgency() {
+	int known = anyOf<int>({ SERVER_KNOBS->PRIORITY_TEAM_0_LEFT,
+	                         SERVER_KNOBS->PRIORITY_TEAM_1_LEFT,
+	                         SERVER_KNOBS->PRIORITY_TEAM_2_LEFT,
+	                         SERVER_KNOBS->PRIORITY_TEAM_UNHEALTHY,
+	                         SERVER_KNOBS->PRIORITY_POPULATE_REGION,
+	                         SERVER_KNOBS->PRIORITY_MERGE_SHARD,
+	                         SERVER_KNOBS->PRIORITY_TEAM_REDUNDANT,
+	                         SERVER_KNOBS->PRIORITY_TEAM_CONTAINS_UNDESIRED_SERVER,
+	                         SERVER_KNOBS->PRIORITY_TEAM_HEALTHY,
+	                         SERVER_KNOBS->PRIORITY_PERPETUAL_STORAGE_WIGGLE,
+	                         SERVER_KNOBS->PRIORITY_RECOVER_MOVE,
+	                         1 });
+	return std::to_string(known + (rarely() ? anyOf<int>({ -1, 1 }) : 0));
+}
+
+std::string amount() {
+	return std::to_string(rarely() ? 0 : chance().randomSkewedUInt32(1, 1 << 30) * int64_t(chance().randomInt(1, 5000)));
+}
+
+TraceEventFields teamEvent(const char* kind, const char* primary) {
+	return fieldsOf({ { "Type", kind },
+	                  { "Primary", primary },
+	                  { "TotalBytes", amount() },
+	                  { "UnhealthyServers", std::to_string(chance().randomInt(0, 4)) },
+	                  { "HighestPriority", urgency() } });
+}
+
+std::vector<TraceEventFields> soundDataEvents() {
+	std::string shardSize = rarely() ? "-1" : amount();
+	return {
+		fieldsOf({ { "Type", "DDTrackerStarting" }, { "State", rarely() ? "Loading" : "Active" } }),
+		fieldsOf({ { "Type", "DDTrackerStats" },
+		           { "Shards", amount() },
+		           { "TotalSizeBytes", amount() },
+		           { "SystemSizeBytes", amount() } }),
+		fieldsOf({ { "Type", "MovingData" },
+		           { "InFlight", chance().coinflip() ? "0" : std::to_string(chance().randomInt(1, 50)) },
+		           { "InQueue", std::to_string(chance().randomInt(0, 500)) },
+		           { "AverageShardSize", shardSize },
+		           { "HighestPriority", chance().coinflip() ? urgency() : "1000" },
+		           { "BytesWritten", amount() } }),
+		teamEvent("TotalDataInFlight", "1"),
+		chance().coinflip() ? teamEvent("TotalDataInFlightRemote", "0") : TraceEventFields(),
+	};
+}
+
+TraceEventFields damage(const TraceEventFields& fields) {
+	TraceEventFields result;
+	if (rarely()) {
+		return result;
+	}
+	for (const auto& [name, value] : fields) {
+		if (!rarely()) {
+			result.addField(std::string(name), rarely() ? strangeNumber() : std::string(value));
+		}
+	}
+	return result;
+}
+
+Key placeName(const char* kind, int most) {
+	return StringRef(format("%s%d", kind, chance().randomInt(0, most)));
+}
+
+NetworkAddress anyAddress() {
+	return NetworkAddress(IPAddress(0x01010100 + chance().randomInt(0, 24)),
+	                      chance().randomInt(1, 3),
+	                      false,
+	                      chance().random01() < 0.2);
+}
+
+WorkerDetails anyWorker() {
+	LocalityData locality(Optional<Standalone<StringRef>>(),
+	                      Standalone<StringRef>(placeName("zone", 12)),
+	                      Optional<Standalone<StringRef>>(),
+	                      rarely() ? Optional<Standalone<StringRef>>() : placeName("dc", 5));
+	WorkerInterface interface(locality);
+	interface.tLog = RequestStream<InitializeTLogRequest>(Endpoint({ anyAddress() }, chance().randomUniqueID()));
+	ProcessClass::ClassType type = anyOf<ProcessClass::ClassType>({ ProcessClass::UnsetClass,
+	                                                                ProcessClass::TransactionClass,
+	                                                                ProcessClass::LogClass,
+	                                                                ProcessClass::StorageClass,
+	                                                                ProcessClass::CoordinatorClass,
+	                                                                ProcessClass::TesterClass });
+	return WorkerDetails(interface, ProcessClass(type, ProcessClass::CommandLineSource), false, true);
+}
+
+template <class Make>
+auto several(int least, int end, Make make) {
+	std::vector<decltype(make())> items(chance().randomInt(least, end));
+	for (auto& item : items) {
+		item = make();
+	}
+	return items;
+}
+
+RegionInfo anyRegion() {
+	RegionInfo region;
+	region.dcId = placeName("dc", 5);
+	region.priority = chance().randomInt(-1, 3);
+	region.satelliteTLogReplicationFactor = chance().randomInt(0, 5);
+	region.satelliteTLogWriteAntiQuorum = chance().randomInt(0, 2);
+	region.satellites = several(0, 4, []() {
+		SatelliteInfo satellite;
+		satellite.dcId = placeName("dc", 5);
+		return satellite;
+	});
+	return region;
+}
+
+DatabaseConfiguration anyConfiguration(const std::vector<WorkerDetails>& workers) {
+	DatabaseConfiguration configuration;
+	for (const auto& worker : workers) {
+		if (rarely()) {
+			NetworkAddress address = worker.interf.address();
+			configuration.set(encodeExcludedServersKey(AddressExclusion(address.ip, address.port)), ""_sr);
+		}
+	}
+	configuration.storageTeamSize = chance().randomInt(1, 6);
+	configuration.tLogReplicationFactor = chance().randomInt(1, 6);
+	configuration.tLogWriteAntiQuorum = chance().randomInt(0, 2);
+	configuration.remoteTLogReplicationFactor = chance().randomInt(0, 5);
+	configuration.usableRegions = chance().randomInt(1, 3);
+	configuration.regions = several(0, 4, anyRegion);
+	return configuration;
+}
+
+OptionalInterface<TLogInterface> anyLog() {
+	if (rarely()) {
+		return OptionalInterface<TLogInterface>(chance().randomUniqueID());
+	}
+	TLogInterface log(chance().randomUniqueID(), chance().randomUniqueID(), LocalityData());
+	log.peekMessages = decltype(log.peekMessages)(Endpoint({ anyAddress() }, chance().randomUniqueID()));
+	return OptionalInterface<TLogInterface>(log);
+}
+
+TLogSet anyLogSet() {
+	TLogSet set;
+	set.tLogs = several(0, 6, anyLog);
+	set.tLogReplicationFactor = chance().randomInt(1, 6);
+	set.tLogWriteAntiQuorum = chance().randomInt(0, 2);
+	set.isLocal = chance().random01() < 0.7;
+	set.locality = anyOf<int8_t>({ tagLocalitySatellite, 0, 1 });
+	return set;
+}
+
+LogSystemConfig anyLogs() {
+	LogSystemConfig logs(chance().randomInt(0, 1000));
+	logs.tLogs = several(0, 5, anyLogSet);
+	logs.recoveredAt = chance().coinflip() ? Optional<Version>(chance().randomInt64(0, 1LL << 50)) : Optional<Version>();
+	logs.oldTLogs = several(0, 4, []() {
+		OldTLogConf old;
+		old.tLogs = several(0, 5, anyLogSet);
+		old.epoch = chance().randomUInt64();
+		old.epochBegin = chance().randomInt64(0, 1LL << 50);
+		old.epochEnd = chance().randomInt64(0, 1LL << 50);
+		return old;
+	});
+	return logs;
+}
+
+} // namespace
+
+CrustaceanStatusCase CrustaceanStatusCase::sound() {
+	CrustaceanStatusCase question;
+	question.dataEvents = soundDataEvents();
+	question.copiesRemaining = -1;
+	question.workers = several(0, 40, anyWorker);
+	question.configuration = anyConfiguration(question.workers);
+	question.scattered = question.workers;
+	for (auto& worker : question.scattered) {
+		if (rarely()) {
+			worker.interf.locality.set(LocalityData::keyZoneId, Optional<Standalone<StringRef>>());
+		}
+	}
+	question.coordinators.clientLeaderServers.resize(chance().randomInt(1, 10));
+	question.coordinatorAddresses = several(1, 10, anyAddress);
+	ServerDBInfo info;
+	info.logSystemConfig = anyLogs();
+	question.db = makeReference<AsyncVar<ServerDBInfo>>(info);
+	for (const auto& worker : question.workers) {
+		question.seats[worker.interf.address()] = worker.interf;
+	}
+	question.survivors = { chance().randomInt(-3, 8),
+		                   chance().randomInt(-1, 7),
+		                   anyOf<int>({ 100, -2, 0, 1, 2, 3 }),
+		                   chance().randomInt(0, 3),
+		                   chance().coinflip() };
+	question.ratekeeper = fieldsOf({ { "Type", "RkUpdate" },
+	                                 { "Reason", std::to_string(chance().randomInt(0, 14)) },
+	                                 { "ReasonServerID", chance().coinflip() ? "" : chance().randomUniqueID().toString() } });
+	question.limit = chance().random01() * 1000;
+	question.released = question.limit * anyOf<double>({ 0.5, 0.8, 0.9, 2.0 });
+	return question;
+}
+
+CrustaceanStatusCase CrustaceanStatusCase::damaged() {
+	CrustaceanStatusCase question = sound();
+	for (auto& event : question.dataEvents) {
+		event = damage(event);
+	}
+	question.copiesRemaining = chance().randomInt(-1, 5);
+	question.ratekeeper = damage(question.ratekeeper);
+	question.limit = strangeReal();
+	question.released = strangeReal();
+	return question;
+}
+
+void crustaceanRehearse(const CrustaceanStatusTally& tally) {
+	Rehearsal rehearsal(tally);
+	int steps = chance().randomInt(1, 60);
+	for (int i = 0; i < steps; i++) {
+		rehearsal.play();
+	}
+	rehearsal.compare();
+}
+
+void crustaceanConform(const JsonBuilderObject& cluster) {
+	JsonBuilderObject document;
+	document["cluster"] = cluster;
+	json_spirit::mValue schema, result;
+	ASSERT(json_spirit::read_string(JSONSchemas::statusSchema.toString(), schema));
+	ASSERT(json_spirit::read_string(document.getJson(), result));
+	std::string mismatch;
+	ASSERT(schemaMatch(schema, result, mismatch, SevError, true));
+}
+#endif

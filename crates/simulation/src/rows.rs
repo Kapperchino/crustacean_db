@@ -4,6 +4,7 @@ use std::{
 };
 
 use bytes::Bytes;
+use crustacean_backup::database;
 use crustacean_core::key::KeyRange;
 use crustacean_log::storage::{Deadline, Storage};
 use crustacean_runtime::{fault::Fault, host::Operation};
@@ -16,9 +17,18 @@ use crate::{
 };
 
 #[repr(C)]
-struct RawRow {
+pub struct RawRow {
     key: Items<u8>,
     value: Items<u8>,
+}
+
+impl From<&database::Row> for RawRow {
+    fn from(row: &database::Row) -> Self {
+        Self {
+            key: Items::from(row.key.as_ref()),
+            value: Items::from(row.value.as_ref()),
+        }
+    }
 }
 
 unsafe extern "C-unwind" {

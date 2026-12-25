@@ -1,0 +1,18 @@
+--- x/fdbserver/TransactionTagCounter.cpp
++++ x/fdbserver/TransactionTagCounter.cpp
+@@ -81,6 +81,7 @@
+ 
+ } // namespace
+ 
++#ifndef CRUSTACEAN
+ class TransactionTagCounterImpl {
+ 	UID thisServerID;
+ 	TransactionTagMap<int64_t> intervalCounts;
+@@ -166,6 +167,7 @@
+ std::vector<StorageQueuingMetricsReply::TagInfo> const& TransactionTagCounter::getBusiestTags() const {
+ 	return impl->getBusiestTags();
+ }
++#endif
+ 
+ TEST_CASE("/TransactionTagCounter/TopKTags") {
+ 	TopKTags topTags(2);

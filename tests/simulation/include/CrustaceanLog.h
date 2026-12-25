@@ -17,7 +17,7 @@ enum class CrustaceanMilestone : int32_t { Spilled, DurablySpilled, Version, Que
 class CrustaceanStation {
 public:
 	virtual ~CrustaceanStation() {}
-	virtual Counter& counter(CrustaceanMeter) = 0;
+	virtual void count(CrustaceanMeter, int64_t amount) = 0;
 	virtual VersionMetricHandle& metric(CrustaceanMilestone) = 0;
 	virtual void measureBlocking(Tag tag, double seconds) = 0;
 	virtual void adopt(Future<Void> work) = 0;
@@ -248,5 +248,6 @@ private:
 	Reply reply;
 };
 
+CrustaceanLogOptions crustaceanLogOptions(UID id, IKeyValueStore* store, IDiskQueue* queue, CrustaceanFacility* facility);
 CrustaceanLogHandle* crustaceanLog(UID id, IKeyValueStore* store, IDiskQueue* queue, CrustaceanFacility* facility);
 std::vector<CrustaceanLogTag> crustaceanTags(const std::vector<Tag>&);

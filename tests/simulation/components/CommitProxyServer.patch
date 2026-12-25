@@ -1,6 +1,6 @@
 --- x/fdbserver/CommitProxyServer.actor.cpp
 +++ x/fdbserver/CommitProxyServer.actor.cpp
-@@ -68,6 +68,71 @@
+@@ -68,10 +68,96 @@
  #include "flow/Trace.h"
  #include "flow/network.h"
  
@@ -20,9 +20,6 @@
 +static int backupRegions(ProxyCommitData* proxy) {
 +	return registry(proxy).backupRegions();
 +}
-+static Optional<int64_t> findTenant(ProxyCommitData* proxy, TenantNameRef name) {
-+	return registry(proxy).tenant(name);
-+}
 +static bool isTenantLocked(ProxyCommitData* proxy, int64_t tenant) {
 +	return registry(proxy).isRestricted(tenant);
 +}
@@ -35,6 +32,18 @@
 +static bool admitsTenants(ProxyCommitData* proxy, VectorRef<int64_t> written, VectorRef<MutationRef> mutations) {
 +	return registry(proxy).admits(written, mutations);
 +}
++static const CrustaceanProxy* portedProxy(ProxyCommitData* proxy) {
++	return crustacean(proxy).front->proxy.get();
++}
++static Version lastTxsPop(ProxyCommitData* proxy) {
++	return crustacean_proxy_last_pop(portedProxy(proxy));
++}
++static void recordTxsPop(ProxyCommitData* proxy, Version commitVersion, Version popTo) {
++	if (crustacean_proxy_record_pop(
++	        portedProxy(proxy), commitVersion, popTo, SERVER_KNOBS->MAX_TXS_POP_VERSION_HISTORY)) {
++		TraceEvent(SevWarnAlways, "DiscardingTxsPopHistory").suppressFor(1.0);
++	}
++}
 +#else
 +using ProxyState = ProxyCommitData;
 +
@@ -44,10 +53,6 @@
 +}
 +static int backupRegions(ProxyCommitData* proxy) {
 +	return proxy->vecBackupKeys.size();
-+}
-+static Optional<int64_t> findTenant(ProxyCommitData* proxy, TenantNameRef name) {
-+	auto itr = proxy->tenantNameIndex.find(name);
-+	return itr != proxy->tenantNameIndex.end() ? itr->second : Optional<int64_t>();
 +}
 +static bool isTenantLocked(ProxyCommitData* proxy, int64_t tenant) {
 +	return proxy->lockedTenants.count(tenant) > 0;
@@ -67,17 +72,39 @@
 +	                                        })) &&
 +	       std::all_of(written.begin(), written.end(), [&](int64_t tenant) { return hasTenant(proxy, tenant); });
 +}
++static Version lastTxsPop(ProxyCommitData* proxy) {
++	return proxy->lastTxsPop;
++}
++static void recordTxsPop(ProxyCommitData* pProxyCommitData, Version commitVersion, Version popTo) {
++	if (pProxyCommitData->popRemoteTxs &&
++	    popTo > (pProxyCommitData->txsPopVersions.size() ? pProxyCommitData->txsPopVersions.back().second
++	                                                     : pProxyCommitData->lastTxsPop)) {
++		if (pProxyCommitData->txsPopVersions.size() >= SERVER_KNOBS->MAX_TXS_POP_VERSION_HISTORY) {
++			TraceEvent(SevWarnAlways, "DiscardingTxsPopHistory").suppressFor(1.0);
++			pProxyCommitData->txsPopVersions.pop_front();
++		}
++
++		pProxyCommitData->txsPopVersions.emplace_back(commitVersion, popTo);
++	}
++}
 +#endif
 +
  #include "flow/actorcompiler.h" // This must be the last #include.
  
  using WriteMutationRefVar = std::variant<MutationRef, VectorRef<MutationRef>>;
-@@ -103,7 +168,110 @@
+ 
++#ifndef CRUSTACEAN
+ ACTOR Future<Void> broadcastTxnRequest(TxnStateRequest req, int sendAmount, bool sendReply) {
+ 	state ReplyPromise<Void> reply = req.reply;
+ 	resetReply(req);
+@@ -102,7 +188,111 @@
+ 	cm.acknowledge.send(Void());
  	ASSERT(dummyCommitState.isReady());
  }
- 
++#endif
++
 +#ifdef CRUSTACEAN
- struct ResolutionRequestBuilder {
++struct ResolutionRequestBuilder {
 +	ProxyCommitData* self;
 +	std::vector<ResolveTransactionBatchRequest> requests;
 +	CrustaceanDispatchHandle dispatch;
@@ -153,7 +180,7 @@
 +			                               to.builder->addHandout(to.resolver, to.trs[handout.transaction], handout);
 +		                               } });
 +	}
-+
+ 
 +	void addHandout(int resolver, CommitTransactionRequest& trRequest, CrustaceanHandout handout) {
 +		CommitTransactionRef& trIn = trRequest.transaction;
 +		ResolveTransactionBatchRequest& request = requests[resolver];
@@ -179,11 +206,10 @@
 +	}
 +};
 +#else
-+struct ResolutionRequestBuilder {
+ struct ResolutionRequestBuilder {
  	const ProxyCommitData* self;
  
- 	// One request per resolver.
-@@ -259,12 +427,14 @@
+@@ -259,12 +449,14 @@
  			}
  		transactionResolverMap.emplace_back(std::move(resolversUsed));
  	}
@@ -200,220 +226,72 @@
  			if (logOnFailure) {
  				TraceEvent(SevWarn, "CommitProxyTenantNotFound", commitData->dbgid)
  				    .detail("Tenant", tenant)
-@@ -289,11 +459,73 @@
- 		} else {
- 			wait(commitData->version.whenAtLeast(currentVersion + 1));
- 		}
-+	}
-+}
-+
-+#ifdef CRUSTACEAN
-+static void traceBreach(const CrustaceanBreach& breach, int64_t tenant, KeyRef prefix) {
-+	KeyRef begin = toRef(breach.keys.begin);
-+	KeyRef end = toRef(breach.keys.end);
-+	switch (breach.kind) {
-+	case CrustaceanBreachKind::None:
-+		break;
-+	case CrustaceanBreachKind::Key:
-+		TraceEvent(SevWarnAlways, "TenantPrefixMismatch")
-+		    .detail("Tenant", tenant)
-+		    .detail("Prefix", prefix)
-+		    .detail("Key", begin);
-+		break;
-+	case CrustaceanBreachKind::ClearEnd:
-+		TraceEvent(SevWarnAlways, "TenantClearRangePrefixMismatch")
-+		    .suppressFor(60)
-+		    .detail("Tenant", tenant)
-+		    .detail("Prefix", prefix)
-+		    .detail("Key", begin);
-+		break;
-+	case CrustaceanBreachKind::Stamp:
-+		TraceEvent(SevWarnAlways, "TenantVersionstampInvalidOffset")
-+		    .suppressFor(60)
-+		    .detail("Tenant", tenant)
-+		    .detail("Prefix", prefix)
-+		    .detail("Key", begin)
-+		    .detail("Offset", breach.offset);
-+		break;
-+	case CrustaceanBreachKind::Read:
-+		TraceEvent(SevWarnAlways, "TenantReadConflictPrefixMismatch")
-+		    .suppressFor(60)
-+		    .detail("Tenant", tenant)
-+		    .detail("Prefix", prefix)
-+		    .detail("BeginKey", begin)
-+		    .detail("EndKey", end);
-+		break;
-+	case CrustaceanBreachKind::Write:
-+		TraceEvent(SevWarnAlways, "TenantWriteConflictPrefixMismatch")
-+		    .suppressFor(60)
-+		    .detail("Tenant", tenant)
-+		    .detail("Prefix", prefix)
-+		    .detail("BeginKey", begin)
-+		    .detail("EndKey", end);
-+		break;
- 	}
+@@ -279,6 +471,7 @@
+ 	return true;
  }
  
- bool verifyTenantPrefix(ProxyCommitData* const commitData, const CommitTransactionRequest& req) {
-+	CrustaceanBreach breach{};
- 	if (req.tenantInfo.hasTenant()) {
-+		KeyRef prefix = req.tenantInfo.prefix.get();
-+		const CommitTransactionRef& transaction = req.transaction;
-+		breach = crustacean_scope_breach(
-+		    toCrustacean(prefix),
-+		    { transaction.mutations.begin(), size_t(transaction.mutations.size()) },
-+		    toCrustacean(transaction.read_conflict_ranges),
-+		    toCrustacean(transaction.write_conflict_ranges));
-+		traceBreach(breach, req.tenantInfo.tenantId, prefix);
-+	}
-+	return breach.kind == CrustaceanBreachKind::None;
-+}
-+#else
-+bool verifyTenantPrefix(ProxyCommitData* const commitData, const CommitTransactionRequest& req) {
-+	if (req.tenantInfo.hasTenant()) {
- 		KeyRef tenantPrefix = req.tenantInfo.prefix.get();
- 		for (auto& m : req.transaction.mutations) {
- 			if (m.param1 != metadataVersionKey) {
-@@ -357,8 +589,64 @@
++#ifndef CRUSTACEAN
+ ACTOR Future<bool> checkTenant(ProxyCommitData* commitData, int64_t tenant, Version minVersion, const char* context) {
+ 	loop {
+ 		state Version currentVersion = commitData->version.get();
+@@ -291,7 +484,9 @@
+ 		}
  	}
+ }
++#endif
+ 
++#ifndef CRUSTACEAN
+ bool verifyTenantPrefix(ProxyCommitData* const commitData, const CommitTransactionRequest& req) {
+ 	if (req.tenantInfo.hasTenant()) {
+ 		KeyRef tenantPrefix = req.tenantInfo.prefix.get();
+@@ -358,7 +553,17 @@
  
  	return true;
-+}
-+#endif
-+
-+#ifdef CRUSTACEAN
-+static CrustaceanBatcherHandle openBatcher(int64_t desiredBytes) {
-+	CrustaceanBatchLimits limits;
-+	limits.transactions = SERVER_KNOBS->COMMIT_TRANSACTION_BATCH_COUNT_MAX;
-+	limits.desiredBytes = desiredBytes;
-+	limits.longestTransaction = CLIENT_KNOBS->TRANSACTION_SIZE_LIMIT;
-+	limits.intervalFromIdle = SERVER_KNOBS->COMMIT_TRANSACTION_BATCH_INTERVAL_FROM_IDLE;
-+	limits.triggerDelay = SERVER_KNOBS->COMMIT_TRIGGER_DELAY;
-+	return CrustaceanBatcherHandle(crustacean_batcher_create(limits));
-+}
-+
-+static Future<Void> longestBatchInterval() {
-+	return SERVER_KNOBS->MAX_COMMIT_BATCH_INTERVAL <= 0
-+	           ? Never()
-+	           : delayJittered(SERVER_KNOBS->MAX_COMMIT_BATCH_INTERVAL, TaskPriority::ProxyCommitBatcher);
-+}
-+
-+static Optional<Error> refusal(ProxyCommitData* proxy, const CommitTransactionRequest& req, int bytes, int64_t limit) {
-+	if (proxy->commitBatchesMemBytesCount + bytes > limit) {
-+		++proxy->stats.txnCommitErrors;
-+		return commit_proxy_memory_limit_exceeded();
-+	}
-+	if (bytes > FLOW_KNOBS->PACKET_WARNING) {
-+		TraceEvent(SevWarn, "LargeTransaction")
-+		    .suppressFor(1.0)
-+		    .detail("Size", bytes)
-+		    .detail("Client", req.reply.getEndpoint().getPrimaryAddress());
-+	}
-+	if (!verifyTenantPrefix(proxy, req)) {
-+		++proxy->stats.txnCommitErrors;
-+		return illegal_tenant_access();
-+	}
-+	bool overQuota = SERVER_KNOBS->STORAGE_QUOTA_ENABLED && !req.bypassStorageQuota() && req.tenantInfo.hasTenant() &&
-+	                 proxy->tenantsOverStorageQuota.count(req.tenantInfo.tenantId) > 0;
-+	return overQuota ? storage_quota_exceeded() : Optional<Error>();
-+}
-+
-+static void refuse(ProxyCommitData* proxy, const CommitTransactionRequest& req, const Error& error, int64_t limit) {
-+	req.reply.sendError(error);
-+	if (error.code() == error_code_commit_proxy_memory_limit_exceeded) {
-+		TraceEvent(SevWarnAlways, "ProxyCommitBatchMemoryThresholdExceeded")
-+		    .suppressFor(60)
-+		    .detail("MemBytesCount", proxy->commitBatchesMemBytesCount)
-+		    .detail("MemLimit", limit);
-+	}
  }
++#endif
  
-+static void countAccepted(ProxyCommitData* proxy, const CommitTransactionRequest& req) {
-+	++proxy->stats.txnCommitIn;
-+	proxy->stats.uniqueClients.insert(req.reply.getEndpoint().getPrimaryAddress());
-+	if (req.debugID.present()) {
-+		g_traceBatch.addEvent("CommitDebug", req.debugID.get().first(), "CommitProxyServer.batcher");
-+	}
++#ifdef CRUSTACEAN
++static Future<Void> commitBatcher(ProxyCommitData* commitData,
++                                  PromiseStream<std::pair<std::vector<CommitTransactionRequest>, int>> out,
++                                  FutureStream<CommitTransactionRequest> in,
++                                  int desiredBytes,
++                                  int64_t memBytesLimit) {
++	return crustacean(commitData).front->batchCommits(out, desiredBytes, memBytesLimit);
 +}
-+
++#else
  ACTOR Future<Void> commitBatcher(ProxyCommitData* commitData,
                                   PromiseStream<std::pair<std::vector<CommitTransactionRequest>, int>> out,
                                   FutureStream<CommitTransactionRequest> in,
-@@ -366,6 +654,62 @@
-                                  int64_t memBytesLimit) {
- 	wait(delayJittered(commitData->commitBatchInterval, TaskPriority::ProxyCommitBatcher));
- 
-+	state CrustaceanBatcherHandle batcher = openBatcher(desiredBytes);
-+	loop {
-+		state std::vector<CommitTransactionRequest> batch;
-+		state int batchBytes = 0;
-+		state Future<Void> timeout = longestBatchInterval();
-+
-+		while (!timeout.isReady() && crustacean_batcher_fullness(batcher.get()) == CrustaceanFullness::Accepting) {
-+			choose {
-+				when(CommitTransactionRequest req = waitNext(in)) {
-+					int bytes = getBytes(req);
-+					Optional<Error> refused = refusal(commitData, req, bytes, memBytesLimit);
-+					if (refused.present()) {
-+						refuse(commitData, req, refused.get(), memBytesLimit);
-+					} else {
-+						countAccepted(commitData, req);
-+						CrustaceanPosition position =
-+						    req.firstInBatch() ? CrustaceanPosition::First : CrustaceanPosition::Anywhere;
-+						CrustaceanArrival arrival = crustacean_batcher_receive(
-+						    batcher.get(), now(), commitData->commitBatchInterval, bytes, position);
-+						if (arrival.step == CrustaceanStep::Replace) {
-+							commitData->triggerCommit.set(false);
-+							out.send({ std::move(batch), batchBytes });
-+							batch.clear();
-+							batchBytes = 0;
-+						}
-+						if (arrival.step != CrustaceanStep::Join) {
-+							timeout = delayJittered(arrival.seconds, TaskPriority::ProxyCommitBatcher);
-+						}
-+						batch.push_back(req);
-+						batchBytes += bytes;
-+						commitData->commitBatchesMemBytesCount += bytes;
-+					}
-+				}
-+				when(wait(timeout)) {}
-+				when(wait(commitData->triggerCommit.onChange())) {
-+					ASSERT(commitData->triggerCommit.get());
-+					CrustaceanTrigger trigger = crustacean_batcher_trigger(batcher.get(), now());
-+					timeout = trigger.urgency == CrustaceanUrgency::Now
-+					              ? Future<Void>(Void())
-+					              : timeout || delayJittered(trigger.seconds, TaskPriority::ProxyCommitBatcher);
-+				}
-+			}
-+		}
-+		commitData->triggerCommit.set(false);
-+		out.send({ std::move(batch), batchBytes });
-+		crustacean_batcher_send(batcher.get(), now());
-+	}
-+}
-+#else
-+ACTOR Future<Void> commitBatcher(ProxyCommitData* commitData,
-+                                 PromiseStream<std::pair<std::vector<CommitTransactionRequest>, int>> out,
-+                                 FutureStream<CommitTransactionRequest> in,
-+                                 int desiredBytes,
-+                                 int64_t memBytesLimit) {
-+	wait(delayJittered(commitData->commitBatchInterval, TaskPriority::ProxyCommitBatcher));
-+
- 	state double lastBatch = 0;
- 
- 	loop {
-@@ -467,6 +811,7 @@
+@@ -467,7 +672,17 @@
  		lastBatch = now();
  	}
  }
 +#endif
  
++#ifdef CRUSTACEAN
++static void openProxy(ProxyCommitData* commitData,
++                      CommitProxyInterface proxy,
++                      PromiseStream<Future<Void>> addActor,
++                      const std::string& whitelistBinPaths) {
++	crustacean(commitData).front = std::make_unique<CrustaceanFront>(
++	    *commitData, registry(commitData), proxy, addActor, StringRef(whitelistBinPaths));
++}
++#else
  void createWhitelistBinPathVec(const std::string& binPath, std::vector<Standalone<StringRef>>& binPathVec) {
  	TraceEvent(SevDebug, "BinPathConverter").detail("Input", binPath);
-@@ -496,6 +841,95 @@
+ 	StringRef input(binPath);
+@@ -496,6 +711,103 @@
  	return std::find(binPathVec.begin(), binPathVec.end(), binPath) != binPathVec.end();
  }
  
++static void openProxy(ProxyCommitData* commitData,
++                      CommitProxyInterface proxy,
++                      PromiseStream<Future<Void>> addActor,
++                      const std::string& whitelistBinPaths) {
++	createWhitelistBinPathVec(whitelistBinPaths, commitData->whitelistedBinPathVec);
++}
++#endif
++
 +#ifdef CRUSTACEAN
 +static void pushLogParts(ProxyCommitData* self,
 +                         LogPushData* toCommit,
@@ -506,7 +384,7 @@
  ACTOR Future<Void> addBackupMutations(ProxyCommitData* self,
                                        const std::map<Key, MutationListRef>* logRangeMutations,
                                        LogPushData* toCommit,
-@@ -503,7 +937,6 @@
+@@ -503,7 +815,6 @@
                                        double* computeDuration,
                                        double* computeStart) {
  	state std::map<Key, MutationListRef>::const_iterator logRangeMutation = logRangeMutations->cbegin();
@@ -514,7 +392,7 @@
  	state int yieldBytes = 0;
  	state BinaryWriter valueWriter(Unversioned());
  
-@@ -532,66 +965,121 @@
+@@ -532,66 +843,121 @@
  
  		Key val = valueWriter.toValue();
  
@@ -645,7 +523,7 @@
 +}
 +static void skipLogging(ProxyCommitData* proxy, int64_t batch) {
 +	releaseLogging(proxy, batch);
- }
++}
 +static void processBatch(ProxyCommitData* proxy, int64_t batch) {}
 +static void logBatch(ProxyCommitData* proxy, int64_t batch) {}
 +static bool isCrowded(ProxyCommitData* proxy, int64_t batch, Version version) {
@@ -679,7 +557,7 @@
 +	                         target_latency * SERVER_KNOBS->COMMIT_TRANSACTION_BATCH_INTERVAL_SMOOTHER_ALPHA +
 +	                             proxy->commitBatchInterval *
 +	                                 (1 - SERVER_KNOBS->COMMIT_TRANSACTION_BATCH_INTERVAL_SMOOTHER_ALPHA)));
-+}
+ }
 +#endif
  
  ACTOR Future<Void> releaseResolvingAfter(ProxyCommitData* self, Future<Void> releaseDelay, int64_t localBatchNumber) {
@@ -690,7 +568,7 @@
  	return Void();
  }
  
-@@ -634,8 +1122,12 @@
+@@ -634,8 +1000,12 @@
  	Version prevVersion;
  
  	int64_t maxTransactionBytes;
@@ -703,7 +581,7 @@
  
  	Future<Void> releaseDelay;
  	Future<Void> releaseFuture;
-@@ -663,7 +1155,9 @@
+@@ -663,7 +1033,9 @@
  
  	int commitCount = 0;
  
@@ -713,7 +591,7 @@
  
  	bool lockedAfter;
  
-@@ -696,6 +1190,11 @@
+@@ -696,6 +1068,11 @@
  	CommitBatchContext(ProxyCommitData*, const std::vector<CommitTransactionRequest>*, const int);
  
  	void setupTraceBatch();
@@ -725,7 +603,7 @@
  
  	std::set<Tag> getWrittenTagsPreResolution();
  
-@@ -703,7 +1202,173 @@
+@@ -703,7 +1080,173 @@
  	void evaluateBatchSize();
  };
  
@@ -899,7 +777,7 @@
  	std::set<Tag> transactionTags;
  	std::vector<Tag> cacheVector = { cacheTag };
  	for (int transactionNum = 0; transactionNum < trs.size(); transactionNum++) {
-@@ -746,6 +1411,7 @@
+@@ -746,6 +1289,7 @@
  
  	return transactionTags;
  }
@@ -907,7 +785,7 @@
  
  CommitBatchContext::CommitBatchContext(ProxyCommitData* const pProxyCommitData_,
                                         const std::vector<CommitTransactionRequest>* trs_,
-@@ -756,6 +1422,7 @@
+@@ -756,6 +1300,7 @@
      toCommit(pProxyCommitData->logSystem, pProxyCommitData->localTLogCount), span("MP:commitBatch"_loc),
      committed(trs.size()) {
  
@@ -915,7 +793,7 @@
  	evaluateBatchSize();
  
  	if (batchOperations != 0) {
-@@ -810,8 +1477,7 @@
+@@ -810,8 +1355,7 @@
  }
  
  double computeReleaseDelay(CommitBatchContext* self, double latencyBucket) {
@@ -925,7 +803,7 @@
  }
  
  ACTOR Future<Void> preresolutionProcessing(CommitBatchContext* self) {
-@@ -850,12 +1516,10 @@
+@@ -850,12 +1394,10 @@
  		    .detail("QDelay", queuingDelay)
  		    .detail("Transactions", trs.size())
  		    .detail("BatchNumber", localBatchNumber);
@@ -940,7 +818,7 @@
  		for (const auto& tr : trs) {
  			tr.reply.sendError(transaction_too_old());
  		}
-@@ -891,15 +1555,12 @@
+@@ -891,15 +1433,12 @@
  	pProxyCommitData->stats.getCommitVersionDist->sampleSeconds(now() - beforeGettingCommitVersion);
  
  	self->commitVersion = versionReply.version;
@@ -958,7 +836,7 @@
  
  	//TraceEvent("ProxyGotVer", pProxyContext->dbgid).detail("Commit", commitVersion).detail("Prev", prevVersion);
  
-@@ -911,7 +1572,14 @@
+@@ -911,7 +1450,14 @@
  }
  
  namespace {
@@ -973,7 +851,7 @@
  	EncryptCipherDomainId domainId = INVALID_ENCRYPT_DOMAIN_ID;
  
  	// Possible scenarios:
-@@ -922,7 +1590,7 @@
+@@ -922,7 +1468,7 @@
  	if (isSystemKey(m.param1)) {
  		// Encryption domain == FDB SystemKeyspace encryption domain
  		domainId = SYSTEM_KEYSPACE_ENCRYPT_DOMAIN_ID;
@@ -982,7 +860,7 @@
  		// Cluster serves no-tenants; use 'default encryption domain'
  	} else if (isSingleKeyMutation((MutationRef::Type)m.type)) {
  		ASSERT_NE((MutationRef::Type)m.type, MutationRef::Type::ClearRange);
-@@ -931,7 +1599,7 @@
+@@ -931,7 +1477,7 @@
  			// Parse mutation key to determine mutation encryption domain
  			StringRef prefix = m.param1.substr(0, TenantAPI::PREFIX_SIZE);
  			int64_t tenantId = TenantAPI::prefixToId(prefix, EnforceValidTenantId::False);
@@ -991,7 +869,7 @@
  				domainId = tenantId;
  			} else {
  				// Leverage 'default encryption domain'
-@@ -958,6 +1626,7 @@
+@@ -958,6 +1504,7 @@
  
  	return domainId;
  }
@@ -999,7 +877,7 @@
  
  } // namespace
  
-@@ -983,6 +1652,8 @@
+@@ -983,6 +1530,8 @@
  		//	TraceEvent("MPTransactionsDump", self->dbgid).detail("Mutation", m.toString());
  	}
  	pProxyCommitData->stats.conflictRanges += conflictRangeCount;
@@ -1008,7 +886,7 @@
  
  	for (int r = 1; r < pProxyCommitData->resolvers.size(); r++)
  		ASSERT(requests.requests[r].txnStateTransactions.size() == requests.requests[0].txnStateTransactions.size());
-@@ -997,9 +1668,7 @@
+@@ -997,9 +1546,7 @@
  		                                             requests.requests[r], TaskPriority::ProxyResolverReply))));
  	}
  
@@ -1019,7 +897,7 @@
  
  	// Fetch cipher keys if needed.
  	state Future<std::unordered_map<EncryptCipherDomainId, Reference<BlobCipherKey>>> getCipherKeys;
-@@ -1359,6 +2028,25 @@
+@@ -1359,6 +1906,25 @@
  	return Void();
  }
  
@@ -1045,7 +923,7 @@
  // Return success and properly split clear range mutations if all tenant check pass. Otherwise, return corresponding
  // error
  Error validateAndProcessTenantAccess(Arena& arena,
-@@ -1435,6 +2123,7 @@
+@@ -1435,6 +2001,7 @@
  	replaceRawClearRanges(arena, mutations, idxSplitMutations, newMutationSize);
  	return success();
  }
@@ -1053,7 +931,7 @@
  
  // If the validation success, return the list of tenant Ids refered by the transaction via tenantIds.
  Error validateAndProcessTenantAccess(CommitTransactionRequest& tr,
-@@ -1444,7 +2133,7 @@
+@@ -1444,7 +2011,7 @@
  	if (!isValid) {
  		return tenant_not_found();
  	}
@@ -1062,7 +940,7 @@
  		return tenant_locked();
  	}
  
-@@ -1468,7 +2157,6 @@
+@@ -1468,7 +2035,6 @@
  void applyMetadataEffect(CommitBatchContext* self) {
  	bool initialState = self->isMyFirstBatch;
  	self->firstStateMutations = self->isMyFirstBatch;
@@ -1070,7 +948,7 @@
  	for (int versionIndex = 0; versionIndex < self->resolution[0].stateMutations.size(); versionIndex++) {
  		// pProxyCommitData->logAdapter->setNextVersion( ??? );  << Ideally we would be telling the log adapter that the
  		// pushes in this commit will be in the version at which these state mutations were committed by another proxy,
-@@ -1487,18 +2175,8 @@
+@@ -1487,18 +2053,8 @@
  			if (committed && self->pProxyCommitData->getTenantMode() == TenantMode::REQUIRED) {
  				auto& tenantIds = self->resolution[0].stateMutations[versionIndex][transactionIndex].tenantIds;
  				ASSERT(tenantIds.present());
@@ -1090,7 +968,7 @@
  
  				if (self->debugID.present()) {
  					TraceEvent(SevDebug, "TenantAccessCheck_ApplyMetadataEffect", self->debugID.get())
-@@ -1556,19 +2234,7 @@
+@@ -1556,19 +2112,7 @@
  	auto pProxyCommitData = self->pProxyCommitData;
  	const auto& trs = self->trs;
  
@@ -1111,17 +989,19 @@
  
  	pProxyCommitData->logAdapter->setNextVersion(self->commitVersion);
  
-@@ -1799,12 +2465,155 @@
+@@ -1797,8 +2341,151 @@
+ 		}
+ 	}
  	return false;
- }
- 
++}
++
 +#ifdef CRUSTACEAN
- void pushToBackupMutations(CommitBatchContext* self,
-                            ProxyCommitData* const pProxyCommitData,
-                            Arena& arena,
-                            MutationRef const& m,
-                            MutationRef const& writtenMutation,
-                            Optional<MutationRef> const& encryptedMutation) {
++void pushToBackupMutations(CommitBatchContext* self,
++                           ProxyCommitData* const pProxyCommitData,
++                           Arena& arena,
++                           MutationRef const& m,
++                           MutationRef const& writtenMutation,
++                           Optional<MutationRef> const& encryptedMutation) {
 +	const bool encrypting = pProxyCommitData->encryptMode.isEncryptionEnabled();
 +	const bool splitByTenant =
 +	    pProxyCommitData->getTenantMode() == TenantMode::REQUIRED && !systemKeys.contains(m.param1);
@@ -1155,8 +1035,8 @@
 +			push(destinations, clipped);
 +		});
 +	}
-+}
-+
+ }
+ 
 +static std::vector<Tag> audienceOf(ProxyCommitData* proxy, const MutationRef& m) {
 +	std::vector<Tag> tags = registry(proxy).audience(m);
 +	if (isSingleKeyMutation((MutationRef::Type)m.type) && proxy->singleKeyMutationEvent->enabled) {
@@ -1258,25 +1138,19 @@
 +	return Void();
 +}
 +#else
-+void pushToBackupMutations(CommitBatchContext* self,
-+                           ProxyCommitData* const pProxyCommitData,
-+                           Arena& arena,
-+                           MutationRef const& m,
-+                           MutationRef const& writtenMutation,
-+                           Optional<MutationRef> const& encryptedMutation) {
- 	// In required tenant mode, the clear ranges are already split by tenant
- 	if (m.type != MutationRef::Type::ClearRange ||
- 	    (pProxyCommitData->getTenantMode() == TenantMode::REQUIRED && !systemKeys.contains(m.param1))) {
-@@ -2051,6 +2860,8 @@
- 
+ void pushToBackupMutations(CommitBatchContext* self,
+                            ProxyCommitData* const pProxyCommitData,
+                            Arena& arena,
+@@ -2052,6 +2739,8 @@
  	return Void();
  }
-+
-+#endif
  
++#endif
++
  ACTOR Future<Void> postResolution(CommitBatchContext* self) {
  	state double postResolutionStart = now();
-@@ -2063,6 +2874,7 @@
+ 	state ProxyCommitData* const pProxyCommitData = self->pProxyCommitData;
+@@ -2063,6 +2752,7 @@
  	bool queuedCommits = pProxyCommitData->latestLocalCommitBatchLogging.get() < localBatchNumber - 1;
  	CODE_PROBE(queuedCommits, "Queuing post-resolution commit processing");
  	wait(pProxyCommitData->latestLocalCommitBatchLogging.whenAtLeast(localBatchNumber - 1));
@@ -1284,7 +1158,7 @@
  	state double postResolutionQueuing = now();
  	pProxyCommitData->stats.postResolutionDist->sampleSeconds(postResolutionQueuing - postResolutionStart);
  	wait(yield(TaskPriority::ProxyCommitYield1));
-@@ -2115,7 +2927,7 @@
+@@ -2115,7 +2805,7 @@
  	}
  
  	// Serialize and backup the mutations as a single mutation
@@ -1293,7 +1167,7 @@
  		wait(addBackupMutations(pProxyCommitData,
  		                        &self->logRangeMutations,
  		                        &self->toCommit,
-@@ -2140,7 +2952,7 @@
+@@ -2140,7 +2830,7 @@
  			    idempotencyIdSet.setAccumulativeChecksumIndex(
  			        getCommitProxyAccumulativeChecksumIndex(self->pProxyCommitData->commitProxyIndex));
  		    }
@@ -1302,7 +1176,7 @@
  		    self->toCommit.addTags(tags);
  		    if (self->pProxyCommitData->encryptMode.isEncryptionEnabled()) {
  			    CODE_PROBE(true, "encrypting idempotency mutation");
-@@ -2156,7 +2968,7 @@
+@@ -2156,7 +2846,7 @@
  	    });
  	state int i = 0;
  	for (i = 0; i < pProxyCommitData->idempotencyClears.size(); i++) {
@@ -1311,7 +1185,7 @@
  		self->toCommit.addTags(tags);
  		// We already have an arena with an appropriate lifetime handy
  		Arena& arena = pProxyCommitData->idempotencyClears.arena();
-@@ -2178,12 +2990,10 @@
+@@ -2178,12 +2868,10 @@
  	// Storage servers mustn't make durable versions which are not fully committed (because then they are impossible
  	// to roll back) We prevent this by limiting the number of versions which are semi-committed but not fully
  	// committed to be less than the MVCC window
@@ -1326,7 +1200,7 @@
  			// This should be *extremely* rare in the real world, but knob buggification should make it happen in
  			// simulation
  			CODE_PROBE(true, "Semi-committed pipeline limited by MVCC window");
-@@ -2205,11 +3015,10 @@
+@@ -2205,11 +2893,10 @@
  					if (v.version > pProxyCommitData->committedVersion.get()) {
  						pProxyCommitData->locked = v.locked;
  						pProxyCommitData->metadataVersion = v.metadataVersion;
@@ -1340,7 +1214,7 @@
  						wait(delay(SERVER_KNOBS->PROXY_SPIN_DELAY));
  				}
  			}
-@@ -2267,31 +3076,22 @@
+@@ -2267,31 +2954,22 @@
  	float ratio = self->toCommit.getEmptyMessageRatio();
  	pProxyCommitData->stats.commitBatchingEmptyMessageRatio.addMeasurement(ratio);
  
@@ -1378,7 +1252,7 @@
  
  		if (estimatedDelay >= SERVER_KNOBS->MAX_COMPUTE_DURATION_LOG_CUTOFF ||
  		    self->computeDuration >= SERVER_KNOBS->MAX_COMPUTE_DURATION_LOG_CUTOFF) {
-@@ -2299,10 +3099,10 @@
+@@ -2299,10 +2977,10 @@
  			    .suppressFor(10.0)
  			    .detail("EstimatedComputeDuration", estimatedDelay)
  			    .detail("ComputeDuration", self->computeDuration)
@@ -1392,7 +1266,25 @@
  			    .detail("BatchBytes", self->batchBytes)
  			    .detail("BatchOperations", self->batchOperations);
  		}
-@@ -2387,7 +3187,7 @@
+@@ -2339,16 +3017,7 @@
+ 
+ 	wait(yield(TaskPriority::ProxyCommitYield2));
+ 
+-	if (pProxyCommitData->popRemoteTxs &&
+-	    self->msg.popTo > (pProxyCommitData->txsPopVersions.size() ? pProxyCommitData->txsPopVersions.back().second
+-	                                                               : pProxyCommitData->lastTxsPop)) {
+-		if (pProxyCommitData->txsPopVersions.size() >= SERVER_KNOBS->MAX_TXS_POP_VERSION_HISTORY) {
+-			TraceEvent(SevWarnAlways, "DiscardingTxsPopHistory").suppressFor(1.0);
+-			pProxyCommitData->txsPopVersions.pop_front();
+-		}
+-
+-		pProxyCommitData->txsPopVersions.emplace_back(self->commitVersion, self->msg.popTo);
+-	}
++	recordTxsPop(pProxyCommitData, self->commitVersion, self->msg.popTo);
+ 	pProxyCommitData->logSystem->popTxs(self->msg.popTo);
+ 	pProxyCommitData->stats.tlogLoggingDist->sampleSeconds(now() - tLoggingStart);
+ 	return Void();
+@@ -2387,7 +3056,7 @@
  	CODE_PROBE(pProxyCommitData->committedVersion.get() > self->commitVersion,
  	           "later version was reported committed first");
  
@@ -1401,7 +1293,7 @@
  		state Optional<std::set<Tag>> writtenTags;
  		if (SERVER_KNOBS->ENABLE_VERSION_VECTOR) {
  			writtenTags = self->writtenTags;
-@@ -2410,7 +3210,7 @@
+@@ -2410,7 +3079,7 @@
  	if (self->commitVersion > pProxyCommitData->committedVersion.get()) {
  		pProxyCommitData->locked = self->lockedAfter;
  		pProxyCommitData->metadataVersion = self->metadataVersionAfter;
@@ -1410,7 +1302,7 @@
  		if (SERVER_KNOBS->ENABLE_VERSION_VECTOR_TLOG_UNICAST) {
  			ASSERT(self->loggingComplete.isReady());
  			pProxyCommitData->minKnownCommittedVersion =
-@@ -2424,10 +3224,9 @@
+@@ -2424,10 +3093,9 @@
  	}
  
  	// Send replies to clients
@@ -1423,7 +1315,7 @@
  	std::unordered_map<uint8_t, int16_t> idCountsForKey;
  	for (int t = 0; t < self->trs.size(); t++) {
  		auto& tr = self->trs[t];
-@@ -2446,18 +3245,7 @@
+@@ -2446,18 +3114,7 @@
  			// If enable the option to report conflicting keys from resolvers, we send back all keyranges' indices
  			// through CommitID
  			if (tr.transaction.report_conflicting_keys) {
@@ -1443,7 +1335,7 @@
  				// At least one keyRange index should be returned
  				ASSERT(conflictingKRIndices.size());
  				tr.reply.send(CommitID(
-@@ -2467,9 +3255,7 @@
+@@ -2467,9 +3124,7 @@
  			}
  		}
  
@@ -1454,7 +1346,7 @@
  
  		// TODO: filter if pipelined with large commit
  		const double duration = endTime - tr.requestTime();
-@@ -2494,42 +3280,14 @@
+@@ -2494,42 +3149,14 @@
  
  	if (now() - pProxyCommitData->lastCoalesceTime > SERVER_KNOBS->RESOLVER_COALESCE_TIME) {
  		pProxyCommitData->lastCoalesceTime = now();
@@ -1502,305 +1394,72 @@
  
  	pProxyCommitData->stats.commitBatchingWindowSize.addMeasurement(pProxyCommitData->commitBatchInterval);
  	pProxyCommitData->commitBatchesMemBytesCount -= self->currentBatchMemBytesCount;
-@@ -2583,6 +3341,11 @@
+@@ -2583,6 +3210,42 @@
  	return Void();
  }
  
 +#ifdef CRUSTACEAN
-+static GetKeyServerLocationsReply locateKeyServers(GetKeyServerLocationsRequest& req, ProxyCommitData* commitData) {
-+	return registry(commitData).locate(req);
++static void startServices(CommitProxyInterface proxy,
++                          PromiseStream<Future<Void>> addActor,
++                          ProxyCommitData* commitData,
++                          Reference<AsyncVar<ServerDBInfo> const> db) {
++	const CrustaceanFront& front = *crustacean(commitData).front;
++	addActor.send(front.run(crustacean_proxy_follow_remote_logs));
++	addActor.send(front.run(crustacean_proxy_serve_tenant_ids));
++	addActor.send(front.run(crustacean_proxy_serve_locations));
++	addActor.send(front.run(crustacean_proxy_serve_granules));
++	addActor.send(front.run(crustacean_proxy_serve_rejoins));
++	addActor.send(front.run(crustacean_proxy_relay_metrics));
++	addActor.send(front.run(crustacean_proxy_report_costs));
++	addActor.send(front.run(crustacean_proxy_log_burstiness));
++}
++
++static void startExpiry(CommitProxyInterface proxy,
++                        PromiseStream<Future<Void>> addActor,
++                        ProxyCommitData* commitData,
++                        Reference<AsyncVar<ServerDBInfo> const> db,
++                        Database openDb) {
++	const CrustaceanFront& front = *crustacean(commitData).front;
++	addActor.send(holdWhile(openDb, front.run(crustacean_proxy_expire_idempotency_ids)));
++	if (SERVER_KNOBS->STORAGE_QUOTA_ENABLED) {
++		addActor.send(front.run(crustacean_proxy_learn_quotas));
++	}
++}
++
++static Future<Void> proxySnapCreate(ProxySnapRequest snapReq, ProxyCommitData* commitData) {
++	return crustacean(commitData).front->takeSnapshot(snapReq);
++}
++
++static Future<Void> checkSafeExclusion(ProxyCommitData* commitData, ExclusionSafetyCheckRequest req) {
++	return crustacean(commitData).front->checkExclusion(req);
 +}
 +#else
  // Add tss mapping data to the reply, if any of the included storage servers have a TSS pair
  void maybeAddTssMapping(GetKeyServerLocationsReply& reply,
                          ProxyCommitData* commitData,
-@@ -2607,6 +3370,57 @@
+@@ -3381,17 +4044,53 @@
+ 		}
  	}
  }
- 
-+static GetKeyServerLocationsReply locateKeyServers(GetKeyServerLocationsRequest& req, ProxyCommitData* commitData) {
-+	std::unordered_set<UID> tssMappingsIncluded;
-+	GetKeyServerLocationsReply rep;
-+
-+	if (!req.end.present()) {
-+		auto r = req.reverse ? commitData->keyInfo.rangeContainingKeyBefore(req.begin)
-+		                     : commitData->keyInfo.rangeContaining(req.begin);
-+		std::vector<StorageServerInterface> ssis;
-+		ssis.reserve(r.value().src_info.size());
-+		for (auto& it : r.value().src_info) {
-+			ssis.push_back(it->interf);
-+			maybeAddTssMapping(rep, commitData, tssMappingsIncluded, it->interf.id());
-+		}
-+		rep.results.emplace_back(TenantAPI::clampRangeToTenant(r.range(), req.tenant, req.arena), ssis);
-+	} else if (!req.reverse) {
-+		int count = 0;
-+		for (auto r = commitData->keyInfo.rangeContaining(req.begin);
-+		     r != commitData->keyInfo.ranges().end() && count < req.limit && r.begin() < req.end.get();
-+		     ++r) {
-+			std::vector<StorageServerInterface> ssis;
-+			ssis.reserve(r.value().src_info.size());
-+			for (auto& it : r.value().src_info) {
-+				ssis.push_back(it->interf);
-+				maybeAddTssMapping(rep, commitData, tssMappingsIncluded, it->interf.id());
-+			}
-+			rep.results.emplace_back(TenantAPI::clampRangeToTenant(r.range(), req.tenant, req.arena), ssis);
-+			count++;
-+		}
-+	} else {
-+		int count = 0;
-+		auto r = commitData->keyInfo.rangeContainingKeyBefore(req.end.get());
-+		while (count < req.limit && req.begin < r.end()) {
-+			std::vector<StorageServerInterface> ssis;
-+			ssis.reserve(r.value().src_info.size());
-+			for (auto& it : r.value().src_info) {
-+				ssis.push_back(it->interf);
-+				maybeAddTssMapping(rep, commitData, tssMappingsIncluded, it->interf.id());
-+			}
-+			rep.results.emplace_back(TenantAPI::clampRangeToTenant(r.range(), req.tenant, req.arena), ssis);
-+			if (r == commitData->keyInfo.ranges().begin()) {
-+				break;
-+			}
-+			count++;
-+			--r;
-+		}
-+	}
-+	addTagMapping(rep, commitData);
-+	return rep;
-+}
 +#endif
-+
- ACTOR static Future<Void> doTenantIdRequest(GetTenantIdRequest req, ProxyCommitData* commitData) {
- 	// We can't respond to these requests until we have valid txnStateStore
- 	wait(commitData->validState.getFuture());
-@@ -2638,9 +3452,9 @@
- 		}
- 	}
- 
--	auto itr = commitData->tenantNameIndex.find(req.tenantName);
--	if (itr != commitData->tenantNameIndex.end()) {
--		req.reply.send(GetTenantIdReply(itr->second));
-+	Optional<int64_t> found = findTenant(commitData, req.tenantName);
-+	if (found.present()) {
-+		req.reply.send(GetTenantIdReply(found.get()));
- 	} else {
- 		TraceEvent(SevWarn, "CommitProxyTenantNotFound", commitData->dbgid).detail("TenantName", req.tenantName);
- 		++commitData->stats.tenantIdRequestErrors;
-@@ -2690,9 +3504,6 @@
- 		return Void();
- 	}
- 
--	std::unordered_set<UID> tssMappingsIncluded;
--	GetKeyServerLocationsReply rep;
--
- 	if (req.tenant.hasTenant()) {
- 		req.begin = req.begin.withPrefix(req.tenant.prefix.get(), req.arena);
- 		if (req.end.present()) {
-@@ -2700,50 +3511,7 @@
- 		}
- 	}
- 
--	if (!req.end.present()) {
--		auto r = req.reverse ? commitData->keyInfo.rangeContainingKeyBefore(req.begin)
--		                     : commitData->keyInfo.rangeContaining(req.begin);
--		std::vector<StorageServerInterface> ssis;
--		ssis.reserve(r.value().src_info.size());
--		for (auto& it : r.value().src_info) {
--			ssis.push_back(it->interf);
--			maybeAddTssMapping(rep, commitData, tssMappingsIncluded, it->interf.id());
--		}
--		rep.results.emplace_back(TenantAPI::clampRangeToTenant(r.range(), req.tenant, req.arena), ssis);
--	} else if (!req.reverse) {
--		int count = 0;
--		for (auto r = commitData->keyInfo.rangeContaining(req.begin);
--		     r != commitData->keyInfo.ranges().end() && count < req.limit && r.begin() < req.end.get();
--		     ++r) {
--			std::vector<StorageServerInterface> ssis;
--			ssis.reserve(r.value().src_info.size());
--			for (auto& it : r.value().src_info) {
--				ssis.push_back(it->interf);
--				maybeAddTssMapping(rep, commitData, tssMappingsIncluded, it->interf.id());
--			}
--			rep.results.emplace_back(TenantAPI::clampRangeToTenant(r.range(), req.tenant, req.arena), ssis);
--			count++;
--		}
--	} else {
--		int count = 0;
--		auto r = commitData->keyInfo.rangeContainingKeyBefore(req.end.get());
--		while (count < req.limit && req.begin < r.end()) {
--			std::vector<StorageServerInterface> ssis;
--			ssis.reserve(r.value().src_info.size());
--			for (auto& it : r.value().src_info) {
--				ssis.push_back(it->interf);
--				maybeAddTssMapping(rep, commitData, tssMappingsIncluded, it->interf.id());
--			}
--			rep.results.emplace_back(TenantAPI::clampRangeToTenant(r.range(), req.tenant, req.arena), ssis);
--			if (r == commitData->keyInfo.ranges().begin()) {
--				break;
--			}
--			count++;
--			--r;
--		}
--	}
--	addTagMapping(rep, commitData);
--	req.reply.send(rep);
-+	req.reply.send(locateKeyServers(req, commitData));
- 	++commitData->stats.keyServerLocationOut;
- 	return Void();
- }
-@@ -2934,10 +3702,68 @@
- 			++commitData->stats.blobGranuleLocationIn;
- 			addActor.send(doBlobGranuleLocationRequest(req, commitData));
- 		}
-+	}
-+}
 +
 +#ifdef CRUSTACEAN
-+static CrustaceanRejoin rejoinOf(ProxyCommitData* proxy,
-+                                 const GetStorageServerRejoinInfoRequest& req,
-+                                 GetStorageServerRejoinInfoReply& rep) {
-+	Key datacenter = tagLocalityListKeyFor(req.dcId);
-+	return crustacean_rejoin(static_cast<CrustaceanMemoryStore*>(proxy->txnStateStore)->handle(),
-+	                         toCrustacean(req.id),
-+	                         toCrustacean(datacenter),
-+	                         &rep,
-+	                         [](void* context, int64_t until, const CrustaceanProxyTag& tag) {
-+		                         static_cast<GetStorageServerRejoinInfoReply*>(context)->history.emplace_back(until,
-+		                                                                                              toTag(tag));
-+	                         });
-+}
-+
-+static void answerRejoin(ProxyCommitData* proxy, const GetStorageServerRejoinInfoRequest& req) {
-+	GetStorageServerRejoinInfoReply rep;
-+	CrustaceanRejoin rejoin = rejoinOf(proxy, req, rep);
-+	rep.version = proxy->version.get();
-+	rep.tag = toTag(rejoin.tag);
-+	rep.newLocality = rejoin.residence == CrustaceanResidence::Founding;
-+	rep.encryptMode = proxy->encryptMode;
-+	switch (rejoin.residence) {
-+	case CrustaceanResidence::Unknown:
-+		req.reply.sendError(worker_removed());
-+		return;
-+	case CrustaceanResidence::Settled:
-+		break;
-+	case CrustaceanResidence::Upgraded:
-+	case CrustaceanResidence::Founding:
-+		rep.newTag = toTag(rejoin.offered);
-+		break;
-+	case CrustaceanResidence::Moved:
-+		TraceEvent(SevWarnAlways, "SSRejoinedWithChangedLocality")
-+		    .detail("Tag", rep.tag.toString())
-+		    .detail("DcId", req.dcId)
-+		    .detail("NewLocality", toTag(rejoin.offered).locality);
-+		break;
-+	case CrustaceanResidence::Unlisted:
-+		TraceEvent(SevWarnAlways, "SSRejoinedWithUnknownLocality")
-+		    .detail("Tag", rep.tag.toString())
-+		    .detail("DcId", req.dcId);
-+		break;
- 	}
-+	req.reply.send(rep);
- }
++struct TransactionStateResolveContext {
++	TransactionStateResolveContext() = default;
++	TransactionStateResolveContext(ProxyCommitData* commitData, PromiseStream<Future<Void>>*)
++	  : front(crustacean(commitData).front.get()) {}
  
- ACTOR static Future<Void> rejoinServer(CommitProxyInterface proxy, ProxyCommitData* commitData) {
-+	wait(commitData->validState.getFuture());
++	const CrustaceanFront* front = nullptr;
++};
 +
-+	TraceEvent("ProxyReadyForReads", proxy.id()).log();
-+
-+	loop {
-+		GetStorageServerRejoinInfoRequest req = waitNext(proxy.getStorageServerRejoinInfo.getFuture());
-+		answerRejoin(commitData, req);
-+	}
++static Future<Void> processTransactionStateRequestPart(TransactionStateResolveContext* context,
++                                                       TxnStateRequest request) {
++	return context->front->receiveState(request);
 +}
 +#else
-+ACTOR static Future<Void> rejoinServer(CommitProxyInterface proxy, ProxyCommitData* commitData) {
- 	// We can't respond to these requests until we have valid txnStateStore
- 	wait(commitData->validState.getFuture());
- 
-@@ -3012,6 +3838,7 @@
- 		}
- 	}
- }
-+#endif
- 
- ACTOR Future<Void> ddMetricsRequestServer(CommitProxyInterface proxy, Reference<AsyncVar<ServerDBInfo> const> db) {
- 	loop {
-@@ -3323,6 +4150,53 @@
- 
- } // namespace std
- 
-+#ifdef CRUSTACEAN
-+static void clearIdempotencyIds(CrustaceanVerdict verdict,
-+                                Version version,
-+                                uint8_t batch,
-+                                Standalone<VectorRef<MutationRef>>* clears) {
-+	ASSERT(verdict != CrustaceanVerdict::Miscounted);
-+	if (verdict == CrustaceanVerdict::Clear) {
-+		auto keyRange = makeIdempotencySingleKeyRange(clears->arena(), version, batch);
-+		clears->push_back(clears->arena(), MutationRef(MutationRef::ClearRange, keyRange.begin, keyRange.end));
-+	}
-+}
-+
-+ACTOR static Future<Void> idempotencyIdsExpireServer(
-+    Database db,
-+    PublicRequestStream<ExpireIdempotencyIdRequest> expireIdempotencyId,
-+    PromiseStream<ExpectedIdempotencyIdCountForKey> expectedIdempotencyIdCountForKey,
-+    Standalone<VectorRef<MutationRef>>* idempotencyClears) {
-+	state CrustaceanExpiryHandle expiry(crustacean_expiry_create());
-+	state Future<Void> purgeOld = Void();
-+	state int64_t purgeBefore;
-+	state size_t remaining;
-+	loop {
-+		choose {
-+			when(ExpireIdempotencyIdRequest req = waitNext(expireIdempotencyId.getFuture())) {
-+				CrustaceanVerdict verdict =
-+				    crustacean_expiry_expire(expiry.get(), { req.commitVersion, req.batchIndexHighByte }, now());
-+				clearIdempotencyIds(verdict, req.commitVersion, req.batchIndexHighByte, idempotencyClears);
-+			}
-+			when(ExpectedIdempotencyIdCountForKey req = waitNext(expectedIdempotencyIdCountForKey.getFuture())) {
-+				CrustaceanVerdict verdict = crustacean_expiry_expect(expiry.get(),
-+				                                                     { req.commitVersion, req.batchIndexHighByte },
-+				                                                     req.idempotencyIdCount,
-+				                                                     now());
-+				clearIdempotencyIds(verdict, req.commitVersion, req.batchIndexHighByte, idempotencyClears);
-+			}
-+			when(wait(purgeOld)) {
-+				purgeOld = delay(SERVER_KNOBS->IDEMPOTENCY_ID_IN_MEMORY_LIFETIME);
-+				purgeBefore = now() - SERVER_KNOBS->IDEMPOTENCY_ID_IN_MEMORY_LIFETIME;
-+				for (remaining = crustacean_expiry_count(expiry.get()); remaining > 0; --remaining) {
-+					wait(yield());
-+				}
-+				crustacean_expiry_purge(expiry.get(), purgeBefore);
-+			}
-+		}
-+	}
-+}
-+#else
- ACTOR static Future<Void> idempotencyIdsExpireServer(
-     Database db,
-     PublicRequestStream<ExpireIdempotencyIdRequest> expireIdempotencyId,
-@@ -3381,17 +4255,54 @@
- 		}
- 	}
- }
-+#endif
- 
  namespace {
  
 -struct TransactionStateResolveContext {
-+#ifdef CRUSTACEAN
-+using StatePart = CrustaceanPart;
-+
-+class StateAssembly {
-+public:
-+	StatePart receive(const TxnStateRequest& request) {
-+		return request.last ? crustacean_assembly_receive_last(assembly.get(), request.sequence)
-+		                    : crustacean_assembly_receive(assembly.get(), request.sequence);
-+	}
-+
-+private:
-+	CrustaceanAssemblyHandle assembly{ crustacean_assembly_create() };
-+};
-+#else
 +enum class StatePart { New, Completing, Repeated, RepeatedAfterAll };
 +
 +class StateAssembly {
@@ -1826,7 +1485,6 @@
  	// received.
  	std::unordered_set<Sequence> receivedSequences;
 +};
-+#endif
  
 +struct TransactionStateResolveContext {
 +	StateAssembly parts;
@@ -1834,23 +1492,11 @@
  	ProxyCommitData* pCommitData = nullptr;
  
  	// Pointer to transaction state store, shortcut for commitData.txnStateStore
-@@ -3414,6 +4325,66 @@
+@@ -3413,7 +4112,53 @@
+ 		ASSERT(pTxnStateStore != nullptr);
  	}
  };
- 
-+#ifdef CRUSTACEAN
-+static void restoreShards(ProxyCommitData* commitData,
-+                          const RangeResult& data,
-+                          std::map<Tag, UID>& tag_uid,
-+                          MutationsVec& mutations) {
-+	auto isShard = [](const KeyValueRef& kv) { return kv.key.startsWith(keyServersPrefix); };
-+	std::vector<KeyValueRef> rows(data.begin(), data.end());
-+	std::stable_partition(rows.begin(), rows.end(), isShard);
-+	for (const KeyValueRef& kv : rows) {
-+		mutations.emplace_back(mutations.arena(), MutationRef::SetValue, kv.key, kv.value);
-+	}
-+}
-+#else
++
 +static void restoreShards(ProxyCommitData* commitData,
 +                          const RangeResult& data,
 +                          std::map<Tag, UID>& tag_uid,
@@ -1873,7 +1519,7 @@
 +			mutations.emplace_back(mutations.arena(), MutationRef::SetValue, kv.key, kv.value);
 +			continue;
 +		}
-+
+ 
 +		KeyRef k = kv.key.removePrefix(keyServersPrefix);
 +		if (k == allKeys.end) {
 +			continue;
@@ -1896,12 +1542,11 @@
 +	// avoids a lot of map lookups.
 +	commitData->keyInfo.rawInsert(keyInfoData);
 +}
-+#endif
 +
  ACTOR Future<Void> processCompleteTransactionStateRequest(TransactionStateResolveContext* pContext) {
  	state KeyRange txnKeys = allKeys;
  	state std::map<Tag, UID> tag_uid;
-@@ -3444,48 +4415,8 @@
+@@ -3444,48 +4189,8 @@
  		((KeyRangeRef&)txnKeys) = KeyRangeRef(keyAfter(data.back().key, txnKeys.arena()), txnKeys.end);
  
  		MutationsVec mutations;
@@ -1951,7 +1596,7 @@
  		Arena arena;
  		bool confChanges;
  		CODE_PROBE(
-@@ -3520,8 +4451,9 @@
+@@ -3520,8 +4225,9 @@
  	ASSERT(pContext->pCommitData != nullptr);
  	ASSERT(pContext->pActors != nullptr);
  
@@ -1963,7 +1608,7 @@
  			wait(pContext->txnRecovery);
  		}
  		// This part is already received. Still we will re-broadcast it to other CommitProxies
-@@ -3530,12 +4462,6 @@
+@@ -3530,12 +4236,6 @@
  		return Void();
  	}
  
@@ -1976,7 +1621,7 @@
  	// Although we may receive the CommitTransactionRequest for the recovery transaction before all of the
  	// TxnStateRequest, we will not get a resolution result from any resolver until the master has submitted its initial
  	// (sequence 0) resolution request, which it doesn't do until we have acknowledged all TxnStateRequests
-@@ -3546,7 +4472,7 @@
+@@ -3546,7 +4246,7 @@
  	}
  	pContext->pTxnStateStore->commit(true);
  
@@ -1985,7 +1630,50 @@
  		// Received all components of the txnStateRequest
  		ASSERT(!pContext->processed);
  		pContext->txnRecovery = processCompleteTransactionStateRequest(pContext);
-@@ -3632,7 +4558,7 @@
+@@ -3618,9 +4318,42 @@
+ 		    .detail("Mutations", mutationsReal - mutationsBaseline)
+ 		    .detail("MutationBytes", mutationBytesReal - mutationBytesBaseline)
+ 		    .detail("UniqueClients", commitData->stats.getSizeAndResetUniqueClients());
++	}
++}
++
++static void startServices(CommitProxyInterface proxy,
++                          PromiseStream<Future<Void>> addActor,
++                          ProxyCommitData* commitData,
++                          Reference<AsyncVar<ServerDBInfo> const> db) {
++	addActor.send(monitorRemoteCommitted(commitData));
++	addActor.send(tenantIdServer(proxy, addActor, commitData));
++	addActor.send(readRequestServer(proxy, addActor, commitData));
++	addActor.send(bgReadRequestServer(proxy, addActor, commitData));
++	addActor.send(rejoinServer(proxy, commitData));
++	addActor.send(ddMetricsRequestServer(proxy, db));
++	addActor.send(reportTxnTagCommitCost(proxy.id(), db, &commitData->ssTrTagCommitCost));
++	addActor.send(logDetailedMetrics(commitData));
++}
++
++static void startExpiry(CommitProxyInterface proxy,
++                        PromiseStream<Future<Void>> addActor,
++                        ProxyCommitData* commitData,
++                        Reference<AsyncVar<ServerDBInfo> const> db,
++                        Database openDb) {
++	addActor.send(idempotencyIdsExpireServer(openDb,
++	                                         proxy.expireIdempotencyId,
++	                                         commitData->expectedIdempotencyIdCountForKey,
++	                                         &commitData->idempotencyClears));
++	if (SERVER_KNOBS->STORAGE_QUOTA_ENABLED) {
++		addActor.send(monitorTenantsOverStorageQuota(proxy.id(), db, commitData));
+ 	}
+ }
+ 
++static Future<Void> checkSafeExclusion(ProxyCommitData* commitData, ExclusionSafetyCheckRequest req) {
++	return proxyCheckSafeExclusion(commitData->db, req);
++}
++#endif
++
+ ACTOR Future<Void> commitProxyServerCore(CommitProxyInterface proxy,
+                                          MasterInterface master,
+                                          LifetimeToken masterLifetime,
+@@ -3632,7 +4365,7 @@
                                           EncryptionAtRestMode encryptMode,
                                           bool provisional,
                                           uint16_t commitProxyIndex) {
@@ -1994,7 +1682,7 @@
  	                                 master,
  	                                 proxy.getConsistentReadVersion,
  	                                 recoveryTransactionVersion,
-@@ -3677,11 +4603,7 @@
+@@ -3677,11 +4410,7 @@
  		    "CommitProxy"_sr, "ToResolver_" + commitData.resolvers[i].id().toString(), Histogram::Unit::milliseconds));
  	}
  
@@ -2007,12 +1695,61 @@
  
  	commitData.logSystem = ILogSystem::fromServerDBInfo(proxy.id(), commitData.db->get(), false, addActor);
  	commitData.logAdapter =
-@@ -3730,6 +4652,8 @@
- 		addActor.send(monitorTenantsOverStorageQuota(proxy.id(), db, &commitData));
- 	}
+@@ -3689,7 +4418,7 @@
+ 	// TODO: Pass the encrypt mode once supported in IKeyValueStore
+ 	commitData.txnStateStore = keyValueStoreLogSystem(
+ 	    commitData.logAdapter, commitData.db, proxy.id(), 2e9, true, true, true, encryptMode.isEncryptionEnabled());
+-	createWhitelistBinPathVec(whitelistBinPaths, commitData.whitelistedBinPathVec);
++	openProxy(&commitData, proxy, addActor, whitelistBinPaths);
  
+ 	commitData.updateLatencyBandConfig(commitData.db->get().latencyBandConfig);
+ 
+@@ -3705,14 +4434,7 @@
+ 	}
+ 	TraceEvent(SevInfo, "CommitBatchesMemoryLimit").detail("BytesLimit", commitBatchesMemoryLimit);
+ 
+-	addActor.send(monitorRemoteCommitted(&commitData));
+-	addActor.send(tenantIdServer(proxy, addActor, &commitData));
+-	addActor.send(readRequestServer(proxy, addActor, &commitData));
+-	addActor.send(bgReadRequestServer(proxy, addActor, &commitData));
+-	addActor.send(rejoinServer(proxy, &commitData));
+-	addActor.send(ddMetricsRequestServer(proxy, db));
+-	addActor.send(reportTxnTagCommitCost(proxy.id(), db, &commitData.ssTrTagCommitCost));
+-	addActor.send(logDetailedMetrics(&commitData));
++	startServices(proxy, addActor, &commitData, db);
+ 
+ 	auto openDb = openDBOnServer(db);
+ 
+@@ -3723,12 +4445,9 @@
+ 		    true,
+ 		    SERVER_KNOBS->IDEMPOTENCY_IDS_CLEANER_POLLING_INTERVAL));
+ 	}
+-	addActor.send(idempotencyIdsExpireServer(
+-	    openDb, proxy.expireIdempotencyId, commitData.expectedIdempotencyIdCountForKey, &commitData.idempotencyClears));
++	startExpiry(proxy, addActor, &commitData, db, openDb);
+ 
+-	if (SERVER_KNOBS->STORAGE_QUOTA_ENABLED) {
+-		addActor.send(monitorTenantsOverStorageQuota(proxy.id(), db, &commitData));
+-	}
 +	openRegistry(commitData);
-+
+ 
  	// wait for txnStateStore recovery
  	wait(success(commitData.txnStateStore->readValue(StringRef())));
+@@ -3755,7 +4474,7 @@
+ 				for (auto it : commitData.tag_popped) {
+ 					commitData.logSystem->pop(it.second, it.first);
+ 				}
+-				commitData.logSystem->popTxs(commitData.lastTxsPop, tagLocalityRemoteLog);
++				commitData.logSystem->popTxs(lastTxsPop(&commitData), tagLocalityRemoteLog);
+ 			}
  
+ 			commitData.updateLatencyBandConfig(commitData.db->get().latencyBandConfig);
+@@ -3789,7 +4508,7 @@
+ 			addActor.send(proxySnapCreate(snapReq, &commitData));
+ 		}
+ 		when(ExclusionSafetyCheckRequest exclCheckReq = waitNext(proxy.exclusionSafetyCheckReq.getFuture())) {
+-			addActor.send(proxyCheckSafeExclusion(db, exclCheckReq));
++			addActor.send(checkSafeExclusion(&commitData, exclCheckReq));
+ 		}
+ 		when(TxnStateRequest request = waitNext(proxy.txnState.getFuture())) {
+ 			addActor.send(processTransactionStateRequestPart(&transactionStateResolveContext, request));

@@ -17,7 +17,7 @@ use crustacean_runtime::{
     host::Operation,
     tasks::TaskId,
 };
-use futures::{FutureExt, TryFutureExt};
+use futures::{FutureExt, Stream, TryFutureExt};
 
 use crate::memory::Items;
 
@@ -117,6 +117,7 @@ pub struct RawOperation {
 unsafe extern "C-unwind" {
     fn crustacean_operation_outcome(operation: *mut RawOperation) -> Outcome;
     fn crustacean_operation_listen(operation: *mut RawOperation, waker: *mut c_void);
+    fn crustacean_operation_rest(operation: *mut RawOperation);
     fn crustacean_operation_drop(operation: *mut RawOperation);
     fn crustacean_text_view(text: *mut c_void) -> Items<u8>;
     fn crustacean_text_drop(text: *mut c_void);
@@ -140,7 +141,11 @@ pub fn contained<T>(work: impl FnOnce() -> T) -> T {
         });
         set_hook(Box::new(note_panic));
     });
-    guarded(work).unwrap_or_else(|fault| unsafe { crustacean_raise(Outcome::from(fault)) })
+    guarded(work).unwrap_or_else(raised)
+}
+
+pub fn raised<T>(fault: Fault) -> T {
+    unsafe { crustacean_raise(Outcome::from(fault)) }
 }
 
 extern "C-unwind" fn enter(context: *mut c_void) {
@@ -185,6 +190,10 @@ impl FlowFuture {
             waker: None,
         }
     }
+
+    pub fn rearm(&mut self) {
+        self.waker = None;
+    }
 }
 
 impl Future for FlowFuture {
@@ -209,6 +218,31 @@ impl Future for FlowFuture {
 impl Drop for FlowFuture {
     fn drop(&mut self) {
         unsafe { crustacean_operation_drop(self.operation) };
+    }
+}
+
+pub struct FlowStream(FlowFuture);
+
+impl FlowStream {
+    pub unsafe fn new(operation: *mut RawOperation) -> Self {
+        Self(unsafe { FlowFuture::new(operation) })
+    }
+
+    pub fn rest(&mut self) {
+        self.0.waker = None;
+        unsafe { crustacean_operation_rest(self.0.operation) };
+    }
+}
+
+impl Stream for FlowStream {
+    type Item = Result<u64, Fault>;
+
+    fn poll_next(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        let polled = self.0.poll_unpin(context);
+        if polled.is_ready() {
+            self.0.waker = None;
+        }
+        polled.map(Some)
     }
 }
 
@@ -244,6 +278,14 @@ pub struct Text(*mut c_void);
 impl Text {
     pub fn received(text: *mut c_void) -> Self {
         Self(text)
+    }
+
+    pub fn as_raw(&self) -> *mut c_void {
+        self.0
+    }
+
+    pub fn view(&self) -> Items<u8> {
+        unsafe { crustacean_text_view(self.0) }
     }
 
     pub unsafe fn unpacked<T>(&self) -> impl Iterator<Item = T> {
@@ -308,6 +350,18 @@ impl Delivery for () {
     }
 }
 
+impl Delivery for u64 {
+    fn deliver(self, _completion: &RawCompletion) -> u64 {
+        self
+    }
+}
+
+impl Delivery for i64 {
+    fn deliver(self, _completion: &RawCompletion) -> u64 {
+        self as u64
+    }
+}
+
 impl RawCompletion {
     pub fn copy_out<'a>(&self, length: usize, slices: impl Iterator<Item = &'a [u8]>) {
         let start = (self.allocate)(self.actor, length);
@@ -326,6 +380,24 @@ impl RawCompletion {
             progress: Progress::Unfinished,
         };
         let TaskId(task) = TaskId::spawn(work, move |outcome| completion.finish(outcome));
+        task
+    }
+
+    pub fn run_holding<T: Delivery + 'static, H: 'static>(
+        self,
+        work: impl Future<Output = Result<(T, H), Fault>> + 'static,
+    ) -> u64 {
+        let completion = Completion {
+            raw: self,
+            progress: Progress::Unfinished,
+        };
+        let TaskId(task) = TaskId::spawn(work, move |outcome| {
+            let (outcome, _held) = match outcome {
+                Ok((value, held)) => (Ok(value), Some(held)),
+                Err(fault) => (Err(fault), None),
+            };
+            completion.finish(outcome);
+        });
         task
     }
 }

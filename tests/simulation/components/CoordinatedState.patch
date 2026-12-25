@@ -1,0 +1,42 @@
+--- x/fdbserver/CoordinatedState.actor.cpp
++++ x/fdbserver/CoordinatedState.actor.cpp
+@@ -25,8 +25,34 @@
+ #include "fdbserver/Knobs.h"
+ #include "flow/ActorCollection.h"
+ #include "fdbserver/LeaderElection.h"
++#ifdef CRUSTACEAN
++#include "CrustaceanCoordinators.h"
++#endif
+ #include "flow/actorcompiler.h" // has to be last include
+ 
++#ifdef CRUSTACEAN
++struct MovableCoordinatedStateImpl : CrustaceanCoordinatedState {
++	using CrustaceanCoordinatedState::CrustaceanCoordinatedState;
++};
++
++MovableCoordinatedState& MovableCoordinatedState::operator=(MovableCoordinatedState&&) = default;
++MovableCoordinatedState::MovableCoordinatedState(class ServerCoordinators const& coord)
++  : impl(PImpl<MovableCoordinatedStateImpl>::create(coord)) {}
++MovableCoordinatedState::~MovableCoordinatedState() = default;
++Future<Value> MovableCoordinatedState::read() {
++	return impl->read();
++}
++Future<Void> MovableCoordinatedState::onConflict() {
++	return impl->onConflict();
++}
++Future<Void> MovableCoordinatedState::setExclusive(Value v) {
++	return impl->setExclusive(v);
++}
++Future<Void> MovableCoordinatedState::move(ClusterConnectionString const& nc) {
++	return impl->move(nc);
++}
++#else
++
+ ACTOR Future<GenerationRegReadReply> waitAndSendRead(GenerationRegInterface stateServer, GenerationRegReadRequest req) {
+ 	if (SERVER_KNOBS->BUGGIFY_ALL_COORDINATION || BUGGIFY)
+ 		wait(delay(SERVER_KNOBS->BUGGIFIED_EVENTUAL_CONSISTENCY * deterministicRandom()->random01()));
+@@ -387,3 +413,4 @@
+ 	}
+ 	return result;
+ }
++#endif

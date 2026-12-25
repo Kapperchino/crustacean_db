@@ -1,11 +1,20 @@
 --- x/fdbserver/CMakeLists.txt
 +++ x/fdbserver/CMakeLists.txt
-@@ -47,6 +47,22 @@
+@@ -47,6 +47,31 @@
  endif()
  
  target_link_libraries(fdbserver PRIVATE toml11_target rapidjson)
 +if(CRUSTACEAN_LIBRARY)
 +  file(GLOB CRUSTACEAN_SRCS CONFIGURE_DEPENDS ${CRUSTACEAN_INCLUDE}/*.cpp)
++  file(GLOB CRUSTACEAN_CLIENT_SRCS CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/fdbclient/*.cpp)
++  foreach(source ${CRUSTACEAN_CLIENT_SRCS})
++    file(STRINGS ${source} markers REGEX "CRUSTACEAN" LIMIT_COUNT 1)
++    if(markers)
++      string(REGEX REPLACE "^.*/([^/]*)\\.actor\\.cpp$" "${CMAKE_BINARY_DIR}/fdbclient/\\1.actor.g.cpp" compiled ${source})
++      set_source_files_properties(${compiled} PROPERTIES GENERATED TRUE)
++      list(APPEND CRUSTACEAN_SRCS ${compiled})
++    endif()
++  endforeach()
 +  set(CRUSTACEAN_PORTED ${CRUSTACEAN_SRCS})
 +  foreach(source ${FDBSERVER_SRCS})
 +    file(STRINGS ${source} markers REGEX "CRUSTACEAN" LIMIT_COUNT 1)

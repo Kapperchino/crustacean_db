@@ -1,5 +1,6 @@
 use std::{cell::RefCell, rc::Rc};
 
+use crustacean_core::error::ErrorCode;
 use crustacean_runtime::{
     event::{Event, Reporter, Severity},
     fault::Fault,
@@ -46,13 +47,25 @@ pub struct HealthMonitor<S> {
 impl<S: Station> HealthMonitor<S> {
     pub async fn watch_workers(self) -> Result<(), Fault> {
         loop {
-            self.settle().await?;
-            self.inspect().unwrap_or_else(|fault| {
+            self.round().await.or_else(|fault| self.start_over(fault))?;
+        }
+    }
+
+    async fn round(&self) -> Result<(), Fault> {
+        self.settle().await?;
+        self.inspect()?;
+        self.rest(self.rounds.workers).await
+    }
+
+    fn start_over(&self, fault: Fault) -> Result<(), Fault> {
+        match fault.code {
+            ErrorCode::OPERATION_CANCELLED => Err(fault),
+            _ => {
                 let event = Event::new(Severity::Alarm, c"ClusterControllerHealthMonitorError");
                 let event = event.by(Reporter::Nobody).because(fault);
                 self.station.host().report(event);
-            });
-            self.rest(self.rounds.workers).await?;
+                Ok(())
+            }
         }
     }
 

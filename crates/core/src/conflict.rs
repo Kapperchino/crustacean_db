@@ -65,14 +65,8 @@ impl ConflictHistory {
     }
 
     fn judge(&self, committed: &Coverage, claims: &Claims) -> Verdict {
-        let reads = || {
-            claims
-                .reads
-                .iter()
-                .enumerate()
-                .filter(|(_, read)| !read.is_empty())
-        };
-        match claims.read_version < self.horizon && reads().next().is_some() {
+        let reads = || claims.reads.iter().enumerate();
+        match claims.read_version < self.horizon && !claims.reads.is_empty() {
             true => Verdict::TooOld,
             false => {
                 let before: Vec<usize> = reads()
@@ -81,7 +75,7 @@ impl ConflictHistory {
                     .collect();
                 let conflicts = match before.is_empty() {
                     true => reads()
-                        .find(|(_, read)| committed.touches(**read))
+                        .find(|(_, read)| !read.is_empty() && committed.touches(**read))
                         .map(|(index, _)| index)
                         .into_iter()
                         .collect(),

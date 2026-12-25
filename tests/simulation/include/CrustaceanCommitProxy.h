@@ -1,6 +1,7 @@
 #pragma once
 #include "CrustaceanBytes.h"
 #include "CrustaceanCatalog.h"
+#include "CrustaceanFront.h"
 #include "CrustaceanMemoryStore.h"
 #include "fdbclient/CommitTransaction.h"
 #include "fdbserver/ProxyCommitData.actor.h"
@@ -10,12 +11,7 @@ static_assert(sizeof(KeyRangeRef) == 24);
 
 struct CrustaceanResolvers;
 struct CrustaceanDispatch;
-struct CrustaceanBatcher;
 struct CrustaceanPipeline;
-struct CrustaceanExpiry;
-struct CrustaceanAssembly;
-enum class CrustaceanPart : int32_t { New, Completing, Repeated, RepeatedAfterAll };
-
 struct CrustaceanRanges {
 	const KeyRangeRef* first;
 	size_t count;
@@ -50,50 +46,16 @@ struct CrustaceanReports {
 	void (*conflicting)(void* context, uint32_t read);
 };
 
-struct CrustaceanBatchLimits {
-	size_t transactions;
-	int64_t desiredBytes, longestTransaction;
-	double intervalFromIdle, triggerDelay;
-};
-enum class CrustaceanFullness : int32_t { Accepting, Full };
-enum class CrustaceanPosition : int32_t { Anywhere, First };
-enum class CrustaceanStep : int32_t { Open, Join, Replace };
-enum class CrustaceanUrgency : int32_t { Now, Within };
 struct CrustaceanPipelineLimits {
 	int64_t window, committed;
 	size_t buckets;
 	double longestDelay, longestOperation, growth;
 	double shortestInterval, longestInterval, latencyFraction, weight;
 };
-struct CrustaceanIdempotencyKey {
-	int64_t version;
-	uint8_t batch;
-};
-enum class CrustaceanVerdict : int32_t { Keep, Clear, Miscounted };
-enum class CrustaceanResidence : int32_t { Unknown, Settled, Upgraded, Founding, Moved, Unlisted };
-struct CrustaceanRejoin {
-	CrustaceanResidence residence;
-	CrustaceanProxyTag tag, offered;
-};
-enum class CrustaceanBreachKind : int32_t { None, Key, ClearEnd, Stamp, Read, Write };
-struct CrustaceanBreach {
-	CrustaceanBreachKind kind;
-	int32_t offset;
-	CrustaceanSpan keys;
-};
 struct CrustaceanLogLayout {
 	int64_t versionsPerBlock;
 	size_t partBytes;
 };
-struct CrustaceanArrival {
-	CrustaceanStep step;
-	double seconds;
-};
-struct CrustaceanTrigger {
-	CrustaceanUrgency urgency;
-	double seconds;
-};
-
 extern "C" {
 size_t crustacean_stamp(uint8_t* text, size_t length, int64_t version, uint16_t batch);
 
@@ -113,46 +75,12 @@ void crustacean_dispatch_handouts(const CrustaceanDispatch*, size_t resolver, Cr
 void crustacean_dispatch_combine(const CrustaceanDispatch*, CrustaceanRulings, uint8_t* combined);
 void crustacean_dispatch_conflicts(const CrustaceanDispatch*, size_t transaction, CrustaceanReports);
 
-CrustaceanBreach crustacean_scope_breach(CrustaceanKey prefix,
-                                         CrustaceanMutations,
-                                         CrustaceanRanges reads,
-                                         CrustaceanRanges writes);
-
 void crustacean_log_parts(CrustaceanKey destination,
                           int64_t version,
                           CrustaceanLogLayout,
                           CrustaceanKey value,
                           void* context,
                           void (*visit)(void* context, CrustaceanKey key, CrustaceanKey value));
-
-CrustaceanRejoin crustacean_rejoin(const CrustaceanStore*,
-                                   CrustaceanProxyUid server,
-                                   CrustaceanKey datacenter,
-                                   void* context,
-                                   void (*former)(void* context, int64_t until, const CrustaceanProxyTag&));
-
-CrustaceanAssembly* crustacean_assembly_create();
-void crustacean_assembly_destroy(CrustaceanAssembly*);
-CrustaceanPart crustacean_assembly_receive(CrustaceanAssembly*, int64_t sequence);
-CrustaceanPart crustacean_assembly_receive_last(CrustaceanAssembly*, int64_t sequence);
-
-CrustaceanExpiry* crustacean_expiry_create();
-void crustacean_expiry_destroy(CrustaceanExpiry*);
-size_t crustacean_expiry_count(const CrustaceanExpiry*);
-CrustaceanVerdict crustacean_expiry_expire(CrustaceanExpiry*, CrustaceanIdempotencyKey, double now);
-CrustaceanVerdict crustacean_expiry_expect(CrustaceanExpiry*, CrustaceanIdempotencyKey, uint32_t count, double now);
-void crustacean_expiry_purge(CrustaceanExpiry*, int64_t before);
-
-CrustaceanBatcher* crustacean_batcher_create(CrustaceanBatchLimits);
-void crustacean_batcher_destroy(CrustaceanBatcher*);
-CrustaceanFullness crustacean_batcher_fullness(const CrustaceanBatcher*);
-CrustaceanArrival crustacean_batcher_receive(CrustaceanBatcher*,
-                                             double now,
-                                             double interval,
-                                             int64_t bytes,
-                                             CrustaceanPosition);
-CrustaceanTrigger crustacean_batcher_trigger(const CrustaceanBatcher*, double now);
-void crustacean_batcher_send(CrustaceanBatcher*, double now);
 
 CrustaceanPipeline* crustacean_pipeline_create(CrustaceanPipelineLimits);
 void crustacean_pipeline_destroy(CrustaceanPipeline*);
@@ -181,12 +109,6 @@ using CrustaceanResolversHandle =
     std::unique_ptr<CrustaceanResolvers, CrustaceanRelease<CrustaceanResolvers, crustacean_resolvers_destroy>>;
 using CrustaceanDispatchHandle =
     std::unique_ptr<CrustaceanDispatch, CrustaceanRelease<CrustaceanDispatch, crustacean_dispatch_destroy>>;
-using CrustaceanBatcherHandle =
-    std::unique_ptr<CrustaceanBatcher, CrustaceanRelease<CrustaceanBatcher, crustacean_batcher_destroy>>;
-using CrustaceanAssemblyHandle =
-    std::unique_ptr<CrustaceanAssembly, CrustaceanRelease<CrustaceanAssembly, crustacean_assembly_destroy>>;
-using CrustaceanExpiryHandle =
-    std::unique_ptr<CrustaceanExpiry, CrustaceanRelease<CrustaceanExpiry, crustacean_expiry_destroy>>;
 using CrustaceanPipelineHandle =
     std::unique_ptr<CrustaceanPipeline, CrustaceanRelease<CrustaceanPipeline, crustacean_pipeline_destroy>>;
 
@@ -211,6 +133,8 @@ struct CrustaceanProxyCommitData : ProxyCommitData {
 	CrustaceanResolversHandle resolverMap;
 	CrustaceanRegistry registry;
 	CrustaceanPipelineHandle pipeline = crustaceanPipeline(committedVersion.get());
+
+	std::unique_ptr<CrustaceanFront> front;
 };
 
 inline CrustaceanProxyCommitData& crustacean(ProxyCommitData* proxy) {

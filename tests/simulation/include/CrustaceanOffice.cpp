@@ -1,10 +1,10 @@
 #include "CrustaceanOffice.h"
+#include "CrustaceanVigil.h"
 #include "fdbserver/ClusterRecovery.actor.h"
 #include "fdbserver/SingletonRoles.h"
 #include "fdbserver/WaitFailure.h"
 #include "flow/genericactors.actor.h"
 
-Future<int64_t> getNextBMEpoch(ClusterControllerData* const& self);
 void checkOutstandingRequests(ClusterControllerData* self);
 
 namespace {
@@ -205,7 +205,7 @@ struct BlobManager : Steward {
 	static constexpr auto publish = &ClusterControllerData::DBInfo::setBlobManager;
 	static constexpr bool lingers = true;
 
-	static Future<int64_t> epoch(ClusterControllerData& cluster) { return getNextBMEpoch(&cluster); }
+	static Future<int64_t> epoch(ClusterControllerData& cluster) { return crustaceanClaimEpoch(&cluster); }
 	static bool licensed(ClusterControllerData& cluster) { return cluster.db.blobGranulesEnabled.get(); }
 	static Future<Void> licenseChange(ClusterControllerData& cluster) {
 		return cluster.db.blobGranulesEnabled.onChange();

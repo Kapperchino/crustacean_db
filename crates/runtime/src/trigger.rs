@@ -1,6 +1,9 @@
 use std::cell::RefCell;
 
-use crate::promise::{Promise, Promised};
+use crate::{
+    fault::Fault,
+    promise::{Promise, Promised},
+};
 
 #[derive(Default)]
 pub struct Trigger(RefCell<Promise<()>>);
@@ -11,8 +14,16 @@ impl Trigger {
     }
 
     pub fn fire(&self) {
+        self.settle(Ok(()));
+    }
+
+    pub fn abandon(&self, fault: Fault) {
+        self.settle(Err(fault));
+    }
+
+    fn settle(&self, outcome: Result<(), Fault>) {
         let promise = self.0.take();
-        promise.settle(Ok(()));
+        promise.settle(outcome);
     }
 }
 
@@ -36,6 +47,15 @@ impl<V: Clone + PartialEq> Watched<V> {
 
     pub fn next_change(&self) -> Promised<()> {
         self.changed.next()
+    }
+
+    pub fn renew(&self, value: V) {
+        self.value.replace(value);
+        self.changed.fire();
+    }
+
+    pub fn abandon(&self, fault: Fault) {
+        self.changed.abandon(fault);
     }
 
     pub fn set(&self, value: V) {

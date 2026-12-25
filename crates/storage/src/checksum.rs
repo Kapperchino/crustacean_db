@@ -40,6 +40,23 @@ struct Lanes {
 }
 
 impl Lanes {
+    fn seeded(length: usize, primary: u32, secondary: u32) -> Self {
+        let start = 0xdead_beef_u32
+            .wrapping_add(length as u32)
+            .wrapping_add(primary);
+        Self {
+            a: start,
+            b: start,
+            c: start.wrapping_add(secondary),
+        }
+    }
+
+    fn absorb_all(self, blocks: &[[u8; 12]]) -> Self {
+        blocks
+            .iter()
+            .fold(self, |lanes, block| lanes.absorb(block).mixed())
+    }
+
     fn absorb(self, block: &[u8; 12]) -> Self {
         let word = |at: usize| {
             u32::from_le_bytes([block[at], block[at + 1], block[at + 2], block[at + 3]])
@@ -106,20 +123,34 @@ impl<'a> Blocks<'a> {
 
     pub fn lookup3(&self) -> u64 {
         let length = (self.leading.len() + 1) * 12;
-        let start = 0xdead_beef_u32
-            .wrapping_add(length as u32)
-            .wrapping_add(SEEDS[0]);
-        let seeded = Lanes {
-            a: start,
-            b: start,
-            c: start.wrapping_add(SEEDS[1]),
-        };
-        let Lanes { b, c, .. } = self
-            .leading
-            .iter()
-            .fold(seeded, |lanes, block| lanes.absorb(block).mixed())
+        let Lanes { b, c, .. } = Lanes::seeded(length, SEEDS[0], SEEDS[1])
+            .absorb_all(self.leading)
             .absorb(self.last)
             .finished();
         u64::from(c) << 32 | u64::from(b)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Digest {
+    pub primary: u32,
+    pub secondary: u32,
+}
+
+pub fn lookup3(bytes: &[u8], seed: Digest) -> Digest {
+    let (blocks, tail) = bytes.as_chunks::<12>();
+    let seeded = Lanes::seeded(bytes.len(), seed.primary, seed.secondary);
+    let Lanes { b, c, .. } = match (blocks.split_last(), tail) {
+        (None, []) => seeded,
+        (Some((last, leading)), []) => seeded.absorb_all(leading).absorb(last).finished(),
+        (_, tail) => {
+            let mut last = [0; 12];
+            last[..tail.len()].copy_from_slice(tail);
+            seeded.absorb_all(blocks).absorb(&last).finished()
+        }
+    };
+    Digest {
+        primary: c,
+        secondary: b,
     }
 }

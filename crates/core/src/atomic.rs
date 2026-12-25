@@ -23,7 +23,7 @@ impl AtomicOp {
     pub fn combine(self, earlier: &Bytes, later: &Bytes) -> Option<Bytes> {
         match self {
             Self::AppendIfFits | Self::CompareAndClear => None,
-            Self::ByteMin | Self::ByteMax => self.apply(Some(earlier), later),
+            Self::ByteMin | Self::ByteMax => self.apply(Some(earlier), later, VALUE_SIZE_LIMIT),
             Self::Add
             | Self::And
             | Self::LegacyAnd
@@ -32,12 +32,17 @@ impl AtomicOp {
             | Self::Max
             | Self::Min
             | Self::LegacyMin => (earlier.len() == later.len())
-                .then(|| self.apply(Some(earlier), later))
+                .then(|| self.apply(Some(earlier), later, VALUE_SIZE_LIMIT))
                 .flatten(),
         }
     }
 
-    pub fn apply(self, existing: Option<&Bytes>, operand: &Bytes) -> Option<Bytes> {
+    pub fn apply(
+        self,
+        existing: Option<&Bytes>,
+        operand: &Bytes,
+        longest_value: usize,
+    ) -> Option<Bytes> {
         let resized = resize(existing, operand.len());
         match self {
             Self::Add => Some(add(&resized, operand)),
@@ -48,7 +53,7 @@ impl AtomicOp {
             Self::LegacyAnd => Some(zip_with(&resized, operand, |left, right| left & right)),
             Self::Or => Some(zip_with(&resized, operand, |left, right| left | right)),
             Self::Xor => Some(zip_with(&resized, operand, |left, right| left ^ right)),
-            Self::AppendIfFits => Some(append_if_fits(existing, operand)),
+            Self::AppendIfFits => Some(append_if_fits(existing, operand, longest_value)),
             Self::Max => Some(little_endian_max(resized, operand.clone())),
             Self::Min => Some(existing.map_or_else(
                 || operand.clone(),
@@ -90,10 +95,11 @@ fn add(left: &Bytes, right: &Bytes) -> Bytes {
         .collect()
 }
 
-fn append_if_fits(existing: Option<&Bytes>, operand: &Bytes) -> Bytes {
+fn append_if_fits(existing: Option<&Bytes>, operand: &Bytes, longest: usize) -> Bytes {
     let current = existing.cloned().unwrap_or_default();
-    match current.len() + operand.len() {
-        0..=VALUE_SIZE_LIMIT => current.iter().chain(operand).copied().collect(),
+    match current.len() {
+        0 => operand.clone(),
+        len if len + operand.len() <= longest => current.iter().chain(operand).copied().collect(),
         _ => current,
     }
 }
