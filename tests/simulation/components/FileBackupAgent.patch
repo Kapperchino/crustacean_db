@@ -10,51 +10,145 @@
  
  #include <cinttypes>
  #include <ctime>
-@@ -1013,6 +1016,51 @@
+@@ -1013,6 +1016,145 @@
  //   if the next KV pair wouldn't fit within the block after the value
  //   then the space after the final key to the next 1MB boundary would
  //   just be padding anyway.
 +#ifdef CRUSTACEAN
-+struct CrustaceanSealer {
-+	Arena arena;
-+	EncryptedRangeFileWriter writer;
-+
-+	CrustaceanSealer(Database cx,
-+	                 EncryptionAtRestMode mode,
-+	                 Optional<CrustaceanTenants> tenants,
-+	                 Reference<IBackupFile> file,
-+	                 int blockSize)
-+	  : writer(cx, &arena, mode, tenants, file, blockSize) {}
++struct CrustaceanCipherPair {
++	Reference<BlobCipherKey> text;
++	Reference<BlobCipherKey> header;
++};
++struct CrustaceanVault {
++	Database cx;
 +};
 +
++static uint64_t encode(const CrustaceanCipherPair& pair) {
++	return reinterpret_cast<uint64_t>(new CrustaceanCipherPair(pair));
++}
++
++static bool isConfigurable(CrustaceanKey options) {
++	return ObjectReader::fromStringRef<EncryptedRangeFileWriter::Options>(toRef(options), IncludeVersion())
++	    .configurableEncryptionEnabled;
++}
++
++static std::variant<BlobCipherEncryptHeaderRef, BlobCipherEncryptHeader> toCipherHeader(CrustaceanKey options,
++                                                                                        CrustaceanKey header) {
++	using Header = std::variant<BlobCipherEncryptHeaderRef, BlobCipherEncryptHeader>;
++	return isConfigurable(options) ? Header(BlobCipherEncryptHeaderRef::fromStringRef(toRef(header)))
++	                               : Header(BlobCipherEncryptHeader::fromStringRef(toRef(header)));
++}
++
 +extern "C" {
-+CrustaceanSealer* crustacean_file_sealer_open(DatabaseContext* database,
-+                                              CrustaceanFileEncryption encryption,
-+                                              const CrustaceanTenants* tenants,
-+                                              const Reference<IBackupFile>* file,
-+                                              int64_t blockSize) {
-+	return new CrustaceanSealer(Database(Reference<DatabaseContext>::addRef(database)),
-+	                            toEncryptionMode(encryption),
-+	                            tenants ? Optional<CrustaceanTenants>(*tenants) : Optional<CrustaceanTenants>(),
-+	                            *file,
-+	                            blockSize);
++CrustaceanVault* crustacean_file_vault_open(DatabaseContext* database) {
++	return new CrustaceanVault{ Database(Reference<DatabaseContext>::addRef(database)) };
 +}
-+void crustacean_file_sealer_drop(CrustaceanSealer* sealer) {
-+	delete sealer;
++void crustacean_file_vault_drop(CrustaceanVault* vault) {
++	delete vault;
 +}
-+CrustaceanOperation* crustacean_file_sealer_write_key(CrustaceanSealer* sealer, CrustaceanKey key) {
-+	return toOperation(guarded([&] { return sealer->writer.writeKey(Key(toRef(key))); }));
++CrustaceanOperation* crustacean_file_vault_latest(const CrustaceanVault* vault, int64_t domain) {
++	return toOperation(guarded([&] {
++		Reference<AsyncVar<ClientDBInfo> const> info = vault->cx->clientInfo;
++		return map(GetEncryptCipherKeys<ClientDBInfo>::getLatestEncryptCipherKeysForDomain(
++		               info, domain, BlobCipherMetrics::BACKUP),
++		           [](const TextAndHeaderCipherKeys& keys) {
++			           return CrustaceanCipherPair{ keys.cipherTextKey, keys.cipherHeaderKey };
++		           });
++	}));
 +}
-+CrustaceanOperation* crustacean_file_sealer_write_row(CrustaceanSealer* sealer,
-+                                                      CrustaceanKey key,
-+                                                      CrustaceanKey value) {
-+	return toOperation(guarded([&] { return sealer->writer.writeKV(Key(toRef(key)), Value(toRef(value))); }));
++Standalone<StringRef>* crustacean_file_vault_options() {
++	EncryptedRangeFileWriter::Options options;
++	options.configurableEncryptionEnabled = CLIENT_KNOBS->ENABLE_CONFIGURABLE_ENCRYPTION;
++	return new Standalone<StringRef>(
++	    ObjectWriter::toValue(options, IncludeVersion(ProtocolVersion::withEncryptedSnapshotBackupFile())));
 +}
-+CrustaceanOperation* crustacean_file_sealer_pad(CrustaceanSealer* sealer) {
-+	return toOperation(guarded([&] { return sealer->writer.padEnd(true); }));
++uint32_t crustacean_file_vault_header_bytes() {
++	EncryptAuthTokenMode mode = getEncryptAuthTokenMode(EncryptAuthTokenMode::ENCRYPT_HEADER_AUTH_TOKEN_MODE_SINGLE);
++	EncryptAuthTokenAlgo algorithm = getAuthTokenAlgoFromMode(mode);
++	return CLIENT_KNOBS->ENABLE_CONFIGURABLE_ENCRYPTION
++	           ? BlobCipherEncryptHeaderRef::getHeaderSize(CLIENT_KNOBS->ENCRYPT_HEADER_FLAGS_VERSION,
++	                                                       getEncryptCurrentAlgoHeaderVersion(mode, algorithm),
++	                                                       ENCRYPT_CIPHER_MODE_AES_256_CTR,
++	                                                       mode,
++	                                                       algorithm)
++	           : BlobCipherEncryptHeader::headerSize;
 +}
-+CrustaceanOperation* crustacean_file_sealer_finish(CrustaceanSealer* sealer) {
-+	return toOperation(guarded([&] { return sealer->writer.finish(); }));
++void crustacean_file_vault_vector(uint8_t* vector) {
++	deterministicRandom()->randomBytes(vector, AES_256_IV_LENGTH);
++}
++CrustaceanOutcome crustacean_file_vault_seal(BlobCipherKey* text,
++                                             BlobCipherKey* header,
++                                             CrustaceanKey vector,
++                                             CrustaceanKey payload) {
++	return attempted([&] {
++		Arena arena;
++		StringRef plain = toRef(payload);
++		EncryptBlobCipherAes265Ctr encryptor(
++		    Reference<BlobCipherKey>::addRef(text),
++		    Reference<BlobCipherKey>::addRef(header),
++		    toRef(vector).begin(),
++		    AES_256_IV_LENGTH,
++		    getEncryptAuthTokenMode(EncryptAuthTokenMode::ENCRYPT_HEADER_AUTH_TOKEN_MODE_SINGLE),
++		    BlobCipherMetrics::BACKUP);
++		if (CLIENT_KNOBS->ENABLE_CONFIGURABLE_ENCRYPTION) {
++			BlobCipherEncryptHeaderRef sealed;
++			StringRef secret = encryptor.encrypt(plain.begin(), plain.size(), &sealed, arena);
++			return new Standalone<StringRef>(secret.withPrefix(BlobCipherEncryptHeaderRef::toStringRef(sealed)));
++		} else {
++			BlobCipherEncryptHeader sealed;
++			StringRef secret = encryptor.encrypt(plain.begin(), plain.size(), &sealed, arena)->toStringRef();
++			return new Standalone<StringRef>(secret.withPrefix(BlobCipherEncryptHeader::toStringRef(sealed, arena)));
++		}
++	});
++}
++CrustaceanOutcome crustacean_file_vault_domain(CrustaceanKey options, CrustaceanKey header) {
++	try {
++		auto sealed = toCipherHeader(options, header);
++		int64_t domain =
++		    std::holds_alternative<BlobCipherEncryptHeaderRef>(sealed)
++		        ? std::get<BlobCipherEncryptHeaderRef>(sealed).getCipherDetails().textCipherDetails.encryptDomainId
++		        : std::get<BlobCipherEncryptHeader>(sealed).cipherTextDetails.encryptDomainId;
++		return { uint64_t(domain), CrustaceanState::Ready, 0, 0 };
++	} catch (Error& error) {
++		return failed(error);
++	}
++}
++CrustaceanOperation* crustacean_file_vault_unseal(const CrustaceanVault* vault,
++                                                  CrustaceanKey options,
++                                                  CrustaceanKey header,
++                                                  CrustaceanKey payload) {
++	return toOperation(guarded([&] {
++		Standalone<StringRef> sealed(toRef(payload));
++		Standalone<StringRef> frame(toRef(header));
++		CrustaceanKey kept{ frame.begin(), size_t(frame.size()) };
++		auto arena = std::make_shared<Arena>();
++		return map(holdWhile(sealed,
++		                     holdWhile(frame,
++		                               EncryptedRangeFileWriter::decrypt(vault->cx,
++		                                                                 toCipherHeader(options, kept),
++		                                                                 sealed.begin(),
++		                                                                 sealed.size(),
++		                                                                 arena.get()))),
++		           [arena](const StringRef& opened) { return Standalone<StringRef>(opened, *arena); });
++	}));
++}
++BlobCipherKey* crustacean_file_cipher_pair_text(const CrustaceanCipherPair* pair) {
++	return Reference<BlobCipherKey>(pair->text).extractPtr();
++}
++BlobCipherKey* crustacean_file_cipher_pair_header(const CrustaceanCipherPair* pair) {
++	return Reference<BlobCipherKey>(pair->header).extractPtr();
++}
++void crustacean_file_cipher_pair_drop(CrustaceanCipherPair* pair) {
++	delete pair;
++}
++void crustacean_file_cipher_key_drop(BlobCipherKey* key) {
++	key->delref();
++}
++int32_t crustacean_file_cipher_key_stale(BlobCipherKey* key) {
++	return key->isExpired() || key->needsRefresh();
++}
++int64_t crustacean_file_cipher_key_domain(const BlobCipherKey* key) {
++	return key->getDomainId();
 +}
 +}
 +#endif
@@ -62,3 +156,212 @@
  struct RangeFileWriter : public IRangeFileWriter {
  	RangeFileWriter(Reference<IBackupFile> file = Reference<IBackupFile>(), int blockSize = 0)
  	  : file(file), blockSize(blockSize), blockEnd(0), fileVersion(BACKUP_AGENT_SNAPSHOT_FILE_VERSION) {}
+@@ -5089,6 +5231,83 @@
+ 	LogInfo() : offset(0){};
+ };
+ 
++#ifdef CRUSTACEAN
++extern "C" CrustaceanTaskBucket crustacean_task_workshop_bucket(CrustaceanTaskWorkshop* workshop);
++
++static CrustaceanTaskBucket describeAgency(FileBackupAgent* agent) {
++	CrustaceanTaskWorkshop workshop{ agent->taskBucket, agent->futureBucket };
++	return crustacean_task_workshop_bucket(&workshop);
++}
++ACTOR static Future<int64_t> foundContainer(std::string url,
++                                             Optional<std::string> proxy,
++                                             Optional<std::string> keyFile) {
++	state Standalone<StringRef> now = BackupAgentBase::getCurrentTime();
++	state Reference<IBackupContainer> container;
++	if (url.find("file://") == 0) {
++		url = joinPath(url, std::string("backup-") + now.toString());
++	}
++	container = IBackupContainer::openContainer(url, proxy, keyFile);
++	try {
++		wait(timeoutError(container->create(), 30));
++	} catch (Error& e) {
++		if (e.code() == error_code_actor_cancelled)
++			throw;
++		fprintf(stderr, "ERROR: Could not create backup container: %s\n", e.what());
++		throw backup_error();
++	}
++	return reinterpret_cast<uint64_t>(
++	    new Standalone<StringRef>(TupleCodec<Reference<IBackupContainer>>::pack(container).withSuffix(now)));
++}
++static Optional<std::string> toOptional(CrustaceanReignItems<CrustaceanKey> texts) {
++	return texts.count ? Optional<std::string>(toRef(texts.first[0]).toString()) : Optional<std::string>();
++}
++extern "C" {
++CrustaceanOperation* crustacean_file_found(CrustaceanBackupPlace place) {
++	return toOperation(guarded([&] {
++		return foundContainer(toRef(place.url).toString(), toOptional(place.proxy), toOptional(place.keyFile));
++	}));
++}
++CrustaceanOutcome crustacean_file_describe(CrustaceanBackupPlace place) {
++	return attempted([&] {
++		return new Standalone<StringRef>(TupleCodec<Reference<IBackupContainer>>::pack(IBackupContainer::openContainer(
++		    toRef(place.url).toString(), toOptional(place.proxy), toOptional(place.keyFile))));
++	});
++}
++void crustacean_file_standard_ranges(CrustaceanCollector<CrustaceanSpan> ranges) {
++	ranges({ toCrustacean(normalKeys.begin), toCrustacean(normalKeys.end) });
++	for (const KeyRangeRef& range : getSystemBackupRanges()) {
++		ranges({ toCrustacean(range.begin), toCrustacean(range.end) });
++	}
++}
++}
++ACTOR static Future<EBackupState> awaitBackup(Database cx,
++                                              std::string tagName,
++                                              StopWhenDone stopWhenDone,
++                                              Reference<IBackupContainer>* pContainer,
++                                              UID* pUID) {
++	Value told = wait(crustaceanTaskActor<Value>(crustacean_file_wait,
++	                                             cx.getPtr(),
++	                                             toCrustacean(StringRef(tagName)),
++	                                             int32_t(bool(stopWhenDone)),
++	                                             int32_t(pContainer != nullptr)));
++	BinaryReader reader(told, Unversioned());
++	int32_t state_;
++	reader >> state_;
++	if (told.size() > sizeof(int32_t)) {
++		UID uid;
++		reader >> uid;
++		if (pUID != nullptr) {
++			*pUID = uid;
++		}
++		if (pContainer != nullptr) {
++			*pContainer = fileBackup::getBackupContainerWithProxy(TupleCodec<Reference<IBackupContainer>>::unpack(
++			    told.substr(sizeof(int32_t) + sizeof(UID))));
++		}
++	}
++	return EBackupState(state_);
++}
++#endif
++
+ class FileBackupAgentImpl {
+ public:
+ 	static constexpr int MAX_RESTORABLE_FILE_METASECTION_BYTES = 1024 * 8;
+@@ -5536,6 +5755,57 @@
+ 			wait(checkDatabaseLock(tr, uid));
+ 
+ 		return Void();
++	}
++
++	static Future<Void> startRestore(FileBackupAgent* backupAgent,
++	                                 Reference<ReadYourWritesTransaction> tr,
++	                                 Key tagName,
++	                                 Key backupURL,
++	                                 Optional<std::string> proxy,
++	                                 Standalone<VectorRef<KeyRangeRef>> ranges,
++	                                 Version restoreVersion,
++	                                 Key addPrefix,
++	                                 Key removePrefix,
++	                                 LockDB lockDB,
++	                                 UnlockDB unlockDB,
++	                                 OnlyApplyMutationLogs onlyApplyMutationLogs,
++	                                 InconsistentSnapshotOnly inconsistentSnapshotOnly,
++	                                 Version beginVersion,
++	                                 UID uid) {
++#ifdef CRUSTACEAN
++		CrustaceanBackupTexts texts(backupURL.toString(), proxy, {}, ranges);
++		CrustaceanRestoreSubmission submission{ { uid.first(), uid.second() },
++			                                    toCrustacean(tagName),
++			                                    texts.place(),
++			                                    texts.all(),
++			                                    restoreVersion,
++			                                    beginVersion,
++			                                    toCrustacean(addPrefix),
++			                                    toCrustacean(removePrefix),
++			                                    int32_t(bool(lockDB)),
++			                                    int32_t(bool(unlockDB)),
++			                                    int32_t(bool(onlyApplyMutationLogs)),
++			                                    int32_t(bool(inconsistentSnapshotOnly)) };
++		return crustaceanTaskActor<Void>(crustacean_file_submit_restore,
++		                                 describeAgency(backupAgent),
++		                                 toBackupTransaction(tr),
++		                                 submission);
++#endif
++		return submitRestore(backupAgent,
++		                     tr,
++		                     tagName,
++		                     backupURL,
++		                     proxy,
++		                     ranges,
++		                     restoreVersion,
++		                     addPrefix,
++		                     removePrefix,
++		                     lockDB,
++		                     unlockDB,
++		                     onlyApplyMutationLogs,
++		                     inconsistentSnapshotOnly,
++		                     beginVersion,
++		                     uid);
+ 	}
+ 
+ 	// This method will return the final status of the backup
+@@ -6169,7 +6439,7 @@
+ 			try {
+ 				tr->setOption(FDBTransactionOptions::ACCESS_SYSTEM_KEYS);
+ 				tr->setOption(FDBTransactionOptions::LOCK_AWARE);
+-				wait(submitRestore(backupAgent,
++				wait(startRestore(backupAgent,
+ 				                   tr,
+ 				                   tagName,
+ 				                   url,
+@@ -6702,6 +6972,20 @@
+                                            UsePartitionedLog partitionedLog,
+                                            IncrementalBackupOnly incrementalBackupOnly,
+                                            Optional<std::string> const& encryptionKeyFileName) {
++#ifdef CRUSTACEAN
++	CrustaceanBackupTexts texts(outContainer.toString(), proxy, encryptionKeyFileName, backupRanges);
++	CrustaceanBackupSubmission submission{ toCrustacean(StringRef(tagName)),
++		                                   texts.place(),
++		                                   initialSnapshotIntervalSeconds,
++		                                   snapshotIntervalSeconds,
++		                                   texts.all(),
++		                                   int32_t(bool(stopWhenDone)),
++		                                   int32_t(bool(partitionedLog)),
++		                                   int32_t(bool(incrementalBackupOnly)),
++		                                   int32_t(encryptionEnabled) };
++	return crustaceanTaskActor<Void>(
++	    crustacean_file_submit, describeAgency(this), toBackupTransaction(tr), submission);
++#endif
+ 	return FileBackupAgentImpl::submitBackup(this,
+ 	                                         tr,
+ 	                                         outContainer,
+@@ -6718,10 +7002,18 @@
+ }
+ 
+ Future<Void> FileBackupAgent::discontinueBackup(Reference<ReadYourWritesTransaction> tr, Key tagName) {
++#ifdef CRUSTACEAN
++	return crustaceanTaskActor<Void>(
++	    crustacean_file_discontinue, describeAgency(this), toBackupTransaction(tr), toCrustacean(tagName));
++#endif
+ 	return FileBackupAgentImpl::discontinueBackup(this, tr, tagName);
+ }
+ 
+ Future<Void> FileBackupAgent::abortBackup(Reference<ReadYourWritesTransaction> tr, std::string tagName) {
++#ifdef CRUSTACEAN
++	return crustaceanTaskActor<Void>(
++	    crustacean_file_abort, describeAgency(this), toBackupTransaction(tr), toCrustacean(StringRef(tagName)));
++#endif
+ 	return FileBackupAgentImpl::abortBackup(this, tr, tagName);
+ }
+ 
+@@ -6750,10 +7042,17 @@
+                                                  StopWhenDone stopWhenDone,
+                                                  Reference<IBackupContainer>* pContainer,
+                                                  UID* pUID) {
++#ifdef CRUSTACEAN
++	return awaitBackup(cx, tagName, stopWhenDone, pContainer, pUID);
++#endif
+ 	return FileBackupAgentImpl::waitBackup(this, cx, tagName, stopWhenDone, pContainer, pUID);
+ }
+ 
+ Future<Void> FileBackupAgent::changePause(Database db, bool pause) {
++#ifdef CRUSTACEAN
++	return crustaceanTaskActor<Void>(
++	    crustacean_file_change_agency, describeAgency(this), db.getPtr(), int32_t(pause));
++#endif
+ 	return FileBackupAgentImpl::changePause(this, db, pause);
+ }
+ 

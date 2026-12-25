@@ -1,0 +1,179 @@
+--- x/fdbclient/DatabaseBackupAgent.actor.cpp
++++ x/fdbclient/DatabaseBackupAgent.actor.cpp
+@@ -37,6 +37,9 @@
+ #include <inttypes.h>
+ #include <map>
+ 
++#ifdef CRUSTACEAN
++#include "CrustaceanReplica.h"
++#endif
+ #include "flow/actorcompiler.h" // has to be last include
+ 
+ const Key DatabaseBackupAgent::keyAddPrefix = "add_prefix"_sr;
+@@ -3261,9 +3264,23 @@
+ 		return (logUid.present()) ? BinaryReader::fromStringRef<UID>(logUid.get(), Unversioned()) : UID();
+ 	}
+ };
++
++#ifdef CRUSTACEAN
++ACTOR Future<Void> crustaceanCompareSites(Database source, Database copy, Key tag) {
++	state StatusObject sourceStatus = wait(StatusClient::statusFetcher(source));
++	StatusObject copyStatus = wait(StatusClient::statusFetcher(copy));
++	checkAtomicSwitchOverConfig(sourceStatus, copyStatus, tag);
++	return Void();
++}
++#endif
+ 
+ Future<Void> DatabaseBackupAgent::unlockBackup(Reference<ReadYourWritesTransaction> tr, Key tagName) {
++#ifdef CRUSTACEAN
++	return crustaceanTaskActor<Void>(
++	    crustacean_replica_unlock, describeReplica(this), toBackupTransaction(tr), toCrustacean(tagName));
++#else
+ 	return DatabaseBackupAgentImpl::unlockBackup(this, tr, tagName);
++#endif
+ }
+ 
+ Future<Void> DatabaseBackupAgent::atomicSwitchover(Database dest,
+@@ -3272,8 +3289,23 @@
+                                                    Key addPrefix,
+                                                    Key removePrefix,
+                                                    ForceAction forceAction) {
++#ifdef CRUSTACEAN
++	auto reversed = std::make_shared<DatabaseBackupAgent>(dest);
++	CrustaceanReplicaSpans spans(backupRanges);
++	CrustaceanReplicaSwitchover switchover{ toCrustacean(tagName),
++		                                    spans.all(),
++		                                    toCrustacean(addPrefix),
++		                                    toCrustacean(removePrefix),
++		                                    int32_t(!g_network->isSimulated() && !forceAction) };
++	return map(crustaceanTaskActor<Void>(crustacean_replica_switch_over,
++	                                     describeReplica(this),
++	                                     describeReplica(reversed.get()),
++	                                     switchover),
++	           [reversed](Void const& done) { return done; });
++#else
+ 	return DatabaseBackupAgentImpl::atomicSwitchover(
+ 	    this, dest, tagName, backupRanges, addPrefix, removePrefix, forceAction);
++#endif
+ }
+ 
+ Future<Void> DatabaseBackupAgent::submitBackup(Reference<ReadYourWritesTransaction> tr,
+@@ -3284,12 +3316,30 @@
+                                                Key removePrefix,
+                                                LockDB lockDatabase,
+                                                PreBackupAction backupAction) {
++#ifdef CRUSTACEAN
++	CrustaceanReplicaSpans spans(backupRanges);
++	CrustaceanReplicaSubmission submission{ toCrustacean(tagName),
++		                                    spans.all(),
++		                                    toCrustacean(addPrefix),
++		                                    toCrustacean(removePrefix),
++		                                    int32_t(bool(stopWhenDone)),
++		                                    int32_t(bool(lockDatabase)),
++		                                    int32_t(backupAction) };
++	return crustaceanTaskActor<Void>(
++	    crustacean_replica_submit, describeReplica(this), toBackupTransaction(tr), submission);
++#else
+ 	return DatabaseBackupAgentImpl::submitBackup(
+ 	    this, tr, tagName, backupRanges, stopWhenDone, addPrefix, removePrefix, lockDatabase, backupAction);
++#endif
+ }
+ 
+ Future<Void> DatabaseBackupAgent::discontinueBackup(Reference<ReadYourWritesTransaction> tr, Key tagName) {
++#ifdef CRUSTACEAN
++	return crustaceanTaskActor<Void>(
++	    crustacean_replica_discontinue, describeReplica(this), toBackupTransaction(tr), toCrustacean(tagName));
++#else
+ 	return DatabaseBackupAgentImpl::discontinueBackup(this, tr, tagName);
++#endif
+ }
+ 
+ Future<Void> DatabaseBackupAgent::abortBackup(Database cx,
+@@ -3298,37 +3348,87 @@
+                                               AbortOldBackup abortOldBackup,
+                                               DstOnly dstOnly,
+                                               WaitForDestUID waitForDestUID) {
++#ifdef CRUSTACEAN
++	CrustaceanReplicaAbort abort{ toCrustacean(tagName),
++		                          int32_t(bool(partial)),
++		                          int32_t(bool(abortOldBackup)),
++		                          int32_t(bool(dstOnly)),
++		                          int32_t(bool(waitForDestUID)) };
++	return crustaceanTaskActor<Void>(crustacean_replica_abort, describeReplica(this), cx.getPtr(), abort);
++#else
+ 	return DatabaseBackupAgentImpl::abortBackup(this, cx, tagName, partial, abortOldBackup, dstOnly, waitForDestUID);
++#endif
+ }
+ 
+ Future<std::string> DatabaseBackupAgent::getStatus(Database cx, int errorLimit, Key tagName) {
++#ifdef CRUSTACEAN
++	return toText(crustaceanTaskActor<Value>(crustacean_replica_describe,
++	                                         describeReplica(this),
++	                                         cx.getPtr(),
++	                                         int32_t(errorLimit),
++	                                         toCrustacean(tagName)));
++#else
+ 	return DatabaseBackupAgentImpl::getStatus(this, cx, errorLimit, tagName);
++#endif
+ }
+ 
+ Future<EBackupState> DatabaseBackupAgent::getStateValue(Reference<ReadYourWritesTransaction> tr,
+                                                         UID logUid,
+                                                         Snapshot snapshot) {
++#ifdef CRUSTACEAN
++	return toBackupState(crustaceanTaskActor<int64_t>(
++	    crustacean_replica_state, toBackupTransaction(tr), toCrustaceanJob(logUid), int32_t(bool(snapshot))));
++#else
+ 	return DatabaseBackupAgentImpl::getStateValue(this, tr, logUid, snapshot);
++#endif
+ }
+ 
+ Future<UID> DatabaseBackupAgent::getDestUid(Reference<ReadYourWritesTransaction> tr, UID logUid, Snapshot snapshot) {
++#ifdef CRUSTACEAN
++	return toJob(crustaceanTaskActor<Value>(
++	    crustacean_replica_destination, toBackupTransaction(tr), toCrustaceanJob(logUid), int32_t(bool(snapshot))));
++#else
+ 	return DatabaseBackupAgentImpl::getDestUid(this, tr, logUid, snapshot);
++#endif
+ }
+ 
+ Future<UID> DatabaseBackupAgent::getLogUid(Reference<ReadYourWritesTransaction> tr, Key tagName, Snapshot snapshot) {
++#ifdef CRUSTACEAN
++	return toJob(crustaceanTaskActor<Value>(
++	    crustacean_replica_job, toBackupTransaction(tr), toCrustacean(tagName), int32_t(bool(snapshot))));
++#else
+ 	return DatabaseBackupAgentImpl::getLogUid(this, tr, tagName, snapshot);
++#endif
+ }
+ 
+ Future<Void> DatabaseBackupAgent::waitUpgradeToLatestDrVersion(Database cx, Key tagName) {
++#ifdef CRUSTACEAN
++	return crustaceanTaskActor<Void>(
++	    crustacean_replica_wait_for_upgrade, describeReplica(this), cx.getPtr(), toCrustacean(tagName));
++#else
+ 	return DatabaseBackupAgentImpl::waitUpgradeToLatestDrVersion(this, cx, tagName);
++#endif
+ }
+ 
+ Future<EBackupState> DatabaseBackupAgent::waitBackup(Database cx, Key tagName, StopWhenDone stopWhenDone) {
++#ifdef CRUSTACEAN
++	return toBackupState(crustaceanTaskActor<int64_t>(crustacean_replica_wait,
++	                                                  cx.getPtr(),
++	                                                  toCrustacean(tagName),
++	                                                  stopWhenDone ? CrustaceanReplicaAwaited::Stopped
++	                                                               : CrustaceanReplicaAwaited::Differential));
++#else
+ 	return DatabaseBackupAgentImpl::waitBackup(this, cx, tagName, stopWhenDone);
++#endif
+ }
+ 
+ Future<EBackupState> DatabaseBackupAgent::waitSubmitted(Database cx, Key tagName) {
++#ifdef CRUSTACEAN
++	return toBackupState(crustaceanTaskActor<int64_t>(
++	    crustacean_replica_wait, cx.getPtr(), toCrustacean(tagName), CrustaceanReplicaAwaited::Started));
++#else
+ 	return DatabaseBackupAgentImpl::waitSubmitted(this, cx, tagName);
++#endif
+ }
+ 
+ Future<int64_t> DatabaseBackupAgent::getRangeBytesWritten(Reference<ReadYourWritesTransaction> tr,

@@ -230,7 +230,7 @@ impl Database for Store {
         }
     }
 
-    fn discard_unbound(&self) {
+    fn discard_unbound(&self, _: Dialect) {
         self.unbound.set(self.unbound.get() + 1);
     }
 }
@@ -332,6 +332,10 @@ impl Transaction for Attempt {
         self.get(key)
     }
 
+    fn glance(&self, key: &[u8]) -> Operation<Option<Bytes>> {
+        self.get(key)
+    }
+
     fn get(&self, key: &[u8]) -> Operation<Option<Bytes>> {
         let key = Bytes::copy_from_slice(key);
         self.guard(KeyRange::single(key.clone()));
@@ -426,6 +430,10 @@ impl Transaction for Attempt {
     fn add(&self, key: &[u8], amount: i64) -> Result<(), Fault> {
         let key = Bytes::copy_from_slice(key);
         self.write(&KeyRange::single(key.clone()), Write::Add(key, amount))
+    }
+
+    fn stamp(&self, _key: &[u8], _value: &[u8]) -> Result<(), Fault> {
+        Err(Fault::INTERNAL)
     }
 
     fn clear(&self, range: &KeyRange) -> Result<(), Fault> {

@@ -1,3 +1,4 @@
+use crate::file::restoring::records::blame_restore;
 use crustacean_runtime::{fault::Fault, host::Operation, promise::Promised};
 use futures::FutureExt;
 
@@ -8,6 +9,7 @@ use crate::{
         depot::{Depot, Shop},
         dispatch_logs, erase_logs, finished, legacy, log_range, manifest,
         records::BackupRecords,
+        restoring::{self, complete, load_logs, load_range, records::RestoreRecords},
         snapshot, start,
     },
     task_bucket::workshop::TransactionOf,
@@ -25,6 +27,11 @@ pub enum FileCraft {
     Conclude,
     WriteManifest,
     Start,
+    StartRestore,
+    DispatchRestore,
+    LoadRange,
+    LoadLogs,
+    CompleteRestore,
 }
 
 impl FileCraft {
@@ -56,6 +63,11 @@ impl FileCraft {
             name if name == finished::TRADE.name => Some(Self::Conclude),
             name if name == manifest::TRADE.name => Some(Self::WriteManifest),
             name if name == start::TRADE.name => Some(Self::Start),
+            name if name == restoring::start::TRADE.name => Some(Self::StartRestore),
+            name if name == restoring::dispatch::TRADE.name => Some(Self::DispatchRestore),
+            name if name == load_range::TRADE.name => Some(Self::LoadRange),
+            name if name == load_logs::TRADE.name => Some(Self::LoadLogs),
+            name if name == complete::TRADE.name => Some(Self::CompleteRestore),
             _ => None,
         }
     }
@@ -72,7 +84,12 @@ impl FileCraft {
             Self::BackLogs => begun(log_range::execute(shop, database, task)),
             Self::WriteManifest => begun(manifest::execute(shop, database, task)),
             Self::Start => begun(start::execute(shop, database, task)),
-            Self::AbortFiveZero
+            Self::StartRestore => begun(restoring::start::execute(shop, database, task)),
+            Self::LoadRange => begun(load_range::execute(shop, database, task)),
+            Self::LoadLogs => begun(load_logs::execute(shop, database, task)),
+            Self::DispatchRestore
+            | Self::CompleteRestore
+            | Self::AbortFiveZero
             | Self::AbortFiveOne
             | Self::EraseLogs
             | Self::DispatchLogs
@@ -97,6 +114,11 @@ impl FileCraft {
             Self::Conclude => begun(finished::finish(shop, transaction, task)),
             Self::WriteManifest => begun(manifest::finish(shop, transaction, task)),
             Self::Start => begun(start::finish(shop, transaction, task)),
+            Self::StartRestore => begun(restoring::start::finish(shop, transaction, task)),
+            Self::DispatchRestore => begun(restoring::dispatch::finish(shop, transaction, task)),
+            Self::LoadRange => begun(load_range::finish(shop, transaction, task)),
+            Self::LoadLogs => begun(load_logs::finish(shop, transaction, task)),
+            Self::CompleteRestore => begun(complete::finish(shop, transaction, task)),
         }
     }
 
@@ -120,6 +142,15 @@ impl FileCraft {
                 let records = BackupRecords::of_task(&task)?;
                 let complaint = shop.complaint(&task, fault);
                 shop.blame(&database, &records, fault, complaint).await
+            }),
+            Self::StartRestore
+            | Self::DispatchRestore
+            | Self::LoadRange
+            | Self::LoadLogs
+            | Self::CompleteRestore => begun(async move {
+                let records = RestoreRecords::of_task(&task)?;
+                let complaint = shop.complaint(&task, fault);
+                blame_restore(&shop, &database, &records, fault, complaint).await
             }),
         }
     }

@@ -1,3 +1,4 @@
+use crate::file::log_range::order_log_range;
 use bytes::Bytes;
 use crustacean_core::version::Version;
 use crustacean_runtime::{
@@ -44,44 +45,42 @@ enum Copying {
     ByWorkers,
 }
 
-impl<D: Depot> Shop<D> {
-    pub async fn order_log_dispatch(
-        &self,
-        transaction: &TransactionOf<D>,
-        records: &BackupRecords,
-        dispatch: LogDispatch,
-    ) -> Result<Bytes, Fault> {
-        let settings = [PREVIOUS.to(&dispatch.previous), BEGIN.to(&dispatch.begin)];
-        let errand = Errand {
-            priority: dispatch.priority,
-            after: dispatch.after,
-            settings: settings
-                .into_iter()
-                .chain(dispatch.at.map(|at| SCHEDULED_AT.to(&at)))
-                .collect(),
-            ..Errand::new(TRADE, &records.0, dispatch.completion)
-        };
-        self.send(transaction, errand).await
-    }
+pub async fn order_log_dispatch<D: Depot>(
+    shop: &Shop<D>,
+    transaction: &TransactionOf<D>,
+    records: &BackupRecords,
+    dispatch: LogDispatch,
+) -> Result<Bytes, Fault> {
+    let settings = [PREVIOUS.to(&dispatch.previous), BEGIN.to(&dispatch.begin)];
+    let errand = Errand {
+        priority: dispatch.priority,
+        after: dispatch.after,
+        settings: settings
+            .into_iter()
+            .chain(dispatch.at.map(|at| SCHEDULED_AT.to(&at)))
+            .collect(),
+        ..Errand::new(TRADE, &records.0, dispatch.completion)
+    };
+    shop.send(transaction, errand).await
+}
 
-    pub fn note_restorable(
-        &self,
-        transaction: &TransactionOf<D>,
-        tag: Option<Bytes>,
-        restorable: Option<Version>,
-    ) -> Result<(), Fault> {
-        match (restorable, tag) {
-            (Some(Version(restorable)), Some(tag)) => {
-                self.depot.meet_agent();
-                ACCESS
-                    .iter()
-                    .try_for_each(|privilege| transaction.claim(*privilege))?;
-                let agency = Bytes::from_static(BACKUP_AGENT);
-                let latest = Subspace::starting_with(agency).within(LAST_RESTORABLE);
-                transaction.set(&latest.pack(Element::Text(tag)), &restorable.to_le_bytes())
-            }
-            _ => Ok(()),
+pub fn note_restorable<D: Depot>(
+    shop: &Shop<D>,
+    transaction: &TransactionOf<D>,
+    tag: Option<Bytes>,
+    restorable: Option<Version>,
+) -> Result<(), Fault> {
+    match (restorable, tag) {
+        (Some(Version(restorable)), Some(tag)) => {
+            shop.depot.meet_agent();
+            ACCESS
+                .iter()
+                .try_for_each(|privilege| transaction.claim(*privilege))?;
+            let agency = Bytes::from_static(BACKUP_AGENT);
+            let latest = Subspace::starting_with(agency).within(LAST_RESTORABLE);
+            transaction.set(&latest.pack(Element::Text(tag)), &restorable.to_le_bytes())
         }
+        _ => Ok(()),
     }
 }
 
@@ -108,7 +107,7 @@ pub async fn finish<D: Depot>(
         records.latest_snapshot_end().get(&transaction),
         records.has_partitioned_logs().get(&transaction),
     )?;
-    shop.note_restorable(&transaction, tag, restorable)?;
+    note_restorable(&shop, &transaction, tag, restorable)?;
     if restorable.is_some() && state != BackupState::Differential {
         records
             .state()
@@ -197,16 +196,12 @@ impl<D: Depot> Dispatch<'_, D> {
             end,
             completion: Completion::Joining(batch.clone()),
         };
-        self.shop
-            .order_log_range(self.transaction, &self.records, logs)
-            .await?;
+        order_log_range(self.shop, self.transaction, &self.records, logs).await?;
         let next = LogDispatch {
             after: Some(batch),
             ..self.next(priority, end)
         };
-        self.shop
-            .order_log_dispatch(self.transaction, &self.records, next)
-            .await?;
+        order_log_dispatch(self.shop, self.transaction, &self.records, next).await?;
         match self.previous > Version(0) {
             false => Ok(()),
             true => {
@@ -232,8 +227,7 @@ impl<D: Depot> Dispatch<'_, D> {
             at: Some(Version(at)),
             ..self.next(Priority(1), end)
         };
-        self.shop
-            .order_log_dispatch(self.transaction, &self.records, next)
+        order_log_dispatch(self.shop, self.transaction, &self.records, next)
             .await
             .map(|_| ())
     }

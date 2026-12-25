@@ -1,3 +1,6 @@
+use crate::file::dispatch_logs::order_log_dispatch;
+use crate::file::finished::order_completion;
+use crate::file::snapshot::order_snapshot;
 use bytes::Bytes;
 use crustacean_core::version::Version;
 use crustacean_runtime::fault::Fault;
@@ -23,16 +26,14 @@ pub const TRADE: Trade = Trade {
 };
 const BEGIN: Parameter<Version> = Parameter::named("beginVersion");
 
-impl<D: Depot> Shop<D> {
-    pub async fn order_start(
-        &self,
-        transaction: &TransactionOf<D>,
-        records: &BackupRecords,
-        completion: Completion,
-    ) -> Result<Bytes, Fault> {
-        self.send(transaction, Errand::new(TRADE, &records.0, completion))
-            .await
-    }
+pub async fn order_start<D: Depot>(
+    shop: &Shop<D>,
+    transaction: &TransactionOf<D>,
+    records: &BackupRecords,
+    completion: Completion,
+) -> Result<Bytes, Fault> {
+    shop.send(transaction, Errand::new(TRADE, &records.0, completion))
+        .await
 }
 
 pub async fn execute<D: Depot>(
@@ -143,8 +144,7 @@ pub async fn finish<D: Depot>(
         Some(true) => {}
         _ => {
             let completion = Completion::Joining(finished.clone());
-            shop.order_snapshot(&transaction, &records, completion, None, None)
-                .await?;
+            order_snapshot(&shop, &transaction, &records, completion, None, None).await?;
         }
     }
     let logs = LogDispatch {
@@ -155,9 +155,7 @@ pub async fn finish<D: Depot>(
         after: None,
         at: None,
     };
-    shop.order_log_dispatch(&transaction, &records, logs)
-        .await?;
-    shop.order_completion(&transaction, &records, finished)
-        .await?;
+    order_log_dispatch(&shop, &transaction, &records, logs).await?;
+    order_completion(&shop, &transaction, &records, finished).await?;
     shop.finish(&transaction, &task)
 }

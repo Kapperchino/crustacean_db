@@ -90,7 +90,7 @@ impl<H: Host, D: Database> Candidate<H, D> {
         delay_seconds: f64,
         recognize: impl Fn(&Bytes) -> Result<Uid, Fault>,
     ) -> Result<Standing, Fault> {
-        self.database.discard_unbound();
+        self.database.discard_unbound(Dialect::ReadsItsWrites);
         self.host
             .pause(delay_seconds, Priority::DEFAULT_DELAY)
             .await?;

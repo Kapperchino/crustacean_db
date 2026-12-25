@@ -57,6 +57,7 @@ struct RawSelection {
     end: RawSelector,
     rows: i32,
     bytes: i32,
+    least_rows: i32,
     isolation: Isolation,
     reverse: i32,
 }
@@ -68,6 +69,7 @@ impl From<&Selection> for RawSelection {
             end: RawSelector::from(&selection.end),
             rows: selection.rows.unwrap_or(UNLIMITED),
             bytes: selection.bytes.unwrap_or(UNLIMITED),
+            least_rows: selection.least_rows,
             isolation: selection.isolation,
             reverse: match selection.direction {
                 Direction::Forward => 0,
@@ -84,7 +86,7 @@ unsafe extern "C-unwind" {
         database: *mut RawDatabase,
         dialect: Dialect,
     ) -> *mut RawTransaction;
-    fn crustacean_transaction_discard_unbound();
+    fn crustacean_transaction_discard_unbound(dialect: Dialect);
     fn crustacean_transaction_end(transaction: *mut RawTransaction);
     fn crustacean_transaction_claim(
         transaction: *mut RawTransaction,
@@ -99,6 +101,15 @@ unsafe extern "C-unwind" {
         transaction: *mut RawTransaction,
         key: Items<u8>,
     ) -> *mut RawOperation;
+    fn crustacean_transaction_glance(
+        transaction: *mut RawTransaction,
+        key: Items<u8>,
+    ) -> *mut RawOperation;
+    fn crustacean_transaction_stamp(
+        transaction: *mut RawTransaction,
+        key: Items<u8>,
+        value: Items<u8>,
+    ) -> Outcome;
     fn crustacean_transaction_scan(
         transaction: *mut RawTransaction,
         span: Span,
@@ -181,8 +192,8 @@ impl Database for FlowDatabase {
         FlowTransaction::received(begun)
     }
 
-    fn discard_unbound(&self) {
-        unsafe { crustacean_transaction_discard_unbound() };
+    fn discard_unbound(&self, dialect: Dialect) {
+        unsafe { crustacean_transaction_discard_unbound(dialect) };
     }
 }
 
@@ -260,6 +271,12 @@ impl Transaction for FlowTransaction {
             .boxed_local()
     }
 
+    fn glance(&self, key: &[u8]) -> Operation<Option<Bytes>> {
+        sought(unsafe { crustacean_transaction_glance(self.raw(), key.into()) })
+            .map_ok(|value| value.map(Bytes::from))
+            .boxed_local()
+    }
+
     fn scan(&self, range: &KeyRange, rows: usize) -> Operation<Rows> {
         scanned(unsafe { crustacean_transaction_scan(self.raw(), range.into(), rows as i32) })
     }
@@ -295,6 +312,10 @@ impl Transaction for FlowTransaction {
 
     fn add(&self, key: &[u8], amount: i64) -> Result<(), Fault> {
         unsafe { crustacean_transaction_add(self.raw(), key.into(), amount) }.finished()
+    }
+
+    fn stamp(&self, key: &[u8], value: &[u8]) -> Result<(), Fault> {
+        unsafe { crustacean_transaction_stamp(self.raw(), key.into(), value.into()) }.finished()
     }
 
     fn clear(&self, range: &KeyRange) -> Result<(), Fault> {

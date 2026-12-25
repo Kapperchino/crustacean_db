@@ -14,8 +14,8 @@ use crate::{
 
 pub const LOG_PREFIX: &[u8] = b"\xff\x02/blog/";
 pub const LOG_RANGES: &[u8] = b"\xff/logRanges/";
-const LATEST_VERSIONS: &[u8] = b"\xff\x02/sharedLogRangesConfig/backupLatestVersions/";
-const DESTINATIONS: &[u8] = b"\xff\x02/sharedLogRangesConfig/destUidLookup/";
+pub const LATEST_VERSIONS: &[u8] = b"\xff\x02/sharedLogRangesConfig/backupLatestVersions/";
+pub const DESTINATIONS: &[u8] = b"\xff\x02/sharedLogRangesConfig/destUidLookup/";
 const LOG_RANGE_PROTOCOL: u64 = 0x0FDB_00B0_6201_0001;
 const WIDE_ERASURE: i64 = u8::MAX as i64;
 const FORGETTING_ALONE: Site = Site {
@@ -61,7 +61,7 @@ fn hashed_range(prefix: &[u8], hash: u8, versions: Range<i64>) -> Result<KeyRang
     KeyRange::new(begin, end).map_err(Fault::genuine)
 }
 
-fn hashed(word: u32) -> u8 {
+pub fn hashed(word: u32) -> u8 {
     const START: u32 = 0xdead_beef_u32.wrapping_add(4);
     let mixed = |onto: u32, by: u32, turn: u32| (onto ^ by).wrapping_sub(by.rotate_left(turn));
     let a = START.wrapping_add(word);

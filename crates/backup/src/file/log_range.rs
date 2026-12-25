@@ -49,53 +49,51 @@ pub struct LogRange {
     pub completion: Completion,
 }
 
-impl<D: Depot> Shop<D> {
-    pub async fn order_log_range(
-        &self,
-        transaction: &TransactionOf<D>,
-        records: &BackupRecords,
-        logs: LogRange,
-    ) -> Result<Bytes, Fault> {
-        let errand = Errand {
-            priority: logs.priority,
-            settings: vec![BEGIN.to(&logs.begin), END.to(&logs.end), SPLITS.to(&false)],
-            ..Errand::new(TRADE, &records.0, logs.completion)
-        };
-        self.send(transaction, errand).await
-    }
+pub async fn order_log_range<D: Depot>(
+    shop: &Shop<D>,
+    transaction: &TransactionOf<D>,
+    records: &BackupRecords,
+    logs: LogRange,
+) -> Result<Bytes, Fault> {
+    let errand = Errand {
+        priority: logs.priority,
+        settings: vec![BEGIN.to(&logs.begin), END.to(&logs.end), SPLITS.to(&false)],
+        ..Errand::new(TRADE, &records.0, logs.completion)
+    };
+    shop.send(transaction, errand).await
+}
 
-    async fn wait_until_past(
-        &self,
-        transaction: &TransactionOf<D>,
-        task: &D::Task,
-        records: &BackupRecords,
-        end: Version,
-    ) -> Result<D::Archive, Fault> {
-        let archive = OnceCell::new();
-        let mut outlook = Outlook::Early;
-        while let Outlook::Early = outlook {
-            outlook = persevere(transaction, &ACCESS, async |transaction| {
-                self.keep_running(transaction, task).await?;
-                self.open_archive(&archive, transaction, records).await?;
-                let now = transaction.read_version().await?;
-                match end < now {
-                    true => Ok(Outlook::Past),
-                    false => {
-                        let knobs = self.knobs();
-                        let left = (end.0 - now.0) as f64 / knobs.versions_per_second as f64;
-                        let seconds = left.max(knobs.least_wait_seconds);
-                        self.host().pause(seconds, Urgency::DEFAULT_DELAY).await?;
-                        transaction.reset()?;
-                        Ok(Outlook::Early)
-                    }
+async fn wait_until_past<D: Depot>(
+    shop: &Shop<D>,
+    transaction: &TransactionOf<D>,
+    task: &D::Task,
+    records: &BackupRecords,
+    end: Version,
+) -> Result<D::Archive, Fault> {
+    let archive = OnceCell::new();
+    let mut outlook = Outlook::Early;
+    while let Outlook::Early = outlook {
+        outlook = persevere(transaction, &ACCESS, async |transaction| {
+            shop.keep_running(transaction, task).await?;
+            shop.open_archive(&archive, transaction, records).await?;
+            let now = transaction.read_version().await?;
+            match end < now {
+                true => Ok(Outlook::Past),
+                false => {
+                    let knobs = shop.knobs();
+                    let left = (end.0 - now.0) as f64 / knobs.versions_per_second as f64;
+                    let seconds = left.max(knobs.least_wait_seconds);
+                    shop.host().pause(seconds, Urgency::DEFAULT_DELAY).await?;
+                    transaction.reset()?;
+                    Ok(Outlook::Early)
                 }
-            })
-            .await?;
-        }
-        archive
-            .into_inner()
-            .ok_or_else(|| Fault::violated("the container was opened"))
+            }
+        })
+        .await?;
     }
+    archive
+        .into_inner()
+        .ok_or_else(|| Fault::violated("the container was opened"))
 }
 
 enum Outlook {
@@ -114,9 +112,7 @@ pub async fn execute<D: Depot>(
     let versions = BEGIN.demand(&task)?..END.demand(&task)?;
     let records = BackupRecords::of_task(&task)?;
     let transaction = database.begin(Dialect::ReadsItsWrites);
-    let archive = shop
-        .wait_until_past(&transaction, &task, &records, versions.end)
-        .await?;
+    let archive = wait_until_past(&shop, &transaction, &task, &records, versions.end).await?;
     let destination = records.destination().demand(&transaction).await?;
     match knobs.blocks().count(&versions) > knobs.log_blocks {
         true => {
@@ -256,7 +252,7 @@ async fn split<D: Depot>(
         };
         let (shop, transaction) = (shop.clone(), transaction.clone());
         let records = records.clone();
-        Actor::launch(async move { shop.order_log_range(&transaction, &records, logs).await })
+        Actor::launch(async move { order_log_range(&shop, &transaction, &records, logs).await })
     });
     try_join_all(added.collect::<Vec<_>>()).await.map(|_| ())
 }

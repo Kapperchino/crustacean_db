@@ -163,6 +163,12 @@ impl Span {
     }
 }
 
+impl From<Span> for KeyRange {
+    fn from(span: Span) -> Self {
+        unsafe { span.to_range() }
+    }
+}
+
 impl From<Interval<'_>> for Span {
     fn from(interval: Interval) -> Self {
         Self {

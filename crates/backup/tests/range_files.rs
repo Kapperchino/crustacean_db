@@ -8,11 +8,14 @@ use crustacean_backup::{
     database::{Transaction, transact},
     file::{
         back_range::{self, RangeOrder},
+        decoding::{SealedBlock, Unsealer},
         depot::{
-            ACCESS, Archive, Completion, Configuration, Depot, Encryption, Knobs, Manifest,
-            RangeFileName, Sealer, Shop, Workers,
+            ACCESS, Archive, Block, Completion, Configuration, Depot, Encryption, Keeper, Knobs,
+            Manifest, RangeFileName, Restorable, Shop, Source, Tenancy, Tenants, Wanted, Workers,
         },
+        encrypted::{CipherKeys, Frame, Freshness, Sealed, VECTOR_BYTES, Vault},
         records::{BACKUP_AGENT, BackupRecords, Claim, Standing, claim_of},
+        submission::{Founded, Place},
     },
     services::LogFile,
     task_bucket::{
@@ -87,6 +90,19 @@ impl LogFile for Folder {
 
 impl Archive for Folder {
     type File = Self;
+    type Source = Self;
+
+    fn through_proxy(&self) -> Result<Self, Fault> {
+        Ok(self.clone())
+    }
+
+    fn open(&self, _: &Bytes) -> Operation<Self> {
+        settled(self.clone())
+    }
+
+    fn restorable(&self, _: Wanted<'_>) -> Operation<Option<Restorable>> {
+        settled(None)
+    }
 
     fn create_log(&self, _: Version, _: Version, _: i64) -> Operation<Self> {
         settled(self.clone())
@@ -101,23 +117,70 @@ impl Archive for Folder {
     }
 }
 
-struct Unsealed;
+impl Source for Folder {
+    fn name(&self) -> String {
+        LogFile::name(self)
+    }
 
-impl Sealer<Folder> for Unsealed {
-    fn write_key(&self, _: &Bytes) -> Operation<()> {
+    fn read_ranges(&self, _: Block) -> Operation<Bytes> {
+        settled(Bytes::copy_from_slice(&self.contents.borrow()))
+    }
+
+    fn read_logs(&self, block: Block) -> Operation<Bytes> {
+        self.read_ranges(block)
+    }
+}
+
+#[derive(Clone)]
+struct Nobody;
+
+impl Tenants for Nobody {
+    fn check(&self, _: &[u8]) -> Operation<()> {
         settled(())
     }
 
-    fn write_row(&self, _: &Bytes, _: &Bytes) -> Operation<()> {
-        settled(())
+    fn knows(&self, _: i64) -> Operation<Option<()>> {
+        settled(None)
+    }
+}
+
+struct Unlocked;
+
+impl Vault for Unlocked {
+    type Key = i64;
+
+    fn latest(&self, _: i64) -> Operation<CipherKeys<i64>> {
+        unreachable!("the backup is not encrypted")
     }
 
-    fn pad(&self) -> Operation<()> {
-        settled(())
+    fn freshness(&self, _: &i64) -> Freshness {
+        unreachable!("the backup is not encrypted")
     }
 
-    fn finish(&self) -> Operation<()> {
-        settled(())
+    fn domain(&self, key: &i64) -> i64 {
+        *key
+    }
+
+    fn vector(&self) -> [u8; VECTOR_BYTES] {
+        [0; VECTOR_BYTES]
+    }
+
+    fn frame(&self) -> Frame {
+        unreachable!("the backup is not encrypted")
+    }
+
+    fn seal(&self, _: &CipherKeys<i64>, _: &[u8; VECTOR_BYTES], _: &[u8]) -> Result<Sealed, Fault> {
+        unreachable!("the backup is not encrypted")
+    }
+}
+
+impl Unsealer for Unlocked {
+    fn domain(&self, _: &SealedBlock) -> Result<i64, Fault> {
+        unreachable!("the backup is not encrypted")
+    }
+
+    fn unseal(&self, _: SealedBlock) -> Operation<Bytes> {
+        unreachable!("the backup is not encrypted")
     }
 }
 
@@ -175,24 +238,18 @@ impl Workshop for Cellar {
     fn publish_tallies(&self) {}
 }
 
-impl Depot for Cellar {
-    type Archive = Folder;
-    type Tenants = ();
-    type Sealer = Unsealed;
-
-    fn knobs(&self) -> &Knobs {
-        &self.knobs
-    }
-
+impl Keeper for Cellar {
     fn read_limit(&self) -> i32 {
         1_000_000
+    }
+
+    fn row_bytes(&self) -> i64 {
+        self.knobs.row_bytes
     }
 
     fn milestones(&self) -> &Milestones {
         &self.desk.milestones
     }
-
-    fn meet_agent(&self) {}
 
     fn explain(&self, fault: Fault) -> String {
         format!("{fault:?}")
@@ -201,15 +258,40 @@ impl Depot for Cellar {
     fn database_of(&self, _: &Attempt) -> Store {
         self.folder.store.clone()
     }
+}
+
+impl Depot for Cellar {
+    type Archive = Folder;
+    type Tenants = Nobody;
+    type Vault = Unlocked;
+
+    fn knobs(&self) -> &Knobs {
+        &self.knobs
+    }
+
+    fn meet_agent(&self) {}
 
     fn archive(&self, _: &Bytes) -> Result<Folder, Fault> {
         Ok(self.folder.clone())
+    }
+
+    fn found(&self, _: &Place) -> Operation<Founded> {
+        unreachable!("the folder exists already")
+    }
+
+    fn describe(&self, _: &Place) -> Result<Bytes, Fault> {
+        unreachable!("the folder exists already")
+    }
+
+    fn standard_ranges(&self) -> Vec<KeyRange> {
+        Vec::new()
     }
 
     fn configuration(&self, _: &Store) -> Operation<Configuration> {
         settled(Configuration {
             workers: Workers::Disabled,
             encryption: Encryption::Off,
+            tenancy: Tenancy::Other,
         })
     }
 
@@ -217,12 +299,12 @@ impl Depot for Cellar {
         settled(())
     }
 
-    fn tenants(&self, _: &Store) -> Operation<()> {
-        settled(())
+    fn tenants(&self, _: &Store) -> Operation<Nobody> {
+        settled(Nobody)
     }
 
-    fn sealer(&self, _: &Store, _: Encryption, _: Option<&()>, _: &Folder, _: i64) -> Unsealed {
-        Unsealed
+    fn vault(&self, _: &Store) -> Unlocked {
+        Unlocked
     }
 }
 
@@ -249,6 +331,11 @@ fn cellar(bench: &Bench) -> Cellar {
             dispatched_tasks: 10,
             dispatch_seconds: 1,
             poll_seconds: 1,
+            restore_tasks: 10,
+            restore_batch: 10,
+            restore_write_bytes: 1_000_000,
+            restore_ranges: 10,
+            spin_seconds: 0.1,
             highest_priority: 1,
         }),
     }
@@ -275,7 +362,7 @@ async fn back_up(shop: Shop<Cellar>, range: KeyRange) -> Result<(), Fault> {
             completion: Completion::Signalling(Bytes::new()),
             at: None,
         };
-        shop.begin_range_order(transaction, &records, order).await
+        back_range::begin_range_order(&shop, transaction, &records, order).await
     })
     .await
     .map(|_| ())?;

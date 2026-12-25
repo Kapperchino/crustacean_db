@@ -9,11 +9,14 @@ use crustacean_runtime::{
 };
 
 use crate::{
-    database::{Database, Dialect, Privilege, Transaction, persevere, transact},
+    database::{Privilege, Transaction, transact},
+    file::{decoding::Unsealer, encrypted::Vault},
     file::{
         logs::Blocks,
         records::{BackupRecords, Binding, JOB, Mishap, Records},
+        restoring::records::RestoreFile,
         schema::{MISSING, Parameter, Setting},
+        submission::{Founded, Place},
     },
     services::LogFile,
     task_bucket::{
@@ -47,6 +50,11 @@ pub struct Knobs {
     pub dispatched_tasks: i64,
     pub dispatch_seconds: i64,
     pub poll_seconds: i64,
+    pub restore_tasks: i64,
+    pub restore_batch: i64,
+    pub restore_write_bytes: i64,
+    pub restore_ranges: i64,
+    pub spin_seconds: f64,
     pub highest_priority: u32,
 }
 
@@ -80,6 +88,13 @@ impl Encryption {
 pub struct Configuration {
     pub workers: Workers,
     pub encryption: Encryption,
+    pub tenancy: Tenancy,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tenancy {
+    Required,
+    Other,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -112,44 +127,79 @@ pub struct Manifest {
 
 pub trait Archive: Clone + 'static {
     type File: LogFile;
+    type Source: Source;
 
+    fn through_proxy(&self) -> Result<Self, Fault>;
+    fn open(&self, name: &Bytes) -> Operation<Self::Source>;
+    fn restorable(&self, wanted: Wanted<'_>) -> Operation<Option<Restorable>>;
     fn create_log(&self, begin: Version, end: Version, block_bytes: i64) -> Operation<Self::File>;
     fn create_range(&self, name: RangeFileName) -> Operation<Self::File>;
     fn conclude_snapshot(&self, manifest: &Manifest) -> Operation<()>;
 }
 
-pub trait Sealer<F>: 'static {
-    fn write_key(&self, key: &Bytes) -> Operation<()>;
-    fn write_row(&self, key: &Bytes, value: &Bytes) -> Operation<()>;
-    fn pad(&self) -> Operation<()>;
-    fn finish(&self) -> Operation<()>;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Block {
+    pub offset: i64,
+    pub bytes: i64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Consistency {
+    LogsOnly,
+    Complete,
+}
+
+pub struct Wanted<'a> {
+    pub version: Version,
+    pub begin: Version,
+    pub ranges: &'a [KeyRange],
+    pub consistency: Consistency,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Restorable {
+    pub snapshot_begin: Version,
+    pub ranges: Vec<RestoreFile>,
+    pub logs: Vec<RestoreFile>,
+}
+
+pub trait Tenants: Clone + 'static {
+    fn check(&self, key: &[u8]) -> Operation<()>;
+    fn knows(&self, tenant: i64) -> Operation<Option<()>>;
+}
+
+pub trait Source: 'static {
+    fn name(&self) -> String;
+    fn read_ranges(&self, block: Block) -> Operation<Bytes>;
+    fn read_logs(&self, block: Block) -> Operation<Bytes>;
+}
+
+pub type SourceOf<D> = <<D as Depot>::Archive as Archive>::Source;
 pub type FileOf<D> = <<D as Depot>::Archive as Archive>::File;
 
-pub trait Depot: Workshop {
-    type Archive: Archive;
-    type Tenants: Clone + 'static;
-    type Sealer: Sealer<FileOf<Self>>;
-
-    fn knobs(&self) -> &Knobs;
+pub trait Keeper: Workshop {
     fn read_limit(&self) -> i32;
+    fn row_bytes(&self) -> i64;
     fn milestones(&self) -> &Milestones;
-    fn meet_agent(&self);
     fn explain(&self, fault: Fault) -> String;
     fn database_of(&self, transaction: &TransactionOf<Self>) -> Self::Database;
+}
+
+pub trait Depot: Keeper {
+    type Archive: Archive;
+    type Tenants: Tenants;
+    type Vault: Vault + Unsealer;
+
+    fn knobs(&self) -> &Knobs;
+    fn meet_agent(&self);
     fn archive(&self, described: &Bytes) -> Result<Self::Archive, Fault>;
+    fn found(&self, place: &Place) -> Operation<Founded>;
+    fn describe(&self, place: &Place) -> Result<Bytes, Fault>;
+    fn standard_ranges(&self) -> Vec<KeyRange>;
     fn configuration(&self, database: &Self::Database) -> Operation<Configuration>;
     fn enable_workers(&self, database: &Self::Database) -> Operation<()>;
     fn tenants(&self, database: &Self::Database) -> Operation<Self::Tenants>;
-    fn sealer(
-        &self,
-        database: &Self::Database,
-        encryption: Encryption,
-        tenants: Option<&Self::Tenants>,
-        file: &FileOf<Self>,
-        block_bytes: i64,
-    ) -> Self::Sealer;
+    fn vault(&self, database: &Self::Database) -> Self::Vault;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -187,12 +237,12 @@ impl<'a> Errand<'a> {
     }
 }
 
-pub struct Shop<D: Depot> {
+pub struct Shop<D: Keeper> {
     pub depot: D,
     pub bucket: Rc<Bucket>,
 }
 
-impl<D: Depot> Clone for Shop<D> {
+impl<D: Keeper> Clone for Shop<D> {
     fn clone(&self) -> Self {
         Self {
             depot: self.depot.clone(),
@@ -201,16 +251,16 @@ impl<D: Depot> Clone for Shop<D> {
     }
 }
 
-impl<D: Depot> Shop<D> {
-    pub fn knobs(&self) -> &Knobs {
-        self.depot.knobs()
-    }
-
+impl<D: Keeper> Shop<D> {
     pub fn host(&self) -> &D::Host {
         self.depot.host()
     }
 
     pub fn milestone(&self, key: Bytes) -> Milestone {
+        let key = match key.is_empty() {
+            true => self.depot.unique_id().to_string().into(),
+            false => key,
+        };
         self.depot.milestones().find(key)
     }
 
@@ -236,6 +286,24 @@ impl<D: Depot> Shop<D> {
             .await
     }
 
+    pub async fn settle(
+        &self,
+        transaction: &TransactionOf<D>,
+        task: &D::Task,
+    ) -> Result<(), Fault> {
+        self.settle_with(self.done(task), transaction, task).await
+    }
+
+    pub async fn settle_with(
+        &self,
+        done: Milestone,
+        transaction: &TransactionOf<D>,
+        task: &D::Task,
+    ) -> Result<(), Fault> {
+        let reached = self.reach(done, transaction);
+        futures::try_join!(reached, async { self.finish(transaction, task) }).map(|_| ())
+    }
+
     pub fn finish(&self, transaction: &TransactionOf<D>, task: &D::Task) -> Result<(), Fault> {
         self.bucket.finish(transaction, task)
     }
@@ -248,6 +316,28 @@ impl<D: Depot> Shop<D> {
         self.bucket
             .keep_running(&self.depot, transaction, task)
             .await
+    }
+
+    pub async fn completion_key(
+        &self,
+        transaction: &TransactionOf<D>,
+        completion: Completion,
+    ) -> Result<Bytes, Fault> {
+        match completion {
+            Completion::Signalling(key) => Ok(key),
+            Completion::Joining(milestone) => {
+                let milestones = self.depot.milestones().clone();
+                milestone
+                    .joined(milestones, self.depot.clone(), transaction.clone())
+                    .await
+            }
+        }
+    }
+}
+
+impl<D: Depot> Shop<D> {
+    pub fn knobs(&self) -> &Knobs {
+        self.depot.knobs()
     }
 
     pub async fn open_archive(
@@ -270,22 +360,6 @@ impl<D: Depot> Shop<D> {
     pub fn priority_of(&self, task: &D::Task) -> Result<Priority, Fault> {
         let stored = task.find(task::PRIORITY);
         Priority::stored(stored.as_ref(), Priority(self.knobs().highest_priority))
-    }
-
-    pub async fn completion_key(
-        &self,
-        transaction: &TransactionOf<D>,
-        completion: Completion,
-    ) -> Result<Bytes, Fault> {
-        match completion {
-            Completion::Signalling(key) => Ok(key),
-            Completion::Joining(milestone) => {
-                let milestones = self.depot.milestones().clone();
-                milestone
-                    .joined(milestones, self.depot.clone(), transaction.clone())
-                    .await
-            }
-        }
     }
 
     pub async fn send(
@@ -422,13 +496,5 @@ impl<D: Depot> Shop<D> {
                 .set(transaction, &mishap)
         })
         .await
-    }
-
-    pub async fn persist<T>(
-        &self,
-        database: &D::Database,
-        attempt: impl AsyncFn(&TransactionOf<D>) -> Result<T, Fault>,
-    ) -> Result<T, Fault> {
-        persevere(&database.begin(Dialect::ReadsItsWrites), &ACCESS, attempt).await
     }
 }

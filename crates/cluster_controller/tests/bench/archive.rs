@@ -147,7 +147,7 @@ impl Database for Archive {
         draft
     }
 
-    fn discard_unbound(&self) {
+    fn discard_unbound(&self, _: Dialect) {
         self.shelves.deeds.borrow_mut().push(Deed::Discard);
     }
 }
@@ -198,6 +198,10 @@ impl Transaction for Draft {
         self.get(key)
     }
 
+    fn glance(&self, key: &[u8]) -> Operation<Option<Bytes>> {
+        self.get(key)
+    }
+
     fn scan(&self, range: &KeyRange, rows: usize) -> Operation<Rows> {
         let written = self.written.borrow();
         let found = written.iter().filter(|(key, _)| range.contains(key));
@@ -243,6 +247,10 @@ impl Transaction for Draft {
     }
 
     fn add(&self, _key: &[u8], _amount: i64) -> Result<(), Fault> {
+        Err(Fault::INTERNAL)
+    }
+
+    fn stamp(&self, _key: &[u8], _value: &[u8]) -> Result<(), Fault> {
         Err(Fault::INTERNAL)
     }
 

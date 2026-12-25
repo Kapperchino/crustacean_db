@@ -129,8 +129,6 @@ using CrustaceanTaskTransaction = Reference<ReadYourWritesTransaction>;
 
 constexpr int CRUSTACEAN_TASK_KEY_LENGTH = 32;
 
-bool crustaceanPortsTasks();
-bool crustaceanPortsFileTasks();
 
 template <class T, class Start, class... Arguments>
 Future<T> crustaceanTaskActor(Start start, Arguments... arguments) {

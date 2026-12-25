@@ -7,7 +7,7 @@ use crate::{
     database::{Privilege, Transaction},
     file::{
         depot::Knobs,
-        schema::{Directory, Parameter, Property, Stored, Tally},
+        schema::{Collection, Directory, Parameter, Property, Stored, Tally},
         status::BackupState,
     },
     packed::{Element, Packed},
@@ -156,6 +156,10 @@ impl Records {
 
     pub fn directory<K: Stored, V: Stored>(&self, name: &'static str) -> Directory<K, V> {
         Directory::at(self.space.pack(name.as_bytes()))
+    }
+
+    pub fn collection<T: Stored>(&self, name: &'static str) -> Collection<T> {
+        Collection::at(self.space.pack(name.as_bytes()))
     }
 
     pub fn tally(&self, name: &'static str) -> Tally {

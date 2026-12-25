@@ -77,13 +77,25 @@ impl Texts {
         self.array().map(u64::from_be_bytes)
     }
 
-    fn big_text(&mut self) -> Result<Bytes, Fault> {
+    pub fn big_text(&mut self) -> Result<Bytes, Fault> {
         let length = self.big_u32()?;
         self.take(length as usize)
     }
 
-    fn is_padding(&self) -> bool {
+    pub fn is_padding(&self) -> bool {
         self.rest.first().is_none_or(|byte| *byte == PADDING)
+    }
+
+    pub fn is_only_padding(&self) -> bool {
+        self.rest.iter().all(|byte| *byte == PADDING)
+    }
+
+    pub fn offset(&self) -> usize {
+        self.offset
+    }
+
+    pub fn rest(&self) -> Bytes {
+        self.rest.clone()
     }
 }
 
@@ -99,7 +111,7 @@ fn read_records<T>(
             while !texts.is_padding() {
                 records.push(read(texts)?);
             }
-            match texts.rest.iter().all(|byte| *byte == PADDING) {
+            match texts.is_only_padding() {
                 true => Ok(records),
                 false => Err(BAD_PADDING),
             }

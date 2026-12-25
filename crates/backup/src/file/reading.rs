@@ -11,7 +11,7 @@ use crustacean_runtime::{
 use crate::{
     channel::Channel,
     database::{Database, Dialect, Row, Rows, Selection, Transaction},
-    file::depot::{ACCESS, Depot},
+    file::depot::{ACCESS, Keeper},
 };
 
 const ROW_HEADER_BYTES: i64 = 24;
@@ -24,6 +24,7 @@ const SHORTENED: Site = Site {
 pub struct Chunk {
     pub rows: Vec<Row>,
     pub version: Version,
+    pub extent: Extent,
 }
 
 impl Chunk {
@@ -43,7 +44,7 @@ pub enum Ending {
     Silent,
 }
 
-pub struct Reading<D: Depot> {
+pub struct Reading<D: Keeper> {
     pub depot: D,
     pub database: D::Database,
     pub permits: Rc<Permits<D::Host>>,
@@ -52,13 +53,13 @@ pub struct Reading<D: Depot> {
     pub ending: Ending,
 }
 
-#[derive(Clone, Copy)]
-enum Extent {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Extent {
     Everything,
     Part,
 }
 
-impl<D: Depot> Reading<D> {
+impl<D: Keeper> Reading<D> {
     pub async fn run(self) -> Result<(), Fault> {
         let transaction = self.database.begin(Dialect::Native);
         let mut held = None;
@@ -98,7 +99,7 @@ impl<D: Depot> Reading<D> {
             .iter()
             .try_for_each(|privilege| transaction.claim(*privilege))?;
         drop(held.take());
-        let amount = i64::from(limit) + self.depot.knobs().row_bytes;
+        let amount = i64::from(limit) + self.depot.row_bytes();
         let permit = self.permits.clone().take(amount, Priority::DEFAULT_YIELD);
         let permit = held.insert(permit.await?);
         selection.bytes = Some(limit);
@@ -111,6 +112,7 @@ impl<D: Depot> Reading<D> {
         let chunk = Chunk {
             rows,
             version: transaction.read_version().await?,
+            extent,
         };
         permit.leave(chunk.bytes())?;
         self.chunks.send(Ok(chunk));

@@ -14,6 +14,7 @@ pub mod messages;
 pub mod packed;
 pub mod progress;
 pub mod pull;
+pub mod replica;
 pub mod restore;
 pub mod services;
 pub mod shift;

@@ -4,13 +4,15 @@ use crustacean_runtime::fault::Fault;
 
 use crate::{
     database::{Database, Dialect, Privilege, Transaction, persevere},
+    file::schema::Stored,
     packed::{Element, Packed},
     progress::Epoch,
     uid::Uid,
-    wire::Writer,
+    wire::{Reader, Writer},
 };
 
 const CONFIGURATIONS: &[u8] = b"\xff\x02/backup-agent/uid->config/";
+const LISTED_PROTOCOL: u64 = 0x0fdb_00b0_6201_0001;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config(Bytes);
@@ -149,5 +151,64 @@ impl Ranges {
             },
         )
         .await
+    }
+}
+
+impl Ranges {
+    pub fn merged(ranges: &[KeyRange]) -> Result<Self, Fault> {
+        let mut sorted: Vec<&KeyRange> = ranges
+            .iter()
+            .filter(|range| range.begin() < range.end())
+            .collect();
+        sorted.sort_by(|left, right| left.begin().cmp(right.begin()));
+        sorted
+            .into_iter()
+            .try_fold(Vec::<KeyRange>::new(), |mut merged, range| {
+                match merged.pop() {
+                    Some(last) if range.begin() <= last.end() => {
+                        let end = last.end().max(range.end()).clone();
+                        let joined = KeyRange::new(last.begin().clone(), end);
+                        merged.push(joined.map_err(Fault::genuine)?);
+                    }
+                    last => {
+                        merged.extend(last);
+                        merged.push(range.clone());
+                    }
+                }
+                Ok(merged)
+            })
+            .map(Self)
+    }
+
+    pub fn listed(&self) -> Bytes {
+        let count = Writer::default()
+            .u64(LISTED_PROTOCOL)
+            .i32(self.0.len() as i32);
+        self.0.iter().fold(count, Writer::range).finish()
+    }
+
+    pub fn from_list(list: &Bytes) -> Result<Self, Fault> {
+        let mut reader = Reader::versioned(list)?;
+        let count = reader.i32()?;
+        (0..count)
+            .map(|_| reader.range())
+            .collect::<Result<_, _>>()
+            .map(Self)
+    }
+
+    pub fn is_apart(&self) -> bool {
+        self.0
+            .windows(2)
+            .all(|pair| pair[0].end() < pair[1].begin())
+    }
+}
+
+impl Stored for Ranges {
+    fn packed(&self) -> Bytes {
+        self.into()
+    }
+
+    fn unpacked(value: &Bytes) -> Result<Self, Fault> {
+        value.try_into()
     }
 }

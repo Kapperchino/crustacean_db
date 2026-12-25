@@ -1,5 +1,5 @@
 use bytes::Bytes;
-use crustacean_core::{tag::Tag, version::Version};
+use crustacean_core::{key::KeyRange, tag::Tag, version::Version};
 use crustacean_runtime::fault::Fault;
 
 #[derive(Clone, Copy, Debug)]
@@ -45,6 +45,20 @@ impl<'a> Reader<'a> {
         self.array::<{ Tag::ENCODED_SIZE }>().map(Tag::from)
     }
 
+    pub fn text(&mut self) -> Result<&'a [u8], Fault> {
+        let length = self.i32()?;
+        self.bytes(length as usize)
+    }
+
+    pub fn range(&mut self) -> Result<KeyRange, Fault> {
+        let (begin, end) = match (self.text()?, self.text()?) {
+            (successor @ [key @ .., 0], []) => (key, successor),
+            ends => ends,
+        };
+        let [begin, end] = [begin, end].map(Bytes::copy_from_slice);
+        KeyRange::new(begin, end).map_err(Fault::genuine)
+    }
+
     pub fn array<const N: usize>(&mut self) -> Result<[u8; N], Fault> {
         self.bytes(N)
             .map(|taken| std::array::from_fn(|index| taken[index]))
@@ -82,6 +96,14 @@ impl Writer {
 
     pub fn text(self, contents: &[u8]) -> Self {
         self.i32(contents.len() as i32).bytes(contents)
+    }
+
+    pub fn range(self, range: &KeyRange) -> Self {
+        let (begin, end) = (range.begin(), range.end());
+        match end.strip_suffix(b"\0") == Some(begin.as_ref()) {
+            true => self.text(end).text(b""),
+            false => self.text(begin).text(end),
+        }
     }
 
     pub fn finish(self) -> Bytes {

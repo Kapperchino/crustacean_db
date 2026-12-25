@@ -30,6 +30,7 @@ pub struct Selection {
     pub end: KeySelector,
     pub rows: Option<i32>,
     pub bytes: Option<i32>,
+    pub least_rows: i32,
     pub isolation: Isolation,
     pub direction: Direction,
 }
@@ -43,6 +44,7 @@ impl From<&KeyRange> for Selection {
             end,
             rows: None,
             bytes: None,
+            least_rows: 1,
             isolation: Isolation::Serializable,
             direction: Direction::Forward,
         }
@@ -89,13 +91,14 @@ pub trait Database: Clone + 'static {
     type Transaction: Transaction;
 
     fn begin(&self, dialect: Dialect) -> Self::Transaction;
-    fn discard_unbound(&self);
+    fn discard_unbound(&self, dialect: Dialect);
 }
 
 pub trait Transaction: Clone + 'static {
     fn claim(&self, privilege: Privilege) -> Result<(), Fault>;
     fn get(&self, key: &[u8]) -> Operation<Option<Bytes>>;
     fn property(&self, key: &[u8]) -> Operation<Option<Bytes>>;
+    fn glance(&self, key: &[u8]) -> Operation<Option<Bytes>>;
     fn scan(&self, range: &KeyRange, rows: usize) -> Operation<Rows>;
     fn properties(&self, range: &KeyRange, rows: usize) -> Operation<Rows> {
         self.scan(range, rows)
@@ -106,6 +109,7 @@ pub trait Transaction: Clone + 'static {
     fn watch(&self, key: &[u8]) -> Operation<()>;
     fn set(&self, key: &[u8], value: &[u8]) -> Result<(), Fault>;
     fn add(&self, key: &[u8], amount: i64) -> Result<(), Fault>;
+    fn stamp(&self, key: &[u8], value: &[u8]) -> Result<(), Fault>;
     fn clear(&self, range: &KeyRange) -> Result<(), Fault>;
     fn guard_reads(&self, range: &KeyRange) -> Result<(), Fault>;
     fn guard_writes(&self, range: &KeyRange) -> Result<(), Fault>;

@@ -3,7 +3,10 @@ use std::fmt::{Display, Formatter, Result};
 use bytes::Bytes;
 use crustacean_runtime::{event::Value, fault::Fault};
 
-use crate::wire::{Reader, Writer};
+use crate::{
+    file::schema::Stored,
+    wire::{Reader, Writer},
+};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
@@ -36,5 +39,15 @@ impl Display for Uid {
 impl From<Uid> for Value {
     fn from(uid: Uid) -> Self {
         Self::from(format!("{:016x}", uid.0[0]))
+    }
+}
+
+impl Stored for Uid {
+    fn packed(&self) -> Bytes {
+        self.bytes().packed()
+    }
+
+    fn unpacked(value: &Bytes) -> std::result::Result<Self, Fault> {
+        Self::read(&mut Reader::new(&Bytes::unpacked(value)?))
     }
 }

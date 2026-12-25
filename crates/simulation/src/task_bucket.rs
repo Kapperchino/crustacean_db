@@ -5,6 +5,7 @@ use crustacean_backup::{
     database::{Privilege, Row},
     file::{craft::FileCraft, depot::Shop},
     keys,
+    replica::craft::ReplicaCraft,
     subspace::Subspace,
     task_bucket::{
         agent::{Activity, Agent, Work},
@@ -17,19 +18,20 @@ use crustacean_backup::{
 };
 use crustacean_core::version::Version;
 use crustacean_exported::exported;
-use crustacean_runtime::{fault::Fault, host::Operation};
+use crustacean_runtime::{fault::Fault, host::Operation, promise::Promised};
 use futures::{FutureExt, TryFutureExt};
 
 use crate::{
     database::{FlowDatabase, FlowTransaction, RawDatabase, RawTransaction},
-    file_backup::{FlowDepot, ported_craft},
+    file_backup::FlowDepot,
     flow::{Delivery, Outcome, RawCompletion, RawOperation, finished},
     host::FlowHost,
     memory::{Collector, Items, collected, flagged},
+    replica::FlowMirror,
 };
 
 type RawTask = c_void;
-type RawWorkshop = c_void;
+pub type RawWorkshop = c_void;
 type RawCraft = c_void;
 type RawPoll = c_void;
 
@@ -189,7 +191,7 @@ pub struct FlowWorkshop {
 }
 
 impl FlowWorkshop {
-    fn raw(&self) -> *mut RawWorkshop {
+    pub fn raw(&self) -> *mut RawWorkshop {
         self.owned.0
     }
 
@@ -207,11 +209,17 @@ impl FlowWorkshop {
 pub enum FlowCraft {
     Upstream(UpstreamCraft),
     File(PortedCraft),
+    Replica(PortedReplicaCraft),
 }
 
 pub struct PortedCraft {
     craft: FileCraft,
     shop: Shop<FlowDepot>,
+}
+
+pub struct PortedReplicaCraft {
+    craft: ReplicaCraft,
+    shop: Shop<FlowMirror>,
 }
 
 pub struct UpstreamCraft {
@@ -248,13 +256,18 @@ impl Workshop for FlowWorkshop {
     }
 
     fn craft(&self, kind: Option<&Bytes>) -> Result<Option<FlowCraft>, Fault> {
-        let ported = kind.and_then(|kind| ported_craft(kind));
-        Ok(match ported {
-            Some(craft) => Some(FlowCraft::File(PortedCraft {
+        let file = kind.and_then(|kind| FileCraft::named(kind));
+        let replica = kind.and_then(|kind| ReplicaCraft::named(kind));
+        Ok(match (file, replica) {
+            (Some(craft), _) => Some(FlowCraft::File(PortedCraft {
                 craft,
                 shop: FlowDepot::open(self.clone()),
             })),
-            None => {
+            (None, Some(craft)) => Some(FlowCraft::Replica(PortedReplicaCraft {
+                craft,
+                shop: FlowMirror::open(self.clone()),
+            })),
+            (None, None) => {
                 let craft = kind.map_or(std::ptr::null_mut(), |kind| unsafe {
                     crustacean_task_craft(kind.as_ref().into())
                 });
@@ -284,6 +297,9 @@ impl<W: Workshop<Database = FlowDatabase, Task = FlowTask>> Craft<W> for FlowCra
             Self::File(PortedCraft { craft, shop }) => {
                 craft.execute(shop.clone(), database.clone(), task.clone())
             }
+            Self::Replica(PortedReplicaCraft { craft, shop }) => {
+                craft.execute(shop.clone(), database.clone(), task.clone())
+            }
         }
     }
 
@@ -291,6 +307,9 @@ impl<W: Workshop<Database = FlowDatabase, Task = FlowTask>> Craft<W> for FlowCra
         match self {
             Self::Upstream(upstream) => upstream.finish(transaction, task),
             Self::File(PortedCraft { craft, shop }) => {
+                craft.finish(shop.clone(), transaction.clone(), task.clone())
+            }
+            Self::Replica(PortedReplicaCraft { craft, shop }) => {
                 craft.finish(shop.clone(), transaction.clone(), task.clone())
             }
         }
@@ -302,6 +321,7 @@ impl<W: Workshop<Database = FlowDatabase, Task = FlowTask>> Craft<W> for FlowCra
             Self::File(PortedCraft { craft, shop }) => {
                 craft.blame(shop.clone(), database.clone(), task.clone(), fault)
             }
+            Self::Replica(_) => Promised::settled(Ok(())).boxed_local(),
         }
     }
 }
@@ -416,7 +436,7 @@ impl RawBucket {
         }
     }
 
-    unsafe fn open(&self) -> (FlowWorkshop, Bucket) {
+    pub unsafe fn open(&self) -> (FlowWorkshop, Bucket) {
         unsafe { (self.office.to_workshop(), self.to_bucket()) }
     }
 

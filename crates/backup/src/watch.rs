@@ -72,7 +72,10 @@ async fn observation<C: Cluster>(
     state: Rc<State<C>>,
     until: Until,
 ) -> Result<Announced<Presence>, Fault> {
-    state.cluster.database().discard_unbound();
+    state
+        .cluster
+        .database()
+        .discard_unbound(Dialect::ReadsItsWrites);
     let changed = Slot::default();
     let mut glimpse = Glimpse::Outdated;
     while let Glimpse::Outdated = glimpse {

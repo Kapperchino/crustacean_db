@@ -21,40 +21,38 @@ pub const TRADE: Trade = Trade {
     version: 1,
 };
 
-impl<D: Depot> Shop<D> {
-    pub async fn order_completion(
-        &self,
-        transaction: &TransactionOf<D>,
-        records: &BackupRecords,
-        after: Milestone,
-    ) -> Result<Bytes, Fault> {
-        let errand = Errand {
-            after: Some(after),
-            ..Errand::new(TRADE, &records.0, Completion::Signalling(Bytes::new()))
-        };
-        self.send(transaction, errand).await
-    }
+pub async fn order_completion<D: Depot>(
+    shop: &Shop<D>,
+    transaction: &TransactionOf<D>,
+    records: &BackupRecords,
+    after: Milestone,
+) -> Result<Bytes, Fault> {
+    let errand = Errand {
+        after: Some(after),
+        ..Errand::new(TRADE, &records.0, Completion::Signalling(Bytes::new()))
+    };
+    shop.send(transaction, errand).await
+}
 
-    pub async fn forget_started(
-        &self,
-        transaction: &TransactionOf<D>,
-        job: Uid,
-    ) -> Result<(), Fault> {
-        let started = transaction.get(STARTED).await?;
-        let Jobs(mut jobs) = started
-            .as_ref()
-            .map_or(Ok(Jobs::default()), Jobs::try_from)?;
-        if let Some(index) = jobs.iter().position(|started| started.id == job) {
-            jobs.remove(index);
+pub async fn forget_started<D: Depot>(
+    shop: &Shop<D>,
+    transaction: &TransactionOf<D>,
+    job: Uid,
+) -> Result<(), Fault> {
+    let started = transaction.get(STARTED).await?;
+    let Jobs(mut jobs) = started
+        .as_ref()
+        .map_or(Ok(Jobs::default()), Jobs::try_from)?;
+    if let Some(index) = jobs.iter().position(|started| started.id == job) {
+        jobs.remove(index);
+    }
+    match jobs.is_empty() {
+        true => {
+            shop.host()
+                .report(unsigned(Severity::Info, c"ClearBackup").detail(c"BackupID", job));
+            transaction.clear(&KeyRange::single(Bytes::from_static(STARTED)))
         }
-        match jobs.is_empty() {
-            true => {
-                self.host()
-                    .report(unsigned(Severity::Info, c"ClearBackup").detail(c"BackupID", job));
-                transaction.clear(&KeyRange::single(Bytes::from_static(STARTED)))
-            }
-            false => transaction.set(STARTED, &Bytes::from(&Jobs(jobs))),
-        }
+        false => transaction.set(STARTED, &Bytes::from(&Jobs(jobs))),
     }
 }
 
@@ -78,7 +76,7 @@ pub async fn finish<D: Depot>(
     };
     futures::try_join!(
         erasure.perform(shop.host(), &transaction),
-        shop.forget_started(&transaction, records.job()),
+        forget_started(&shop, &transaction, records.job()),
     )?;
     records.state().set(&transaction, &BackupState::Completed)?;
     shop.finish(&transaction, &task)?;

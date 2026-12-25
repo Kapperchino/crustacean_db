@@ -1,3 +1,5 @@
+use crate::file::dispatch_logs::note_restorable;
+use crate::file::snapshot::order_snapshot;
 use std::{
     cell::{Cell, OnceCell},
     collections::BTreeMap,
@@ -40,21 +42,19 @@ const SMALL_PAGES: Site = Site {
 };
 const PAGE_ROWS: usize = 1_000_000;
 
-impl<D: Depot> Shop<D> {
-    pub async fn order_manifest(
-        &self,
-        transaction: &TransactionOf<D>,
-        records: &BackupRecords,
-        completion: Completion,
-        after: Milestone,
-    ) -> Result<Bytes, Fault> {
-        let errand = Errand {
-            priority: Priority(1),
-            after: Some(after),
-            ..Errand::new(TRADE, &records.0, completion)
-        };
-        self.send(transaction, errand).await
-    }
+pub async fn order_manifest<D: Depot>(
+    shop: &Shop<D>,
+    transaction: &TransactionOf<D>,
+    records: &BackupRecords,
+    completion: Completion,
+    after: Milestone,
+) -> Result<Bytes, Fault> {
+    let errand = Errand {
+        priority: Priority(1),
+        after: Some(after),
+        ..Errand::new(TRADE, &records.0, completion)
+    };
+    shop.send(transaction, errand).await
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -170,7 +170,7 @@ pub async fn finish<D: Depot>(
         records.first_snapshot_end().get(&transaction),
         records.tag().get(&transaction),
     )?;
-    shop.note_restorable(&transaction, tag, restorable)?;
+    note_restorable(&shop, &transaction, tag, restorable)?;
     if first.is_none() {
         let end = END.demand(&task)?;
         records.first_snapshot_end().set(&transaction, &end)?;
@@ -187,7 +187,7 @@ pub async fn finish<D: Depot>(
             let completion = Completion::Signalling(done.key().clone());
             futures::try_join!(
                 records.begin_snapshot(&transaction, shop.knobs(), Interval::Usual),
-                shop.order_snapshot(&transaction, &records, completion, None, None),
+                order_snapshot(&shop, &transaction, &records, completion, None, None),
             )?;
         }
     }

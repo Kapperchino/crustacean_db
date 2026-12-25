@@ -6,6 +6,7 @@ use crustacean_runtime::{
     host::{Host, Operation},
     priority::Priority,
     promise::Promised,
+    shared::Shared,
     trigger::Watched,
 };
 use futures::future::{Either, select};
@@ -154,9 +155,10 @@ impl<O: Office> Visits<O> {
         known: Identity,
         visitor: Visiting<O>,
     ) -> Result<(), Fault> {
+        let silence = Shared::launch(self.clone().silence());
         self.lobby.enter();
         self.audience.admit(&visitor);
-        let farewell = self.farewell(known).await?;
+        let farewell = self.farewell(known, silence.promised()).await?;
         self.audience.dismiss(&visitor);
         match farewell {
             Farewell::Informed => self.audience.inform(visitor),
@@ -198,15 +200,22 @@ impl<O: Office> Visits<O> {
             .map_or(Watch::Waiting, |_| Watch::Finished)
     }
 
-    async fn farewell(&self, known: Identity) -> Result<Farewell, Fault> {
-        let mut silence = pin!(self.contact.lost(self.office.host()));
+    async fn silence(self: Rc<Self>) -> Result<(), Fault> {
+        self.contact.lost(self.office.host()).await
+    }
+
+    async fn farewell(
+        &self,
+        known: Identity,
+        mut silence: Promised<()>,
+    ) -> Result<Farewell, Fault> {
         let mut farewell = match self.audience.bulletin() {
             Bulletin::Redirection => Some(Farewell::Uninformed),
             Bulletin::Unwritten | Bulletin::Current(_) => None,
         };
         while farewell.is_none() {
             let news = pin!(async { select(self.audience.next_bulletin(), self.patience()).await });
-            farewell = match select(silence.as_mut(), news).await {
+            farewell = match select(&mut silence, news).await {
                 Either::Left((silence, _)) => silence.map(|()| Some(Farewell::Stuck))?,
                 Either::Right((Either::Left((news, _)), _)) => {
                     news.map(|()| self.informed(known))?

@@ -1,6 +1,6 @@
 use bytes::Bytes;
 use crustacean_backup::{
-    database::{Database, Privilege, Row, Transaction},
+    database::{Database, Dialect, Privilege, Row, Transaction},
     wire::Reader,
 };
 use crustacean_core::{key::KeyRange, version::Version};
@@ -43,7 +43,7 @@ pub async fn watch_latency_bands(desk: impl LatencyDesk) -> Result<(), Fault> {
         renewal: Renewal::Replacement,
     };
     let database = desk.database(Connection::Broadcast);
-    database.discard_unbound();
+    database.discard_unbound(Dialect::ReadsItsWrites);
     vigil
         .keep(
             &database,
@@ -155,7 +155,7 @@ pub async fn watch_settings(desk: impl SettingsDesk) -> Result<(), Fault> {
         renewal: Renewal::Replacement,
     };
     let database = desk.database(Connection::Broadcast);
-    database.discard_unbound();
+    database.discard_unbound(Dialect::ReadsItsWrites);
     vigil
         .keep(
             &database,

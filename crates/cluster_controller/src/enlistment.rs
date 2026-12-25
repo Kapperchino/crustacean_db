@@ -161,7 +161,7 @@ fn adopt(roll: &impl Roll, rows: &[Row]) -> Result<(), Fault> {
 async fn upgrade<R: Roll>(roll: &R) -> Result<<R::Database as Database>::Transaction, Fault> {
     let database = roll.database(Connection::Broadcast);
     let transaction = database.begin(Dialect::ReadsItsWrites);
-    database.discard_unbound();
+    database.discard_unbound(Dialect::ReadsItsWrites);
     persevere(
         &transaction,
         PRIVILEGES,

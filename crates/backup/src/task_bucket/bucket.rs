@@ -556,6 +556,7 @@ fn last_before(
         end,
         rows: Some(1),
         bytes: None,
+        least_rows: 1,
         isolation: Isolation::Snapshot,
         direction: Direction::Reverse,
     });

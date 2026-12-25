@@ -2,7 +2,13 @@ use bytes::Bytes;
 use crustacean_core::error::ErrorCode;
 use crustacean_runtime::fault::Fault;
 
-use crate::{file::depot::Sealer, services::LogFile};
+use crate::{
+    file::{
+        depot::Tenants,
+        encrypted::{EncryptedBlocks, Vault},
+    },
+    services::LogFile,
+};
 
 const LOG_VERSION: [u8; 4] = 2001_u32.to_le_bytes();
 const RANGE_VERSION: [u8; 4] = 1001_u32.to_le_bytes();
@@ -120,12 +126,12 @@ impl<F: LogFile> RangeBlocks<F> {
     }
 }
 
-pub enum RangeWriter<F, S> {
+pub enum RangeWriter<F, V: Vault, T> {
     Plain(RangeBlocks<F>),
-    Sealed(S),
+    Sealed(EncryptedBlocks<F, V, T>),
 }
 
-impl<F: LogFile, S: Sealer<F>> RangeWriter<F, S> {
+impl<F: LogFile, V: Vault, T: Tenants> RangeWriter<F, V, T> {
     pub async fn write_key(&mut self, key: &Bytes) -> Result<(), Fault> {
         match self {
             Self::Plain(blocks) => blocks.write_key(key).await,
@@ -140,14 +146,14 @@ impl<F: LogFile, S: Sealer<F>> RangeWriter<F, S> {
         }
     }
 
-    pub async fn pad(&self) -> Result<(), Fault> {
+    pub async fn pad(&mut self) -> Result<(), Fault> {
         match self {
             Self::Plain(blocks) => blocks.blocks.pad().await,
             Self::Sealed(sealer) => sealer.pad().await,
         }
     }
 
-    pub async fn finish(&self) -> Result<(), Fault> {
+    pub async fn finish(&mut self) -> Result<(), Fault> {
         match self {
             Self::Plain(_) => Ok(()),
             Self::Sealed(sealer) => sealer.finish().await,

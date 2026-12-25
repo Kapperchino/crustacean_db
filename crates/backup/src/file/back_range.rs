@@ -20,6 +20,7 @@ use crustacean_runtime::{
 use crate::{
     actor::Actor,
     database::{Database, Dialect, Row, Transaction, persevere, transact},
+    file::encrypted::{Domains, EncryptedBlocks},
     file::{
         depot::{
             ACCESS, Archive, Completion, Depot, Encryption, Errand, FileOf, RangeFileName,
@@ -65,32 +66,30 @@ pub struct RangeOrder {
     pub at: Option<Version>,
 }
 
-impl<D: Depot> Shop<D> {
-    pub fn begin_range_order(
-        &self,
-        transaction: &TransactionOf<D>,
-        records: &BackupRecords,
-        order: RangeOrder,
-    ) -> Actor<Bytes> {
-        let (shop, transaction) = (self.clone(), transaction.clone());
-        let records = records.clone();
-        Actor::launch(async move {
-            let settings = [
-                BEGIN.to(order.range.begin()),
-                END.to(order.range.end()),
-                SPLITS.to(&false),
-            ];
-            let errand = Errand {
-                priority: order.priority,
-                settings: settings
-                    .into_iter()
-                    .chain(order.at.map(|at| SCHEDULED_AT.to(&at)))
-                    .collect(),
-                ..Errand::new(TRADE, &records.0, order.completion)
-            };
-            shop.send(&transaction, errand).await
-        })
-    }
+pub fn begin_range_order<D: Depot>(
+    shop: &Shop<D>,
+    transaction: &TransactionOf<D>,
+    records: &BackupRecords,
+    order: RangeOrder,
+) -> Actor<Bytes> {
+    let (shop, transaction) = (shop.clone(), transaction.clone());
+    let records = records.clone();
+    Actor::launch(async move {
+        let settings = [
+            BEGIN.to(order.range.begin()),
+            END.to(order.range.end()),
+            SPLITS.to(&false),
+        ];
+        let errand = Errand {
+            priority: order.priority,
+            settings: settings
+                .into_iter()
+                .chain(order.at.map(|at| SCHEDULED_AT.to(&at)))
+                .collect(),
+            ..Errand::new(TRADE, &records.0, order.completion)
+        };
+        shop.send(&transaction, errand).await
+    })
 }
 
 fn described<D: Depot>(
@@ -201,7 +200,7 @@ struct Copying<D: Depot> {
 
 struct Draft<D: Depot> {
     file: FileOf<D>,
-    writer: RangeWriter<FileOf<D>, D::Sealer>,
+    writer: RangeWriter<FileOf<D>, D::Vault, D::Tenants>,
     version: Version,
     keys: usize,
 }
@@ -293,11 +292,13 @@ impl<D: Depot> Copying<D> {
             });
         let mut writer = match beginning.encryption {
             Encryption::Off => RangeWriter::Plain(RangeBlocks::new(file.clone(), block_bytes)),
-            mode => RangeWriter::Sealed(shop.depot.sealer(
-                &self.database,
-                mode,
-                self.tenants.as_ref(),
-                &file,
+            encryption => RangeWriter::Sealed(EncryptedBlocks::new(
+                file.clone(),
+                shop.depot.vault(&self.database),
+                Domains {
+                    encryption,
+                    tenants: self.tenants.clone(),
+                },
                 block_bytes,
             )),
         };
@@ -446,7 +447,7 @@ async fn split<D: Depot>(
             completion: Completion::Joining(done.clone()),
             at,
         };
-        Ok::<_, Fault>(shop.begin_range_order(transaction, &records, order))
+        Ok::<_, Fault>(begin_range_order(shop, transaction, &records, order))
     };
     let mut added = Vec::new();
     let mut next = begin.clone();

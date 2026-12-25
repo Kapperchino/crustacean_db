@@ -5,11 +5,10 @@ use crustacean_core::{error::ErrorCode, key::KeyRange, version::Version};
 use crustacean_runtime::fault::Fault;
 
 use crate::{
-    config::{Ranges, packed_number, unpacked_number},
+    config::{packed_number, unpacked_number},
     database::{Row, Rows, Transaction},
     packed::{Element, Packed},
     task_bucket::task::Task,
-    uid::Uid,
     wire::Reader,
 };
 
@@ -60,23 +59,15 @@ impl Stored for Bytes {
     }
 }
 
-impl Stored for Uid {
+impl Stored for KeyRange {
     fn packed(&self) -> Bytes {
-        self.bytes().packed()
+        [self.begin().packed(), self.end().packed()].concat().into()
     }
 
     fn unpacked(value: &Bytes) -> Result<Self, Fault> {
-        Self::read(&mut Reader::new(&Bytes::unpacked(value)?))
-    }
-}
-
-impl Stored for Ranges {
-    fn packed(&self) -> Bytes {
-        self.into()
-    }
-
-    fn unpacked(value: &Bytes) -> Result<Self, Fault> {
-        value.try_into()
+        let range = Packed::try_from(value)?;
+        let [begin, end] = [range.element(0)?.text()?, range.element(1)?.text()?];
+        Self::new(begin.clone(), end.clone()).map_err(Fault::genuine)
     }
 }
 
@@ -127,6 +118,10 @@ impl Tally {
 
     pub fn set(&self, transaction: &impl Transaction, count: i64) -> Result<(), Fault> {
         transaction.set(&self.0, &count.to_le_bytes())
+    }
+
+    pub fn clear(&self, transaction: &impl Transaction) -> Result<(), Fault> {
+        transaction.clear(&KeyRange::single(self.0.clone()))
     }
 
     pub fn add(&self, transaction: &impl Transaction, amount: i64) -> Result<(), Fault> {
@@ -202,6 +197,66 @@ impl<K: Stored, V: Stored> Directory<K, V> {
                 })
             })
             .collect()
+    }
+}
+
+pub struct Listing<T> {
+    pub items: Vec<T>,
+    pub extent: Extent,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Extent {
+    Whole,
+    Part,
+}
+
+pub struct Collection<T> {
+    prefix: Bytes,
+    kind: PhantomData<T>,
+}
+
+impl<T: Stored> Collection<T> {
+    pub fn at(prefix: Bytes) -> Self {
+        Self {
+            prefix,
+            kind: PhantomData,
+        }
+    }
+
+    pub fn insert(&self, transaction: &impl Transaction, item: &T) -> Result<usize, Fault> {
+        let key = self.key(item);
+        transaction.set(&key, b"").map(|()| key.len())
+    }
+
+    pub fn clear(&self, transaction: &impl Transaction) -> Result<(), Fault> {
+        transaction.clear(&KeyRange::starting_with(self.prefix.clone()))
+    }
+
+    pub async fn list(
+        &self,
+        transaction: &impl Transaction,
+        from: Option<&T>,
+        rows: usize,
+    ) -> Result<Listing<T>, Fault> {
+        let whole = KeyRange::starting_with(self.prefix.clone());
+        let begin = from.map_or(self.prefix.clone(), |item| self.key(item));
+        let range = KeyRange::new(begin, whole.end().clone()).map_err(Fault::genuine)?;
+        let (rows, extent) = match transaction.properties(&range, rows).await? {
+            Rows::Complete(rows) => (rows, Extent::Whole),
+            Rows::Limited(rows) => (rows, Extent::Part),
+        };
+        let items = rows
+            .iter()
+            .map(|row| T::unpacked(&row.key.slice(self.prefix.len()..)));
+        Ok(Listing {
+            items: items.collect::<Result<_, Fault>>()?,
+            extent,
+        })
+    }
+
+    fn key(&self, item: &T) -> Bytes {
+        [self.prefix.as_ref(), &item.packed()].concat().into()
     }
 }
 

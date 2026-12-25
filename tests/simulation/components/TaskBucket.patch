@@ -16,67 +16,67 @@
  Reference<TaskFuture> Task::getDoneFuture(Reference<FutureBucket> fb) {
  	return fb->unpack(params[reservedTaskParamKeyDone]);
  }
-@@ -41,6 +48,12 @@
+@@ -41,6 +48,10 @@
  	                    Reference<TaskBucket> tb,
  	                    Reference<FutureBucket> fb,
  	                    Reference<Task> task) override {
 +#ifdef CRUSTACEAN
-+		if (crustaceanPortsTasks()) {
-+			return crustaceanTaskActor<Void>(
-+			    crustacean_milestone_unblock, describeMilestones(fb, tb), toBackupTransaction(tr), task.getPtr());
-+		}
++		return crustaceanTaskActor<Void>(
++		    crustacean_milestone_unblock, describeMilestones(fb, tb), toBackupTransaction(tr), task.getPtr());
 +#endif
  		return _finish(tr, tb, fb, task);
  	};
  
-@@ -122,6 +135,17 @@
+@@ -122,6 +133,15 @@
  // be set for non-default constructor arguments.  To change this behavior look at all
  // Task() default constructions to see if they require params to be empty and call clear.
  Task::Task(Value type, uint32_t version, Value done, unsigned int priority) : extendMutex(1) {
 +#ifdef CRUSTACEAN
-+	if (crustaceanPortsTasks()) {
-+		crustacean_task_describe(this,
-+		                         toCrustacean(type),
-+		                         version,
-+		                         toCrustacean(done),
-+		                         priority,
-+		                         CLIENT_KNOBS->TASKBUCKET_MAX_PRIORITY);
-+		return;
-+	}
++	crustacean_task_describe(this,
++	                         toCrustacean(type),
++	                         version,
++	                         toCrustacean(done),
++	                         priority,
++	                         CLIENT_KNOBS->TASKBUCKET_MAX_PRIORITY);
++	return;
 +#endif
  	if (type.size())
  		params[Task::reservedTaskParamKeyType] = type;
  
-@@ -137,6 +161,13 @@
+@@ -137,6 +157,11 @@
  }
  
  uint32_t Task::getVersion() const {
 +#ifdef CRUSTACEAN
-+	if (crustaceanPortsTasks()) {
-+		CrustaceanOutcome version = crustacean_task_version(const_cast<Task*>(this));
-+		demand(version);
-+		return version.value;
-+	}
-+#endif
++	CrustaceanOutcome version = crustacean_task_version(const_cast<Task*>(this));
++	demand(version);
++	return version.value;
++#else
  	uint32_t version(0);
  	auto itor = params.find(Task::reservedTaskParamKeyVersion);
  	if (itor != params.end()) {
-@@ -149,6 +180,14 @@
+@@ -146,19 +171,42 @@
+ 	}
+ 
+ 	return version;
++#endif
  }
  
  unsigned int Task::getPriority() const {
 +#ifdef CRUSTACEAN
-+	if (crustaceanPortsTasks()) {
-+		CrustaceanOutcome priority =
-+		    crustacean_task_priority(const_cast<Task*>(this), CLIENT_KNOBS->TASKBUCKET_MAX_PRIORITY);
-+		demand(priority);
-+		return priority.value;
-+	}
-+#endif
++	CrustaceanOutcome priority =
++	    crustacean_task_priority(const_cast<Task*>(this), CLIENT_KNOBS->TASKBUCKET_MAX_PRIORITY);
++	demand(priority);
++	return priority.value;
++#else
  	unsigned int priority = 0;
  	auto i = params.find(Task::reservedTaskParamKeyPriority);
  	if (i != params.end())
-@@ -159,6 +198,21 @@
+ 		priority = std::min<int64_t>(BinaryReader::fromStringRef<int64_t>(i->value, Unversioned()),
+ 		                             CLIENT_KNOBS->TASKBUCKET_MAX_PRIORITY);
+ 	return priority;
++#endif
+ }
  
  class TaskBucketImpl {
  public:
@@ -98,10 +98,11 @@
  	ACTOR static Future<Optional<Key>> getTaskKey(Reference<ReadYourWritesTransaction> tr,
  	                                              Reference<TaskBucket> taskBucket,
  	                                              int priority = 0) {
-@@ -865,6 +919,18 @@
+@@ -864,6 +912,18 @@
+ 		return newTimeoutVersion;
  	}
  };
- 
++
 +#ifdef CRUSTACEAN
 +extern "C" void crustacean_task_workshop_publish(CrustaceanTaskWorkshop* workshop) {
 +	TaskBucketImpl::publish(workshop->bucket);
@@ -113,168 +114,143 @@
 +	return describeMilestones(workshop->futures, workshop->bucket);
 +}
 +#endif
-+
+ 
  TaskBucket::TaskBucket(const Subspace& subspace,
                         AccessSystemKeys sysAccess,
-                        PriorityBatch priorityBatch,
-@@ -880,6 +946,12 @@
+@@ -880,6 +940,10 @@
  TaskBucket::~TaskBucket() {}
  
  Future<Void> TaskBucket::clear(Reference<ReadYourWritesTransaction> tr) {
 +#ifdef CRUSTACEAN
-+	if (crustaceanPortsTasks()) {
-+		demand(crustacean_task_bucket_clear(TaskBucketImpl::describe(this), toBackupTransaction(tr)));
-+		return Void();
-+	}
++	demand(crustacean_task_bucket_clear(TaskBucketImpl::describe(this), toBackupTransaction(tr)));
++	return Void();
 +#endif
  	setOptions(tr);
  
  	tr->clear(prefix.range());
-@@ -888,6 +960,13 @@
+@@ -888,6 +952,11 @@
  }
  
  Future<Void> TaskBucket::changePause(Reference<ReadYourWritesTransaction> tr, bool pause) {
 +#ifdef CRUSTACEAN
-+	if (crustaceanPortsTasks()) {
-+		auto change = pause ? crustacean_task_bucket_pause : crustacean_task_bucket_resume;
-+		demand(change(TaskBucketImpl::describe(this), toBackupTransaction(tr)));
-+		return Void();
-+	}
++	auto change = pause ? crustacean_task_bucket_pause : crustacean_task_bucket_resume;
++	demand(change(TaskBucketImpl::describe(this), toBackupTransaction(tr)));
++	return Void();
 +#endif
  	setOptions(tr);
  
  	if (pause) {
-@@ -900,6 +979,13 @@
+@@ -900,6 +969,11 @@
  }
  
  Key TaskBucket::addTask(Reference<ReadYourWritesTransaction> tr, Reference<Task> task) {
 +#ifdef CRUSTACEAN
-+	if (crustaceanPortsTasks()) {
-+		return crustaceanTaskKey([&](uint8_t* key) {
-+			return crustacean_task_bucket_add(TaskBucketImpl::describe(this), toBackupTransaction(tr), task.getPtr(), key);
-+		});
-+	}
++	return crustaceanTaskKey([&](uint8_t* key) {
++		return crustacean_task_bucket_add(TaskBucketImpl::describe(this), toBackupTransaction(tr), task.getPtr(), key);
++	});
 +#endif
  	setOptions(tr);
  
  	Key key(deterministicRandom()->randomUniqueID().toString());
-@@ -924,6 +1010,12 @@
+@@ -924,6 +998,10 @@
  }
  
  void TaskBucket::setValidationCondition(Reference<Task> task, KeyRef vKey, KeyRef vValue) {
 +#ifdef CRUSTACEAN
-+	if (crustaceanPortsTasks()) {
-+		crustacean_task_bind(task.getPtr(), toCrustacean(vKey), toCrustacean(vValue));
-+		return;
-+	}
++	crustacean_task_bind(task.getPtr(), toCrustacean(vKey), toCrustacean(vValue));
++	return;
 +#endif
  	task->params[Task::reservedTaskParamValidKey] = vKey;
  	task->params[Task::reservedTaskParamValidValue] = vValue;
  }
-@@ -949,6 +1041,15 @@
+@@ -949,6 +1027,13 @@
  }
  
  Future<Key> TaskBucket::addTask(Reference<ReadYourWritesTransaction> tr, Reference<Task> task, KeyRef validationKey) {
 +#ifdef CRUSTACEAN
-+	if (crustaceanPortsTasks()) {
-+		return crustaceanTaskActor<Key>(crustacean_task_bucket_add_validated,
-+		                                TaskBucketImpl::describe(this),
-+		                                toBackupTransaction(tr),
-+		                                task.getPtr(),
-+		                                toCrustacean(validationKey));
-+	}
++	return crustaceanTaskActor<Key>(crustacean_task_bucket_add_validated,
++	                                TaskBucketImpl::describe(this),
++	                                toBackupTransaction(tr),
++	                                task.getPtr(),
++	                                toCrustacean(validationKey));
 +#endif
  	return actorAddTask(this, tr, task, validationKey);
  }
  
-@@ -961,14 +1062,36 @@
+@@ -961,14 +1046,30 @@
  }
  
  Future<Reference<Task>> TaskBucket::getOne(Reference<ReadYourWritesTransaction> tr) {
 +#ifdef CRUSTACEAN
-+	if (crustaceanPortsTasks()) {
-+		return map(crustaceanTaskActor<int64_t>(
-+		               crustacean_task_bucket_claim_one, TaskBucketImpl::describe(this), toBackupTransaction(tr)),
-+		           [](int64_t task) { return Reference<Task>(reinterpret_cast<Task*>(task)); });
-+	}
++	return map(crustaceanTaskActor<int64_t>(
++	               crustacean_task_bucket_claim_one, TaskBucketImpl::describe(this), toBackupTransaction(tr)),
++	           [](int64_t task) { return Reference<Task>(reinterpret_cast<Task*>(task)); });
 +#endif
  	return TaskBucketImpl::getOne(tr, Reference<TaskBucket>::addRef(this));
  }
  
  Future<bool> TaskBucket::doOne(Database cx, Reference<FutureBucket> futureBucket) {
 +#ifdef CRUSTACEAN
-+	if (crustaceanPortsTasks()) {
-+		return crustaceanTaskActor<bool>(
-+		    crustacean_task_agent_work_once, TaskBucketImpl::describe(this, futureBucket), toCrustacean(cx));
-+	}
++	return crustaceanTaskActor<bool>(
++	    crustacean_task_agent_work_once, TaskBucketImpl::describe(this, futureBucket), toCrustacean(cx));
 +#endif
  	return TaskBucketImpl::doOne(cx, Reference<TaskBucket>::addRef(this), futureBucket);
  }
  
  Future<bool> TaskBucket::doTask(Database cx, Reference<FutureBucket> futureBucket, Reference<Task> task) {
 +#ifdef CRUSTACEAN
-+	if (crustaceanPortsTasks()) {
-+		return task ? crustaceanTaskActor<bool>(crustacean_task_agent_perform,
-+		                                        TaskBucketImpl::describe(this, futureBucket),
-+		                                        toCrustacean(cx),
-+		                                        task.getPtr())
-+		            : Future<bool>(false);
-+	}
++	return task ? crustaceanTaskActor<bool>(crustacean_task_agent_perform,
++	                                        TaskBucketImpl::describe(this, futureBucket),
++	                                        toCrustacean(cx),
++	                                        task.getPtr())
++	            : Future<bool>(false);
 +#endif
  	return TaskBucketImpl::doTask(cx, Reference<TaskBucket>::addRef(this), futureBucket, task);
  }
  
-@@ -976,6 +1099,15 @@
+@@ -976,6 +1077,13 @@
                               Reference<FutureBucket> futureBucket,
                               std::shared_ptr<double const> pollDelay,
                               int maxConcurrentTasks) {
 +#ifdef CRUSTACEAN
-+	if (crustaceanPortsTasks()) {
-+		return crustaceanTaskActor<Void>(crustacean_task_agent_work,
-+		                                 TaskBucketImpl::describe(this, futureBucket),
-+		                                 toCrustacean(cx),
-+		                                 new CrustaceanTaskPoll(pollDelay),
-+		                                 maxConcurrentTasks);
-+	}
++	return crustaceanTaskActor<Void>(crustacean_task_agent_work,
++	                                 TaskBucketImpl::describe(this, futureBucket),
++	                                 toCrustacean(cx),
++	                                 new CrustaceanTaskPoll(pollDelay),
++	                                 maxConcurrentTasks);
 +#endif
  	return TaskBucketImpl::run(cx, Reference<TaskBucket>::addRef(this), futureBucket, pollDelay, maxConcurrentTasks);
  }
  
-@@ -984,10 +1116,21 @@
+@@ -984,10 +1092,17 @@
  }
  
  Future<bool> TaskBucket::isEmpty(Reference<ReadYourWritesTransaction> tr) {
 +#ifdef CRUSTACEAN
-+	if (crustaceanPortsTasks()) {
-+		return crustaceanTaskActor<bool>(crustacean_task_bucket_stock, TaskBucketImpl::describe(this), toBackupTransaction(tr));
-+	}
++	return crustaceanTaskActor<bool>(crustacean_task_bucket_stock, TaskBucketImpl::describe(this), toBackupTransaction(tr));
 +#endif
  	return TaskBucketImpl::isEmpty(tr, Reference<TaskBucket>::addRef(this));
  }
  
  Future<Void> TaskBucket::finish(Reference<ReadYourWritesTransaction> tr, Reference<Task> task) {
 +#ifdef CRUSTACEAN
-+	if (crustaceanPortsTasks()) {
-+		demand(crustacean_task_bucket_finish(TaskBucketImpl::describe(this), toBackupTransaction(tr), task.getPtr()));
-+		return Void();
-+	}
++	demand(crustacean_task_bucket_finish(TaskBucketImpl::describe(this), toBackupTransaction(tr), task.getPtr()));
++	return Void();
 +#endif
  	setOptions(tr);
  
  	Tuple t = Tuple::makeTuple(task->timeoutVersion, task->key);
-@@ -1002,23 +1145,57 @@
+@@ -1002,23 +1117,47 @@
                                            Reference<Task> task,
                                            UpdateParams updateParams,
                                            Version newTimeoutVersion) {
 +#ifdef CRUSTACEAN
-+	if (crustaceanPortsTasks()) {
-+		return crustaceanTaskActor<Version>(crustacean_task_bucket_extend,
-+		                                    TaskBucketImpl::describe(this),
-+		                                    toBackupTransaction(tr),
-+		                                    task.getPtr(),
-+		                                    int32_t(updateParams),
-+		                                    newTimeoutVersion);
-+	}
++	return crustaceanTaskActor<Version>(crustacean_task_bucket_extend,
++	                                    TaskBucketImpl::describe(this),
++	                                    toBackupTransaction(tr),
++	                                    task.getPtr(),
++	                                    int32_t(updateParams),
++	                                    newTimeoutVersion);
 +#endif
  	return TaskBucketImpl::extendTimeout(
  	    tr, Reference<TaskBucket>::addRef(this), task, updateParams, newTimeoutVersion);
@@ -282,45 +258,37 @@
  
  Future<bool> TaskBucket::isFinished(Reference<ReadYourWritesTransaction> tr, Reference<Task> task) {
 +#ifdef CRUSTACEAN
-+	if (crustaceanPortsTasks()) {
-+		return crustaceanTaskActor<bool>(
-+		    crustacean_task_bucket_standing, TaskBucketImpl::describe(this), toBackupTransaction(tr), task.getPtr());
-+	}
++	return crustaceanTaskActor<bool>(
++	    crustacean_task_bucket_standing, TaskBucketImpl::describe(this), toBackupTransaction(tr), task.getPtr());
 +#endif
  	return TaskBucketImpl::isFinished(tr, Reference<TaskBucket>::addRef(this), task);
  }
  
  Future<bool> TaskBucket::isVerified(Reference<ReadYourWritesTransaction> tr, Reference<Task> task) {
 +#ifdef CRUSTACEAN
-+	if (crustaceanPortsTasks()) {
-+		return crustaceanTaskActor<bool>(
-+		    crustacean_task_bucket_verify, TaskBucketImpl::describe(this), toBackupTransaction(tr), task.getPtr());
-+	}
++	return crustaceanTaskActor<bool>(
++	    crustacean_task_bucket_verify, TaskBucketImpl::describe(this), toBackupTransaction(tr), task.getPtr());
 +#endif
  	return TaskBucketImpl::taskVerify(Reference<TaskBucket>::addRef(this), tr, task);
  }
  
  Future<bool> TaskBucket::checkActive(Database cx) {
 +#ifdef CRUSTACEAN
-+	if (crustaceanPortsTasks()) {
-+		return crustaceanTaskActor<bool>(
-+		    crustacean_task_agent_check_activity, TaskBucketImpl::describe(this), toCrustacean(cx));
-+	}
++	return crustaceanTaskActor<bool>(
++	    crustacean_task_agent_check_activity, TaskBucketImpl::describe(this), toCrustacean(cx));
 +#endif
  	return TaskBucketImpl::checkActive(cx, Reference<TaskBucket>::addRef(this));
  }
  
  Future<int64_t> TaskBucket::getTaskCount(Reference<ReadYourWritesTransaction> tr) {
 +#ifdef CRUSTACEAN
-+	if (crustaceanPortsTasks()) {
-+		return crustaceanTaskActor<int64_t>(
-+		    crustacean_task_bucket_count, TaskBucketImpl::describe(this), toBackupTransaction(tr));
-+	}
++	return crustaceanTaskActor<int64_t>(
++	    crustacean_task_bucket_count, TaskBucketImpl::describe(this), toBackupTransaction(tr));
 +#endif
  	return TaskBucketImpl::getTaskCount(tr, Reference<TaskBucket>::addRef(this));
  }
  
-@@ -1032,6 +1209,15 @@
+@@ -1032,6 +1171,15 @@
  
  class FutureBucketImpl {
  public:
@@ -336,7 +304,7 @@
  	ACTOR static Future<bool> isEmpty(Reference<ReadYourWritesTransaction> tr, Reference<FutureBucket> futureBucket) {
  		futureBucket->setOptions(tr);
  
-@@ -1040,12 +1226,26 @@
+@@ -1040,12 +1188,24 @@
  	}
  };
  
@@ -354,78 +322,66 @@
  
  Future<Void> FutureBucket::clear(Reference<ReadYourWritesTransaction> tr) {
 +#ifdef CRUSTACEAN
-+	if (crustaceanPortsTasks()) {
-+		demand(crustacean_milestones_clear(
-+		    describeMilestones(Reference<FutureBucket>::addRef(this)), toBackupTransaction(tr)));
-+		return Void();
-+	}
++	demand(crustacean_milestones_clear(
++	    describeMilestones(Reference<FutureBucket>::addRef(this)), toBackupTransaction(tr)));
++	return Void();
 +#endif
  	setOptions(tr);
  	tr->clear(prefix.range());
  
-@@ -1053,6 +1253,14 @@
+@@ -1053,6 +1213,12 @@
  }
  
  Reference<TaskFuture> FutureBucket::future(Reference<ReadYourWritesTransaction> tr) {
 +#ifdef CRUSTACEAN
-+	if (crustaceanPortsTasks()) {
-+		return unpack(crustaceanTaskKey([&](uint8_t* key) {
-+			return crustacean_milestones_create(
-+			    describeMilestones(Reference<FutureBucket>::addRef(this)), toBackupTransaction(tr), key);
-+		}));
-+	}
++	return unpack(crustaceanTaskKey([&](uint8_t* key) {
++		return crustacean_milestones_create(
++		    describeMilestones(Reference<FutureBucket>::addRef(this)), toBackupTransaction(tr), key);
++	}));
 +#endif
  	setOptions(tr);
  
  	auto taskFuture = makeReference<TaskFuture>(Reference<FutureBucket>::addRef(this));
-@@ -1062,6 +1270,13 @@
+@@ -1062,6 +1228,11 @@
  }
  
  Future<bool> FutureBucket::isEmpty(Reference<ReadYourWritesTransaction> tr) {
 +#ifdef CRUSTACEAN
-+	if (crustaceanPortsTasks()) {
-+		return crustaceanTaskActor<bool>(crustacean_milestones_stock,
-+		                                 describeMilestones(Reference<FutureBucket>::addRef(this)),
-+		                                 toBackupTransaction(tr));
-+	}
++	return crustaceanTaskActor<bool>(crustacean_milestones_stock,
++	                                 describeMilestones(Reference<FutureBucket>::addRef(this)),
++	                                 toBackupTransaction(tr));
 +#endif
  	return FutureBucketImpl::isEmpty(tr, Reference<FutureBucket>::addRef(this));
  }
  
-@@ -1284,36 +1499,99 @@
+@@ -1284,36 +1455,85 @@
  TaskFuture::~TaskFuture() {}
  
  void TaskFuture::addBlock(Reference<ReadYourWritesTransaction> tr, StringRef block_id) {
 +#ifdef CRUSTACEAN
-+	if (crustaceanPortsTasks()) {
-+		demand(crustacean_milestone_block(
-+		    describeMilestones(futureBucket), toCrustacean(key), toBackupTransaction(tr), toCrustacean(block_id)));
-+		return;
-+	}
++	demand(crustacean_milestone_block(
++	    describeMilestones(futureBucket), toCrustacean(key), toBackupTransaction(tr), toCrustacean(block_id)));
++	return;
 +#endif
  	tr->set(blocks.pack(block_id), ""_sr);
  }
  
  Future<Void> TaskFuture::set(Reference<ReadYourWritesTransaction> tr, Reference<TaskBucket> taskBucket) {
 +#ifdef CRUSTACEAN
-+	if (crustaceanPortsTasks()) {
-+		return crustaceanTaskActor<Void>(crustacean_milestone_reach,
-+		                                 describeMilestones(futureBucket, taskBucket),
-+		                                 toCrustacean(key),
-+		                                 toBackupTransaction(tr));
-+	}
++	return crustaceanTaskActor<Void>(crustacean_milestone_reach,
++	                                 describeMilestones(futureBucket, taskBucket),
++	                                 toCrustacean(key),
++	                                 toBackupTransaction(tr));
 +#endif
  	return TaskFutureImpl::set(tr, taskBucket, Reference<TaskFuture>::addRef(this));
  }
  
  Future<Void> TaskFuture::performAllActions(Reference<ReadYourWritesTransaction> tr, Reference<TaskBucket> taskBucket) {
 +#ifdef CRUSTACEAN
-+	if (crustaceanPortsTasks()) {
-+		return crustaceanTaskActor<Void>(crustacean_milestone_perform_all,
-+		                                 describeMilestones(futureBucket, taskBucket),
-+		                                 toCrustacean(key),
-+		                                 toBackupTransaction(tr));
-+	}
++	return crustaceanTaskActor<Void>(crustacean_milestone_perform_all,
++	                                 describeMilestones(futureBucket, taskBucket),
++	                                 toCrustacean(key),
++	                                 toBackupTransaction(tr));
 +#endif
  	return TaskFutureImpl::performAllActions(tr, taskBucket, Reference<TaskFuture>::addRef(this));
  }
@@ -434,30 +390,26 @@
                                Reference<TaskBucket> taskBucket,
                                std::vector<Reference<TaskFuture>> vectorFuture) {
 +#ifdef CRUSTACEAN
-+	if (crustaceanPortsTasks()) {
-+		std::vector<CrustaceanKey> others;
-+		for (auto& other : vectorFuture) {
-+			ASSERT(other->futureBucket == futureBucket);
-+			others.push_back(toCrustacean(other->key));
-+		}
-+		return crustaceanTaskActor<Void>(crustacean_milestone_join,
-+		                                 describeMilestones(futureBucket, taskBucket),
-+		                                 toCrustacean(key),
-+		                                 toBackupTransaction(tr),
-+		                                 CrustaceanReignItems<CrustaceanKey>(others));
++	std::vector<CrustaceanKey> others;
++	for (auto& other : vectorFuture) {
++		ASSERT(other->futureBucket == futureBucket);
++		others.push_back(toCrustacean(other->key));
 +	}
++	return crustaceanTaskActor<Void>(crustacean_milestone_join,
++	                                 describeMilestones(futureBucket, taskBucket),
++	                                 toCrustacean(key),
++	                                 toBackupTransaction(tr),
++	                                 CrustaceanReignItems<CrustaceanKey>(others));
 +#endif
  	return TaskFutureImpl::join(tr, taskBucket, Reference<TaskFuture>::addRef(this), vectorFuture);
  }
  
  Future<bool> TaskFuture::isSet(Reference<ReadYourWritesTransaction> tr) {
 +#ifdef CRUSTACEAN
-+	if (crustaceanPortsTasks()) {
-+		return crustaceanTaskActor<bool>(crustacean_milestone_progress,
-+		                                 describeMilestones(futureBucket),
-+		                                 toCrustacean(key),
-+		                                 toBackupTransaction(tr));
-+	}
++	return crustaceanTaskActor<bool>(crustacean_milestone_progress,
++	                                 describeMilestones(futureBucket),
++	                                 toCrustacean(key),
++	                                 toBackupTransaction(tr));
 +#endif
  	return TaskFutureImpl::isSet(tr, Reference<TaskFuture>::addRef(this));
  }
@@ -466,13 +418,11 @@
                                 Reference<TaskBucket> taskBucket,
                                 Reference<Task> task) {
 +#ifdef CRUSTACEAN
-+	if (crustaceanPortsTasks()) {
-+		return crustaceanTaskActor<Void>(crustacean_milestone_react,
-+		                                 describeMilestones(futureBucket, taskBucket),
-+		                                 toCrustacean(key),
-+		                                 toBackupTransaction(tr),
-+		                                 task.getPtr());
-+	}
++	return crustaceanTaskActor<Void>(crustacean_milestone_react,
++	                                 describeMilestones(futureBucket, taskBucket),
++	                                 toCrustacean(key),
++	                                 toBackupTransaction(tr),
++	                                 task.getPtr());
 +#endif
  	return TaskFutureImpl::onSet(tr, taskBucket, Reference<TaskFuture>::addRef(this), task);
  }
@@ -481,43 +431,37 @@
                                        Reference<TaskBucket> taskBucket,
                                        Reference<Task> task) {
 +#ifdef CRUSTACEAN
-+	if (crustaceanPortsTasks()) {
-+		return crustaceanTaskActor<Void>(crustacean_milestone_react_by_adding,
-+		                                 describeMilestones(futureBucket, taskBucket),
-+		                                 toCrustacean(key),
-+		                                 toBackupTransaction(tr),
-+		                                 task.getPtr());
-+	}
++	return crustaceanTaskActor<Void>(crustacean_milestone_react_by_adding,
++	                                 describeMilestones(futureBucket, taskBucket),
++	                                 toCrustacean(key),
++	                                 toBackupTransaction(tr),
++	                                 task.getPtr());
 +#endif
  	return TaskFutureImpl::onSetAddTask(tr, taskBucket, Reference<TaskFuture>::addRef(this), task);
  }
  
-@@ -1321,6 +1599,16 @@
+@@ -1321,6 +1541,14 @@
                                        Reference<TaskBucket> taskBucket,
                                        Reference<Task> task,
                                        KeyRef validationKey) {
 +#ifdef CRUSTACEAN
-+	if (crustaceanPortsTasks()) {
-+		return crustaceanTaskActor<Void>(crustacean_milestone_react_by_adding_validated,
-+		                                 describeMilestones(futureBucket, taskBucket),
-+		                                 toCrustacean(key),
-+		                                 toBackupTransaction(tr),
-+		                                 task.getPtr(),
-+		                                 toCrustacean(validationKey));
-+	}
++	return crustaceanTaskActor<Void>(crustacean_milestone_react_by_adding_validated,
++	                                 describeMilestones(futureBucket, taskBucket),
++	                                 toCrustacean(key),
++	                                 toBackupTransaction(tr),
++	                                 task.getPtr(),
++	                                 toCrustacean(validationKey));
 +#endif
  	return TaskFutureImpl::onSetAddTask(tr, taskBucket, Reference<TaskFuture>::addRef(this), task, validationKey);
  }
  
-@@ -1329,12 +1617,28 @@
+@@ -1329,12 +1557,24 @@
                                        Reference<Task> task,
                                        KeyRef validationKey,
                                        KeyRef validationValue) {
 +#ifdef CRUSTACEAN
-+	if (crustaceanPortsTasks()) {
-+		crustacean_task_bind(task.getPtr(), toCrustacean(validationKey), toCrustacean(validationValue));
-+		return onSetAddTask(tr, taskBucket, task);
-+	}
++	crustacean_task_bind(task.getPtr(), toCrustacean(validationKey), toCrustacean(validationValue));
++	return onSetAddTask(tr, taskBucket, task);
 +#endif
  	return TaskFutureImpl::onSetAddTask(
  	    tr, taskBucket, Reference<TaskFuture>::addRef(this), task, validationKey, validationValue);
@@ -526,14 +470,12 @@
  Future<Reference<TaskFuture>> TaskFuture::joinedFuture(Reference<ReadYourWritesTransaction> tr,
                                                         Reference<TaskBucket> taskBucket) {
 +#ifdef CRUSTACEAN
-+	if (crustaceanPortsTasks()) {
-+		Reference<FutureBucket> futures = futureBucket;
-+		return map(crustaceanTaskActor<Key>(crustacean_milestone_joined,
-+		                                    describeMilestones(futureBucket, taskBucket),
-+		                                    toCrustacean(key),
-+		                                    toBackupTransaction(tr)),
-+		           [futures](Key joined) { return futures->unpack(joined); });
-+	}
++	Reference<FutureBucket> futures = futureBucket;
++	return map(crustaceanTaskActor<Key>(crustacean_milestone_joined,
++	                                    describeMilestones(futureBucket, taskBucket),
++	                                    toCrustacean(key),
++	                                    toBackupTransaction(tr)),
++	           [futures](Key joined) { return futures->unpack(joined); });
 +#endif
  	return TaskFutureImpl::joinedFuture(tr, taskBucket, Reference<TaskFuture>::addRef(this));
  }

@@ -119,12 +119,10 @@
  	VersionedData const& data() const { return versionedData; }
  	VersionedData& mutableData() { return versionedData; }
  
-@@ -1182,7 +1214,25 @@
- 				logSystem->pop(v, tag);
- 			}
+@@ -1184,6 +1216,24 @@
  		}
-+	}
-+
+ 	}
+ 
 +#ifdef CRUSTACEAN
 +	typedef CrustaceanStoragePage LogEntry;
 +
@@ -139,12 +137,13 @@
 +		byteSampleApplyMutation(mutation, entry.version);
 +		counters.bytesInput += mvccStorageBytes(mutation);
 +		return journal.append(entry.version, mutation);
- 	}
++	}
 +#else
 +	typedef Standalone<VerUpdateRef>& LogEntry;
- 
++
  	Standalone<VerUpdateRef>& addVersionToMutationLog(Version v) {
  		// return existing version...
+ 		auto m = mutationLog.find(v);
 @@ -1205,6 +1255,7 @@
  		counters.bytesInput += mvccStorageBytes(m);
  		return mLV.push_back_deep(mLV.arena(), m);
@@ -457,34 +456,28 @@
  
  // If limit>=0, it returns the first rows in the range (sorted ascending), otherwise the last rows (sorted descending).
  // readRange has O(|result|) + O(log |data|) cost
-@@ -4389,13 +4563,27 @@
+@@ -4389,7 +4563,21 @@
  	result.version = version;
  	return result;
  }
 +#endif
  
 +#ifdef CRUSTACEAN
- ACTOR Future<Key> findKey(StorageServer* data,
-                           KeySelectorRef sel,
-                           Version version,
-                           KeyRange range,
-                           int* pOffset,
-                           SpanContext parentSpan,
-+                          Optional<ReadOptions> options) {
-+	state Key found;
-+	wait(locateKey(data, sel, version, range, pOffset, parentSpan, options, &found));
-+	return found;
-+}
-+#else
 +ACTOR Future<Key> findKey(StorageServer* data,
 +                          KeySelectorRef sel,
 +                          Version version,
 +                          KeyRange range,
 +                          int* pOffset,
 +                          SpanContext parentSpan,
-                           Optional<ReadOptions> options)
- // Attempts to find the key indicated by sel in the data at version, within range.
- // Precondition: selectorInRange(sel, range)
++                          Optional<ReadOptions> options) {
++	state Key found;
++	wait(locateKey(data, sel, version, range, pOffset, parentSpan, options, &found));
++	return found;
++}
++#else
+ ACTOR Future<Key> findKey(StorageServer* data,
+                           KeySelectorRef sel,
+                           Version version,
 @@ -4491,6 +4679,7 @@
  		}
  	}
@@ -519,15 +512,25 @@
  
  struct AuditGetShardInfoRes {
  	Version readAtVersion;
-@@ -5812,6 +6005,7 @@
+@@ -5812,6 +6005,9 @@
+ 	return Void();
+ }
+ 
++#ifdef CRUSTACEAN
++#include "CrustaceanMapper.h"
++#endif
+ TEST_CASE("/fdbserver/storageserver/constructMappedKey") {
+ 	Key key = Tuple::makeTuple("key-0"_sr, "key-1"_sr, "key-2"_sr).getDataAsStandalone();
+ 	Value value = Tuple::makeTuple("value-0"_sr, "value-1"_sr, "value-2"_sr).getDataAsStandalone();
+@@ -5907,6 +6103,7 @@
  	return Void();
  }
  
 +#ifndef CRUSTACEAN
- TEST_CASE("/fdbserver/storageserver/constructMappedKey") {
- 	Key key = Tuple::makeTuple("key-0"_sr, "key-1"_sr, "key-2"_sr).getDataAsStandalone();
- 	Value value = Tuple::makeTuple("value-0"_sr, "value-1"_sr, "value-2"_sr).getDataAsStandalone();
-@@ -6033,6 +6227,7 @@
+ // Issues a secondary query (either range and point read) and fills results into "kvm".
+ ACTOR Future<Void> mapSubquery(StorageServer* data,
+                                Version version,
+@@ -6033,6 +6230,7 @@
  		                      "storageserver.mapKeyValues.AfterAll");
  	return result;
  }
@@ -535,7 +538,7 @@
  
  bool rangeIntersectsAnyTenant(VersionedMap<int64_t, TenantSSInfo>& tenantMap, KeyRangeRef range, Version ver) {
  	auto view = tenantMap.at(ver);
-@@ -6209,6 +6404,9 @@
+@@ -6209,6 +6407,9 @@
  	return Void();
  }
  
@@ -545,7 +548,7 @@
  // Most of the actor is copied from getKeyValuesQ. I tried to use templates but things become nearly impossible after
  // combining actor shenanigans with template shenanigans.
  ACTOR Future<Void> getMappedKeyValuesQ(StorageServer* data, GetMappedKeyValuesRequest req)
-@@ -6420,7 +6618,9 @@
+@@ -6420,7 +6621,9 @@
  
  	return Void();
  }
@@ -555,7 +558,7 @@
  ACTOR Future<Void> getKeyValuesStreamQ(StorageServer* data, GetKeyValuesStreamRequest req)
  // Throws a wrong_shard_server if the keys in the request or result depend on data outside this server OR if a large
  // selector offset prevents all data from being read in one range read
-@@ -6632,7 +6832,9 @@
+@@ -6632,7 +6835,9 @@
  
  	return Void();
  }
@@ -565,7 +568,7 @@
  ACTOR Future<Void> getKeyQ(StorageServer* data, GetKeyRequest req) {
  	state Span span("SS:getKey"_loc, req.spanContext);
  	state int64_t resultSize = 0;
-@@ -6733,6 +6935,7 @@
+@@ -6733,6 +6938,7 @@
  
  	return Void();
  }
@@ -573,13 +576,12 @@
  
  void getQueuingMetrics(StorageServer* self, StorageQueuingMetricsRequest const& req) {
  	StorageQueuingMetricsReply reply;
-@@ -6762,7 +6965,46 @@
- #ifndef __INTEL_COMPILER
+@@ -6763,7 +6969,46 @@
  #pragma region Updates
  #endif
-+
+ 
 +#ifdef CRUSTACEAN
-+ACTOR Future<Void> doEagerReads(StorageServer* data, UpdateEagerReadInfo* eager) {
+ ACTOR Future<Void> doEagerReads(StorageServer* data, UpdateEagerReadInfo* eager) {
 +	eager->settle();
 +	state ReadOptions options;
 +	options.type = ReadType::EAGER;
@@ -613,14 +615,15 @@
 +		eager->learnValue(value);
 +	}
 +	data->counters.eagerReadsKeys += eager->glimpses();
- 
++
 +	return Void();
 +}
 +#else
- ACTOR Future<Void> doEagerReads(StorageServer* data, UpdateEagerReadInfo* eager) {
++ACTOR Future<Void> doEagerReads(StorageServer* data, UpdateEagerReadInfo* eager) {
  	eager->finishKeyBegin();
  	state ReadOptions options;
-@@ -6797,6 +7039,7 @@
+ 	options.type = ReadType::EAGER;
+@@ -6797,6 +7042,7 @@
  
  	return Void();
  }
@@ -628,7 +631,7 @@
  
  bool changeDurableVersion(StorageServer* data, Version desiredDurableVersion) {
  	// Remove entries from the latest version of data->versionedData that haven't changed since they were inserted
-@@ -6812,6 +7055,18 @@
+@@ -6812,6 +7058,18 @@
  
  	Version nextDurableVersion = desiredDurableVersion;
  
@@ -647,7 +650,7 @@
  	auto mlv = data->getMutationLog().begin();
  	if (mlv != data->getMutationLog().end() && mlv->second.version <= desiredDurableVersion) {
  		auto& v = mlv->second;
-@@ -6844,6 +7099,7 @@
+@@ -6844,6 +7102,7 @@
  		}
  		data->counters.bytesDurable += bytesDurable;
  	}
@@ -655,7 +658,7 @@
  
  	int64_t feedBytesDurable = 0;
  	while (!data->feedMemoryBytesByVersion.empty() &&
-@@ -6862,9 +7118,11 @@
+@@ -6862,9 +7121,11 @@
  		for (auto i = view.begin(); i != view.end(); ++i)
  			ASSERT(i.insertVersion() > nextDurableVersion);
  	}
@@ -667,7 +670,7 @@
  
  	Future<Void> checkFatalError = data->otherError.getFuture();
  	data->storageMinRecoverVersion = data->durableVersion.get();
-@@ -6892,6 +7150,7 @@
+@@ -6892,6 +7153,7 @@
  	return Optional<MutationRef>();
  }
  
@@ -675,7 +678,7 @@
  bool convertAtomicOp(MutationRef& m, StorageServer::VersionedData const& data, UpdateEagerReadInfo* eager, Arena& ar) {
  	// After this function call, m should be copied into an arena immediately (before modifying data, shards, or eager)
  	if (m.type != MutationRef::ClearRange && m.type != MutationRef::SetValue) {
-@@ -7155,9 +7414,10 @@
+@@ -7155,9 +7417,10 @@
  		}
  	}
  }
@@ -687,7 +690,7 @@
                       KeyRangeMap<Reference<ShardInfo>>& shards,
                       KeyRangeRef range) {
  	// modify the latest version of data to remove all sets and trim all clears to exclude range.
-@@ -7175,6 +7435,14 @@
+@@ -7175,6 +7438,14 @@
  	     ++r)
  		range = KeyRangeRef(range.begin, r->end());
  
@@ -702,7 +705,7 @@
  	auto endClear = data.atLatest().lastLess(range.end);
  	if (endClear && endClear->isClearTo() && endClear->getEndKey() > range.end) {
  		// This clear has been bumped up to insertVersion==data.getLatestVersion and needs a corresponding mutation log
-@@ -7196,12 +7464,16 @@
+@@ -7196,12 +7467,16 @@
  	}
  
  	data.erase(range.begin, range.end);
@@ -719,7 +722,7 @@
  void coalescePhysicalShards(StorageServer* data, KeyRangeRef keys) {
  	auto shardRanges = data->shards.intersectingRanges(keys);
  	auto fullRange = data->shards.ranges();
-@@ -7260,6 +7532,7 @@
+@@ -7260,6 +7535,7 @@
  		lastRange = iter;
  	}
  }
@@ -727,7 +730,7 @@
  
  template <class T>
  void addMutation(T& target,
-@@ -7508,6 +7781,9 @@
+@@ -7508,6 +7784,9 @@
  	return std::make_tuple(range, popVersion, stopVersion, metadataVersion);
  }
  
@@ -737,7 +740,7 @@
  ACTOR Future<Void> changeFeedPopQ(StorageServer* self, ChangeFeedPopRequest req) {
  	// if a SS restarted and is way behind, wait for it to at least have caught up through the pop version
  	wait(self->version.whenAtLeast(req.version));
-@@ -7536,7 +7812,7 @@
+@@ -7536,7 +7815,7 @@
  		}
  		if (!feed->second->destroyed) {
  			Version durableVersion = self->data().getLatestVersion();
@@ -746,7 +749,7 @@
  			self->addMutationToMutationLog(
  			    mLV,
  			    MutationRef(MutationRef::SetValue,
-@@ -7562,9 +7838,13 @@
+@@ -7562,9 +7841,13 @@
  	req.reply.send(Void());
  	return Void();
  }
@@ -760,7 +763,7 @@
  ACTOR Future<Version> fetchChangeFeedApplier(StorageServer* data,
                                               Reference<ChangeFeedInfo> changeFeedInfo,
                                               Key rangeId,
-@@ -7645,7 +7925,7 @@
+@@ -7645,7 +7928,7 @@
  					       changeFeedInfo->mutations.front().version <= changeFeedInfo->emptyVersion) {
  						changeFeedInfo->mutations.pop_front();
  					}
@@ -769,7 +772,7 @@
  					data->addMutationToMutationLog(
  					    mLV,
  					    MutationRef(MutationRef::SetValue,
-@@ -7737,7 +8017,7 @@
+@@ -7737,7 +8020,7 @@
  		       changeFeedInfo->mutations.front().version <= changeFeedInfo->emptyVersion) {
  			changeFeedInfo->mutations.pop_front();
  		}
@@ -778,7 +781,7 @@
  		data->addMutationToMutationLog(
  		    mLV,
  		    MutationRef(MutationRef::SetValue,
-@@ -7760,7 +8040,7 @@
+@@ -7760,7 +8043,7 @@
  		ASSERT(lastVersion != invalidVersion);
  		Version endClear = std::min(lastVersion + 1, changeFeedInfo->emptyVersion);
  		if (endClear > firstVersion) {
@@ -787,7 +790,7 @@
  			data->addMutationToMutationLog(mLV2,
  			                               MutationRef(MutationRef::ClearRange,
  			                                           changeFeedDurableKey(changeFeedInfo->id, firstVersion),
-@@ -7863,7 +8143,7 @@
+@@ -7863,7 +8146,7 @@
  
  			Key beginClearKey = changeFeedInfo->id.withPrefix(persistChangeFeedKeys.begin);
  
@@ -796,7 +799,7 @@
  			data->addMutationToMutationLog(
  			    mLV, MutationRef(MutationRef::ClearRange, beginClearKey, keyAfter(beginClearKey)));
  			++data->counters.kvSystemClearRanges;
-@@ -8043,7 +8323,7 @@
+@@ -8043,7 +8326,7 @@
  		if (addMutationToLog) {
  			ASSERT(changeFeedInfo.isValid());
  			Version logV = data->data().getLatestVersion();
@@ -805,7 +808,7 @@
  			data->addMutationToMutationLog(
  			    mLV,
  			    MutationRef(MutationRef::SetValue,
-@@ -8097,7 +8377,7 @@
+@@ -8097,7 +8380,7 @@
  
  		Key beginClearKey = feed.first.withPrefix(persistChangeFeedKeys.begin);
  
@@ -814,7 +817,7 @@
  		data->addMutationToMutationLog(mLV,
  		                               MutationRef(MutationRef::ClearRange, beginClearKey, keyAfter(beginClearKey)));
  		++data->counters.kvSystemClearRanges;
-@@ -8793,12 +9073,14 @@
+@@ -8793,12 +9076,14 @@
  
  	return Void();
  }
@@ -829,7 +832,7 @@
  void AddingShard::addMutation(Version version,
                                bool fromFetch,
                                MutationRef const& mutation,
-@@ -8835,6 +9117,7 @@
+@@ -8835,6 +9120,7 @@
  	} else
  		ASSERT(false);
  }
@@ -837,7 +840,7 @@
  
  void updateMoveInShardMetaData(StorageServer* data, MoveInShard* shard) {
  	data->storage.writeKeyValue(KeyValueRef(persistMoveInShardKey(shard->id()), moveInShardValue(*shard->meta)));
-@@ -8861,7 +9144,7 @@
+@@ -8861,7 +9147,7 @@
  	if (moveInShard->failed()) {
  		return Void();
  	}
@@ -846,7 +849,7 @@
  	TraceEvent(SevInfo, "FallBackToAddingShardBegin", data->thisServerID)
  	    .detail("Version", mLV.version)
  	    .detail("MoveInShard", moveInShard->meta->toString());
-@@ -9037,7 +9320,7 @@
+@@ -9037,7 +9323,7 @@
  			    .detail("Checkpoint", checkpoint.checkpointID.toString())
  			    .detail("SampleKey", key)
  			    .detail("Size", size);
@@ -855,7 +858,7 @@
  			data->metrics.notifyBytes(key, size);
  			data->addMutationToMutationLogOrStorage(invalidVersion,
  			                                        MutationRef(MutationRef::SetValue, kv.key, kv.value));
-@@ -9120,7 +9403,7 @@
+@@ -9120,7 +9406,7 @@
  			std::copy(updates.begin(), updates.end(), batch->changes.begin() + startSize);
  
  			moveInShard->setHighWatermark(highWatermark);
@@ -864,7 +867,7 @@
  
  			if (!moveInUpdates->hasNext()) {
  				moveInShard->setPhase(MoveInPhase::ReadWritePending);
-@@ -9214,7 +9497,7 @@
+@@ -9214,7 +9500,7 @@
  
  	platform::eraseDirectoryRecursive(fetchedCheckpointDir(data->folder, moveInShard->id()));
  
@@ -873,7 +876,7 @@
  	KeyRange persistUpdatesRange = persistUpdatesKeyRange(moveInShard->id());
  	data->addMutationToMutationLog(
  	    mLV, MutationRef(MutationRef::ClearRange, persistUpdatesRange.begin, persistUpdatesRange.end));
-@@ -9487,11 +9770,12 @@
+@@ -9487,11 +9773,12 @@
  		this->meta->error = "Cancelled";
  	}
  	this->updates->fail = true;
@@ -887,7 +890,7 @@
  void MoveInShard::addMutation(Version version,
                                bool fromFetch,
                                MutationRef const& mutation,
-@@ -9512,6 +9796,7 @@
+@@ -9512,6 +9799,7 @@
  		server->addMutation(version, fromFetch, mutation, encryptedMutation, range, server->updateEagerReads);
  	}
  }
@@ -895,7 +898,7 @@
  
  KeyRangeRef MoveInShard::getAffectedRange(const MutationRef& mutation) const {
  	ASSERT(meta != nullptr);
-@@ -9569,6 +9854,7 @@
+@@ -9569,6 +9857,7 @@
  	return res;
  }
  
@@ -903,7 +906,7 @@
  void ShardInfo::addMutation(Version version,
                              bool fromFetch,
                              MutationRef const& mutation,
-@@ -9587,6 +9873,7 @@
+@@ -9587,6 +9876,7 @@
  		ASSERT(false); // Mutation delivered to notAssigned shard!
  	}
  }
@@ -911,7 +914,7 @@
  
  ACTOR Future<Void> restoreShards(StorageServer* data,
                                   Version version,
-@@ -9732,6 +10019,9 @@
+@@ -9732,6 +10022,9 @@
  }
  
  // Finds any change feeds that no longer have shards on this server, and clean them up
@@ -921,7 +924,7 @@
  void cleanUpChangeFeeds(StorageServer* data, const KeyRangeRef& keys, Version version) {
  	std::map<Key, KeyRange> candidateFeeds;
  	auto ranges = data->keyChangeFeed.intersectingRanges(keys);
-@@ -9760,7 +10050,7 @@
+@@ -9760,7 +10053,7 @@
  			data->changeFeedCleanupDurable[f.first] = durableVersion;
  
  			Key beginClearKey = f.first.withPrefix(persistChangeFeedKeys.begin);
@@ -930,7 +933,7 @@
  			data->addMutationToMutationLog(
  			    mLV, MutationRef(MutationRef::ClearRange, beginClearKey, keyAfter(beginClearKey)));
  			++data->counters.kvSystemClearRanges;
-@@ -10241,7 +10531,7 @@
+@@ -10241,7 +10534,7 @@
  		data->addShard(ShardInfo::newShard(data, shard));
  		updateStorageShard(data, shard);
  	}
@@ -939,7 +942,7 @@
  	for (const auto& [id, shard] : updatedMoveInShards) {
  		data->addMutationToMutationLog(
  		    mLV, MutationRef(MutationRef::SetValue, persistMoveInShardKey(id), moveInShardValue(*shard->meta)));
-@@ -10316,7 +10606,11 @@
+@@ -10316,7 +10609,11 @@
  
  	throw please_reboot();
  }
@@ -951,7 +954,7 @@
  void StorageServer::addMutation(Version version,
                                  bool fromFetch,
                                  MutationRef const& mutation,
-@@ -10326,9 +10620,10 @@
+@@ -10326,9 +10623,10 @@
  	MutationRef expanded = mutation;
  	MutationRef
  	    nonExpanded; // need to keep non-expanded but atomic converted version of clear mutations for change feeds
@@ -964,7 +967,7 @@
  		return;
  	}
  	if (expanded.type == MutationRef::ClearRange) {
-@@ -10347,17 +10642,18 @@
+@@ -10347,17 +10645,18 @@
  		MutationRefAndCipherKeys encrypt = encryptedMutation;
  		if (encrypt.mutation.isEncrypted() && mutation.type != MutationRef::SetValue &&
  		    mutation.type != MutationRef::ClearRange) {
@@ -985,7 +988,7 @@
  
  struct OrderByVersion {
  	bool operator()(const VerUpdateRef& a, const VerUpdateRef& b) {
-@@ -10369,6 +10665,9 @@
+@@ -10369,6 +10668,9 @@
  	}
  };
  
@@ -995,7 +998,7 @@
  class StorageUpdater {
  public:
  	StorageUpdater()
-@@ -10532,7 +10831,7 @@
+@@ -10532,7 +10834,7 @@
  			    serverTagKey == data->ssPairID.get()) {
  				data->clearSSWithTssPair();
  				// Add ss pair id change to mutation log to make durable
@@ -1004,7 +1007,7 @@
  				data->addMutationToMutationLog(
  				    mLV, MutationRef(MutationRef::ClearRange, persistSSPairID, keyAfter(persistSSPairID)));
  			}
-@@ -10543,7 +10842,7 @@
+@@ -10543,7 +10845,7 @@
  			    .detail("RebootAfterDurableVersion", data->rebootAfterDurableVersion);
  		} else if (m.type == MutationRef::SetValue && m.param1 == primaryLocalityPrivateKey) {
  			data->primaryLocality = BinaryReader::fromStringRef<int8_t>(m.param2, Unversioned());
@@ -1013,7 +1016,7 @@
  			data->addMutationToMutationLog(mLV, MutationRef(MutationRef::SetValue, persistPrimaryLocality, m.param2));
  		} else if (m.type == MutationRef::SetValue && m.param1.startsWith(changeFeedPrivatePrefix)) {
  			Key changeFeedId = m.param1.removePrefix(changeFeedPrivatePrefix);
-@@ -10669,7 +10968,7 @@
+@@ -10669,7 +10971,7 @@
  				    .detail("Version", currentVersion);
  				Key beginClearKey = changeFeedId.withPrefix(persistChangeFeedKeys.begin);
  				Version cleanupVersion = data->data().getLatestVersion();
@@ -1022,7 +1025,7 @@
  				data->addMutationToMutationLog(
  				    mLV, MutationRef(MutationRef::ClearRange, beginClearKey, keyAfter(beginClearKey)));
  				++data->counters.kvSystemClearRanges;
-@@ -10695,7 +10994,7 @@
+@@ -10695,7 +10997,7 @@
  
  			if (addMutationToLog) {
  				Version logV = data->data().getLatestVersion();
@@ -1031,7 +1034,7 @@
  				data->addMutationToMutationLog(
  				    mLV,
  				    MutationRef(MutationRef::SetValue,
-@@ -10732,7 +11031,7 @@
+@@ -10732,7 +11034,7 @@
  				UID ssId = TupleCodec<UID>::unpack(m.param1.substr(1).removePrefix(tssMappingKeys.begin));
  				ASSERT(ssId == data->thisServerID);
  				// Add ss pair id change to mutation log to make durable
@@ -1040,7 +1043,7 @@
  				if (m.type == MutationRef::SetValue) {
  					UID tssId = TupleCodec<UID>::unpack(m.param2);
  					data->setSSWithTssPair(tssId);
-@@ -10840,7 +11139,7 @@
+@@ -10840,7 +11142,7 @@
  		if (!data->shardAware || data->isTss()) {
  			return;
  		}
@@ -1049,7 +1052,7 @@
  		if (cState == CheckpointMetaData::Pending) {
  			checkpoint.version = ver;
  			data->pendingCheckpoints[ver].push_back(checkpoint);
-@@ -10866,6 +11165,7 @@
+@@ -10866,6 +11168,7 @@
  		}
  	}
  };
@@ -1057,7 +1060,7 @@
  
  void StorageServer::insertTenant(TenantMapEntry const& tenant, Version version, bool persist) {
  	if (version >= tenantMap.getLatestVersion()) {
-@@ -10875,7 +11175,7 @@
+@@ -10875,7 +11178,7 @@
  		tenantMap.insert(tenant.id, tenantSSInfo);
  
  		if (persist) {
@@ -1066,7 +1069,7 @@
  			addMutationToMutationLog(mLV,
  			                         MutationRef(MutationRef::SetValue,
  			                                     tenant.prefix.withPrefix(persistTenantMapKeys.begin),
-@@ -10891,7 +11191,7 @@
+@@ -10891,7 +11194,7 @@
  		tenantMap.createNewVersion(version);
  
  		auto view = tenantMap.at(version);
@@ -1075,7 +1078,7 @@
  		std::set<int64_t> tenantsToClear;
  		Optional<int64_t> startId = TenantIdCodec::lowerBound(startTenant);
  		Optional<int64_t> endId = TenantIdCodec::lowerBound(endTenant);
-@@ -10924,6 +11224,9 @@
+@@ -10924,6 +11227,9 @@
  	}
  }
  
@@ -1085,7 +1088,7 @@
  ACTOR Future<Void> update(StorageServer* data, bool* pReceivedUpdate) {
  	state double updateStart = g_network->timer();
  	state double start;
-@@ -11460,7 +11763,11 @@
+@@ -11460,7 +11766,11 @@
  		throw e;
  	}
  }
@@ -1097,7 +1100,7 @@
  ACTOR Future<bool> createSstFileForCheckpointShardBytesSample(StorageServer* data,
                                                                CheckpointMetaData metaData,
                                                                std::string bytesSampleFile) {
-@@ -11650,7 +11957,11 @@
+@@ -11650,7 +11960,11 @@
  
  	return Void();
  }
@@ -1109,7 +1112,7 @@
  struct UpdateStorageCommitStats {
  	double beforeStorageUpdates;
  	double beforeStorageCommit;
-@@ -12169,6 +12480,7 @@
+@@ -12169,6 +12483,7 @@
  		}
  	}
  }
@@ -1117,7 +1120,7 @@
  
  #ifndef __INTEL_COMPILER
  #pragma endregion
-@@ -12211,7 +12523,7 @@
+@@ -12211,7 +12526,7 @@
  	ASSERT(!keys.empty());
  
  	Version logV = self->data().getLatestVersion();
@@ -1126,7 +1129,7 @@
  
  	KeyRange availableKeys = KeyRangeRef(persistShardAvailableKeys.begin.toString() + keys.begin.toString(),
  	                                     persistShardAvailableKeys.begin.toString() + keys.end.toString());
-@@ -12233,7 +12545,7 @@
+@@ -12233,7 +12548,7 @@
  }
  
  void updateStorageShard(StorageServer* data, StorageServerShard shard) {
@@ -1135,7 +1138,7 @@
  
  	KeyRange shardKeys = KeyRangeRef(persistStorageServerShardKeys.begin.toString() + shard.range.begin.toString(),
  	                                 persistStorageServerShardKeys.begin.toString() + shard.range.end.toString());
-@@ -12263,7 +12575,7 @@
+@@ -12263,7 +12578,7 @@
  void setAssignedStatus(StorageServer* self, KeyRangeRef keys, bool nowAssigned) {
  	ASSERT(!keys.empty());
  	Version logV = self->data().getLatestVersion();
@@ -1144,7 +1147,7 @@
  	KeyRange assignedKeys = KeyRangeRef(persistShardAssignedKeys.begin.toString() + keys.begin.toString(),
  	                                    persistShardAssignedKeys.begin.toString() + keys.end.toString());
  	//TraceEvent("SetAssignedStatus", self->thisServerID).detail("Version", mLV.version).detail("RangeBegin", assignedKeys.begin).detail("RangeEnd", assignedKeys.end);
-@@ -12360,9 +12672,19 @@
+@@ -12360,9 +12675,19 @@
  		return true;
  
  	// Apply mutations from the mutationLog
@@ -1165,7 +1168,7 @@
  		ASSERT(v.version > prevStorageVersion && v.version <= newStorageVersion);
  		// TODO(alexmiller): Update to version tracking.
  		// DEBUG_KEY_RANGE("makeVersionMutationsDurable", v.version, KeyRangeRef());
-@@ -12429,8 +12751,7 @@
+@@ -12429,8 +12754,7 @@
  		for (int j = 0; j < bs.size(); j++) {
  			KeyRef key = bs[j].key.removePrefix(persistByteSampleKeys.begin);
  			if (!data->byteSampleClears.rangeContaining(key).value()) {
@@ -1175,7 +1178,7 @@
  			}
  		}
  		if (rangeSize >= SERVER_KNOBS->STORAGE_LIMIT_BYTES) {
-@@ -12775,8 +13096,14 @@
+@@ -12775,8 +13099,14 @@
  //   * probability: probability we select a key-value pair of this size, at random.
  //   * sampledSize: always |key + value| / probability
  //                  represents the amount of key-value space covered by that key.
@@ -1190,7 +1193,7 @@
  	ByteSampleInfo info;
  
  	// Pathological case: key size == value size == 0
-@@ -12807,6 +13134,7 @@
+@@ -12807,6 +13137,7 @@
  
  	return info;
  }
@@ -1198,7 +1201,7 @@
  
  void StorageServer::addMutationToMutationLogOrStorage(Version ver, MutationRef m) {
  	if (ver != invalidVersion) {
-@@ -12814,10 +13142,79 @@
+@@ -12814,9 +13145,78 @@
  	} else {
  		storage.writeMutation(m);
  		byteSampleApplyMutation(m, ver);
@@ -1227,8 +1230,8 @@
  	}
 +	return false;
  }
- 
- void StorageServer::byteSampleApplySet(KeyValueRef kv, Version ver) {
++
++void StorageServer::byteSampleApplySet(KeyValueRef kv, Version ver) {
 +	const KeyRef key = kv.key;
 +	ByteSampleInfo info = isKeyValueInSample(kv);
 +	CrustaceanPrevious old = metrics.sample(key, info);
@@ -1263,7 +1266,7 @@
 +			metrics.notifyBytes(shard, -metrics.bytes(shard.range() & range));
 +		}
 +	}
-+
+ 
 +	bool sampled = metrics.bytes(range) > 0;
 +	bool unrestored = clearsUnrestoredSample(this, range);
 +	if (sampled || unrestored) {
@@ -1274,11 +1277,10 @@
 +	}
 +}
 +#else
-+void StorageServer::byteSampleApplySet(KeyValueRef kv, Version ver) {
+ void StorageServer::byteSampleApplySet(KeyValueRef kv, Version ver) {
  	// Update byteSample in memory and (eventually) on disk and notify waiting metrics
  
- 	ByteSampleInfo sampleInfo = isKeyValueInSample(kv);
-@@ -12901,6 +13298,7 @@
+@@ -12901,6 +13301,7 @@
  		++counters.kvSystemClearRanges;
  	}
  }
@@ -1286,7 +1288,7 @@
  
  ACTOR Future<Void> waitMetrics(StorageServerMetrics* self, WaitMetricsRequest req, Future<Void> timeout) {
  	state PromiseStream<StorageMetrics> change;
-@@ -13000,6 +13398,10 @@
+@@ -13000,6 +13401,10 @@
  Future<Void> StorageServerMetrics::waitMetrics(WaitMetricsRequest req, Future<Void> delay) {
  	return ::waitMetrics(this, req, delay);
  }
@@ -1297,7 +1299,7 @@
  
  #ifndef __INTEL_COMPILER
  #pragma endregion
-@@ -13010,6 +13412,9 @@
+@@ -13010,6 +13415,9 @@
  #pragma region Core
  #endif
  
@@ -1307,7 +1309,7 @@
  ACTOR Future<Void> waitMetricsTenantAware_internal(StorageServer* self, WaitMetricsRequest req) {
  	if (req.tenantInfo.hasTenant()) {
  		try {
-@@ -13090,6 +13495,7 @@
+@@ -13090,6 +13498,7 @@
  	wait(serveStorageMetricsRequests(self, ssi));
  	return Void();
  }
@@ -1315,7 +1317,7 @@
  
  ACTOR Future<Void> logLongByteSampleRecovery(Future<Void> recovery) {
  	choose {
-@@ -13189,6 +13595,7 @@
+@@ -13189,6 +13598,7 @@
  	}
  }
  
@@ -1323,7 +1325,7 @@
  ACTOR Future<Void> watchValueWaitForVersion(StorageServer* self,
                                              WatchValueRequest req,
                                              PromiseStream<WatchValueRequest> stream) {
-@@ -13318,6 +13725,7 @@
+@@ -13318,6 +13728,7 @@
  		}
  	}
  }

@@ -1,3 +1,5 @@
+use crate::file::back_range::begin_range_order;
+use crate::file::manifest::order_manifest;
 use std::{cell::Cell, time::Instant};
 
 use bytes::Bytes;
@@ -40,29 +42,27 @@ const ODD_BATCH: Site = Site {
     number: 2,
 };
 
-impl<D: Depot> Shop<D> {
-    pub async fn order_snapshot(
-        &self,
-        transaction: &TransactionOf<D>,
-        records: &BackupRecords,
-        completion: Completion,
-        after: Option<Milestone>,
-        at: Option<Version>,
-    ) -> Result<Bytes, Fault> {
-        let errand = Errand {
-            priority: Priority(1),
-            after,
-            settings: at.map(|at| SCHEDULED_AT.to(&at)).into_iter().collect(),
-            ..Errand::new(TRADE, &records.0, completion)
-        };
-        self.send(transaction, errand).await
-    }
+pub async fn order_snapshot<D: Depot>(
+    shop: &Shop<D>,
+    transaction: &TransactionOf<D>,
+    records: &BackupRecords,
+    completion: Completion,
+    after: Option<Milestone>,
+    at: Option<Version>,
+) -> Result<Bytes, Fault> {
+    let errand = Errand {
+        priority: Priority(1),
+        after,
+        settings: at.map(|at| SCHEDULED_AT.to(&at)).into_iter().collect(),
+        ..Errand::new(TRADE, &records.0, completion)
+    };
+    shop.send(transaction, errand).await
+}
 
-    pub async fn yielded(&self) -> Result<(), Fault> {
-        match self.host().give_way(Urgency::DEFAULT_YIELD) {
-            Some(turn) => turn.await,
-            None => Ok(()),
-        }
+pub async fn yielded<D: Depot>(shop: &Shop<D>) -> Result<(), Fault> {
+    match shop.host().give_way(Urgency::DEFAULT_YIELD) {
+        Some(turn) => turn.await,
+        None => Ok(()),
     }
 }
 
@@ -140,7 +140,7 @@ pub async fn execute<D: Depot>(
     if shop.host().scrutinizes() && !board.is_coalesced() {
         Err(Fault::violated("equal neighbours were coalesced"))?;
     }
-    shop.yielded().await?;
+    yielded(&shop).await?;
     match progress.pending {
         0 => {
             dispatcher.report_finished(&plan, now, progress, None);
@@ -288,12 +288,12 @@ impl<D: Depot> Dispatcher<'_, D> {
         dispatched: &[KeyRange],
     ) -> Result<(), Fault> {
         for range in dispatched {
-            self.shop.yielded().await?;
+            yielded(self.shop).await?;
             for coverage in shards.within(range) {
                 *coverage = Coverage::Done;
-                self.shop.yielded().await?;
+                yielded(self.shop).await?;
             }
-            self.shop.yielded().await?;
+            yielded(self.shop).await?;
         }
         Ok(())
     }
@@ -310,7 +310,7 @@ impl<D: Depot> Dispatcher<'_, D> {
                     .zip(begins.chain([Bytes::from_static(LAST)]));
                 for (begin, end) in gaps {
                     shards.skip(&KeyRange::new(begin, end).map_err(Fault::genuine)?);
-                    self.shop.yielded().await?;
+                    yielded(self.shop).await?;
                 }
                 Ok(())
             }
@@ -328,7 +328,7 @@ impl<D: Depot> Dispatcher<'_, D> {
                 Coverage::Pending(_) => progress.pending += 1,
                 Coverage::Skipped => {}
             }
-            self.shop.yielded().await?;
+            yielded(self.shop).await?;
         }
         Ok(progress)
     }
@@ -480,7 +480,7 @@ impl<D: Depot> Dispatcher<'_, D> {
                 completion: Completion::Joining(plan.batch.clone()),
                 at,
             };
-            added.push(self.shop.begin_range_order(transaction, records, order));
+            added.push(begin_range_order(self.shop, transaction, records, order));
             self.shop.host().report(
                 unsigned(Severity::Info, c"FileBackupSnapshotRangeDispatched")
                     .repeated(Repetition::OncePerTwoSeconds)
@@ -592,14 +592,18 @@ pub async fn finish<D: Depot>(
     records.last_dispatch().set(&transaction, &version)?;
     let completion = Completion::Signalling(shop.done(&task).key().clone());
     match FINISHED.find(&task)? {
-        Some(true) => {
-            shop.order_manifest(&transaction, &records, completion, batch)
-                .await?
-        }
+        Some(true) => order_manifest(&shop, &transaction, &records, completion, batch).await?,
         _ => {
             let next = NEXT_DISPATCH.demand(&task)?;
-            shop.order_snapshot(&transaction, &records, completion, Some(batch), Some(next))
-                .await?
+            order_snapshot(
+                &shop,
+                &transaction,
+                &records,
+                completion,
+                Some(batch),
+                Some(next),
+            )
+            .await?
         }
     };
     shop.reach(dispatched, &transaction).await?;
