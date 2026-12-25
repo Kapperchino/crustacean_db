@@ -1,0 +1,11 @@
+--- x/cmake/CompileBoost.cmake
++++ x/cmake/CompileBoost.cmake
+@@ -34,7 +34,7 @@
+ 
+   # Configure b2 command
+   set(B2_COMMAND "./b2")
+-  set(BOOST_COMPILER_FLAGS -fvisibility=hidden -fPIC -std=c++17 -w)
++  set(BOOST_COMPILER_FLAGS -fvisibility=hidden -fPIC -std=c++17 -w -D_LIBCPP_ENABLE_CXX17_REMOVED_UNARY_BINARY_FUNCTION)
+   set(BOOST_LINK_FLAGS "")
+   if(APPLE OR ICX OR USE_LIBCXX)
+     list(APPEND BOOST_COMPILER_FLAGS -stdlib=libc++ -nostdlib++)

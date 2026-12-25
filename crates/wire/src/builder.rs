@@ -1,0 +1,222 @@
+use bytes::Bytes;
+
+use crate::layout::{LEAD, Layout, Shape};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Position(usize);
+
+impl Position {
+    fn relative_to(self, slot: Self) -> [u8; 4] {
+        (slot.0 as u32).wrapping_sub(self.0 as u32).to_le_bytes()
+    }
+}
+
+struct Extent {
+    size: usize,
+    lead: usize,
+    align: usize,
+}
+
+struct Link {
+    slot: usize,
+    target: Position,
+}
+
+struct Shared {
+    layout: &'static Layout,
+    position: Position,
+}
+
+pub struct Builder {
+    bytes: Vec<u8>,
+    head: usize,
+    inline: Vec<u8>,
+    links: Vec<Link>,
+    vtables: Vec<Shared>,
+}
+
+impl Builder {
+    pub fn with_capacity(capacity: usize) -> Self {
+        Self {
+            bytes: vec![0; capacity],
+            head: capacity,
+            inline: Vec::new(),
+            links: Vec::new(),
+            vtables: Vec::new(),
+        }
+    }
+
+    pub fn written(&self) -> &[u8] {
+        &self.bytes[self.head..]
+    }
+
+    pub fn finish(self) -> Bytes {
+        Bytes::from(self.bytes).slice(self.head..)
+    }
+
+    pub fn push(&mut self, bytes: &[u8]) -> Position {
+        let position = self.reserve(Extent {
+            size: bytes.len(),
+            lead: 0,
+            align: 1,
+        });
+        self.overwrite(position, bytes);
+        position
+    }
+
+    pub fn blob(&mut self, len: usize, fill: impl FnOnce(&mut [u8])) -> Position {
+        let position = self.reserve(Extent {
+            size: LEAD + len,
+            lead: LEAD,
+            align: LEAD,
+        });
+        self.overwrite(position, &(len as u32).to_le_bytes());
+        let begin = self.head + LEAD;
+        fill(&mut self.bytes[begin..begin + len]);
+        position
+    }
+
+    pub fn embed(&mut self, slot: usize, bytes: &[u8]) {
+        self.inline[slot..slot + bytes.len()].copy_from_slice(bytes);
+    }
+
+    pub fn link(&mut self, slot: usize, target: Position) {
+        self.links.push(Link { slot, target });
+    }
+
+    pub fn vector(
+        &mut self,
+        count: usize,
+        shape: Shape,
+        mut fill: impl FnMut(&mut Self, usize, usize),
+    ) -> Position {
+        let position = self.frame(
+            count * shape.size,
+            shape.align.max(LEAD),
+            |builder, base| {
+                (0..count).for_each(|index| fill(builder, index, base + index * shape.size));
+            },
+        );
+        self.overwrite(position, &(count as u32).to_le_bytes());
+        position
+    }
+
+    pub fn table(
+        &mut self,
+        layout: &'static Layout,
+        fill: impl FnOnce(&mut Slots<'_>),
+    ) -> Position {
+        let table = self.frame(layout.size() - LEAD, layout.align(), |builder, base| {
+            fill(&mut Slots {
+                builder,
+                layout,
+                base,
+                next: 0,
+            });
+        });
+        let distance = table.relative_to(self.vtable(layout));
+        self.overwrite(table, &distance);
+        table
+    }
+
+    pub fn root(&mut self, identifier: u32, target: Position) {
+        let position = self.reserve(Extent {
+            size: 2 * LEAD,
+            lead: 0,
+            align: 2 * LEAD,
+        });
+        let [offset, identifier] = [target.relative_to(position), identifier.to_le_bytes()];
+        self.overwrite(position, &[offset, identifier].concat());
+    }
+
+    fn vtable(&mut self, layout: &'static Layout) -> Position {
+        let known = self
+            .vtables
+            .iter()
+            .find(|shared| shared.layout == layout)
+            .map(|shared| shared.position);
+        known.unwrap_or_else(|| {
+            let position = self.reserve(Extent {
+                size: layout.encoded_size(),
+                lead: 0,
+                align: 2,
+            });
+            let begin = self.head;
+            layout.entries().enumerate().for_each(|(index, entry)| {
+                let at = begin + 2 * index;
+                self.bytes[at..at + 2].copy_from_slice(&entry.to_le_bytes());
+            });
+            self.vtables.push(Shared { layout, position });
+            position
+        })
+    }
+
+    fn frame(
+        &mut self,
+        size: usize,
+        align: usize,
+        fill: impl FnOnce(&mut Self, usize),
+    ) -> Position {
+        let (base, first_link) = (self.inline.len(), self.links.len());
+        self.inline.resize(base + size, 0);
+        fill(self, base);
+        let position = self.reserve(Extent {
+            size: LEAD + size,
+            lead: LEAD,
+            align,
+        });
+        let begin = self.head + LEAD;
+        self.bytes[begin..begin + size].copy_from_slice(&self.inline[base..]);
+        self.inline.truncate(base);
+        self.links.drain(first_link..).for_each(|link| {
+            let slot = LEAD + link.slot - base;
+            let offset = link.target.relative_to(Position(position.0 - slot));
+            let at = self.head + slot;
+            self.bytes[at..at + offset.len()].copy_from_slice(&offset);
+        });
+        position
+    }
+
+    fn overwrite(&mut self, position: Position, bytes: &[u8]) {
+        let begin = self.bytes.len() - position.0;
+        self.bytes[begin..begin + bytes.len()].copy_from_slice(bytes);
+    }
+
+    fn reserve(&mut self, extent: Extent) -> Position {
+        let end = self.bytes.len() - self.head + extent.size;
+        let position = (end - extent.lead).next_multiple_of(extent.align) + extent.lead;
+        self.grow_to(position);
+        self.head = self.bytes.len() - position;
+        Position(position)
+    }
+
+    fn grow_to(&mut self, needed: usize) {
+        let len = self.bytes.len();
+        if needed > len {
+            let grown = needed.max(2 * len);
+            let mut bytes = vec![0; grown];
+            bytes[grown - (len - self.head)..].copy_from_slice(self.written());
+            self.head += grown - len;
+            self.bytes = bytes;
+        }
+    }
+}
+
+pub struct Slots<'a> {
+    builder: &'a mut Builder,
+    layout: &'static Layout,
+    base: usize,
+    next: usize,
+}
+
+impl Slots<'_> {
+    pub fn take(&mut self) -> usize {
+        let slot = self.base + self.layout.offset(self.next) - LEAD;
+        self.next += 1;
+        slot
+    }
+
+    pub fn builder(&mut self) -> &mut Builder {
+        self.builder
+    }
+}

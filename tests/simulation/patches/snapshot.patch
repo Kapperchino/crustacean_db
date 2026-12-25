@@ -1,0 +1,20 @@
+--- x/fdbserver/FDBExecHelper.actor.cpp
++++ x/fdbserver/FDBExecHelper.actor.cpp
+@@ -18,7 +18,7 @@
+  * limitations under the License.
+  */
+ 
+-#if !defined(_WIN32) && !defined(__APPLE__) && !defined(__INTEL_COMPILER)
++#if !defined(_WIN32) && !defined(__INTEL_COMPILER)
+ #ifndef BOOST_SYSTEM_NO_LIB
+ #define BOOST_SYSTEM_NO_LIB
+ #endif
+@@ -233,7 +233,7 @@
+ 	return result;
+ }
+ 
+-#if defined(_WIN32) || defined(__APPLE__) || defined(__INTEL_COMPILER)
++#if defined(_WIN32) || defined(__INTEL_COMPILER)
+ ACTOR Future<int> spawnProcess(std::string binPath,
+                                std::vector<std::string> paramList,
+                                double maxWaitTime,

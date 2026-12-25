@@ -1,0 +1,38 @@
+--- x/fdbserver/SkipList.cpp
++++ x/fdbserver/SkipList.cpp
+@@ -782,6 +782,9 @@
+ 	}
+ };
+ 
++#ifdef CRUSTACEAN
++#include "CrustaceanConflictSet.h"
++#else
+ struct ConflictSet {
+ 	ConflictSet() : removalKey(makeString(0)), oldestVersion(0) {}
+ 	~ConflictSet() {}
+@@ -879,6 +882,8 @@
+ }
+ 
+ // SOMEDAY: This should probably be replaced with a roaring bitmap.
++#endif
++
+ class MiniConflictSet : NonCopyable {
+ 	std::vector<bool> values;
+ 
+@@ -896,6 +901,7 @@
+ 	}
+ };
+ 
++#ifndef CRUSTACEAN
+ void ConflictBatch::checkIntraBatchConflicts() {
+ 	int index = 0;
+ 	for (int p = 0; p < points.size(); p++)
+@@ -1035,6 +1041,8 @@
+ 	}
+ }
+ 
++#endif
++
+ namespace {
+ StringRef setK(Arena& arena, int i) {
+ 	char t[sizeof(i)];

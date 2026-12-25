@@ -1,0 +1,51 @@
+--- x/fdbserver/KeyValueStoreMemory.actor.cpp
++++ x/fdbserver/KeyValueStoreMemory.actor.cpp
+@@ -30,6 +30,9 @@
+ #include "fdbserver/IKeyValueContainer.h"
+ #include "fdbclient/IKeyValueStore.h"
+ #include "fdbserver/RadixTree.h"
++#ifdef CRUSTACEAN
++#include "CrustaceanMemoryStore.h"
++#endif
+ #include "flow/ActorCollection.h"
+ #include "flow/EncryptUtils.h"
+ #include "flow/Knobs.h"
+@@ -1101,6 +1104,19 @@
+ 	    .detail("MemoryLimit", memoryLimit)
+ 	    .detail("StoreType", storeType);
+ 
++#ifdef CRUSTACEAN
++	auto queue = new CrustaceanDiskQueue(basename, ext, logID, DiskQueueVersion::V1, -1);
++	return new CrustaceanMemoryStore(queue,
++	                                 queue->handle(),
++	                                 Reference<AsyncVar<ServerDBInfo> const>(),
++	                                 logID,
++	                                 memoryLimit,
++	                                 storeType,
++	                                 false,
++	                                 false,
++	                                 false,
++	                                 false);
++#endif
+ 	// SOMEDAY: update to use DiskQueueVersion::V2 with xxhash3 checksum for FDB >= 7.2
+ 	IDiskQueue* log = openDiskQueue(basename, ext, logID, DiskQueueVersion::V1);
+ 	if (storeType == KeyValueStoreType::MEMORY_RADIXTREE) {
+@@ -1122,6 +1138,18 @@
+                                        bool enableEncryption) {
+ 	// ServerDBInfo is required if encryption is to be enabled, or the KV store instance have been encrypted.
+ 	ASSERT(!enableEncryption || db.isValid());
++#ifdef CRUSTACEAN
++	return new CrustaceanMemoryStore(queue,
++	                                 nullptr,
++	                                 db,
++	                                 logID,
++	                                 memoryLimit,
++	                                 KeyValueStoreType::MEMORY,
++	                                 disableSnapshot,
++	                                 replaceContent,
++	                                 exactRecovery,
++	                                 enableEncryption);
++#endif
+ 	return new KeyValueStoreMemory<IKeyValueContainer>(queue,
+ 	                                                   db,
+ 	                                                   logID,

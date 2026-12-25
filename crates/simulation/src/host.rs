@@ -1,0 +1,356 @@
+use std::{
+    cell::UnsafeCell,
+    ffi::{c_char, c_void},
+    ops::Range,
+    ptr::NonNull,
+    rc::Rc,
+};
+
+use crustacean_runtime::{
+    event::{Detail, Event, Length, Repetition, Reporter, Severity, Value},
+    fault::Fault,
+    host::{Host, Odds, Operation, Setting, Site},
+    priority::Priority,
+    tasks::TaskId,
+};
+use crustacean_storage::{
+    host::{File, Opening, PageRun, Removal, Volume},
+    page::{PAGE_SIZE, Page},
+};
+use futures::{FutureExt, TryFutureExt, future::LocalBoxFuture};
+
+use crate::{
+    flow::{Loan, Outcome, RawOperation, finished, started},
+    memory::Items,
+};
+
+#[repr(i32)]
+enum RawKind {
+    Number,
+    Real,
+    Text,
+}
+
+#[repr(C)]
+struct RawDetail {
+    name: *const c_char,
+    kind: RawKind,
+    text: *const u8,
+    length: usize,
+    number: i64,
+    real: f64,
+}
+
+impl From<&Detail> for RawDetail {
+    fn from(detail: &Detail) -> Self {
+        let empty = Self {
+            name: detail.name.as_ptr(),
+            kind: RawKind::Number,
+            text: std::ptr::null(),
+            length: 0,
+            number: 0,
+            real: 0.0,
+        };
+        match &detail.value {
+            Value::Number(number) => Self {
+                number: *number,
+                ..empty
+            },
+            Value::Real(real) => Self {
+                kind: RawKind::Real,
+                real: *real,
+                ..empty
+            },
+            Value::Text(text) => Self {
+                kind: RawKind::Text,
+                text: text.as_ptr(),
+                length: text.len(),
+                ..empty
+            },
+        }
+    }
+}
+
+fn level(severity: Severity) -> i32 {
+    match severity {
+        Severity::Verbose => 0,
+        Severity::Debug => 5,
+        Severity::Info => 10,
+        Severity::Warning => 20,
+        Severity::Alarm => 30,
+        Severity::Error => 40,
+    }
+}
+
+#[repr(C)]
+struct RawEvent {
+    kind: *const c_char,
+    id: [u64; 2],
+    severity: i32,
+    quiet_seconds: f64,
+    fault: Outcome,
+    details: *const RawDetail,
+    count: usize,
+    longest: i32,
+    topic: Items<u8>,
+}
+
+type RawFile = c_void;
+
+unsafe extern "C-unwind" {
+    fn crustacean_priority() -> i32;
+    fn crustacean_set_priority(priority: i32);
+    fn crustacean_pause(seconds: f64, priority: i32) -> *mut RawOperation;
+    fn crustacean_pause_about(seconds: f64, priority: i32) -> *mut RawOperation;
+    fn crustacean_hand_over(priority: i32) -> *mut RawOperation;
+    fn crustacean_give_way(priority: i32) -> *mut RawOperation;
+    fn crustacean_breathe() -> *mut RawOperation;
+    fn crustacean_now() -> f64;
+    fn crustacean_file_open(path: Items<u8>, atomic: i32) -> *mut RawOperation;
+    fn crustacean_file_remove(path: Items<u8>, durable: i32) -> *mut RawOperation;
+    fn crustacean_file_retain(file: *mut RawFile);
+    fn crustacean_file_release(file: *mut RawFile);
+    fn crustacean_file_size(file: *mut RawFile) -> *mut RawOperation;
+    fn crustacean_file_read(
+        file: *mut RawFile,
+        data: *mut Page,
+        length: i32,
+        offset: i64,
+        lender: *mut c_void,
+    ) -> *mut RawOperation;
+    fn crustacean_file_write(
+        file: *mut RawFile,
+        data: *const Page,
+        length: i32,
+        offset: i64,
+        lender: *mut c_void,
+    ) -> *mut RawOperation;
+    fn crustacean_file_zero(file: *mut RawFile, offset: i64, length: i64) -> *mut RawOperation;
+    fn crustacean_file_truncate(file: *mut RawFile, size: i64) -> *mut RawOperation;
+    fn crustacean_file_sync(file: *mut RawFile) -> *mut RawOperation;
+    fn crustacean_misbehaves(component: Items<u8>, number: u32, probability: f64) -> i32;
+    fn crustacean_uniform() -> f64;
+    fn crustacean_between(first: i64, end: i64) -> i64;
+    fn crustacean_skewed(first: i64, end: i64) -> i64;
+    fn crustacean_simulated() -> i32;
+    fn crustacean_scrutinizes() -> i32;
+    fn crustacean_report(event: *const RawEvent);
+    fn crustacean_notices(severity: i32) -> i32;
+}
+
+pub struct FlowFile(NonNull<RawFile>);
+
+impl Clone for FlowFile {
+    fn clone(&self) -> Self {
+        unsafe { crustacean_file_retain(self.0.as_ptr()) };
+        Self(self.0)
+    }
+}
+
+impl Drop for FlowFile {
+    fn drop(&mut self) {
+        unsafe { crustacean_file_release(self.0.as_ptr()) };
+    }
+}
+
+struct Landing(UnsafeCell<Vec<Page>>);
+
+impl Landing {
+    fn with_room_for(pages: usize) -> Rc<Self> {
+        Rc::new(Self(UnsafeCell::new(Vec::with_capacity(pages))))
+    }
+
+    fn start(&self) -> *mut Page {
+        unsafe { &mut *self.0.get() }.as_mut_ptr()
+    }
+
+    unsafe fn take(&self, bytes: u64) -> Vec<Page> {
+        let mut pages = std::mem::take(unsafe { &mut *self.0.get() });
+        unsafe { pages.set_len(bytes as usize / PAGE_SIZE) };
+        pages
+    }
+}
+
+impl File for FlowFile {
+    fn size(&self) -> Operation<i64> {
+        started(unsafe { crustacean_file_size(self.0.as_ptr()) })
+            .map_ok(|size| size as i64)
+            .boxed_local()
+    }
+
+    fn read(&self, offset: i64, pages: usize) -> Operation<Vec<Page>> {
+        let landing = Landing::with_room_for(pages);
+        let operation = unsafe {
+            crustacean_file_read(
+                self.0.as_ptr(),
+                landing.start(),
+                (pages * PAGE_SIZE) as i32,
+                offset,
+                Loan::lend(landing.clone()),
+            )
+        };
+        started(operation)
+            .map_ok(move |bytes| unsafe { landing.take(bytes) })
+            .boxed_local()
+    }
+
+    fn write(&self, offset: i64, pages: PageRun) -> Operation<()> {
+        let slice = pages.as_slice();
+        let (data, length) = (slice.as_ptr(), size_of_val(slice) as i32);
+        finished(unsafe {
+            crustacean_file_write(self.0.as_ptr(), data, length, offset, Loan::lend(pages))
+        })
+    }
+
+    fn zero(&self, offset: i64, length: i64) -> Operation<()> {
+        finished(unsafe { crustacean_file_zero(self.0.as_ptr(), offset, length) })
+    }
+
+    fn truncate(&self, size: i64) -> Operation<()> {
+        finished(unsafe { crustacean_file_truncate(self.0.as_ptr(), size) })
+    }
+
+    fn sync(&self) -> Operation<()> {
+        finished(unsafe { crustacean_file_sync(self.0.as_ptr()) })
+    }
+}
+
+#[derive(Clone)]
+pub struct FlowHost {
+    pub id: [u64; 2],
+}
+
+impl Host for FlowHost {
+    fn setting(&self) -> Setting {
+        match unsafe { crustacean_simulated() } {
+            0 => Setting::Real,
+            _ => Setting::Simulated,
+        }
+    }
+
+    fn spawn(&self, task: LocalBoxFuture<'static, ()>) {
+        TaskId::spawn(task.map(Ok), |_| ());
+    }
+
+    fn priority(&self) -> Priority {
+        Priority(unsafe { crustacean_priority() })
+    }
+
+    fn set_priority(&self, priority: Priority) {
+        unsafe { crustacean_set_priority(priority.0) };
+    }
+
+    fn pause(&self, seconds: f64, priority: Priority) -> Operation<()> {
+        finished(unsafe { crustacean_pause(seconds, priority.0) })
+    }
+
+    fn pause_about(&self, seconds: f64, priority: Priority) -> Operation<()> {
+        finished(unsafe { crustacean_pause_about(seconds, priority.0) })
+    }
+
+    fn hand_over(&self, priority: Priority) -> Operation<()> {
+        finished(unsafe { crustacean_hand_over(priority.0) })
+    }
+
+    fn give_way(&self, priority: Priority) -> Option<Operation<()>> {
+        let operation = unsafe { crustacean_give_way(priority.0) };
+        (!operation.is_null()).then(|| finished(operation))
+    }
+
+    fn breathe(&self) -> Option<Operation<()>> {
+        let operation = unsafe { crustacean_breathe() };
+        (!operation.is_null()).then(|| finished(operation))
+    }
+
+    fn now(&self) -> f64 {
+        unsafe { crustacean_now() }
+    }
+
+    fn misbehaves(&self, site: Site, odds: Odds) -> bool {
+        let probability = match odds {
+            Odds::Usual => 0.0,
+            Odds::Chance(probability) => probability,
+        };
+        let component = Items::from(site.component.as_bytes());
+        let misbehaved = unsafe { crustacean_misbehaves(component, site.number, probability) };
+        misbehaved != 0
+    }
+
+    fn scrutinizes(&self) -> bool {
+        unsafe { crustacean_scrutinizes() != 0 }
+    }
+
+    fn uniform(&self) -> f64 {
+        unsafe { crustacean_uniform() }
+    }
+
+    fn between(&self, range: Range<i64>) -> i64 {
+        unsafe { crustacean_between(range.start, range.end) }
+    }
+
+    fn skewed(&self, range: Range<i64>) -> i64 {
+        unsafe { crustacean_skewed(range.start, range.end) }
+    }
+
+    fn report(&self, event: Event) {
+        let details: Vec<RawDetail> = event.details.iter().map(RawDetail::from).collect();
+        let raw = RawEvent {
+            kind: event.kind.as_ptr(),
+            id: match event.reporter {
+                Reporter::Host => self.id,
+                Reporter::Nobody => [0; 2],
+                Reporter::Entity(id) => id,
+            },
+            severity: level(event.severity),
+            quiet_seconds: match event.repetition {
+                Repetition::Every => 0.0,
+                Repetition::OncePerSecond => 1.0,
+                Repetition::OncePerFiveSeconds => 5.0,
+                Repetition::OncePerTenSeconds => 10.0,
+                Repetition::OncePerThirtySeconds => 30.0,
+                Repetition::OncePerMinute => 60.0,
+            },
+            fault: event.fault.map_or(Outcome::NONE, Outcome::from),
+            details: details.as_ptr(),
+            count: details.len(),
+            longest: match event.length {
+                Length::Usual => 0,
+                Length::UpTo(length) => length,
+            },
+            topic: Items::from(event.topic.as_deref().unwrap_or_default().as_bytes()),
+        };
+        unsafe { crustacean_report(&raw) };
+    }
+
+    fn notices(&self, severity: Severity) -> bool {
+        unsafe { crustacean_notices(level(severity)) != 0 }
+    }
+}
+
+impl Volume for FlowHost {
+    type File = FlowFile;
+
+    fn open(&self, path: &str, opening: Opening) -> Operation<FlowFile> {
+        let atomic = match opening {
+            Opening::Existing => 0,
+            Opening::Creating | Opening::Replacing => 1,
+        };
+        started(unsafe { crustacean_file_open(Items::from(path.as_bytes()), atomic) })
+            .map(|opened| {
+                opened.and_then(|file| {
+                    NonNull::new(file as *mut RawFile)
+                        .map(FlowFile)
+                        .ok_or_else(|| Fault::violated("an opened file exists"))
+                })
+            })
+            .boxed_local()
+    }
+
+    fn remove(&self, path: &str, removal: Removal) -> Operation<()> {
+        let durable = match removal {
+            Removal::Eventual => 0,
+            Removal::Durable => 1,
+        };
+        finished(unsafe { crustacean_file_remove(Items::from(path.as_bytes()), durable) })
+    }
+}

@@ -1,0 +1,16 @@
+--- x/tests/BGServerCommonUnit.toml
++++ x/tests/BGServerCommonUnit.toml
+@@ -6,4 +6,4 @@
+     [[test.workload]]
+     testName = 'UnitTests'
+     maxTestCases = 0
+-    testsMatching = /blobgranule/server/common/
++    testsMatching = '/blobgranule/server/common/'
+--- x/tests/BlobManagerUnit.toml
++++ x/tests/BlobManagerUnit.toml
+@@ -6,4 +6,4 @@
+     [[test.workload]]
+     testName = 'UnitTests'
+     maxTestCases = 0
+-    testsMatching = /blobmanager/
++    testsMatching = '/blobmanager/'

@@ -1,0 +1,34 @@
+--- x/fdbserver/storageserver.actor.cpp
++++ x/fdbserver/storageserver.actor.cpp
+@@ -93,6 +93,9 @@
+ #include "fdbserver/WorkerInterface.actor.h"
+ #include "fdbserver/BlobGranuleServerCommon.actor.h"
+ #include "fdbserver/StorageCorruptionBug.h"
++#ifdef CRUSTACEAN
++#include "CrustaceanVersionedMap.h"
++#endif
+ #include "fdbserver/StorageServerUtils.h"
+ #include "flow/ActorCollection.h"
+ #include "flow/Arena.h"
+@@ -948,7 +951,11 @@
+ };
+ 
+ struct StorageServer : public IStorageMetricsService {
++#ifdef CRUSTACEAN
++	typedef CrustaceanVersionedMap VersionedData;
++#else
+ 	typedef VersionedMap<KeyRef, ValueOrClearToRef> VersionedData;
++#endif
+ 
+ private:
+ 	// versionedData contains sets and clears.
+@@ -6892,6 +6899,9 @@
+ 	return Optional<MutationRef>();
+ }
+ 
++#ifdef CRUSTACEAN
++#include "CrustaceanAtomic.h"
++#endif
+ bool convertAtomicOp(MutationRef& m, StorageServer::VersionedData const& data, UpdateEagerReadInfo* eager, Arena& ar) {
+ 	// After this function call, m should be copied into an arena immediately (before modifying data, shards, or eager)
+ 	if (m.type != MutationRef::ClearRange && m.type != MutationRef::SetValue) {

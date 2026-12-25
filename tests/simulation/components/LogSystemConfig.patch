@@ -1,0 +1,30 @@
+--- x/fdbserver/LogSystemConfig.cpp
++++ x/fdbserver/LogSystemConfig.cpp
+@@ -19,6 +19,9 @@
+  */
+ 
+ #include "fdbserver/LogSystemConfig.h"
++#ifdef CRUSTACEAN
++#include "CrustaceanRegions.h"
++#endif
+ 
+ std::string TLogSet::toString() const {
+ 	return format("anti: %d replication: %d local: %d routers: %d tLogs: %s backupWorkers: %s locality: %d",
+@@ -165,6 +168,9 @@
+ }
+ 
+ std::pair<int8_t, int8_t> LogSystemConfig::getLocalityForDcId(Optional<Key> dcId) const {
++#ifdef CRUSTACEAN
++	return crustaceanRegions(*this, dcId);
++#else
+ 	std::map<int8_t, int> matchingLocalities;
+ 	std::map<int8_t, int> allLocalities;
+ 	for (auto& tLogSet : tLogs) {
+@@ -224,6 +230,7 @@
+ 		return std::make_pair(bestLoc, secondLoc);
+ 	}
+ 	return std::make_pair(secondLoc, thirdLoc);
++#endif
+ }
+ 
+ std::vector<std::pair<UID, NetworkAddress>> LogSystemConfig::allSharedLogs() const {

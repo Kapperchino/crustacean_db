@@ -1,0 +1,10 @@
+--- x/fdbserver/storageserver.actor.cpp
++++ x/fdbserver/storageserver.actor.cpp
+@@ -12315,6 +12315,7 @@
+ 	auto bug = SimBugInjector().get<StorageCorruptionBug>(StorageCorruptionBugID());
+ 	if (!bug) {
+ 		writeMutations(mutations, debugVersion, debugContext);
++		return;
+ 	}
+ 	int begin = 0;
+ 	while (begin < mutations.size()) {

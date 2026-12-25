@@ -1,0 +1,109 @@
+--- x/fdbserver/ApplyMetadataMutation.cpp
++++ x/fdbserver/ApplyMetadataMutation.cpp
+@@ -1472,6 +1472,22 @@
+ };
+ 
+ } // anonymous namespace
++
++#ifdef CRUSTACEAN
++#include "CrustaceanMemoryStore.h"
++#include "CrustaceanCommitProxy.h"
++
++static CrustaceanMetadataBatch metadataBatch(IKeyValueStore* store,
++                                             const UID& id,
++                                             const VectorRef<MutationRef>& mutations,
++                                             CrustaceanOccasion occasion,
++                                             CrustaceanOutbox* outbox) {
++	return { static_cast<CrustaceanMemoryStore*>(store)->handle(),
++		     toCrustacean(id),
++		     { mutations.begin(), size_t(mutations.size()) },
++		     occasion,
++		     outbox };
++}
+ 
+ void applyMetadataMutations(SpanContext const& spanContext,
+                             ProxyCommitData& proxyCommitData,
+@@ -1486,6 +1502,78 @@
+                             Version popVersion,
+                             bool initialCommit,
+                             bool provisionalCommitProxy) {
++	std::optional<CrustaceanOutbox> outbox;
++	if (toCommit) {
++		outbox.emplace(CrustaceanOutbox{ spanContext,
++		                                 *toCommit,
++		                                 pCipherKeys,
++		                                 encryptMode,
++		                                 getCommitProxyAccumulativeChecksumIndex(proxyCommitData.commitProxyIndex),
++		                                 proxyCommitData.dbgid,
++		                                 mutations });
++	}
++	CrustaceanOccasion occasion{ initialCommit, logSystem ? popVersion : Version(0) };
++	if (crustacean(&proxyCommitData)
++	        .registry.apply(metadataBatch(proxyCommitData.txnStateStore,
++	                                      proxyCommitData.dbgid,
++	                                      mutations,
++	                                      occasion,
++	                                      outbox ? &*outbox : nullptr),
++	                        { proxyCommitData, logSystem, provisionalCommitProxy, version })) {
++		confChange = true;
++	}
++}
++
++void applyMetadataMutations(SpanContext const& spanContext,
++                            ResolverData& resolverData,
++                            const VectorRef<MutationRef>& mutations,
++                            const std::unordered_map<EncryptCipherDomainId, Reference<BlobCipherKey>>* pCipherKeys,
++                            EncryptionAtRestMode encryptMode) {
++	std::optional<CrustaceanOutbox> outbox;
++	if (resolverData.toCommit) {
++		outbox.emplace(CrustaceanOutbox{ spanContext,
++		                                 *resolverData.toCommit,
++		                                 pCipherKeys,
++		                                 encryptMode,
++		                                 resolverAccumulativeChecksumIndex,
++		                                 resolverData.dbgid,
++		                                 mutations });
++	}
++	CrustaceanPlacement placement{ *resolverData.keyInfo, resolverData.storageCache, resolverData.txnStateStore };
++	CrustaceanOccasion occasion{ resolverData.initialCommit,
++		                         resolverData.logSystem ? resolverData.popVersion : Version(0) };
++	if (reconfigures(crustacean_metadata_apply_on_resolver(metadataBatch(resolverData.txnStateStore,
++	                                                        resolverData.dbgid,
++	                                                        mutations,
++	                                                        occasion,
++	                                                        outbox ? &*outbox : nullptr),
++	                                          &placement))) {
++		resolverData.confChanges = true;
++	}
++}
++
++void applyMetadataMutations(SpanContext const& spanContext,
++                            const UID& dbgid,
++                            Arena& arena,
++                            const VectorRef<MutationRef>& mutations,
++                            IKeyValueStore* txnStateStore) {
++	reconfigures(
++	    crustacean_metadata_apply_on_master(metadataBatch(txnStateStore, dbgid, mutations, { false, 0 }, nullptr)));
++}
++#else
++void applyMetadataMutations(SpanContext const& spanContext,
++                            ProxyCommitData& proxyCommitData,
++                            Arena& arena,
++                            Reference<ILogSystem> logSystem,
++                            const VectorRef<MutationRef>& mutations,
++                            LogPushData* toCommit,
++                            const std::unordered_map<EncryptCipherDomainId, Reference<BlobCipherKey>>* pCipherKeys,
++                            EncryptionAtRestMode encryptMode,
++                            bool& confChange,
++                            Version version,
++                            Version popVersion,
++                            bool initialCommit,
++                            bool provisionalCommitProxy) {
+ 	ApplyMetadataMutationsImpl(spanContext,
+ 	                           arena,
+ 	                           mutations,
+@@ -1517,3 +1605,4 @@
+                             IKeyValueStore* txnStateStore) {
+ 	ApplyMetadataMutationsImpl(spanContext, dbgid, arena, mutations, txnStateStore).apply();
+ }
++#endif

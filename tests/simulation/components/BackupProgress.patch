@@ -1,0 +1,82 @@
+--- x/fdbserver/BackupProgress.actor.cpp
++++ x/fdbserver/BackupProgress.actor.cpp
+@@ -23,6 +23,9 @@
+ #include "fdbclient/NativeAPI.actor.h"
+ #include "fdbclient/SystemData.h"
+ #include "flow/UnitTest.h"
++#ifdef CRUSTACEAN
++#include "CrustaceanBackup.h"
++#endif
+ #include "flow/actorcompiler.h" // This must be the last #include.
+ 
+ void BackupProgress::addBackupStatus(const WorkerBackupStatus& status) {
+@@ -44,6 +47,60 @@
+ 	}
+ }
+ 
++#ifdef CRUSTACEAN
++std::map<std::tuple<LogEpoch, Version, int>, std::map<Tag, Version>> BackupProgress::getUnfinishedBackup() {
++	std::map<std::tuple<LogEpoch, Version, int>, std::map<Tag, Version>> toRecruit;
++	if (backupStartedValue.present()) {
++		std::vector<CrustaceanEpoch> epochs;
++		for (const auto& [epoch, info] : epochInfos) {
++			epochs.push_back({ epoch, info.epochBegin, info.epochEnd, info.logRouterTags });
++		}
++		std::vector<CrustaceanBackupStatus> statuses;
++		for (const auto& [epoch, saved] : progress) {
++			for (const auto& [tag, version] : saved) {
++				statuses.push_back({ epoch, version, toCrustacean(tag), epochTags.at(epoch) });
++			}
++		}
++		auto recruit = [&](uint64_t epoch, Tag tag, Version start) {
++			const auto& info = epochInfos.at(epoch);
++			toRecruit[{ epoch, info.epochEnd, info.logRouterTags }][tag] = start;
++		};
++		crustacean_backup_unfinished(
++		    toCrustacean(dbgid),
++		    toCrustacean(epochs),
++		    toCrustacean(statuses),
++		    { &recruit, [](void* context, uint64_t epoch, CrustaceanBackupTag tag, int64_t start) {
++			     (*static_cast<decltype(recruit)*>(context))(epoch, toTag(tag), start);
++		     } });
++	}
++	return toRecruit;
++}
++
++Future<Void> getBackupProgress(Database const& cx,
++                               UID const& dbgid,
++                               Reference<BackupProgress> const& bStatus,
++                               bool const& logging) {
++	Future<Standalone<StringRef>> findings =
++	    CrustaceanActor<Standalone<StringRef>>::run([&](CrustaceanCompletion completion) {
++		    return crustacean_backup_findings(
++		        toCrustacean(cx), toCrustacean(dbgid), CLIENT_KNOBS->TOO_MANY, logging, completion);
++	    });
++	return map(findings, [bStatus](const Standalone<StringRef>& contents) {
++		BinaryReader reader(contents, AssumeVersion(currentProtocolVersion()));
++		int32_t count;
++		reader >> count;
++		for (int32_t i = 0; i < count; i++) {
++			WorkerBackupStatus status;
++			reader >> status.epoch >> status.version >> status.tag >> status.totalTags;
++			bStatus->addBackupStatus(status);
++		}
++		Optional<Value> started;
++		reader >> started;
++		bStatus->setBackupStartedValue(started);
++		return Void();
++	});
++}
++#else
+ void BackupProgress::updateTagVersions(std::map<Tag, Version>* tagVersions,
+                                        std::set<Tag>* tags,
+                                        const std::map<Tag, Version>& progress,
+@@ -178,6 +235,8 @@
+ 	}
+ }
+ 
++#endif
++
+ TEST_CASE("/BackupProgress/Unfinished") {
+ 	std::map<LogEpoch, ILogSystem::EpochTagsVersionsInfo> epochInfos;
+ 

@@ -1,0 +1,19 @@
+#pragma once
+#include "CrustaceanFlow.h"
+#include "fdbclient/NativeAPI.actor.h"
+
+class CrustaceanBackupTransaction;
+
+extern "C" {
+void crustacean_database_retain(DatabaseContext*);
+void crustacean_database_release(DatabaseContext*);
+CrustaceanBackupTransaction* crustacean_transaction_begin(DatabaseContext*, int32_t readsItsWrites);
+}
+
+inline uint64_t encode(const RangeResult& rows) {
+	return reinterpret_cast<uint64_t>(new RangeResult(rows));
+}
+
+inline DatabaseContext* toCrustacean(const Database& database) {
+	return database.getPtr();
+}

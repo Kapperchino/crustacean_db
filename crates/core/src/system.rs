@@ -1,0 +1,11 @@
+pub const COORDINATORS: &[u8] = b"\xff/coordinators";
+pub const GENERATION: &[u8] = b"\xff/generation";
+pub const METADATA_VERSION: &[u8] = b"\xff/metadataVersion";
+pub const DATABASE_LOCKED: &[u8] = b"\xff/dbLocked";
+pub const CLUSTER_ID: &[u8] = b"\xff/clusterIdKey";
+pub const TENANT_MAP: &[u8] = b"\xff/tenant/map/";
+pub const TENANT_NAMES: &[u8] = b"\xff/tenant/nameIndex/";
+pub const TENANT_MODE: &[u8] = b"\xff/conf/tenant_mode";
+pub const GLOBAL_CONFIG: &[u8] = b"\xff/globalConfig/k/";
+pub const GLOBAL_CONFIG_VERSION: &[u8] = b"\xff/globalConfig/v";
+pub const IDEMPOTENCY_IDS: &[u8] = b"\xff\x02/idmp/";

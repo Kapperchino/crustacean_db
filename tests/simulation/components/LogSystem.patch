@@ -1,0 +1,51 @@
+--- x/fdbserver/LogSystem.cpp
++++ x/fdbserver/LogSystem.cpp
+@@ -23,6 +23,9 @@
+ #include "fdbserver/OTELSpanContextMessage.h"
+ #include "fdbserver/SpanContextMessage.h"
+ #include "flow/serialize.h"
++#ifdef CRUSTACEAN
++#include "CrustaceanFrame.h"
++#endif
+ 
+ std::string LogSet::logRouterString() {
+ 	std::string result;
+@@ -64,6 +67,7 @@
+ 	return result;
+ }
+ 
++#ifndef CRUSTACEAN
+ void LogSet::populateSatelliteTagLocations(int logRouterTags, int oldLogRouterTags, int txsTags, int oldTxsTags) {
+ 	satelliteTagLocations.clear();
+ 	satelliteTagLocations.resize(std::max({ logRouterTags, oldLogRouterTags, txsTags, oldTxsTags }) + 1);
+@@ -271,6 +275,7 @@
+ 	//	.detail("Results", locations.size()).detail("Selection", logServerSet->size())
+ 	//	.detail("Included", alsoServers.size()).detail("Duration", timer() - t);
+ }
++#endif
+ 
+ LogPushData::LogPushData(Reference<ILogSystem> logSystem, int tlogCount) : logSystem(logSystem), subsequence(1) {
+ 	ASSERT(tlogCount > 0);
+@@ -310,6 +315,14 @@
+ 		next_message_tags.clear();
+ 	}
+ 	uint32_t subseq = this->subsequence++;
++#ifdef CRUSTACEAN
++	crustaceanFrameHeader(subseq, prev_tags, rawMessageWithoutLength.size(), [&](StringRef header) {
++		for (int loc : msg_locations) {
++			messagesWriter[loc].serializeBytes(header);
++			messagesWriter[loc].serializeBytes(rawMessageWithoutLength);
++		}
++	});
++#else
+ 	uint32_t msgsize =
+ 	    rawMessageWithoutLength.size() + sizeof(subseq) + sizeof(uint16_t) + sizeof(Tag) * prev_tags.size();
+ 	for (int loc : msg_locations) {
+@@ -319,6 +332,7 @@
+ 			wr << tag;
+ 		wr.serializeBytes(rawMessageWithoutLength);
+ 	}
++#endif
+ }
+ 
+ std::vector<Standalone<StringRef>> LogPushData::getAllMessages() const {

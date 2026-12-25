@@ -1,0 +1,24 @@
+--- x/fdbserver/DiskQueue.actor.cpp
++++ x/fdbserver/DiskQueue.actor.cpp
+@@ -25,6 +25,9 @@
+ #include "crc32/crc32c.h"
+ #include "flow/genericactors.actor.h"
+ #include "flow/xxhash.h"
++#ifdef CRUSTACEAN
++#include "CrustaceanDiskQueue.h"
++#endif
+ 
+ #include "flow/actorcompiler.h" // This must be the last #include.
+ 
+@@ -1664,7 +1667,11 @@
+                           UID dbgid,
+                           DiskQueueVersion dqv,
+                           int64_t fileSizeWarningLimit) {
++#ifdef CRUSTACEAN
++	return new CrustaceanDiskQueue(basename, ext, dbgid, dqv, fileSizeWarningLimit);
++#else
+ 	return new DiskQueue_PopUncommitted(basename, ext, dbgid, dqv, fileSizeWarningLimit);
++#endif
+ }
+ 
+ TEST_CASE("performance/fdbserver/DiskQueue") {

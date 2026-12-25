@@ -1,0 +1,165 @@
+--- x/fdbserver/ClusterRecovery.actor.cpp
++++ x/fdbserver/ClusterRecovery.actor.cpp
+@@ -27,6 +27,11 @@
+ #include "fdbserver/Knobs.h"
+ #include "fdbserver/MasterInterface.h"
+ #include "fdbserver/WaitFailure.h"
++#ifdef CRUSTACEAN
++#include "CrustaceanEpoch.h"
++#include "CrustaceanGeneration.h"
++#include "CrustaceanVacancy.h"
++#endif
+ #include "flow/ProtocolVersion.h"
+ 
+ #include "flow/actorcompiler.h" // This must be the last #include.
+@@ -188,6 +193,23 @@
+ 		}
+ 		wait(lowPriorityDelay(SERVER_KNOBS->ATTEMPT_RECRUITMENT_DELAY));
+ 	}
++}
++
++static Future<Void> recruitPrimary(ClusterControllerData* self, Reference<RecruitWorkersInfo> req) {
++#ifdef CRUSTACEAN
++	return crustaceanRecruit(self, req);
++#else
++	return clusterRecruitFromConfiguration(self, req);
++#endif
++}
++
++static Future<RecruitRemoteFromConfigurationReply> recruitRemote(ClusterControllerData* self,
++                                                                 Reference<RecruitRemoteWorkersInfo> req) {
++#ifdef CRUSTACEAN
++	return crustaceanRecruitRemote(self, req);
++#else
++	return clusterRecruitRemoteFromConfiguration(self, req);
++#endif
+ }
+ 
+ ACTOR Future<Void> newCommitProxies(Reference<ClusterRecoveryData> self, RecruitFromConfigurationReply recr) {
+@@ -309,7 +331,7 @@
+ 		    makeReference<RecruitRemoteWorkersInfo>(remoteRecruitReq);
+ 		recruitWorkersInfo->dbgId = self->dbgid;
+ 		Future<RecruitRemoteFromConfigurationReply> fRemoteWorkers =
+-		    clusterRecruitRemoteFromConfiguration(self->controllerData, recruitWorkersInfo);
++		    recruitRemote(self->controllerData, recruitWorkersInfo);
+ 
+ 		self->primaryLocality = self->dcId_locality[recr.dcId];
+ 		self->logSystem = Reference<ILogSystem>(); // Cancels the actors in the previous log system.
+@@ -535,6 +557,14 @@
+ 	}
+ }
+ 
++static Future<Void> writeFinalGeneration(ReusableCoordinatedState& cstate, DBCoreState const& newState) {
++#ifdef CRUSTACEAN
++	return crustaceanWriteGeneration(cstate, newState, CrustaceanFinality::Final);
++#else
++	return cstate.write(newState, true);
++#endif
++}
++
+ ACTOR Future<Void> changeCoordinators(Reference<ClusterRecoveryData> self) {
+ 	loop {
+ 		ChangeCoordinatorsRequest req = waitNext(self->clusterController.changeCoordinators.getFuture());
+@@ -568,7 +598,7 @@
+ 		}
+ 
+ 		if (!self->cstate.fullyRecovered.isSet()) {
+-			wait(self->cstate.write(self->cstate.myDBState, true));
++			wait(writeFinalGeneration(self->cstate, self->cstate.myDBState));
+ 		}
+ 
+ 		try {
+@@ -654,7 +684,7 @@
+ 	}
+ }
+ 
+-ACTOR static Future<Void> recruitBackupWorkers(Reference<ClusterRecoveryData> self, Database cx) {
++ACTOR Future<Void> recruitBackupWorkers(Reference<ClusterRecoveryData> self, Database cx) {
+ 	ASSERT(self->backupWorkers.size() > 0);
+ 
+ 	// Avoid race between a backup worker's save progress and the reads below.
+@@ -991,7 +1021,7 @@
+ 	RecruitFromConfigurationRequest recruitReq(self->configuration, self->lastEpochEnd == 0, maxLogRouters);
+ 	state Reference<RecruitWorkersInfo> recruitWorkersInfo = makeReference<RecruitWorkersInfo>(recruitReq);
+ 	recruitWorkersInfo->dbgId = self->dbgid;
+-	wait(clusterRecruitFromConfiguration(self->controllerData, recruitWorkersInfo));
++	wait(recruitPrimary(self->controllerData, recruitWorkersInfo));
+ 	state RecruitFromConfigurationReply recruits = recruitWorkersInfo->rep;
+ 
+ 	std::string primaryDcIds, remoteDcIds;
+@@ -1076,6 +1106,33 @@
+ 	}
+ }
+ 
++#ifdef CRUSTACEAN
++static Version firstVersion(Version previousEnd, int64_t gap, Version floor) {
++	return crustaceanFirstVersion(previousEnd, gap, floor);
++}
++#else
++static Version firstVersion(Version previousEnd, int64_t gap, Version floor) {
++	Version version;
++	if (previousEnd == 0) {
++		version = 1;
++	} else {
++		version = previousEnd + gap;
++
++		if (version < floor)
++			version = floor;
++
++		// Test randomly increasing the recovery version by a large number.
++		// When the version epoch is enabled, versions stay in sync with time.
++		// An offline cluster could see a large version jump when it comes back
++		// online, so test this behavior in simulation.
++		if (BUGGIFY) {
++			version += deterministicRandom()->randomInt64(0, 10000000);
++		}
++	}
++	return version;
++}
++#endif
++
+ ACTOR Future<Void> readTransactionSystemState(Reference<ClusterRecoveryData> self,
+                                               Reference<ILogSystem> oldLogSystem,
+                                               Version txsPoppedVersion) {
+@@ -1137,26 +1194,10 @@
+ 
+ 	// Recover version info
+ 	self->lastEpochEnd = oldLogSystem->getEnd() - 1;
+-	if (self->lastEpochEnd == 0) {
+-		self->recoveryTransactionVersion = 1;
+-	} else {
+-		if (self->forceRecovery) {
+-			self->recoveryTransactionVersion = self->lastEpochEnd + SERVER_KNOBS->MAX_VERSIONS_IN_FLIGHT_FORCED;
+-		} else {
+-			self->recoveryTransactionVersion = self->lastEpochEnd + SERVER_KNOBS->MAX_VERSIONS_IN_FLIGHT;
+-		}
+-
+-		if (self->recoveryTransactionVersion < minRequiredCommitVersion)
+-			self->recoveryTransactionVersion = minRequiredCommitVersion;
+-
+-		// Test randomly increasing the recovery version by a large number.
+-		// When the version epoch is enabled, versions stay in sync with time.
+-		// An offline cluster could see a large version jump when it comes back
+-		// online, so test this behavior in simulation.
+-		if (BUGGIFY) {
+-			self->recoveryTransactionVersion += deterministicRandom()->randomInt64(0, 10000000);
+-		}
+-	}
++	self->recoveryTransactionVersion =
++	    firstVersion(self->lastEpochEnd,
++	                 self->forceRecovery ? SERVER_KNOBS->MAX_VERSIONS_IN_FLIGHT_FORCED : SERVER_KNOBS->MAX_VERSIONS_IN_FLIGHT,
++	                 minRequiredCommitVersion);
+ 
+ 	TraceEvent(getRecoveryEventName(ClusterRecoveryEventType::CLUSTER_RECOVERY_RECOVERING_EVENT_NAME).c_str(),
+ 	           self->dbgid)
+--- x/fdbserver/include/fdbserver/ClusterRecovery.actor.h
++++ x/fdbserver/include/fdbserver/ClusterRecovery.actor.h
+@@ -100,6 +100,8 @@
+ 	Future<Void> move(ClusterConnectionString const& nc) { return cstate.move(nc); }
+ 
+ private:
++	friend struct CrustaceanLibrary;
++
+ 	MovableCoordinatedState cstate;
+ 	ServerCoordinators coordinators;
+ 	PromiseStream<Future<Void>> addActor;

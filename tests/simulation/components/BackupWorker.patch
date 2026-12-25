@@ -1,0 +1,75 @@
+--- x/fdbserver/BackupWorker.actor.cpp
++++ x/fdbserver/BackupWorker.actor.cpp
+@@ -38,8 +38,67 @@
+ 
+ #include "flow/IRandom.h"
+ #include "fdbclient/Tracing.h"
++#ifdef CRUSTACEAN
++#include "CrustaceanBackupWorker.h"
++#endif
+ #include "flow/actorcompiler.h" // This must be the last #include.
++
++#ifdef CRUSTACEAN
++ACTOR static Future<Version> getMinKnownCommittedVersion(Database cx) {
++	state Span span("BA:GetMinCommittedVersion"_loc);
++	loop {
++		try {
++			GetReadVersionRequest request(span.context,
++			                              0,
++			                              TransactionPriority::DEFAULT,
++			                              invalidVersion,
++			                              GetReadVersionRequest::FLAG_USE_MIN_KNOWN_COMMITTED_VERSION);
++			choose {
++				when(wait(cx->onProxiesChanged())) {}
++				when(GetReadVersionReply reply =
++				         wait(basicLoadBalance(cx->getGrvProxies(UseProvisionalProxies::False),
++				                               &GrvProxyInterface::getConsistentReadVersion,
++				                               request,
++				                               cx->taskID))) {
++					cx->ssVersionVectorCache.applyDelta(reply.ssVersionVectorDelta);
++					return reply.version;
++				}
++			}
++		} catch (Error& e) {
++			if (e.code() == error_code_batch_transaction_throttled ||
++			    e.code() == error_code_grv_proxy_memory_limit_exceeded) {
++				wait(delayJittered(CLIENT_KNOBS->GRV_ERROR_RETRY_DELAY));
++			} else {
++				throw;
++			}
++		}
++	}
++}
+ 
++Future<Void> backupWorker(BackupInterface const& interf,
++                          InitializeBackupRequest const& req,
++                          Reference<AsyncVar<ServerDBInfo> const> const& db) {
++	auto cluster = new CrustaceanBackupCluster(interf, interf.id(), db, getMinKnownCommittedVersion);
++	return CrustaceanActor<Void>::run([&](CrustaceanCompletion completion) {
++		return crustacean_backup_serve(cluster,
++		                               toCrustacean(cluster->database),
++		                               { toCrustacean(interf.id()),
++		                                 toCrustacean(req.routerTag),
++		                                 req.totalTags,
++		                                 req.startVersion,
++		                                 req.endVersion.present() ? req.endVersion.get() : invalidVersion,
++		                                 req.recruitedEpoch,
++		                                 req.backupEpoch },
++		                               { SERVER_KNOBS->BACKUP_LOCK_BYTES,
++		                                 CLIENT_KNOBS->TOO_MANY,
++		                                 SERVER_KNOBS->BACKUP_FILE_BLOCK_BYTES,
++		                                 SERVER_KNOBS->BACKUP_UPLOAD_DELAY,
++		                                 SERVER_KNOBS->BACKUP_NOOP_POP_DELAY,
++		                                 SERVER_KNOBS->WORKER_LOGGING_INTERVAL },
++		                               completion);
++	});
++}
++#else
+ #define SevDebugMemory SevVerbose
+ 
+ struct VersionedMessage {
+@@ -1182,3 +1241,4 @@
+ 	}
+ 	return Void();
+ }
++#endif

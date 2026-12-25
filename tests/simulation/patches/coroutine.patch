@@ -1,0 +1,11 @@
+--- x/fdbserver/coroimpl/CoroFlow.actor.cpp
++++ x/fdbserver/coroimpl/CoroFlow.actor.cpp
+@@ -59,7 +59,7 @@
+ 	Coroutine() = default;
+ 	~Coroutine() { *alive = false; }
+ 
+-	static constexpr auto kStackSize = 32 * (1 << 10);
++	static constexpr auto kStackSize = 1024 * (1 << 10);
+ 
+ 	void start() {
+ 		coro.reset(new coro_t::pull_type(boost::coroutines2::fixedsize_stack(kStackSize),

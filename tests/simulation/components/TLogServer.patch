@@ -1,0 +1,1382 @@
+--- x/fdbserver/TLogServer.actor.cpp
++++ x/fdbserver/TLogServer.actor.cpp
+@@ -47,8 +47,13 @@
+ #include "flow/DebugTrace.h"
+ #include "flow/genericactors.actor.h"
+ #include "flow/network.h"
++#ifdef CRUSTACEAN
++#include "CrustaceanPull.h"
++#include "CrustaceanHeir.h"
++#endif
+ #include "flow/actorcompiler.h" // This must be the last #include.
+ 
++#ifndef CRUSTACEAN
+ struct TLogQueueEntryRef {
+ 	UID id;
+ 	Version version;
+@@ -97,6 +102,8 @@
+ };
+ 
+ typedef Standalone<TLogQueueEntryRef> TLogQueueEntry;
++#endif
++
+ struct LogData;
+ struct TLogData;
+ 
+@@ -118,14 +125,18 @@
+ 
+ 	// Before calling push, pop, or commit, the user must call readNext() until it throws
+ 	//    end_of_stream(). It may not be called again thereafter.
++#ifndef CRUSTACEAN
+ 	Future<TLogQueueEntry> readNext(TLogData* tLog) { return readNext(this, tLog); }
+ 
+ 	Future<bool> initializeRecovery(IDiskQueue::location recoverAt) { return queue->initializeRecovery(recoverAt); }
++#endif
+ 
++#ifndef CRUSTACEAN
+ 	template <class T>
+ 	void push(T const& qe, Reference<LogData> logData);
+ 	void forgetBefore(Version upToVersion, Reference<LogData> logData);
+ 	void pop(IDiskQueue::location upToLocation);
++#endif
+ 	Future<Void> commit() { return queue->commit(); }
+ 
+ 	// Implements IClosable
+@@ -144,6 +155,7 @@
+ 	IDiskQueue* queue;
+ 	UID dbgid;
+ 
++#ifndef CRUSTACEAN
+ 	void updateVersionSizes(const TLogQueueEntry& result,
+ 	                        TLogData* tLog,
+ 	                        IDiskQueue::location start,
+@@ -194,10 +206,12 @@
+ 		}
+ 		throw end_of_stream();
+ 	}
++#endif
+ };
+ 
+ ////// Persistence format (for self->persistentData)
+ 
++#ifndef CRUSTACEAN
+ // Immutable keys
+ // persistFormat has been mostly invalidated by TLogVersion, and can probably be removed when
+ // 4.6's TLog code is removed.
+@@ -217,9 +231,11 @@
+ static const KeyRange persistTagMessagesKeys = prefixRange("TagMsg/"_sr);
+ static const KeyRange persistTagMessageRefsKeys = prefixRange("TagMsgRef/"_sr);
+ static const KeyRange persistTagPoppedKeys = prefixRange("TagPop/"_sr);
++#endif
+ 
+ static const KeyRef persistEncryptionAtRestModeKey = "encryptionAtRestMode"_sr;
+ 
++#ifndef CRUSTACEAN
+ static Key persistTagMessagesKey(UID id, Tag tag, Version version) {
+ 	BinaryWriter wr(Unversioned());
+ 	wr.serializeBytes(persistTagMessagesKeys.begin);
+@@ -284,9 +300,18 @@
+ 	uint32_t length = 0;
+ 	uint32_t mutationBytes = 0;
+ };
++#endif
+ 
+-struct TLogData : NonCopyable {
++#ifdef CRUSTACEAN
++typedef CrustaceanFacility TLogDataBase;
++#else
++struct TLogDataBase {};
++#endif
++
++struct TLogData : NonCopyable, public TLogDataBase {
++#ifndef CRUSTACEAN
+ 	AsyncTrigger newLogData;
++#endif
+ 	// A process has only 1 SharedTLog, which holds data for multiple logs, so that it obeys its assigned memory limit.
+ 	// A process has only 1 active log and multiple non-active log from old generations.
+ 	// In the figure below, TLog [1-4] are logs from old generations.
+@@ -303,8 +328,10 @@
+ 	//
+ 	// ^popOrder is the location where SS reads the to-be-read data from tlog.
+ 	// ^committing is the location where the active TLog accepts the pushed data.
++#ifndef CRUSTACEAN
+ 	Deque<UID> popOrder;
+ 	Deque<UID> spillOrder;
++#endif
+ 	std::map<UID, Reference<struct LogData>> id_data;
+ 
+ 	UID dbgid;
+@@ -322,44 +349,80 @@
+ 	//  are represented by their corresponding positions in "TagPartitionedLogSystem::tLogs")>
+ 	std::deque<UnknownCommittedVersions> unknownCommittedVersions;
+ 
++#ifndef CRUSTACEAN
+ 	int64_t diskQueueCommitBytes;
+ 	AsyncVar<bool>
+ 	    largeDiskQueueCommitBytes; // becomes true when diskQueueCommitBytes is greater than MAX_QUEUE_COMMIT_BYTES
++#endif
+ 
+ 	Reference<AsyncVar<ServerDBInfo> const> dbInfo;
+ 	Database cx;
+ 
++#ifdef CRUSTACEAN
++	CrustaceanLogHandle* const log;
++#else
+ 	NotifiedVersion queueCommitEnd;
+ 	Version queueCommitBegin;
++#endif
+ 
+ 	int64_t instanceID;
++#ifdef CRUSTACEAN
++	int64_t& bytesInput;
++	int64_t& bytesDurable;
++#else
+ 	int64_t bytesInput;
+ 	int64_t bytesDurable;
++#endif
++#ifdef CRUSTACEAN
++	int64_t& targetVolatileBytes;
++#else
+ 	int64_t targetVolatileBytes; // The number of bytes of mutations this TLog should hold in memory before spilling.
++#endif
++#ifdef CRUSTACEAN
++	int64_t& overheadBytesInput;
++	int64_t& overheadBytesDurable;
++#else
+ 	int64_t overheadBytesInput;
+ 	int64_t overheadBytesDurable;
++#endif
++#ifdef CRUSTACEAN
++	int64_t& activePeekStreams;
++#else
+ 	int activePeekStreams = 0;
++#endif
++#ifndef CRUSTACEAN
+ 	Optional<Version> clusterRecoveryVersion;
++#endif
+ 	WorkerCache<TLogInterface> tlogCache;
++#ifndef CRUSTACEAN
+ 	FlowLock peekMemoryLimiter;
++#endif
+ 
+ 	PromiseStream<Future<Void>> sharedActors;
+ 	Promise<Void> terminated;
++#ifndef CRUSTACEAN
+ 	FlowLock concurrentLogRouterReads;
++#endif
++#ifndef CRUSTACEAN
+ 	FlowLock persistentDataCommitLock;
++#endif
+ 
+ 	// Beginning of fields used by snapshot based backup and restore
++#ifndef CRUSTACEAN
+ 	double ignorePopDeadline; // time until which the ignorePopRequest will be
+ 	                          // honored
+ 	std::string ignorePopUid; // callers that set ignorePopRequest will set this
+ 	                          // extra state, used to validate the ownership of
+ 	                          // the set and for callers that unset will
+ 	                          // be able to match it up
++#endif
+ 	std::string dataFolder; // folder where data is stored
+ 	// End of fields used by snapshot based backup and restore
+ 
+ 	Reference<AsyncVar<bool>> degraded;
++#ifndef CRUSTACEAN
+ 	std::vector<TagsAndMessage> tempTagMessages;
++#endif
+ 
+ 	// Distribution of end-to-end server latency of tlog commit requests.
+ 	Reference<Histogram> commitLatencyDist;
+@@ -390,6 +453,16 @@
+ 	         std::string folder,
+ 	         Reference<AsyncVar<bool>> enablePrimaryTxnSystemHealthCheck)
+ 	  : dbgid(dbgid), workerID(workerID), persistentData(persistentData), rawPersistentQueue(persistentQueue),
++#ifdef CRUSTACEAN
++	    persistentQueue(new TLogQueue(persistentQueue, dbgid)), dbInfo(dbInfo),
++	    log(crustaceanLog(dbgid, persistentData, persistentQueue, this)), instanceID(deterministicRandom()->randomUniqueID().first()),
++	    bytesInput(crustacean_log_bytes(log)->input), bytesDurable(crustacean_log_bytes(log)->durable),
++	    targetVolatileBytes(*crustacean_log_volatile_bytes(log)),
++	    activePeekStreams(*crustacean_log_peek_streams(log)),
++	    overheadBytesInput(crustacean_log_overhead(log)->input),
++	    overheadBytesDurable(crustacean_log_overhead(log)->durable),
++	    dataFolder(folder), degraded(degraded),
++#else
+ 	    persistentQueue(new TLogQueue(persistentQueue, dbgid)), diskQueueCommitBytes(0),
+ 	    largeDiskQueueCommitBytes(false), dbInfo(dbInfo), queueCommitEnd(0), queueCommitBegin(0),
+ 	    instanceID(deterministicRandom()->randomUniqueID().first()), bytesInput(0), bytesDurable(0),
+@@ -397,15 +470,36 @@
+ 	    peekMemoryLimiter(SERVER_KNOBS->TLOG_SPILL_REFERENCE_MAX_PEEK_MEMORY_BYTES),
+ 	    concurrentLogRouterReads(SERVER_KNOBS->CONCURRENT_LOG_ROUTER_READS), ignorePopDeadline(0), dataFolder(folder),
+ 	    degraded(degraded),
++#endif
+ 	    commitLatencyDist(Histogram::getHistogram("tLog"_sr, "commit"_sr, Histogram::Unit::milliseconds)),
+ 	    queueWaitLatencyDist(Histogram::getHistogram("tLog"_sr, "QueueWait"_sr, Histogram::Unit::milliseconds)),
+ 	    timeUntilDurableDist(Histogram::getHistogram("tLog"_sr, "TimeUntilDurable"_sr, Histogram::Unit::milliseconds)),
+ 	    enablePrimaryTxnSystemHealthCheck(enablePrimaryTxnSystemHealthCheck) {
+ 		cx = openDBOnServer(dbInfo, TaskPriority::DefaultEndpoint, LockAware::True);
+ 	}
++#ifdef CRUSTACEAN
++	~TLogData() { crustacean_log_close(log); }
++	Future<Void> commitQueue() override {
++		return ioDegradedOrTimeoutError(persistentQueue->commit(),
++		                                SERVER_KNOBS->MAX_STORAGE_COMMIT_TIME,
++		                                degraded,
++		                                SERVER_KNOBS->TLOG_DEGRADED_DURATION,
++		                                "TLogCommit");
++	}
++	void adopt(Future<Void> work) override { sharedActors.send(work); }
++#endif
+ };
+ 
+-struct LogData : NonCopyable, public ReferenceCounted<LogData> {
++#ifdef CRUSTACEAN
++typedef CrustaceanSignal LogSignal;
++typedef CrustaceanStation LogBase;
++#else
++typedef Promise<Void> LogSignal;
++typedef ReferenceCounted<LogData> LogBase;
++#endif
++
++struct LogData : NonCopyable, public LogBase {
++#ifndef CRUSTACEAN
+ 	struct TagData : NonCopyable, public ReferenceCounted<TagData> {
+ 		std::deque<std::pair<Version, LengthPrefixedStringRef>> versionMessages;
+ 		bool
+@@ -490,6 +584,7 @@
+ 	Map<Version, std::pair<IDiskQueue::location, IDiskQueue::location>>
+ 	    versionLocation; // For the version of each entry that was push()ed, the [start, end) location of the serialized
+ 	                     // bytes
++#endif
+ 
+ 	/*
+ 	Popped version tracking contract needed by log system to implement ILogCursor::popped():
+@@ -509,13 +604,28 @@
+ 	*/
+ 
+ 	AsyncTrigger stopCommit;
++#ifdef CRUSTACEAN
++	CrustaceanGenerationHandle* const generation;
++	bool& initialized;
++	LogSignal stoppedPromise;
++	DBRecoveryCount& recoveryCount;
++#else
+ 	bool initialized;
+ 	Promise<Void> stoppedPromise;
+ 	DBRecoveryCount recoveryCount;
++#endif
+ 
+ 	// If persistentDataVersion != persistentDurableDataVersion,
+ 	// then spilling is happening from persistentDurableDataVersion to persistentDataVersion.
+ 	// Data less than persistentDataDurableVersion is spilled on disk (or fully popped from the TLog);
++#ifdef CRUSTACEAN
++	Version &persistentDataVersion, &persistentDataDurableVersion;
++	CrustaceanMark version, queueCommittedVersion;
++	VersionMetricHandle persistentDataVersionMetric, persistentDataDurableVersionMetric, versionMetric,
++	    queueCommittedVersionMetric;
++	Version &queueCommittingVersion, &knownCommittedVersion, &durableKnownCommittedVersion, &minKnownCommittedVersion,
++	    &queuePoppedVersion, &minPoppedTagVersion;
++#else
+ 	VersionMetricHandle persistentDataVersion,
+ 	    persistentDataDurableVersion; // The last version number in the portion of the log (written|durable) to
+ 	                                  // persistentData
+@@ -528,7 +638,68 @@
+ 	Version queuePoppedVersion; // The disk queue has been popped up until the location which represents this version.
+ 	Version minPoppedTagVersion;
+ 	Tag minPoppedTag; // The tag that makes tLog hold its data and cause tLog's disk queue increasing.
++#endif
+ 
++#ifdef CRUSTACEAN
++	void addref() const { crustacean_generation_retain(generation); }
++	void delref() const { crustacean_generation_release(generation); }
++
++	Counter& counter(CrustaceanMeter meter) override {
++		switch (meter) {
++		case CrustaceanMeter::BytesInput:
++			return bytesInput;
++		case CrustaceanMeter::BytesDurable:
++			return bytesDurable;
++		case CrustaceanMeter::EmptyPeeks:
++			return emptyPeeks;
++		case CrustaceanMeter::NonEmptyPeeks:
++			return nonEmptyPeeks;
++		case CrustaceanMeter::BlockingPeeks:
++			return blockingPeeks;
++		case CrustaceanMeter::BlockingPeekTimeouts:
++			return blockingPeekTimeouts;
++		}
++		UNREACHABLE();
++	}
++	VersionMetricHandle& metric(CrustaceanMilestone milestone) override {
++		switch (milestone) {
++		case CrustaceanMilestone::Spilled:
++			return persistentDataVersionMetric;
++		case CrustaceanMilestone::DurablySpilled:
++			return persistentDataDurableVersionMetric;
++		case CrustaceanMilestone::Version:
++			return versionMetric;
++		case CrustaceanMilestone::QueueCommitted:
++			return queueCommittedVersionMetric;
++		}
++		UNREACHABLE();
++	}
++	void measureBlocking(Tag tag, double seconds) override {
++		if (blockingPeekLatencies.find(tag) == blockingPeekLatencies.end()) {
++			UID ssID = nondeterministicRandom()->randomUniqueID();
++			std::string s = "BlockingPeekLatencies-" + tag.toString();
++			blockingPeekLatencies.try_emplace(tag,
++			                                  s,
++			                                  ssID,
++			                                  SERVER_KNOBS->LATENCY_METRICS_LOGGING_INTERVAL,
++			                                  SERVER_KNOBS->LATENCY_SKETCH_ACCURACY);
++		}
++		blockingPeekLatencies.at(tag).addMeasurement(seconds);
++	}
++	void adopt(Future<Void> work) override { addActor.send(work); }
++	void popRouters(Version version, Version knownCommitted) override {
++		if (logSystem->get() && (!isPrimary || logRouterPoppedVersion < logRouterPopToVersion)) {
++			logRouterPoppedVersion = version;
++			DebugLogTraceEvent("LogPop", tLogData->dbgid)
++			    .detail("Tag", remoteTag.toString())
++			    .detail("Version", knownCommitted);
++			logSystem->get()->pop(version, remoteTag, knownCommitted, locality);
++		}
++	}
++	bool isRemoved() const override { return removed.isReady(); }
++	void end() override { endRole(Role::TRANSACTION_LOG, logId, "Error", true); }
++	Reference<ILogSystem> currentLogSystem() const override { return logSystem->get(); }
++#else
+ 	Deque<std::pair<Version, Standalone<VectorRef<uint8_t>>>> messageBlocks;
+ 	std::vector<std::vector<Reference<TagData>>> tag_data; // tag.locality | tag.id
+ 	int unpoppedRecoveredTagCount;
+@@ -564,6 +735,7 @@
+ 	}
+ 
+ 	Map<Version, std::pair<int, int>> version_sizes;
++#endif
+ 
+ 	CounterCollection cc;
+ 	Counter bytesInput;
+@@ -576,6 +748,13 @@
+ 
+ 	UID logId;
+ 	ProtocolVersion protocolVersion;
++#ifdef CRUSTACEAN
++	Future<Void> removed;
++	PromiseStream<Future<Void>> addActor;
++	TLogData* tLogData;
++	LogSignal recoveryComplete, committingQueue;
++	Version &unrecoveredBefore, &recoveredAt, &recoveryTxnVersion;
++#else
+ 	Version newPersistentDataVersion;
+ 	Future<Void> removed;
+ 	PromiseStream<Future<Void>> addActor;
+@@ -583,7 +762,9 @@
+ 	Promise<Void> recoveryComplete, committingQueue;
+ 	Version unrecoveredBefore, recoveredAt;
+ 	Version recoveryTxnVersion;
++#endif
+ 
++#ifndef CRUSTACEAN
+ 	struct PeekTrackerData {
+ 		std::map<int, Promise<std::pair<Version, bool>>>
+ 		    sequence_version; // second: Version is peeked begin version. bool is onlySpilled
+@@ -626,23 +807,32 @@
+ 	};
+ 
+ 	std::map<UID, PeekTrackerData> peekTracker;
++#endif
+ 
+ 	Reference<AsyncVar<Reference<ILogSystem>>> logSystem;
+ 	Tag remoteTag;
+ 	bool isPrimary;
+ 	int logRouterTags;
+ 	Version logRouterPoppedVersion, logRouterPopToVersion;
++#ifdef CRUSTACEAN
++	int8_t& locality;
++	UID recruitmentID;
++	TLogSpillType logSpillType;
++#else
+ 	int8_t locality;
+ 	UID recruitmentID;
+ 	TLogSpillType logSpillType;
+ 	std::set<Tag> allTags;
++#endif
+ 	Future<Void> terminated;
+ 	FlowLock execOpLock;
+ 	bool execOpCommitInProgress;
+ 	int txsTags;
+ 
++#ifndef CRUSTACEAN
+ 	std::map<Tag, Version> toBePopped; // map of Tag->Version for all the pops
+ 	                                   // that came when ignorePopRequest was set
++#endif
+ 
+ 	explicit LogData(TLogData* tLogData,
+ 	                 TLogInterface interf,
+@@ -655,18 +845,58 @@
+ 	                 TLogSpillType logSpillType,
+ 	                 std::vector<Tag> tags,
+ 	                 std::string context)
++#ifdef CRUSTACEAN
++	  : generation(crustacean_generation_open(
++	        tLogData->log,
++	        this,
++	        { { interf.id().first(), interf.id().second() },
++	          logRouterTags,
++	          txsTags,
++	          { crustaceanTags(tags).data(), tags.size() },
++	          logSpillType == TLogSpillType::REFERENCE,
++	          protocolVersion.versionWithFlags() })),
++	    initialized(crustacean_generation_marks(generation)->initialized),
++	    stoppedPromise(crustacean_generation_stopped(generation)),
++	    recoveryCount(crustacean_generation_marks(generation)->recoveryCount),
++	    persistentDataVersion(crustacean_generation_marks(generation)->spilled),
++	    persistentDataDurableVersion(crustacean_generation_marks(generation)->durablySpilled),
++	    version(crustacean_generation_version(generation)),
++	    queueCommittedVersion(crustacean_generation_queue_committed(generation)),
++	    queueCommittingVersion(crustacean_generation_marks(generation)->queueCommitting),
++	    knownCommittedVersion(crustacean_generation_marks(generation)->knownCommitted),
++	    durableKnownCommittedVersion(crustacean_generation_marks(generation)->durableKnownCommitted),
++	    minKnownCommittedVersion(crustacean_generation_marks(generation)->leastKnownCommitted),
++	    queuePoppedVersion(crustacean_generation_marks(generation)->queuePopped),
++	    minPoppedTagVersion(crustacean_generation_marks(generation)->leastPopped),
++	    cc("TLog", interf.id().toString()), bytesInput("BytesInput", cc),
++#else
+ 	  : initialized(false), queueCommittingVersion(0), knownCommittedVersion(0), durableKnownCommittedVersion(0),
+ 	    minKnownCommittedVersion(0), queuePoppedVersion(0), minPoppedTagVersion(0), minPoppedTag(invalidTag),
+ 	    unpoppedRecoveredTagCount(0), cc("TLog", interf.id().toString()), bytesInput("BytesInput", cc),
++#endif
+ 	    bytesDurable("BytesDurable", cc), blockingPeeks("BlockingPeeks", cc),
+ 	    blockingPeekTimeouts("BlockingPeekTimeouts", cc), emptyPeeks("EmptyPeeks", cc),
+ 	    nonEmptyPeeks("NonEmptyPeeks", cc), logId(interf.id()), protocolVersion(protocolVersion),
++#ifdef CRUSTACEAN
++	    tLogData(tLogData), recoveryComplete(crustacean_generation_recovered(generation)),
++	    committingQueue(crustacean_generation_committing(generation)),
++	    unrecoveredBefore(crustacean_generation_marks(generation)->unrecoveredBefore),
++	    recoveredAt(crustacean_generation_marks(generation)->recoveredAt),
++	    recoveryTxnVersion(crustacean_generation_marks(generation)->recoveryTransaction),
++	    logSystem(new AsyncVar<Reference<ILogSystem>>()), remoteTag(remoteTag), isPrimary(isPrimary),
++	    logRouterTags(logRouterTags), logRouterPoppedVersion(0), logRouterPopToVersion(0),
++	    locality(crustacean_generation_marks(generation)->locality), recruitmentID(recruitmentID),
++	    logSpillType(logSpillType), terminated(tLogData->terminated.getFuture()), execOpCommitInProgress(false),
++	    txsTags(txsTags)
++#else
+ 	    newPersistentDataVersion(invalidVersion), tLogData(tLogData), unrecoveredBefore(1), recoveredAt(1),
+ 	    recoveryTxnVersion(1), logSystem(new AsyncVar<Reference<ILogSystem>>()), remoteTag(remoteTag),
+ 	    isPrimary(isPrimary), logRouterTags(logRouterTags), logRouterPoppedVersion(0), logRouterPopToVersion(0),
+ 	    locality(tagLocalityInvalid), recruitmentID(recruitmentID), logSpillType(logSpillType),
+ 	    allTags(tags.begin(), tags.end()), terminated(tLogData->terminated.getFuture()), execOpCommitInProgress(false),
+-	    txsTags(txsTags) {
++	    txsTags(txsTags)
++#endif
++	{
+ 		startRole(Role::TRANSACTION_LOG,
+ 		          interf.id(),
+ 		          tLogData->workerID,
+@@ -674,10 +904,17 @@
+ 		          context);
+ 		addActor.send(traceRole(Role::TRANSACTION_LOG, interf.id()));
+ 
++#ifdef CRUSTACEAN
++		persistentDataVersionMetric.init("TLog.PersistentDataVersion"_sr, cc.getId());
++		persistentDataDurableVersionMetric.init("TLog.PersistentDataDurableVersion"_sr, cc.getId());
++		versionMetric.init("TLog.Version"_sr, cc.getId());
++		queueCommittedVersionMetric.init("TLog.QueueCommittedVersion"_sr, cc.getId());
++#else
+ 		persistentDataVersion.init("TLog.PersistentDataVersion"_sr, cc.getId());
+ 		persistentDataDurableVersion.init("TLog.PersistentDataDurableVersion"_sr, cc.getId());
+ 		version.initMetric("TLog.Version"_sr, cc.getId());
+ 		queueCommittedVersion.initMetric("TLog.QueueCommittedVersion"_sr, cc.getId());
++#endif
+ 
+ 		specialCounter(cc, "Version", [this]() { return this->version.get(); });
+ 		specialCounter(cc, "QueueCommittedVersion", [this]() { return this->queueCommittedVersion.get(); });
+@@ -689,19 +926,34 @@
+ 		// The locality and id of the tag that is responsible for making the TLog hold onto its oldest piece of data.
+ 		// If disk queues are growing and no one is sure why, then you shall look at this to find the tag responsible
+ 		// for why the TLog thinks it can't throw away data.
++#ifdef CRUSTACEAN
++		specialCounter(cc, "MinPoppedTagLocality", [this]() {
++			return crustacean_generation_least_popped_tag(this->generation).locality;
++		});
++		specialCounter(
++		    cc, "MinPoppedTagId", [this]() { return crustacean_generation_least_popped_tag(this->generation).id; });
++#else
+ 		specialCounter(cc, "MinPoppedTagLocality", [this]() { return this->minPoppedTag.locality; });
+ 		specialCounter(cc, "MinPoppedTagId", [this]() { return this->minPoppedTag.id; });
++#endif
+ 		specialCounter(cc, "SharedBytesInput", [tLogData]() { return tLogData->bytesInput; });
+ 		specialCounter(cc, "SharedBytesDurable", [tLogData]() { return tLogData->bytesDurable; });
+ 		specialCounter(cc, "SharedOverheadBytesInput", [tLogData]() { return tLogData->overheadBytesInput; });
+ 		specialCounter(cc, "SharedOverheadBytesDurable", [tLogData]() { return tLogData->overheadBytesDurable; });
++#ifdef CRUSTACEAN
++		specialCounter(cc, "PeekMemoryReserved", [tLogData]() { return crustacean_log_peek_memory(tLogData->log); });
++		specialCounter(
++		    cc, "PeekMemoryRequestsStalled", [tLogData]() { return crustacean_log_stalled_peeks(tLogData->log); });
++#else
+ 		specialCounter(cc, "PeekMemoryReserved", [tLogData]() { return tLogData->peekMemoryLimiter.activePermits(); });
+ 		specialCounter(cc, "PeekMemoryRequestsStalled", [tLogData]() { return tLogData->peekMemoryLimiter.waiters(); });
++#endif
+ 		specialCounter(cc, "Generation", [this]() { return this->recoveryCount; });
+ 		specialCounter(cc, "ActivePeekStreams", [tLogData]() { return tLogData->activePeekStreams; });
+ 	}
+ 
+ 	~LogData() {
++#ifndef CRUSTACEAN
+ 		endRole(Role::TRANSACTION_LOG, logId, "Error", true);
+ 
+ 		if (!terminated.isReady()) {
+@@ -740,10 +992,12 @@
+ 				}
+ 			}
+ 		}
++#endif
+ 	}
+ 
+ 	LogEpoch epoch() const { return recoveryCount; }
+ 
++#ifndef CRUSTACEAN
+ 	bool shouldSpillByValue(Tag t) const {
+ 		switch (logSpillType) {
+ 		case TLogSpillType::VALUE:
+@@ -769,17 +1023,22 @@
+ 			waitingTags.clear();
+ 		}
+ 	}
++#endif
+ 
+ 	bool stopped() const { return stoppedPromise.isSet(); }
+ 
++#ifndef CRUSTACEAN
+ 	void stop() {
+ 		if (stoppedPromise.canBeSet()) {
+ 			TraceEvent(SevDebug, "StoppingTLog", tLogData->dbgid).detail("LogId", logId);
+ 			stoppedPromise.send(Void());
+ 		}
+ 	}
++#endif
++
+ };
+ 
++#ifndef CRUSTACEAN
+ template <class T>
+ void TLogQueue::push(T const& qe, Reference<LogData> logData) {
+ 	BinaryWriter wr(Unversioned()); // outer framing is not versioned
+@@ -825,7 +1084,22 @@
+ 		it->second->versionLocation[result.version] = std::make_pair(start, end);
+ 	}
+ }
++#endif
+ 
++#ifdef CRUSTACEAN
++Future<Void> tLogLock(TLogData* self, ReplyPromise<TLogLockResult> reply, Reference<LogData> logData) {
++	return map(crustaceanRun<Version>(crustacean_generation_lock, logData->generation), [=](Version stopVersion) {
++		TLogLockResult result;
++		result.end = stopVersion;
++		result.knownCommittedVersion = logData->knownCommittedVersion;
++		result.id = self->dbgid;
++		result.logId = logData->logId;
++		result.unknownCommittedVersions = self->unknownCommittedVersions;
++		reply.send(result);
++		return Void();
++	});
++}
++#else
+ ACTOR Future<Void> tLogLock(TLogData* self, ReplyPromise<TLogLockResult> reply, Reference<LogData> logData) {
+ 	state Version stopVersion = logData->version.get();
+ 
+@@ -866,7 +1140,19 @@
+ 	reply.send(result);
+ 	return Void();
+ }
++#endif
+ 
++#ifdef CRUSTACEAN
++Future<Void> processPopRequests(TLogData* self, Reference<LogData> logData) {
++	return crustaceanRun<Void>(crustacean_generation_replay_pops, logData->generation);
++}
++
++ACTOR Future<Void> tLogPop(TLogData* self, TLogPopRequest req, Reference<LogData> logData) {
++	wait(crustaceanRun<Void>(crustacean_generation_pop, logData->generation, CrustaceanLogTag(req.tag), req.to));
++	req.reply.send(Void());
++	return Void();
++}
++#else
+ void updatePersistentPopped(TLogData* self, Reference<LogData> logData, Reference<LogData::TagData> data) {
+ 	if (!data->poppedRecently)
+ 		return;
+@@ -1337,12 +1623,18 @@
+ 	req.reply.send(Void());
+ 	return Void();
+ }
++#endif
+ 
+ // This function (and updatePersistentData, which is called by this function) run at a low priority and can soak up all
+ // CPU resources. For this reason, they employ aggressive use of yields to avoid causing slow tasks that could introduce
+ // latencies for more important work (e.g. commits).
+ // This actor is just a loop that calls updatePersistentData and popDiskQueue whenever
+ // (a) there's data to be spilled or (b) we should update metadata after some commits have been fully popped.
++#ifdef CRUSTACEAN
++Future<Void> updateStorageLoop(TLogData* self) {
++	return crustaceanRun<Void>(crustacean_log_maintain, self->log);
++}
++#else
+ ACTOR Future<Void> updateStorage(TLogData* self) {
+ 	while (self->spillOrder.size() && !self->id_data.count(self->spillOrder.front())) {
+ 		self->spillOrder.pop_front();
+@@ -1494,7 +1786,27 @@
+ 		wait(updateStorage(self));
+ 	}
+ }
++#endif
+ 
++#ifdef CRUSTACEAN
++template <class PromiseType>
++Future<Void> tLogPeekMessages(PromiseType replyPromise,
++                              TLogData* self,
++                              Reference<LogData> logData,
++                              Version reqBegin,
++                              Tag reqTag,
++                              bool reqReturnIfBlocked = false,
++                              bool reqOnlySpilled = false,
++                              Optional<std::pair<UID, int>> reqSequence = Optional<std::pair<UID, int>>()) {
++	const auto [peekId, number] = reqSequence.orDefault(std::make_pair(UID(), -1));
++	CrustaceanLogPeek peek{ reqTag, reqBegin, reqReturnIfBlocked, reqOnlySpilled, { peekId.first(), peekId.second() },
++		                 number };
++	return crustaceanRun<Void>(crustacean_generation_peek,
++	                           logData->generation,
++	                           peek,
++	                           static_cast<CrustaceanPeekCaller*>(new CrustaceanPeekReplier<PromiseType>(replyPromise)));
++}
++#else
+ void commitMessages(TLogData* self,
+                     Reference<LogData> logData,
+                     Version version,
+@@ -2169,8 +2481,29 @@
+ 	replyPromise.send(reply);
+ 	return Void();
+ }
++#endif
+ 
+ // This actor keep pushing TLogPeekStreamReply until it's removed from the cluster or should recover
++#ifdef CRUSTACEAN
++class TLogPeekStreamer final : public CrustaceanPeekReceiver {
++public:
++	explicit TLogPeekStreamer(ReplyPromiseStream<TLogPeekStreamReply> reply) : reply(reply) {}
++	Future<Void> ready() override { return reply.onReady(); }
++	void send(const TLogPeekReply& found) override { reply.send(TLogPeekStreamReply(found)); }
++	void end(const Error& error) override { reply.sendError(error); }
++	NetworkAddress peer() const override { return reply.getEndpoint().getPrimaryAddress(); }
++
++private:
++	ReplyPromiseStream<TLogPeekStreamReply> reply;
++};
++
++Future<Void> tLogPeekStream(TLogData* self, TLogPeekStreamRequest req, Reference<LogData> logData) {
++	req.reply.setByteLimit(std::min(SERVER_KNOBS->MAXIMUM_PEEK_BYTES, req.limitBytes));
++	CrustaceanLogPeek peek{ req.tag, req.begin, req.returnIfBlocked, false, { 0, 0 }, -1 };
++	return crustaceanRun<Void>(
++	    crustacean_generation_stream_peeks, logData->generation, peek, new TLogPeekStreamer(req.reply));
++}
++#else
+ ACTOR Future<Void> tLogPeekStream(TLogData* self, TLogPeekStreamRequest req, Reference<LogData> logData) {
+ 	self->activePeekStreams++;
+ 
+@@ -2207,11 +2540,96 @@
+ 				return Void();
+ 			} else {
+ 				throw;
++			}
++		}
++	}
++}
++#endif
++
++#ifdef CRUSTACEAN
++class TLogCommitter final : public CrustaceanCommitter {
++public:
++	TLogCommitter(TLogData* self, TLogCommitRequest const& req, PromiseStream<Void> warnings)
++	  : self(self), req(req), warnings(warnings), span("TLog:tLogCommit"_loc, req.spanContext) {
++		if (req.debugID.present()) {
++			debugID = nondeterministicRandom()->randomUniqueID();
++			g_traceBatch.addAttach("CommitAttachID", req.debugID.get().first(), debugID.get().first());
++		}
++		record("TLog.tLogCommit.BeforeWaitForVersion");
++	}
++
++	StringRef messages() const override { return req.messages; }
++	void witness(CrustaceanMoment moment) override {
++		switch (moment) {
++		case CrustaceanMoment::Dequeued:
++			return dequeue();
++		case CrustaceanMoment::Applying:
++			return record("TLog.tLogCommit.Before");
++		case CrustaceanMoment::Applied:
++			return track();
++		case CrustaceanMoment::Slow:
++			return warnings.send(Void());
++		case CrustaceanMoment::Durable:
++			durableTime = g_network->timer();
++		}
++	}
++	void answer(Version knownCommitted, CrustaceanNovelty novelty) override {
++		record("TLog.tLogCommit.After");
++		req.reply.send(knownCommitted);
++		const double endTime = g_network->timer();
++		if (novelty == CrustaceanNovelty::New) {
++			self->timeUntilDurableDist->sampleSeconds(durableTime - queueWaitEndTime);
++			self->commitLatencyDist->sampleSeconds(endTime - req.requestTime());
++		}
++	}
++	void refuse(const Error& error) override { req.reply.sendError(error); }
++
++private:
++	void record(const char* location) {
++		if (debugID.present()) {
++			g_traceBatch.addEvent("CommitDebug", debugID.get().first(), location);
++		}
++	}
++	void dequeue() {
++		queueWaitEndTime = g_network->timer();
++		self->queueWaitLatencyDist->sampleSeconds(queueWaitEndTime - req.requestTime());
++	}
++	void track() {
++		std::deque<UnknownCommittedVersions>& unknown = self->unknownCommittedVersions;
++		if (SERVER_KNOBS->ENABLE_VERSION_VECTOR_TLOG_UNICAST) {
++			unknown.emplace_front(req.version, req.seqPrevVersion, req.tLogLocIds);
++			while (!unknown.empty() && unknown.back().version <= req.knownCommittedVersion) {
++				unknown.pop_back();
+ 			}
+ 		}
++		record("TLog.tLogCommit.AfterTLogCommit");
+ 	}
++
++	TLogData* const self;
++	const TLogCommitRequest req;
++	PromiseStream<Void> warnings;
++	Span span;
++	Optional<UID> debugID;
++	double queueWaitEndTime = 0, durableTime = 0;
++};
++
++Future<Void> commitQueue(TLogData* self) {
++	return crustaceanRun<Void>(crustacean_log_commit_queue, self->log);
+ }
+ 
++Future<Void> tLogCommit(TLogData* self,
++                        TLogCommitRequest const& req,
++                        Reference<LogData> logData,
++                        PromiseStream<Void> warningCollectorInput) {
++	CrustaceanSubmission submission{
++		req.prevVersion, req.version, req.knownCommittedVersion, req.minKnownCommittedVersion
++	};
++	return crustaceanRun<Void>(crustacean_generation_commit,
++	                           logData->generation,
++	                           submission,
++	                           static_cast<CrustaceanCommitter*>(new TLogCommitter(self, req, warningCollectorInput)));
++}
++#else
+ ACTOR Future<Void> doQueueCommit(TLogData* self,
+                                  Reference<LogData> logData,
+                                  std::vector<Reference<LogData>> missingFinalCommit) {
+@@ -2449,7 +2867,13 @@
+ 
+ 	return Void();
+ }
++#endif
+ 
++#ifdef CRUSTACEAN
++Future<Void> initPersistentState(TLogData* self, Reference<LogData> logData) {
++	return crustaceanRun<Void>(crustacean_generation_found, logData->generation);
++}
++#else
+ ACTOR Future<Void> initPersistentState(TLogData* self, Reference<LogData> logData) {
+ 	wait(self->persistentDataCommitLock.take());
+ 	state FlowLock::Releaser commitLockReleaser(self->persistentDataCommitLock);
+@@ -2488,6 +2912,7 @@
+ 	wait(self->persistentData->commit());
+ 	return Void();
+ }
++#endif
+ 
+ ACTOR Future<EncryptionAtRestMode> getEncryptionAtRestMode(TLogData* self) {
+ 	loop {
+@@ -2512,7 +2937,7 @@
+ ACTOR Future<Void> rejoinClusterController(TLogData* self,
+                                            TLogInterface tli,
+                                            DBRecoveryCount recoveryCount,
+-                                           Promise<Void> stoppedPromise,
++                                           LogSignal stoppedPromise,
+                                            Future<Void> registerWithCC,
+                                            bool isPrimary) {
+ 	state LifetimeToken lastMasterLifetime;
+@@ -2580,7 +3005,7 @@
+ 	}
+ }
+ 
+-ACTOR Future<Void> respondToRecovered(TLogInterface tli, Promise<Void> recoveryComplete) {
++ACTOR Future<Void> respondToRecovered(TLogInterface tli, LogSignal recoveryComplete) {
+ 	state bool finishedRecovery = true;
+ 	try {
+ 		wait(recoveryComplete.getFuture());
+@@ -2609,7 +3034,18 @@
+ 	}
+ }
+ 
++#ifdef CRUSTACEAN
+ ACTOR Future<Void> trackRecoveryReq(TLogInterface tli, TrackTLogRecoveryRequest req, Reference<LogData> logData) {
++	Version oldest = wait(crustaceanRun<Version>(
++	    crustacean_generation_await_progress, logData->generation, req.oldestGenRecoverAtVersion));
++	TraceEvent("TLogRespondRecoveredVersion", tli.id())
++	    .detail("KnownOldestGenRecoverAtVersion", req.oldestGenRecoverAtVersion)
++	    .detail("RecoveredVersion", oldest);
++	req.reply.send(TrackTLogRecoveryReply(oldest));
++	return Void();
++}
++#else
++ACTOR Future<Void> trackRecoveryReq(TLogInterface tli, TrackTLogRecoveryRequest req, Reference<LogData> logData) {
+ 	loop {
+ 		Version oldestGenerationRecoverAtVersion = invalidVersion;
+ 		for (const auto& [tag, genVersions] : logData->tagUnpoppedOldGenerations) {
+@@ -2633,6 +3069,7 @@
+ 	}
+ 	return Void();
+ }
++#endif
+ 
+ ACTOR Future<Void> respondToTrackRecovery(TLogInterface tli, Reference<LogData> logData) {
+ 	loop {
+@@ -2641,6 +3078,15 @@
+ 	}
+ }
+ 
++#ifdef CRUSTACEAN
++Future<Void> cleanupPeekTrackers(LogData* logData) {
++	return crustaceanRun<Void>(crustacean_generation_expire_sessions, logData->generation);
++}
++
++Future<Void> logPeekTrackers(LogData* logData) {
++	return crustaceanRun<Void>(crustacean_generation_log_sessions, logData->generation);
++}
++#else
+ ACTOR Future<Void> cleanupPeekTrackers(LogData* logData) {
+ 	loop {
+ 		double minTimeUntilExpiration = SERVER_KNOBS->PEEK_TRACKER_EXPIRATION_TIME;
+@@ -2705,6 +3151,7 @@
+ 		wait(delay(SERVER_KNOBS->PEEK_LOGGING_DELAY * std::max(1, logCount)));
+ 	}
+ }
++#endif
+ 
+ void getQueuingMetrics(TLogData* self, Reference<LogData> logData, TLogQueuingMetricsRequest const& req) {
+ 	TLogQueuingMetricsReply reply;
+@@ -2718,16 +3165,19 @@
+ 	req.reply.send(reply);
+ }
+ 
+-ACTOR Future<Void> tLogEnablePopReq(TLogEnablePopRequest enablePopReq, TLogData* self, Reference<LogData> logData) {
+-	if (self->ignorePopUid != enablePopReq.snapUID.toString()) {
++bool openPops(TLogData* self, Reference<LogData> logData, UID snapUID) {
++#ifdef CRUSTACEAN
++	std::string uid = snapUID.toString();
++	return crustacean_generation_open_pops(logData->generation, toCrustacean(uid)) == CrustaceanAdmission::Granted;
++#else
++	if (self->ignorePopUid != snapUID.toString()) {
+ 		TraceEvent(SevWarn, "TLogPopDisableEnableUidMismatch")
+ 		    .detail("IgnorePopUid", self->ignorePopUid)
+-		    .detail("UidStr", enablePopReq.snapUID.toString());
+-		enablePopReq.reply.sendError(operation_failed());
+-		return Void();
++		    .detail("UidStr", snapUID.toString());
++		return false;
+ 	}
+ 	TraceEvent("EnableTLogPlayAllIgnoredPops2", logData->logId)
+-	    .detail("UidStr", enablePopReq.snapUID.toString())
++	    .detail("UidStr", snapUID.toString())
+ 	    .detail("IgnorePopUid", self->ignorePopUid)
+ 	    .detail("IgnorePopDeadline", self->ignorePopDeadline)
+ 	    .detail("PersistentDataVersion", logData->persistentDataVersion)
+@@ -2735,11 +3185,56 @@
+ 	    .detail("QueueCommittedVersion", logData->queueCommittedVersion.get())
+ 	    .detail("Version", logData->version.get());
+ 	self->ignorePopDeadline = 0;
++	return true;
++#endif
++}
++
++bool closePops(TLogData* self, Reference<LogData> logData, UID snapUID) {
++#ifdef CRUSTACEAN
++	std::string uid = snapUID.toString();
++	return crustacean_generation_close_pops(logData->generation, toCrustacean(uid)) == CrustaceanAdmission::Granted;
++#else
++	if (self->ignorePopUid != "") {
++		TraceEvent(SevWarn, "TLogPopDisableonDisable")
++		    .detail("IgnorePopUid", self->ignorePopUid)
++		    .detail("UidStr", snapUID.toString())
++		    .detail("PersistentDataVersion", logData->persistentDataVersion)
++		    .detail("PersistentDatadurableVersion", logData->persistentDataDurableVersion)
++		    .detail("QueueCommittedVersion", logData->queueCommittedVersion.get())
++		    .detail("Version", logData->version.get());
++		return false;
++	}
++	self->ignorePopUid = snapUID.toString();
++	self->ignorePopDeadline = now() + SERVER_KNOBS->TLOG_IGNORE_POP_AUTO_ENABLE_DELAY;
++	return true;
++#endif
++}
++
++ACTOR Future<Void> tLogEnablePopReq(TLogEnablePopRequest enablePopReq, TLogData* self, Reference<LogData> logData) {
++	if (!openPops(self, logData, enablePopReq.snapUID)) {
++		enablePopReq.reply.sendError(operation_failed());
++		return Void();
++	}
+ 	wait(processPopRequests(self, logData));
+ 	enablePopReq.reply.send(Void());
+ 	return Void();
+ }
+ 
++#ifdef CRUSTACEAN
++Future<Void> persistEncryptionAtRestMode(TLogData* self, Value mode) {
++	return crustaceanRun<Void>(
++	    crustacean_log_write, self->log, toCrustacean(persistEncryptionAtRestModeKey), toCrustacean(mode));
++}
++#else
++ACTOR Future<Void> persistEncryptionAtRestMode(TLogData* self, Value mode) {
++	wait(self->persistentDataCommitLock.take());
++	state FlowLock::Releaser commitLockReleaser(self->persistentDataCommitLock);
++	self->persistentData->set(KeyValueRef(persistEncryptionAtRestModeKey, mode));
++	wait(self->persistentData->commit());
++	return Void();
++}
++#endif
++
+ ACTOR Future<Void> checkUpdateEncryptionAtRestMode(TLogData* self) {
+ 	EncryptionAtRestMode encryptionAtRestMode = wait(getEncryptionAtRestMode(self));
+ 
+@@ -2754,11 +3249,7 @@
+ 		}
+ 	} else {
+ 		self->encryptionAtRestMode = Optional<EncryptionAtRestMode>(encryptionAtRestMode);
+-		wait(self->persistentDataCommitLock.take());
+-		state FlowLock::Releaser commitLockReleaser(self->persistentDataCommitLock);
+-		self->persistentData->set(
+-		    KeyValueRef(persistEncryptionAtRestModeKey, self->encryptionAtRestMode.get().toValue()));
+-		wait(self->persistentData->commit());
++		wait(persistEncryptionAtRestMode(self, self->encryptionAtRestMode.get().toValue()));
+ 		TraceEvent("PersistEncryptionAtRestMode", self->dbgid)
+ 		    .detail("Mode", self->encryptionAtRestMode.get().toString());
+ 	}
+@@ -2766,6 +3257,14 @@
+ 	return Void();
+ }
+ 
++void setRecoveryVersion(TLogData* self, Version version) {
++#ifdef CRUSTACEAN
++	crustacean_log_recover(self->log, version);
++#else
++	self->clusterRecoveryVersion = version;
++#endif
++}
++
+ ACTOR Future<Void> serveTLogInterface(TLogData* self,
+                                       TLogInterface tli,
+                                       Reference<LogData> logData,
+@@ -2840,20 +3339,10 @@
+ 				req.reply.sendError(tlog_stopped());
+ 		}
+ 		when(TLogDisablePopRequest req = waitNext(tli.disablePopRequest.getFuture())) {
+-			if (self->ignorePopUid != "") {
+-				TraceEvent(SevWarn, "TLogPopDisableonDisable")
+-				    .detail("IgnorePopUid", self->ignorePopUid)
+-				    .detail("UidStr", req.snapUID.toString())
+-				    .detail("PersistentDataVersion", logData->persistentDataVersion)
+-				    .detail("PersistentDatadurableVersion", logData->persistentDataDurableVersion)
+-				    .detail("QueueCommittedVersion", logData->queueCommittedVersion.get())
+-				    .detail("Version", logData->version.get());
+-				req.reply.sendError(operation_failed());
+-			} else {
+-				// FIXME: As part of reverting snapshot V1, make ignorePopUid a UID instead of string
+-				self->ignorePopUid = req.snapUID.toString();
+-				self->ignorePopDeadline = now() + SERVER_KNOBS->TLOG_IGNORE_POP_AUTO_ENABLE_DELAY;
++			if (closePops(self, logData, req.snapUID)) {
+ 				req.reply.send(Void());
++			} else {
++				req.reply.sendError(operation_failed());
+ 			}
+ 		}
+ 		when(TLogEnablePopRequest enablePopReq = waitNext(tli.enablePopRequest.getFuture())) {
+@@ -2861,12 +3350,22 @@
+ 		}
+ 		when(setClusterRecoveryVersionRequest req = waitNext(tli.setClusterRecoveryVersion.getFuture())) {
+ 			ASSERT(logData->stopped());
+-			self->clusterRecoveryVersion = req.recoveryVersion;
++			setRecoveryVersion(self, req.recoveryVersion);
+ 			req.reply.send(Void());
+ 		}
+ 	}
+ }
+ 
++#ifdef CRUSTACEAN
++void removeLog(TLogData* self, Reference<LogData> logData) {
++	crustacean_generation_depart(logData->generation);
++	logData->addActor = PromiseStream<Future<Void>>();
++	self->id_data.erase(logData->logId);
++	if (crustacean_log_remove(self->log, logData->generation) == 0) {
++		throw worker_removed();
++	}
++}
++#else
+ void removeLog(TLogData* self, Reference<LogData> logData) {
+ 	TraceEvent("TLogRemoved", self->dbgid)
+ 	    .detail("LogId", logData->logId)
+@@ -2895,8 +3394,51 @@
+ 		logData->queueCommittedVersion.set(std::numeric_limits<Version>::max());
+ 	}
+ }
++#endif
+ 
+ // remote tLog pull data from log routers
++#ifdef CRUSTACEAN
++void announceLog(TLogData* self) {
++	crustacean_log_announce(self->log);
++}
++void catchUp(TLogData* self, Reference<LogData> logData, Version version) {
++	crustacean_generation_catch_up(logData->generation, version);
++}
++Future<Void> pullAsyncData(TLogData* self,
++                           Reference<LogData> logData,
++                           std::vector<Tag> tags,
++                           Version beginVersion,
++                           Optional<Version> endVersion,
++                           bool poppedIsKnownCommitted) {
++	return crustaceanRun<Void>(crustacean_generation_pull,
++	                           logData->generation,
++	                           new CrustaceanSource(logData->logSystem, logData->logId, tags),
++	                           beginVersion,
++	                           endVersion.orDefault(invalidVersion),
++	                           poppedIsKnownCommitted);
++}
++#else
++void announceLog(TLogData* self) {
++	self->newLogData.trigger();
++}
++void catchUp(TLogData* self, Reference<LogData> logData, Version version) {
++	if (logData->version.get() < version && !logData->stopped()) {
++		// Log the changes to the persistent queue, to be committed by commitQueue()
++		TLogQueueEntryRef qe;
++		qe.version = version;
++		qe.knownCommittedVersion = logData->knownCommittedVersion;
++		qe.messages = StringRef();
++		qe.id = logData->logId;
++		self->persistentQueue->push(qe, logData);
++
++		self->diskQueueCommitBytes += qe.expectedSize();
++		if (self->diskQueueCommitBytes > SERVER_KNOBS->MAX_QUEUE_COMMIT_BYTES) {
++			self->largeDiskQueueCommitBytes.set(true);
++		}
++		logData->version.set(version);
++	}
++}
++
+ ACTOR Future<Void> pullAsyncData(TLogData* self,
+                                  Reference<LogData> logData,
+                                  std::vector<Tag> tags,
+@@ -3048,6 +3590,7 @@
+ 	}
+ 	return Void();
+ }
++#endif
+ 
+ ACTOR Future<Void> tLogCore(TLogData* self,
+                             Reference<LogData> logData,
+@@ -3120,8 +3663,17 @@
+ 		removeLog(self, logData);
+ 		return Void();
+ 	}
++}
++
++#ifdef CRUSTACEAN
++Future<Void> checkEmptyQueue(TLogData* self) {
++	return crustaceanRun<Void>(crustacean_log_check_empty, self->log);
+ }
+ 
++Future<Void> initPersistentStorage(TLogData* self) {
++	return crustaceanRun<Void>(crustacean_log_found, self->log);
++}
++#else
+ ACTOR Future<Void> checkEmptyQueue(TLogData* self) {
+ 	TraceEvent("TLogCheckEmptyQueueBegin", self->dbgid).log();
+ 	try {
+@@ -3153,8 +3705,112 @@
+ 	TraceEvent("TLogInitPersistentStorageDone", self->dbgid);
+ 	return Void();
+ }
++#endif
+ 
++#ifdef CRUSTACEAN
++void appendToPopOrder(TLogData* self, UID id) {
++	crustacean_log_append_to_pop(self->log, self->id_data[id]->generation);
++}
++void appendToSpillOrder(TLogData* self, UID id) {
++	crustacean_log_append_to_spill(self->log, self->id_data[id]->generation);
++}
++void enrollLog(TLogData* self, UID id, Reference<LogData> logData) {
++	self->id_data[id] = logData;
++	crustacean_log_enroll(self->log, logData->generation);
++}
++#else
++void appendToPopOrder(TLogData* self, UID id) {
++	self->popOrder.push_back(id);
++}
++void appendToSpillOrder(TLogData* self, UID id) {
++	self->spillOrder.push_back(id);
++}
++void enrollLog(TLogData* self, UID id, Reference<LogData> logData) {
++	self->id_data[id] = logData;
++}
++#endif
++
+ // Recovery persistent state of tLog from disk
++#ifdef CRUSTACEAN
++class TLogHeir final : public CrustaceanLogHeir {
++public:
++	TLogHeir(TLogData* self, LocalityData locality) : self(self), locality(locality) {}
++
++	void adoptEncryption(Value mode) override {
++		self->encryptionAtRestMode = EncryptionAtRestMode::fromValue(mode);
++		TraceEvent("PersistEncryptionAtRestModeRead").detail("Mode", self->encryptionAtRestMode.get().toString());
++	}
++
++	void revive(UID id, const CrustaceanRemnant& remnant) override {
++		TLogInterface recruited(id, self->dbgid, locality);
++		recruited.initEndpoints();
++		DUMPTOKEN(recruited.peekMessages);
++		DUMPTOKEN(recruited.peekStreamMessages);
++		DUMPTOKEN(recruited.popMessages);
++		DUMPTOKEN(recruited.commit);
++		DUMPTOKEN(recruited.lock);
++		DUMPTOKEN(recruited.getQueuingMetrics);
++		DUMPTOKEN(recruited.confirmRunning);
++		DUMPTOKEN(recruited.waitFailure);
++		DUMPTOKEN(recruited.recoveryFinished);
++		DUMPTOKEN(recruited.disablePopRequest);
++		DUMPTOKEN(recruited.enablePopRequest);
++		DUMPTOKEN(recruited.snapRequest);
++		interfaces[id] = recruited;
++		enrollLog(self,
++		          id,
++		          makeReference<LogData>(self,
++		                                 recruited,
++		                                 Tag(),
++		                                 true,
++		                                 remnant.routerTags,
++		                                 remnant.stateTags,
++		                                 UID(),
++		                                 ProtocolVersion(remnant.protocol),
++		                                 TLogSpillType::SpillType(remnant.spillType),
++		                                 std::vector<Tag>(),
++		                                 "Restored"));
++	}
++
++	void rejoin(UID id) override {
++		Reference<LogData> logData = self->id_data[id];
++		logData->removed = rejoinClusterController(self,
++		                                           interfaces[id],
++		                                           logData->recoveryCount,
++		                                           logData->stoppedPromise,
++		                                           registerWithCC.getFuture(),
++		                                           false);
++		removed.push_back(errorOr(logData->removed));
++	}
++
++	Future<Void> abandoned() const override { return waitForAll(removed); }
++
++	void resume(UID id) override {
++		self->sharedActors.send(tLogCore(self, self->id_data[id], interfaces[id], false));
++	}
++
++	void registerLogs() override {
++		if (registerWithCC.canBeSet()) {
++			registerWithCC.send(Void());
++		}
++	}
++
++private:
++	TLogData* self;
++	LocalityData locality;
++	std::vector<Future<ErrorOr<Void>>> removed;
++	Promise<Void> registerWithCC;
++	std::map<UID, TLogInterface> interfaces;
++};
++
++Future<Void> restorePersistentState(TLogData* self,
++                                    LocalityData locality,
++                                    Promise<Void> oldLog,
++                                    Promise<Void> recovered,
++                                    PromiseStream<InitializeTLogRequest> tlogRequests) {
++	return crustaceanRun<Void>(crustacean_log_restore, self->log, new TLogHeir(self, locality));
++}
++#else
+ ACTOR Future<Void> restorePersistentState(TLogData* self,
+                                           LocalityData locality,
+                                           Promise<Void> oldLog,
+@@ -3450,6 +4106,14 @@
+ 	if (registerWithCC.canBeSet())
+ 		registerWithCC.send(Void());
+ 	return Void();
++}
++#endif
++
++void terminateLog(TLogData* self) {
++#ifdef CRUSTACEAN
++	crustacean_log_terminate(self->log);
++#endif
++	self->terminated.send(Void());
+ }
+ 
+ bool tlogTerminated(TLogData* self, IKeyValueStore* persistentData, TLogQueue* persistentQueue, Error const& e) {
+@@ -3530,16 +4194,51 @@
+ 				it.second->committingQueue.sendError(worker_removed());
+ 			}
+ 		}
++#ifdef CRUSTACEAN
++		crustacean_generation_retire(it.second->generation);
++		it.second->stopCommit.trigger();
++		crustacean_generation_interrupt_commits(it.second->generation);
++#else
+ 		it.second->stop();
+ 		it.second->unblockWaitingPeeks();
+ 		if (!it.second->recoveryComplete.isSet()) {
+ 			it.second->recoveryComplete.sendError(end_of_stream());
+ 		}
+ 		it.second->stopCommit.trigger();
++#endif
+ 	}
+ }
+ 
+ // Start the tLog role for a worker
++void inheritLog(Reference<LogData> logData, const InitializeTLogRequest& req) {
++#ifdef CRUSTACEAN
++	std::vector<CrustaceanLogTag> tags = crustaceanTags(req.allTags);
++	crustacean_generation_inherit(
++	    logData->generation,
++	    { req.startVersion,
++	      req.recoverAt,
++	      { tags.data(), tags.size() },
++	      { req.oldGenerationRecoverAtVersions.data(), req.oldGenerationRecoverAtVersions.size() } });
++#else
++	logData->unrecoveredBefore = req.startVersion;
++	Version recoverAt = req.recoverAt;
++	logData->recoveredAt = recoverAt;
++	logData->knownCommittedVersion = req.startVersion - 1;
++	logData->persistentDataVersion = logData->unrecoveredBefore - 1;
++	logData->persistentDataDurableVersion = logData->unrecoveredBefore - 1;
++	logData->queueCommittedVersion.set(logData->unrecoveredBefore - 1);
++	logData->version.set(logData->unrecoveredBefore - 1);
++
++	logData->unpoppedRecoveredTagCount = req.allTags.size();
++	logData->unpoppedRecoveredTags = std::set<Tag>(req.allTags.begin(), req.allTags.end());
++	if (!req.oldGenerationRecoverAtVersions.empty()) {
++		for (const auto& tag : req.allTags) {
++			logData->tagUnpoppedOldGenerations.emplace(tag, req.oldGenerationRecoverAtVersions);
++		}
++	}
++#endif
++}
++
+ ACTOR Future<Void> tLogStart(TLogData* self, InitializeTLogRequest req, LocalityData locality) {
+ 	state TLogInterface recruited(self->dbgid, locality);
+ 	recruited.initEndpoints();
+@@ -3572,14 +4271,14 @@
+ 	                                                          req.spillType,
+ 	                                                          req.allTags,
+ 	                                                          recovering ? "Recovered" : "Recruited");
+-	self->id_data[recruited.id()] = logData;
++	enrollLog(self, recruited.id(), logData);
+ 	logData->locality = req.locality;
+ 	logData->recoveryCount = req.epoch;
+ 	logData->recoveryTxnVersion = req.recoveryTransactionVersion;
+ 	logData->removed = rejoinClusterController(
+ 	    self, recruited, req.epoch, logData->stoppedPromise, Future<Void>(Void()), req.isPrimary);
+-	self->popOrder.push_back(recruited.id());
+-	self->spillOrder.push_back(recruited.id());
++	appendToPopOrder(self, recruited.id());
++	appendToSpillOrder(self, recruited.id());
+ 
+ 	TraceEvent("TLogStart", logData->logId)
+ 	    .detail("RecoveryCount", logData->recoveryCount)
+@@ -3594,22 +4293,8 @@
+ 		}
+ 
+ 		if (recovering) {
+-			logData->unrecoveredBefore = req.startVersion;
+ 			state Version recoverAt = req.recoverAt;
+-			logData->recoveredAt = recoverAt;
+-			logData->knownCommittedVersion = req.startVersion - 1;
+-			logData->persistentDataVersion = logData->unrecoveredBefore - 1;
+-			logData->persistentDataDurableVersion = logData->unrecoveredBefore - 1;
+-			logData->queueCommittedVersion.set(logData->unrecoveredBefore - 1);
+-			logData->version.set(logData->unrecoveredBefore - 1);
+-
+-			logData->unpoppedRecoveredTagCount = req.allTags.size();
+-			logData->unpoppedRecoveredTags = std::set<Tag>(req.allTags.begin(), req.allTags.end());
+-			if (!req.oldGenerationRecoverAtVersions.empty()) {
+-				for (const auto& tag : req.allTags) {
+-					logData->tagUnpoppedOldGenerations.emplace(tag, req.oldGenerationRecoverAtVersions);
+-				}
+-			}
++			inheritLog(logData, req);
+ 			wait(ioTimeoutError(initPersistentState(self, logData) || logData->removed,
+ 			                    SERVER_KNOBS->TLOG_MAX_CREATE_DURATION,
+ 			                    "TLogInit"));
+@@ -3631,7 +4316,7 @@
+ 			updater = updateLogSystem(self, logData, req.recoverFrom, logData->logSystem);
+ 
+ 			logData->initialized = true;
+-			self->newLogData.trigger();
++			announceLog(self);
+ 
+ 			if ((req.isPrimary || req.recoverFrom.logRouterTags == 0) && !logData->stopped() &&
+ 			    logData->unrecoveredBefore <= recoverAt) {
+@@ -3665,21 +4350,8 @@
+ 
+ 			state Version lastVersionPrevEpoch = req.recoverAt;
+ 
+-			if ((req.isPrimary || req.recoverFrom.logRouterTags == 0) &&
+-			    logData->version.get() < lastVersionPrevEpoch && !logData->stopped()) {
+-				// Log the changes to the persistent queue, to be committed by commitQueue()
+-				TLogQueueEntryRef qe;
+-				qe.version = lastVersionPrevEpoch;
+-				qe.knownCommittedVersion = logData->knownCommittedVersion;
+-				qe.messages = StringRef();
+-				qe.id = logData->logId;
+-				self->persistentQueue->push(qe, logData);
+-
+-				self->diskQueueCommitBytes += qe.expectedSize();
+-				if (self->diskQueueCommitBytes > SERVER_KNOBS->MAX_QUEUE_COMMIT_BYTES) {
+-					self->largeDiskQueueCommitBytes.set(true);
+-				}
+-				logData->version.set(lastVersionPrevEpoch);
++			if (req.isPrimary || req.recoverFrom.logRouterTags == 0) {
++				catchUp(self, logData, lastVersionPrevEpoch);
+ 			}
+ 
+ 			if (logData->recoveryComplete.isSet()) {
+@@ -3699,7 +4371,7 @@
+ 			}
+ 
+ 			logData->initialized = true;
+-			self->newLogData.trigger();
++			announceLog(self);
+ 
+ 			logData->recoveryComplete.send(Void());
+ 		}
+@@ -3816,7 +4488,7 @@
+ 			}
+ 		}
+ 	} catch (Error& e) {
+-		self.terminated.send(Void());
++		terminateLog(&self);
+ 		TraceEvent("TLogError", tlogId).errorUnsuppressed(e);
+ 		if (recovered.canBeSet())
+ 			recovered.send(Void());

@@ -1,0 +1,11 @@
+[package]
+name = "crustacean-backup"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+bytes.workspace = true
+crc32c = "0.6"
+crustacean-core.workspace = true
+crustacean-runtime.workspace = true
+futures.workspace = true

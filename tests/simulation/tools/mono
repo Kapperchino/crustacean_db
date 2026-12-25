@@ -1,0 +1,4 @@
+#!/bin/bash
+target="$(cat "$1")"
+shift
+DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_CLI_HOME="$DOTNET_ROOT/home" exec "$DOTNET_ROOT/dotnet" "$target" "$@"

@@ -1,0 +1,16 @@
+[package]
+name = "crustacean-fdb-c"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+name = "fdb_c"
+crate-type = ["cdylib"]
+
+[dependencies]
+bytes.workspace = true
+crustacean-client.workspace = true
+crustacean-core.workspace = true
+fastrand = "2"
+libloading = "0.8"
+tokio.workspace = true
