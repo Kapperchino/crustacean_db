@@ -155,11 +155,11 @@ struct RawStored {
     more: u32,
 }
 
-type RawVisit = c_void;
+pub(crate) type RawVisit = c_void;
 type RawSpan = c_void;
 type RawPermit = c_void;
 type RawRows = c_void;
-type RawTray = c_void;
+pub(crate) type RawTray = c_void;
 
 unsafe extern "C-unwind" {
     fn crustacean_storage_visit_drop(visit: *mut RawVisit);
@@ -231,6 +231,11 @@ unsafe extern "C-unwind" {
     fn crustacean_storage_request_left_queue(visit: *mut RawVisit);
     fn crustacean_storage_request_got_version(visit: *mut RawVisit);
     fn crustacean_storage_request_admit_tenant(visit: *mut RawVisit, version: i64) -> Outcome;
+    fn crustacean_storage_request_admit_ends(
+        visit: *mut RawVisit,
+        begin: Items<u8>,
+        end: Items<u8>,
+    ) -> Outcome;
     fn crustacean_storage_request_epoch(visit: *mut RawVisit) -> u64;
     fn crustacean_storage_request_serves(visit: *mut RawVisit, key: Items<u8>) -> u32;
     fn crustacean_storage_request_served_around(
@@ -353,6 +358,12 @@ pub struct FlowTray {
     view: Items<RawRow>,
 }
 
+impl FlowTray {
+    pub(crate) fn raw(&self) -> *mut RawTray {
+        self.tray
+    }
+}
+
 impl Drop for FlowTray {
     fn drop(&mut self) {
         unsafe { crustacean_storage_tray_drop(self.tray) };
@@ -399,7 +410,7 @@ pub struct FlowVisit {
 }
 
 impl FlowVisit {
-    unsafe fn new(visit: NonNull<RawVisit>) -> Self {
+    pub(crate) unsafe fn new(visit: NonNull<RawVisit>) -> Self {
         let clock = unsafe { crustacean_storage_visit_clock(visit.as_ptr()) };
         Self {
             visit,
@@ -407,7 +418,7 @@ impl FlowVisit {
         }
     }
 
-    fn raw(&self) -> *mut RawVisit {
+    pub(crate) fn raw(&self) -> *mut RawVisit {
         self.visit.as_ptr()
     }
 
@@ -586,6 +597,11 @@ impl Request for FlowVisit {
 
     fn admit_tenant(&self, version: Version) -> Result<(), Fault> {
         unsafe { crustacean_storage_request_admit_tenant(self.raw(), version.0) }.finished()
+    }
+
+    fn admit_ends(&self, ends: [&Bytes; 2]) -> Result<(), Fault> {
+        let [begin, end] = ends.map(|key| Items::from(key.as_ref()));
+        unsafe { crustacean_storage_request_admit_ends(self.raw(), begin, end) }.finished()
     }
 
     fn epoch(&self) -> Epoch {
@@ -787,7 +803,7 @@ pub struct RawSelected {
 }
 
 impl RawSelected {
-    unsafe fn to_selected(&self) -> Selected {
+    pub(crate) unsafe fn to_selected(&self) -> Selected {
         Selected {
             begin: unsafe { self.begin.to_selector() },
             end: unsafe { self.end.to_selector() },

@@ -71,7 +71,7 @@ struct Courier<M: Mover> {
     course: Course,
     audits: Switch,
     twins: TwinWatch,
-    arrivals: Arrivals,
+    arrivals: Arrivals<M::Server>,
     retries: u32,
 }
 

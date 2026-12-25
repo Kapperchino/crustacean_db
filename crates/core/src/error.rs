@@ -29,6 +29,7 @@ impl ErrorCode {
     pub const CONNECTION_FAILED: Self = Self(1026);
     pub const COORDINATORS_CHANGED: Self = Self(1027);
     pub const NEW_COORDINATORS_TIMED_OUT: Self = Self(1028);
+    pub const WATCH_CANCELLED: Self = Self(1029);
     pub const REQUEST_MAYBE_DELIVERED: Self = Self(1030);
     pub const TRANSACTION_TIMED_OUT: Self = Self(1031);
     pub const TOO_MANY_WATCHES: Self = Self(1032);
@@ -97,6 +98,8 @@ impl ErrorCode {
     pub const INVALID_CONFIG_PATH: Self = Self(2029);
     pub const MAPPER_BAD_INDEX: Self = Self(2030);
     pub const MAPPER_BAD_RANGE_DESCRIPTOR: Self = Self(2032);
+    pub const QUICK_GET_VALUE_MISS: Self = Self(2034);
+    pub const QUICK_GET_KEY_VALUES_MISS: Self = Self(2035);
     pub const MAPPED_RANGE_READS_OWN_WRITES: Self = Self(2039);
     pub const CHECKPOINT_NOT_FOUND: Self = Self(2040);
     pub const KEY_NOT_TUPLE: Self = Self(2041);

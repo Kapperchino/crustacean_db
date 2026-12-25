@@ -18,6 +18,7 @@ use crate::{
     partition::span,
     placement::Placement,
     queue::whole,
+    reading::Reading,
     records::{MoveRecord, Phase},
     region_map::{RegionMap, Rows},
     wire::Reader,
@@ -47,6 +48,12 @@ pub struct Listing {
     pub id: Id,
     pub datacenter: Option<Bytes>,
     pub duty: Duty,
+}
+
+#[derive(Default)]
+struct Enlistment {
+    workers: Reading<()>,
+    servers: Reading<Rows>,
 }
 
 pub trait Stock<T> {
@@ -316,7 +323,11 @@ impl<M: Mover, S: Stock<TransactionOf<M>>> Surveyor<M, S> {
         zone.transpose().map(Option::flatten)
     }
 
-    async fn outline(&self, transaction: &TransactionOf<M>) -> Result<Outline, Fault> {
+    async fn outline(
+        &self,
+        transaction: &TransactionOf<M>,
+        enlistment: &mut Enlistment,
+    ) -> Result<Outline, Fault> {
         start_reading(transaction);
         let healthy_zone = self.healthy_zone(transaction).await?;
         let mode = distribution_mode(transaction).await?;
@@ -330,7 +341,7 @@ impl<M: Mover, S: Stock<TransactionOf<M>>> Surveyor<M, S> {
             ModeCheck::Skipped => true,
         };
         match switched_on && self.mover.is_enabled() {
-            true => self.enlist(transaction, inventory).await,
+            true => self.enlist(transaction, enlistment, inventory).await,
             false => {
                 let kind = c"GetInitialDataDistribution_DisabledDD";
                 self.mover
@@ -343,10 +354,13 @@ impl<M: Mover, S: Stock<TransactionOf<M>>> Surveyor<M, S> {
     async fn enlist(
         &self,
         transaction: &TransactionOf<M>,
+        enlistment: &mut Enlistment,
         mut inventory: Inventory,
     ) -> Result<Outline, Fault> {
         let workers = self.stock.load_workers(transaction);
+        let workers = enlistment.workers.renew(workers);
         let servers = transaction.select(&everything(SERVER_LIST, Isolation::Serializable));
+        let servers = enlistment.servers.renew(servers);
         let ((), servers) = try_join!(workers, servers)?;
         let listings: Vec<Listing> = servers
             .complete()
@@ -390,8 +404,9 @@ impl<M: Mover, S: Stock<TransactionOf<M>>> Surveyor<M, S> {
         let mover = &self.mover;
         let transaction = mover.database().begin(Dialect::Native);
         self.stock.load_ranges().await?;
+        let mut enlistment = Enlistment::default();
         let outline = persist(&transaction, async |transaction| {
-            let outline = self.outline(transaction).await;
+            let outline = self.outline(transaction, &mut enlistment).await;
             outline.inspect_err(|fault| {
                 report_failure(mover, Event::info(c"GetInitialTeamsRetry"), *fault);
             })

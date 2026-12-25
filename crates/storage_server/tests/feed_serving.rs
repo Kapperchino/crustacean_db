@@ -396,6 +396,8 @@ struct Room {
     reads: RefCell<VecDeque<(i64, Completeness)>>,
     answered: Cell<i64>,
     custody: Cell<Option<Custody>>,
+    greeted: Result<(), Fault>,
+    sent: Result<(), Fault>,
 }
 
 impl Subscription for Room {
@@ -436,8 +438,9 @@ impl Subscription for Room {
         self.custody.get().unwrap()
     }
     fn watch_end(&self) {}
-    fn greet(&self, version: Version) {
+    fn greet(&self, version: Version) -> Result<(), Fault> {
         self.host.note(format!("greet {}", version.0));
+        self.greeted
     }
     fn ask_room(&self) -> Progress {
         self.room
@@ -476,9 +479,10 @@ impl Subscription for Room {
     fn slowest(&self, version: Version) -> Version {
         version
     }
-    fn send(&self, begin: Version, place: Place, slowest: Version) {
+    fn send(&self, begin: Version, place: Place, slowest: Version) -> Result<(), Fault> {
         self.host
             .note(format!("send {} {place:?} {}", begin.0, slowest.0));
+        self.sent
     }
     fn triggered(&self) -> Operation<()> {
         done()
@@ -507,6 +511,8 @@ fn subscribe(change: impl FnOnce(&mut Room)) -> Vec<String> {
         reads: RefCell::default(),
         answered: Cell::new(0),
         custody: Cell::new(Some(Custody::Kept)),
+        greeted: Ok(()),
+        sent: Ok(()),
     };
     change(&mut room);
     stream_feed(room)
@@ -533,6 +539,23 @@ fn a_stream_answers_until_its_end() {
             "close",
             "fail 1"
         ]
+    );
+}
+
+#[test]
+fn a_client_that_left_ends_its_stream_quietly() {
+    let left = Err(Fault::genuine(ErrorCode::OPERATION_OBSOLETE));
+    assert_eq!(
+        subscribe(|room| room.greeted = left),
+        ["open", "greet 9", "close", "drop idle"]
+    );
+    let log = subscribe(|room| {
+        room.sent = left;
+        room.reads = RefCell::new([(20, Completeness::Partial)].into());
+    });
+    assert_eq!(
+        log,
+        ["open", "greet 9", "send 21 Behind 40", "close", "drop idle"]
     );
 }
 

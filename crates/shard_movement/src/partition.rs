@@ -1,11 +1,9 @@
-use std::{
-    collections::BTreeMap,
-    iter::once,
-    ops::Bound::{Excluded, Unbounded},
-};
+use std::iter::{once, successors};
 
 use bytes::Bytes;
 use crustacean_core::key::KeyRange;
+
+use crate::arbor::{Arbor, Entry};
 
 pub fn span(begin: &Bytes, end: &Bytes) -> KeyRange {
     KeyRange::new(begin.clone(), end.clone()).expect("boundaries ascend")
@@ -29,54 +27,58 @@ impl<V> Segment<'_, V> {
 }
 
 pub struct Partition<V> {
-    starts: BTreeMap<Bytes, V>,
+    starts: Arbor<V>,
+    len: usize,
     end: Bytes,
 }
 
 impl<V: Clone> Partition<V> {
     pub fn new(whole: &KeyRange, value: V) -> Self {
+        let mut starts = Arbor::default();
+        starts.plant(whole.begin().clone(), value.clone());
+        starts.plant(whole.end().clone(), value);
         Self {
-            starts: BTreeMap::from([(whole.begin().clone(), value)]),
+            starts,
+            len: 1,
             end: whole.end().clone(),
         }
     }
 
     pub fn len(&self) -> usize {
-        self.starts.len()
+        self.len
     }
 
     pub fn is_empty(&self) -> bool {
-        self.starts.is_empty()
+        self.len == 0
     }
 
     pub fn containing(&self, key: &Bytes) -> Segment<'_, V> {
-        self.since(self.floor(key))
-            .next()
+        self.starts
+            .last_at_or_before(key)
+            .and_then(|start| self.segment(start))
             .expect("a partition covers every key")
     }
 
     pub fn preceding(&self, key: &Bytes) -> Segment<'_, V> {
         self.starts
-            .range::<Bytes, _>(..key)
-            .next_back()
-            .and_then(|(begin, _)| self.since(begin).next())
+            .last_before(key)
+            .and_then(|start| self.segment(start))
             .expect("another segment comes first")
     }
 
     pub fn value_mut(&mut self, key: &Bytes) -> &mut V {
+        let begin = self.containing(key).begin.clone();
         self.starts
-            .range_mut::<Bytes, _>(..=key)
-            .next_back()
-            .map(|(_, value)| value)
+            .get_mut(&begin)
             .expect("a partition covers every key")
     }
 
     pub fn segments(&self) -> impl Iterator<Item = Segment<'_, V>> {
-        self.since(self.floor(&Bytes::new()))
+        self.since(self.containing(&Bytes::new()).begin)
     }
 
     pub fn intersecting(&self, range: &KeyRange) -> impl Iterator<Item = Segment<'_, V>> {
-        self.since(self.floor(range.begin()))
+        self.since(self.containing(range.begin()).begin)
             .take_while(|segment| segment.begin < range.end())
     }
 
@@ -104,50 +106,42 @@ impl<V: Clone> Partition<V> {
             true => Vec::new(),
             false => {
                 self.divide(range.end());
-                let replaced: Vec<Bytes> = self
-                    .starts
-                    .range::<Bytes, _>(range.begin()..range.end())
-                    .map(|(begin, _)| begin.clone())
-                    .collect();
-                let values = replaced
-                    .iter()
-                    .filter_map(|begin| self.starts.remove(begin))
-                    .collect();
-                self.starts.insert(range.begin().clone(), value);
-                values
+                let replaced = self.starts.fell(range);
+                self.starts.plant(range.begin().clone(), value);
+                self.len = self.len + 1 - replaced.len();
+                replaced
             }
         }
     }
 
-    pub fn into_values(self) -> impl Iterator<Item = V> {
-        self.starts.into_values()
-    }
-
     fn divide(&mut self, key: &Bytes) {
-        if *key < self.end && !self.starts.contains_key(key) {
-            let value = self.containing(key).value.clone();
-            self.starts.insert(key.clone(), value);
-        }
+        let value = self
+            .starts
+            .last_at_or_before(key)
+            .filter(|start| start.key != key)
+            .map(|start| start.value.clone());
+        self.len += usize::from(value.is_some());
+        value
+            .into_iter()
+            .for_each(|value| self.starts.plant(key.clone(), value));
     }
 
-    fn floor(&self, key: &Bytes) -> &Bytes {
-        self.starts
-            .range::<Bytes, _>(..=key)
-            .next_back()
-            .map(|(begin, _)| begin)
-            .expect("a partition covers every key")
+    fn segment<'a>(&'a self, start: Entry<'a, V>) -> Option<Segment<'a, V>> {
+        (*start.key < self.end).then(|| Segment {
+            begin: start.key,
+            end: self
+                .starts
+                .first_after(start.key)
+                .map_or(&self.end, |next| next.key),
+            value: start.value,
+        })
     }
 
     fn since(&self, key: &Bytes) -> impl Iterator<Item = Segment<'_, V>> {
-        let begins = self.starts.range::<Bytes, _>(key..);
-        let first = begins.clone().next().map_or(&self.end, |(begin, _)| begin);
-        let ends = self
-            .starts
-            .range::<Bytes, _>((Excluded(first), Unbounded))
-            .map(|(begin, _)| begin)
-            .chain(once(&self.end));
-        begins
-            .zip(ends)
-            .map(|((begin, value), end)| Segment { begin, end, value })
+        let start = |entry| self.segment(entry);
+        successors(
+            self.starts.first_at_or_after(key).and_then(start),
+            move |segment| self.starts.first_at_or_after(segment.end).and_then(start),
+        )
     }
 }

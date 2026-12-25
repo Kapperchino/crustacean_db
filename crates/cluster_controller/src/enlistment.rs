@@ -116,7 +116,7 @@ async fn stored_classes(
 }
 
 pub async fn watch_classes(roll: impl Roll) -> Result<(), Fault> {
-    upgrade(&roll).await?;
+    let _upgraded = upgrade(&roll).await?;
     let known = RefCell::new(None);
     let vigil = Vigil {
         key: Bytes::from_static(CHANGES),
@@ -158,7 +158,7 @@ fn adopt(roll: &impl Roll, rows: &[Row]) -> Result<(), Fault> {
     Ok(())
 }
 
-async fn upgrade(roll: &impl Roll) -> Result<(), Fault> {
+async fn upgrade<R: Roll>(roll: &R) -> Result<<R::Database as Database>::Transaction, Fault> {
     let database = roll.database(Connection::Broadcast);
     let transaction = database.begin(Dialect::ReadsItsWrites);
     database.discard_unbound();
@@ -180,7 +180,8 @@ async fn upgrade(roll: &impl Roll) -> Result<(), Fault> {
             }
         },
     )
-    .await
+    .await?;
+    Ok(transaction)
 }
 
 fn renamed(key: &Bytes) -> Result<Bytes, Fault> {

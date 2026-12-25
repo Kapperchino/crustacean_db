@@ -1,7 +1,7 @@
 use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet},
-    rc::Rc,
+    rc::{Rc, Weak},
 };
 
 use bytes::Bytes;
@@ -137,9 +137,18 @@ pub struct Store {
     bench: Bench,
     contents: Rc<RefCell<Contents>>,
     unbound: Rc<Cell<usize>>,
+    attempts: Rc<RefCell<Vec<Weak<RefCell<Progress>>>>>,
 }
 
 impl Store {
+    pub fn is_held_by_a_reader_of(&self, key: &[u8]) -> bool {
+        self.attempts
+            .borrow()
+            .iter()
+            .filter_map(Weak::upgrade)
+            .any(|state| state.borrow().reads.contains_key(key))
+    }
+
     pub fn unbound(&self) -> usize {
         self.unbound.get()
     }
@@ -150,6 +159,7 @@ impl Store {
             bench: bench.clone(),
             contents: Rc::default(),
             unbound: Rc::default(),
+            attempts: Rc::default(),
         }
     }
 
@@ -212,9 +222,11 @@ impl Database for Store {
     type Transaction = Attempt;
 
     fn begin(&self, _dialect: Dialect) -> Attempt {
+        let state = Rc::default();
+        self.attempts.borrow_mut().push(Rc::downgrade(&state));
         Attempt {
             store: self.clone(),
-            state: Rc::default(),
+            state,
         }
     }
 

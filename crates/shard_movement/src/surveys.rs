@@ -180,7 +180,7 @@ impl<T: Territory> Surveyor<T> {
                             metrics,
                         }));
                     }
-                    if let Some(turn) = territory.breathe() {
+                    if let Some(turn) = territory.give_way(Priority::DEFAULT_YIELD) {
                         turn.await?;
                     }
                 }

@@ -35,6 +35,7 @@ pub enum Place {
     ReadRange,
     ReadStream,
     ReadKey,
+    ReadMapped,
     Gather,
     Locate,
     Wait,

@@ -79,14 +79,15 @@ fn gaps(keys: &KeyRange, kept: &[KeyRange]) -> Vec<KeyRange> {
         .collect()
 }
 
-pub async fn serving<M: Mover>(
+pub fn serving<M: Mover>(
     mover: &M,
     server: &M::Server,
     keys: &KeyRange,
     least: Version,
-) -> bool {
-    let version = mover.probe(server, keys).await;
-    matches!(version, Ok(Some(version)) if version >= least)
+) -> impl Future<Output = bool> + use<M> {
+    mover
+        .probe(server, keys)
+        .map(move |version| matches!(version, Ok(Some(version)) if version >= least))
 }
 
 struct Recruiting {
@@ -191,6 +192,8 @@ impl<M: Mover> Launch<M> {
                 &goal,
             )
         });
+        let checks: Vec<_> = checks.collect();
+        drop(servers);
         Ok(join_all(checks).await)
     }
 

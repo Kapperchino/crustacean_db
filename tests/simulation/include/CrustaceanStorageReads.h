@@ -38,7 +38,7 @@ struct CrustaceanStorageTuning {
 struct CrustaceanStorageWanted {
 	int64_t committed, read;
 };
-enum class CrustaceanStoragePlace : uint32_t { ReadValue, ReadRange, ReadStream, ReadKey, Gather, Locate, Wait };
+enum class CrustaceanStoragePlace : uint32_t { ReadValue, ReadRange, ReadStream, ReadKey, ReadMapped, Gather, Locate, Wait };
 enum class CrustaceanStorageSubject : uint32_t { User, System };
 static_assert(sizeof(KeyValueRef) == 24 && alignof(KeyValueRef) == 4);
 
@@ -63,6 +63,8 @@ inline Location toStorageLocation(CrustaceanStoragePlace place) {
 		return "SS:getKeyValuesStream"_loc;
 	case CrustaceanStoragePlace::ReadKey:
 		return "SS:getKey"_loc;
+	case CrustaceanStoragePlace::ReadMapped:
+		return "SS:getMappedKeyValues"_loc;
 	case CrustaceanStoragePlace::Gather:
 		return "SS:readRange"_loc;
 	case CrustaceanStoragePlace::Locate:
@@ -163,6 +165,7 @@ public:
 	virtual void charge(int64_t bytes) = 0;
 	virtual void leave(int64_t bytes, int64_t farthestOffset) = 0;
 	virtual CrustaceanOutcome refuse(CrustaceanOutcome) = 0;
+	virtual void admitEnds(KeyRef begin, KeyRef end) {}
 
 	void enter(CrustaceanStorageSubject subject) {
 		count(subject);
@@ -456,6 +459,11 @@ CrustaceanOutcome crustacean_storage_request_admit_tenant(CrustaceanStorageReadR
 		request->data->checkTenantEntry(
 		    version, request->tenant(), request->options.present() && request->options.get().lockAware);
 	});
+}
+CrustaceanOutcome crustacean_storage_request_admit_ends(CrustaceanStorageReadRequest* request,
+                                                        CrustaceanKey begin,
+                                                        CrustaceanKey end) {
+	return attempted([&] { request->admitEnds(toRef(begin), toRef(end)); });
 }
 uint64_t crustacean_storage_request_epoch(const CrustaceanStorageReadRequest* request) {
 	return request->data->shardChangeCounter;

@@ -18,6 +18,7 @@ use futures::{future::try_join_all, try_join};
 use crate::{
     database::{Database, Dialect, Isolation, Privilege, Transaction},
     identity::Id,
+    jobs::Job,
     keyspace::{
         LOG_DATACENTERS, SERVER_LIST, SERVER_METADATA_CHANGE, SERVER_TAG_CONFLICTS,
         SERVER_TAG_HISTORY, SERVER_TAGS, TAG_LOCALITIES, TWIN_QUARANTINE, owned_by,
@@ -26,8 +27,9 @@ use crate::{
     mover::{Mover, everything, read_holding, report_failure},
     placement::{Badge, decode_tag, encode_tag},
     queue::whole,
+    reading::Reading,
     reasons::RECRUITMENT_FAILED,
-    region_map::{Boundary, Portion, RegionMap},
+    region_map::{Boundary, Portion, RegionMap, Rows},
     tuning::Switch,
     wire::{Reader, SERVER_TAG, Writer},
 };
@@ -113,7 +115,8 @@ fn seat(rows: &[Boundary], datacenter: &Bytes) -> Result<Seat, Fault> {
 pub async fn enroll<M: Mover>(mover: M, recruit: Recruit) -> Result<Enrolled, Fault> {
     let transaction = mover.database().begin(Dialect::ReadsItsWrites);
     let mut skips = 1;
-    let mut outcome = enroll_once(&mover, &transaction, &recruit, skips).await;
+    let mut enrollment = Enrollment::default();
+    let mut outcome = enroll_once(&mover, &transaction, &mut enrollment, &recruit, skips).await;
     while let Err(fault) = outcome {
         match fault.code {
             ErrorCode::COMMIT_UNKNOWN_RESULT => Err(REFUSED)?,
@@ -121,28 +124,64 @@ pub async fn enroll<M: Mover>(mover: M, recruit: Recruit) -> Result<Enrolled, Fa
             _ => {}
         }
         transaction.recover(fault).await?;
-        outcome = enroll_once(&mover, &transaction, &recruit, skips).await;
+        outcome = enroll_once(&mover, &transaction, &mut enrollment, &recruit, skips).await;
     }
     outcome
+}
+
+async fn in_turn<T, R: Future<Output = Result<T, Fault>>>(
+    reads: impl IntoIterator<Item = R>,
+) -> Result<Vec<T>, Fault> {
+    let reads: Vec<R> = reads.into_iter().collect();
+    let mut values = Vec::with_capacity(reads.len());
+    for read in reads {
+        values.push(read.await?);
+    }
+    Ok(values)
+}
+
+#[derive(Default)]
+struct Enrollment {
+    localities: Reading<Rows>,
+    listing: Reading<Option<Bytes>>,
+    bans: Vec<Reading<Option<Bytes>>>,
+    bans_by_place: Vec<Job<Option<Bytes>>>,
+    tags: Reading<Rows>,
+    history: Reading<Rows>,
 }
 
 async fn enroll_once<M: Mover>(
     mover: &M,
     transaction: &impl Transaction,
+    enrollment: &mut Enrollment,
     recruit: &Recruit,
     skips: i32,
 ) -> Result<Enrolled, Fault> {
     transaction.claim(Privilege::ChangeSystemKeys);
     let id = recruit.id;
-    let localities = transaction.select(&everything(TAG_LOCALITIES, Isolation::Serializable));
+    let all = |prefix, isolation| transaction.select(&everything(prefix, isolation));
+    let localities = all(TAG_LOCALITIES, Isolation::Serializable);
+    let localities = enrollment.localities.renew(localities);
     let listing = transaction.get(&owned_by(SERVER_LIST, id));
-    let bans = try_join_all(recruit.bans.iter().map(|ban| transaction.get(ban)));
+    let listing = enrollment.listing.renew(listing);
+    enrollment
+        .bans
+        .resize_with(recruit.bans.len(), Reading::default);
+    let bans = enrollment.bans.iter_mut().zip(&recruit.bans);
+    let bans: Vec<_> = bans
+        .map(|(reading, ban)| reading.renew(transaction.get(ban)))
+        .collect();
+    enrollment.bans_by_place.clear();
     let bans_by_place = recruit.bans_by_place.iter();
-    let bans_by_place = try_join_all(bans_by_place.map(|ban| transaction.get(ban)));
-    let tags = transaction.select(&everything(SERVER_TAGS, Isolation::Snapshot));
-    let history = transaction.select(&everything(SERVER_TAG_HISTORY, Isolation::Snapshot));
-    let (localities, _, tags, history, bans) = try_join!(localities, listing, tags, history, bans)?;
-    let bans_by_place = bans_by_place.await?;
+    let bans_by_place = bans_by_place.map(|ban| Job::start(transaction.get(ban)));
+    enrollment.bans_by_place.extend(bans_by_place);
+    let tags = all(SERVER_TAGS, Isolation::Snapshot);
+    let tags = enrollment.tags.renew(tags);
+    let history = all(SERVER_TAG_HISTORY, Isolation::Snapshot);
+    let history = enrollment.history.renew(history);
+    let (localities, _, tags, history, bans) =
+        try_join!(localities, listing, tags, history, try_join_all(bans))?;
+    let bans_by_place = in_turn(enrollment.bans_by_place.iter().map(Job::outcome)).await?;
     let banned = bans.iter().chain(&bans_by_place).any(Option::is_some);
     (!banned).then_some(()).ok_or(REFUSED)?;
     let (localities, tags, history) = (localities.complete(), tags.complete(), history.complete());
@@ -272,11 +311,21 @@ enum Step {
     Dismissed,
 }
 
+#[derive(Default)]
+struct Eviction {
+    listing: Reading<Option<Bytes>>,
+    tags: Reading<Rows>,
+    history: Reading<Rows>,
+    localities: Reading<Rows>,
+    logs: Reading<Rows>,
+}
+
 struct Registrar<M: Mover> {
     mover: M,
     order: Dismissal,
     attempt: Attempt,
     refusals: i64,
+    eviction: Eviction,
 }
 
 impl<M: Mover> Registrar<M> {
@@ -303,9 +352,12 @@ impl<M: Mover> Registrar<M> {
         let (mover, server) = (self.mover.clone(), self.order.server);
         let listing_key = owned_by(SERVER_LIST, server);
         let all = |prefix| transaction.select(&everything(prefix, Isolation::Serializable));
-        let listing = transaction.get(&listing_key);
-        let (tags, history) = (all(SERVER_TAGS), all(SERVER_TAG_HISTORY));
-        let (localities, logs) = (all(TAG_LOCALITIES), all(LOG_DATACENTERS));
+        let eviction = &mut self.eviction;
+        let listing = eviction.listing.renew(transaction.get(&listing_key));
+        let tags = eviction.tags.renew(all(SERVER_TAGS));
+        let history = eviction.history.renew(all(SERVER_TAG_HISTORY));
+        let localities = eviction.localities.renew(all(TAG_LOCALITIES));
+        let logs = eviction.logs.renew(all(LOG_DATACENTERS));
         let (listing, tags, history, localities, logs) =
             try_join!(listing, tags, history, localities, logs)?;
         match (listing, self.attempt) {
@@ -411,6 +463,7 @@ pub async fn dismiss<M: Mover>(mover: M, order: Dismissal) -> Result<(), Fault> 
         order,
         attempt: Attempt::First,
         refusals: 0,
+        eviction: Eviction::default(),
     };
     registrar.run().await
 }

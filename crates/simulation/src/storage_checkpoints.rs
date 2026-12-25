@@ -113,7 +113,7 @@ unsafe extern "C-unwind" {
     fn crustacean_storage_checkpoint_transfer_has_room(
         source: *mut RawTransfer,
     ) -> *mut RawOperation;
-    fn crustacean_storage_checkpoint_transfer_send(source: *mut RawTransfer);
+    fn crustacean_storage_checkpoint_transfer_send(source: *mut RawTransfer) -> Outcome;
     fn crustacean_storage_checkpoint_transfer_report_end(source: *mut RawTransfer, fault: Outcome);
     fn crustacean_storage_checkpoint_transfer_report_failure(
         source: *mut RawTransfer,
@@ -180,8 +180,8 @@ impl Transfer for FlowTransfer {
         finished(unsafe { crustacean_storage_checkpoint_transfer_has_room(self.raw()) })
     }
 
-    fn send(&self) {
-        unsafe { crustacean_storage_checkpoint_transfer_send(self.raw()) };
+    fn send(&self) -> Result<(), Fault> {
+        unsafe { crustacean_storage_checkpoint_transfer_send(self.raw()) }.finished()
     }
 
     fn report_end(&self, fault: &Fault) {

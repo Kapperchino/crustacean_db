@@ -423,7 +423,7 @@ unsafe extern "C-unwind" {
     fn crustacean_storage_feed_stream_find(feed: *mut RawSubscription) -> u32;
     fn crustacean_storage_feed_stream_custody(feed: *mut RawSubscription) -> u32;
     fn crustacean_storage_feed_stream_watch_end(feed: *mut RawSubscription);
-    fn crustacean_storage_feed_stream_greet(feed: *mut RawSubscription, version: i64);
+    fn crustacean_storage_feed_stream_greet(feed: *mut RawSubscription, version: i64) -> Outcome;
     fn crustacean_storage_feed_stream_ask_room(feed: *mut RawSubscription) -> u32;
     fn crustacean_storage_feed_stream_has_room(feed: *mut RawSubscription) -> *mut RawOperation;
     fn crustacean_storage_feed_stream_start_reading(
@@ -445,7 +445,7 @@ unsafe extern "C-unwind" {
         begin: i64,
         place: u32,
         slowest: i64,
-    );
+    ) -> Outcome;
     fn crustacean_storage_feed_stream_triggered(feed: *mut RawSubscription) -> *mut RawOperation;
     fn crustacean_storage_feed_stream_ended(feed: *mut RawSubscription) -> *mut RawOperation;
     fn crustacean_storage_feed_stream_fail(feed: *mut RawSubscription, code: Outcome);
@@ -531,8 +531,8 @@ impl Subscription for FlowSubscription {
         unsafe { crustacean_storage_feed_stream_watch_end(self.raw()) };
     }
 
-    fn greet(&self, version: Version) {
-        unsafe { crustacean_storage_feed_stream_greet(self.raw(), version.0) };
+    fn greet(&self, version: Version) -> Result<(), Fault> {
+        unsafe { crustacean_storage_feed_stream_greet(self.raw(), version.0) }.finished()
     }
 
     fn ask_room(&self) -> Progress {
@@ -589,7 +589,7 @@ impl Subscription for FlowSubscription {
         Version(unsafe { crustacean_storage_feed_stream_slowest(self.raw(), version.0) })
     }
 
-    fn send(&self, begin: Version, place: Place, slowest: Version) {
+    fn send(&self, begin: Version, place: Place, slowest: Version) -> Result<(), Fault> {
         unsafe {
             crustacean_storage_feed_stream_send(
                 self.raw(),
@@ -597,7 +597,8 @@ impl Subscription for FlowSubscription {
                 u32::from(place == Place::Latest),
                 slowest.0,
             )
-        };
+        }
+        .finished()
     }
 
     fn triggered(&self) -> Operation<()> {

@@ -56,7 +56,7 @@ pub trait Subscription: 'static {
     fn find(&self) -> Option<Custody>;
     fn custody(&self) -> Custody;
     fn watch_end(&self);
-    fn greet(&self, version: Version);
+    fn greet(&self, version: Version) -> Result<(), Fault>;
     fn ask_room(&self) -> Progress;
     fn has_room(&self) -> Operation<()>;
     fn start_reading(&self, begin: Version, place: Place) -> Progress;
@@ -67,7 +67,7 @@ pub trait Subscription: 'static {
     fn register(&self, version: Version);
     fn unregister(&self);
     fn slowest(&self, version: Version) -> Version;
-    fn send(&self, begin: Version, place: Place, slowest: Version);
+    fn send(&self, begin: Version, place: Place, slowest: Version) -> Result<(), Fault>;
     fn triggered(&self) -> Operation<()>;
     fn ended(&self) -> Operation<()>;
     fn fail(&self, code: ErrorCode);
@@ -120,7 +120,7 @@ impl<S: Subscription> Stream<S> {
         feed.available(self.needed()).await?;
         self.expect_kept(feed.find())?;
         feed.watch_end();
-        feed.greet(self.begin.previous());
+        feed.greet(self.begin.previous())?;
         while let Next::Continue = self.answer().await? {}
         Ok(())
     }
@@ -150,7 +150,7 @@ impl<S: Subscription> Stream<S> {
         let reading = self.feed.start_reading(self.begin, self.place);
         self.register_if_blocked(reading);
         let completeness = self.feed.finish_reading().await?;
-        self.send(completeness);
+        self.send(completeness)?;
         match (self.begin == self.feed.extent().end, completeness) {
             (true, _) => {
                 self.stage = Stage::Closed;
@@ -182,7 +182,7 @@ impl<S: Subscription> Stream<S> {
         }
     }
 
-    fn send(&mut self, completeness: Completeness) {
+    fn send(&mut self, completeness: Completeness) -> Result<(), Fault> {
         let feed = &self.feed;
         let answered = feed.answered();
         self.begin = answered.next();
@@ -206,7 +206,7 @@ impl<S: Subscription> Stream<S> {
             }
             (Registration::Absent, _) => Registration::Absent,
         };
-        feed.send(self.begin, self.place, feed.slowest(version));
+        feed.send(self.begin, self.place, feed.slowest(version))
     }
 
     async fn wait_for_news(&self) -> Result<(), Fault> {

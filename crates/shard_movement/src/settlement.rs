@@ -52,13 +52,13 @@ impl TwinPatience {
         self.rounds > 0 && !self.ignored.contains(&twin)
     }
 
-    fn judge(&mut self, arrivals: &Arrivals) {
+    fn judge<S: Clone + 'static>(&mut self, arrivals: &Arrivals<S>) {
         let arrived = arrivals.servers.iter().all(|server| server.is_ready());
         let late: Vec<Id> = arrivals
             .twins
             .iter()
             .filter(|twin| !twin.is_ready())
-            .map(|twin| twin.server)
+            .map(|twin| twin.id)
             .collect();
         let lacks_twins = arrived && !late.is_empty();
         self.rounds -= u32::from(lacks_twins);
@@ -80,7 +80,7 @@ struct Settlement<M: Mover> {
     mover: M,
     order: Shipment,
     permit: Option<M::Permit>,
-    arrivals: Arrivals,
+    arrivals: Arrivals<M::Server>,
     twins: TwinPatience,
     retries: u32,
     reached: Bytes,

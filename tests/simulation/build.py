@@ -14,6 +14,7 @@ VARIANTS = {
     "shadow": {"CRUSTACEAN_LIBRARY": LIBRARY, "CRUSTACEAN_SHADOW": "ON"},
     "rust": {"CRUSTACEAN_LIBRARY": LIBRARY, "CRUSTACEAN_SHADOW": "OFF"},
 }
+BUILDS = {"control": "build-control", "shadow": "build", "rust": "build-rust"}
 OPTIONS = {
     "CMAKE_BUILD_TYPE": "Release",
     "CMAKE_C_COMPILER": "/usr/bin/clang",
@@ -39,7 +40,7 @@ def patched(checkout, tree):
 
 
 def compiled(name, tree, work, environment, jobs, extra):
-    build = work / "build"
+    build = work / BUILDS[name]
     build.mkdir(exist_ok=True)
     settings = {**OPTIONS, **extra}
     flags = [f"-D{key}={value}" for key, value in settings.items()]

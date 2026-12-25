@@ -10,6 +10,7 @@ use bytes::Bytes;
 use crustacean_core::{
     error::ErrorCode,
     key::{KeyRange, prefixed},
+    mapper::Shape,
     selector::{Anchor, KeySelector},
     version::Version,
 };
@@ -23,11 +24,13 @@ use crustacean_storage::table::{Extent, Order};
 use crustacean_storage_server::{
     clock::{Clock, Pace, Place, Wanted, admit, admit_any_age, admit_at_least},
     gather::Limits,
+    mapped::serve_mapped,
     scan::{Allowance, Gap, Run, Stored},
     serve::{Selected, serve_key, serve_range, serve_stream, serve_value},
     visit::{
-        Bill, Epoch, Found, KeyRequest, RangeRequest, Reached, Request, Rows, Sampling,
-        StreamRequest, Subject, Tray, Tuning, ValueRequest, Visit,
+        Bill, Enforcement, Epoch, Found, KeyRequest, MappedRequest, Mapping, RangeRequest, Reached,
+        Request, Rows, Sampling, StreamRequest, Subject, Tray, Tuning, Untupled, ValueRequest,
+        Visit, Whereabouts,
     },
     window::{Reach, Window},
 };
@@ -281,6 +284,7 @@ struct Visitor {
     pace: Pace,
     answers: Rc<RefCell<Vec<Answer>>>,
     left: Rc<Cell<usize>>,
+    crossing: Rc<Crossing>,
 }
 
 impl Visitor {
@@ -477,6 +481,123 @@ impl StreamRequest for Visitor {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Outlook {
+    Here,
+    Moved,
+    Elsewhere,
+    Lost,
+    Endless,
+}
+
+struct Crossing {
+    mapping: Mapping,
+    outlooks: Vec<Outlook>,
+    costs: Vec<i32>,
+    first: Cell<usize>,
+    lines: RefCell<Vec<Line>>,
+    open: Cell<i32>,
+    asked_elsewhere: Cell<usize>,
+}
+
+impl Crossing {
+    fn new() -> Self {
+        let outlooks = [
+            Outlook::Here,
+            Outlook::Here,
+            Outlook::Moved,
+            Outlook::Elsewhere,
+        ];
+        Self {
+            mapping: Mapping {
+                index_share: 1.0,
+                parallel: 1 + roll() as usize % 4,
+                enforcement: pick(&[Enforcement::PerBatch, Enforcement::PerRow]),
+            },
+            outlooks: (0..64).map(|_| pick(&outlooks)).collect(),
+            costs: (0..64).map(|_| pick(&[1, 40, 400])).collect(),
+            first: Cell::default(),
+            lines: RefCell::default(),
+            open: Cell::default(),
+            asked_elsewhere: Cell::default(),
+        }
+    }
+
+    fn outlook(&self, place: usize) -> Outlook {
+        self.outlooks[self.first.get() + place]
+    }
+
+    fn taken(&self, rows: usize, allowed: i32) -> usize {
+        let stride = match self.mapping.enforcement {
+            Enforcement::PerBatch => self.mapping.parallel,
+            Enforcement::PerRow => 1,
+        };
+        let is_reached =
+            |row: &usize| self.costs[..row / stride * stride].iter().sum::<i32>() < allowed;
+        (0..rows).take_while(is_reached).count()
+    }
+}
+
+impl MappedRequest for Visitor {
+    fn mapping(&self) -> Mapping {
+        self.crossing.mapping
+    }
+    fn mapper(&self) -> Bytes {
+        Bytes::from_static(b"\x02row\x00")
+    }
+    fn report_untupled(&self, _untupled: Untupled, _text: &Bytes) {}
+    fn receive(&self, tray: &Plate, _parallel: usize) {
+        self.crossing.lines.replace(tray.lines.clone());
+    }
+    fn clear(&self, _place: usize) {}
+    fn begin(&self, _place: usize, shape: Shape, mapped: &Bytes) -> Result<(), Fault> {
+        assert_eq!((shape, &mapped[..]), (Shape::Point, &b"\x02row\x00"[..]));
+        self.crossing.open.update(|open| open + 1);
+        Ok(())
+    }
+    fn whereabouts(&self, place: usize) -> Whereabouts {
+        match self.crossing.outlook(place) {
+            Outlook::Here | Outlook::Moved | Outlook::Endless => Whereabouts::Here,
+            Outlook::Elsewhere | Outlook::Lost => Whereabouts::Elsewhere,
+        }
+    }
+    fn ask_here(&self, place: usize) -> Operation<Whereabouts> {
+        match self.crossing.outlook(place) {
+            Outlook::Endless => pending().boxed_local(),
+            Outlook::Here => ready(Ok(Whereabouts::Here)).boxed_local(),
+            _ => ready(Ok(Whereabouts::Elsewhere)).boxed_local(),
+        }
+    }
+    fn ask_elsewhere(&self, place: usize) -> Option<Operation<()>> {
+        self.crossing.asked_elsewhere.update(|asked| asked + 1);
+        (self.crossing.outlook(place) != Outlook::Lost).then(|| ready(Ok(())).boxed_local())
+    }
+    fn finish(&self, place: usize, row: usize) {
+        assert_eq!(self.crossing.first.get() + place, row);
+    }
+    fn end(&self, _place: usize) {
+        self.crossing.open.update(|open| open - 1);
+    }
+    fn take(&self, place: usize, row: usize) -> i32 {
+        assert_eq!(row % self.crossing.mapping.parallel, place);
+        self.crossing
+            .first
+            .set(row - place + self.crossing.mapping.parallel);
+        self.crossing.costs[row]
+    }
+    fn conclude(&self, taken: usize, extent: Extent) {
+        let mut lines = self.crossing.lines.take();
+        lines.truncate(taken);
+        self.reply(Answer::Rows(lines, extent));
+    }
+    fn report_failure(&self, _fault: &Fault) {}
+    fn tally_mapped(&self, _rows: usize, _bytes: i64) {}
+    fn answer(&self) {}
+    fn answer_empty(&self, version: Version) {
+        RangeRequest::answer_empty(self, version);
+    }
+}
+
 fn visitor(read: Version, tenant: Option<Bytes>) -> Visitor {
     Visitor {
         world: World::new(),
@@ -488,6 +609,7 @@ fn visitor(read: Version, tenant: Option<Bytes>) -> Visitor {
         pace: Pace::Current,
         answers: Rc::default(),
         left: Rc::default(),
+        crossing: Rc::new(Crossing::new()),
     }
 }
 
@@ -761,4 +883,85 @@ fn callers_that_accept_old_versions_are_told_which_one_they_get() {
     assert_eq!(code(at_least(3)), Ok(OLDEST));
     assert_eq!(code(at_least(11)), Ok(Version(11)));
     assert_eq!(code(at_least(13)), Err(ErrorCode::FUTURE_VERSION));
+}
+
+#[test]
+fn a_mapped_range_looks_up_a_prefix_of_the_range() {
+    seeded(|| {
+        let visitor = visitor(some_version(), some_tenant());
+        let selected = some_selection(&[1, 3, 1000, -1, -3, -1000, 0]);
+        let seed = SEED.get();
+        let ranged = answers(&visitor, serve_range(visitor.clone(), selected.clone()));
+        visitor.left.set(0);
+        SEED.set(seed);
+        let mapped = answers(&visitor, serve_mapped(visitor.clone(), selected.clone()));
+        assert_eq!(visitor.crossing.open.get(), 0);
+        match (ranged.as_slice(), mapped.as_slice()) {
+            ([Answer::Rows(rows, extent)], [Answer::Rows(taken, reached)]) => {
+                let count = visitor.crossing.taken(rows.len(), selected.limits.bytes);
+                assert_eq!(taken[..], rows[..count]);
+                let expected = match count < rows.len() {
+                    true => Extent::Limited,
+                    false => *extent,
+                };
+                assert_eq!(*reached, expected);
+            }
+            (ranged, mapped) => assert_eq!(ranged, mapped),
+        }
+    });
+}
+
+fn whole_range(outlooks: &[Outlook]) -> (Visitor, Selected) {
+    let end = |key: &'static [u8]| KeySelector {
+        key: Bytes::from_static(key),
+        anchor: Anchor::BeforeKey,
+        offset: 1,
+    };
+    let selected = Selected {
+        begin: end(b""),
+        end: end(b"\xff"),
+        limits: Limits {
+            rows: 1000,
+            bytes: 10_000,
+        },
+    };
+    let mut visitor = visitor(NEWEST, None);
+    visitor.world = (0..)
+        .map(|_| World::new())
+        .find(|world| {
+            let mut whole = visitor.clone();
+            whole.world = Rc::clone(world);
+            let rows = answers(&whole, serve_range(whole.clone(), selected.clone()));
+            whole.left.set(0);
+            matches!(rows.as_slice(), [Answer::Rows(rows, _)] if rows.len() >= outlooks.len())
+        })
+        .expect("some world serves the whole range");
+    visitor.crossing = Rc::new(Crossing {
+        mapping: Mapping {
+            parallel: outlooks.len(),
+            ..Crossing::new().mapping
+        },
+        outlooks: outlooks.to_vec(),
+        ..Crossing::new()
+    });
+    (visitor, selected)
+}
+
+#[test]
+fn a_lost_row_ends_every_lookup_of_its_batch() {
+    let (visitor, selected) = whole_range(&[Outlook::Endless, Outlook::Lost, Outlook::Here]);
+    assert_eq!(
+        answers(&visitor, serve_mapped(visitor.clone(), selected)),
+        [Answer::Refused(ErrorCode::QUICK_GET_VALUE_MISS)]
+    );
+    assert_eq!(visitor.crossing.open.get(), 0);
+    assert_eq!(visitor.crossing.asked_elsewhere.get(), 2);
+}
+
+#[test]
+fn a_cancelled_lookup_asks_elsewhere_once_more() {
+    let (visitor, selected) = whole_range(&[Outlook::Endless, Outlook::Here]);
+    assert_eq!(serve_mapped(visitor.clone(), selected).now_or_never(), None);
+    assert_eq!(visitor.crossing.open.get(), 0);
+    assert_eq!(visitor.crossing.asked_elsewhere.get(), 1);
 }

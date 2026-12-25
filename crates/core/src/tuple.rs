@@ -69,14 +69,33 @@ pub fn elements(packed: &Bytes) -> Option<Vec<Bytes>> {
     }
 }
 
+pub fn parsed(packed: &Bytes) -> Option<Vec<Bytes>> {
+    match packed.first().copied() {
+        None => Some(Vec::new()),
+        Some(0x00 | BYTES | STRING | 0x0c..=0x1c | 0x20 | 0x21 | 0x26 | 0x27 | 0x33) => {
+            let len = element_len(packed).unwrap_or(packed.len());
+            parsed(&packed.slice(len..))
+                .map(|rest| std::iter::once(packed.slice(..len)).chain(rest).collect())
+        }
+        Some(_) => None,
+    }
+}
+
 pub fn text(element: &Bytes) -> Option<Vec<u8>> {
     match element.as_ref() {
-        [BYTES | STRING, body @ .., 0] => Some(
+        [BYTES | STRING, body @ ..] => Some(
             body.iter()
-                .scan(1, |previous, byte| {
-                    let escape = *previous == 0 && *byte == 0xff;
-                    *previous = *byte;
-                    Some((!escape).then_some(*byte))
+                .scan(1u8, |previous, byte| {
+                    let shown = match (*previous, *byte) {
+                        (0, _) => Some(0),
+                        (_, 0) => None,
+                        (_, byte) => Some(byte),
+                    };
+                    *previous = match *previous {
+                        0 => 1,
+                        _ => *byte,
+                    };
+                    Some(shown)
                 })
                 .flatten()
                 .collect(),

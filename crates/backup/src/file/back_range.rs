@@ -1,4 +1,8 @@
-use std::{cell::Cell, ops::Range, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    ops::Range,
+    rc::Rc,
+};
 
 use bytes::Bytes;
 use crustacean_core::{
@@ -175,6 +179,7 @@ async fn copy<D: Depot>(
                 records,
                 tenants,
                 encryption: Cell::new(encryption),
+                opening: RefCell::new(None),
                 end,
             };
             copying.run(&permits, &chunks, begin).await
@@ -190,6 +195,7 @@ struct Copying<D: Depot> {
     records: BackupRecords,
     tenants: Option<D::Tenants>,
     encryption: Cell<Encryption>,
+    opening: RefCell<Option<TransactionOf<D>>>,
     end: Bytes,
 }
 
@@ -255,6 +261,7 @@ impl<D: Depot> Copying<D> {
         };
         let records = &self.records;
         let transaction = self.database.begin(Dialect::ReadsItsWrites);
+        self.opening.replace(Some(transaction.clone()));
         let beginning = persevere(&transaction, &ACCESS, async |transaction| {
             let ((), snapshot, encrypts, files) = futures::try_join!(
                 shop.keep_running(transaction, &self.task),

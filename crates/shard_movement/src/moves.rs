@@ -103,7 +103,7 @@ impl<W: World> MoveLedger<W> {
     }
 
     pub fn dismiss(&self, whole: &KeyRange) {
-        self.assign(whole, None);
+        drop(self.held.replace(Partition::new(whole, None)));
     }
 
     fn assign(&self, keys: &KeyRange, held: Option<DataMove>) {

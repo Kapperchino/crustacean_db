@@ -34,6 +34,7 @@ struct State {
     weather: Cell<Weather>,
     waiting: RefCell<Vec<Waiting>>,
     faults: RefCell<Vec<String>>,
+    turns: Cell<usize>,
 }
 
 #[derive(Clone)]
@@ -51,6 +52,7 @@ impl Clock {
                 weather: Cell::new(Weather::Stormy),
                 waiting: RefCell::default(),
                 faults: RefCell::default(),
+                turns: Cell::default(),
             }),
         }
     }
@@ -73,6 +75,10 @@ impl Clock {
 
     pub fn faults(&self) -> Vec<String> {
         self.state.faults.borrow().clone()
+    }
+
+    pub fn turns(&self) -> usize {
+        self.state.turns.get()
     }
 
     pub fn storms(&self, odds: u64) -> bool {
@@ -146,6 +152,7 @@ impl Host for Clock {
     }
 
     fn give_way(&self, _priority: Priority) -> Option<Operation<()>> {
+        self.state.turns.set(self.state.turns.get() + 1);
         None
     }
 

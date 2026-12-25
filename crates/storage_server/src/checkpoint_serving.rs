@@ -65,7 +65,7 @@ pub trait Transfer: 'static {
     fn start(&self) -> Result<(), Fault>;
     fn next(&self) -> Operation<()>;
     fn has_room(&self) -> Operation<()>;
-    fn send(&self);
+    fn send(&self) -> Result<(), Fault>;
     fn report_end(&self, fault: &Fault);
     fn report_failure(&self, fault: &Fault);
     fn close(&self) -> Option<Operation<()>>;
@@ -93,7 +93,7 @@ async fn send_parts(transfer: &impl Transfer) -> Result<Infallible, Fault> {
     loop {
         transfer.next().await?;
         transfer.has_room().await?;
-        transfer.send();
+        transfer.send()?;
     }
 }
 

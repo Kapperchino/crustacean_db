@@ -3,6 +3,7 @@ use std::{
     collections::BTreeMap,
     ffi::CStr,
     iter::repeat_n,
+    mem::replace,
     rc::Rc,
 };
 
@@ -308,8 +309,8 @@ impl<W: World> RelocationQueue<W> {
     pub fn dismiss(&self) {
         let whole = whole();
         self.moves.dismiss(&whole);
-        self.employ(&whole, None, |workers| &mut workers.flights);
-        self.employ(&whole, None, |workers| &mut workers.fetches);
+        self.discharge(&whole, |workers| &mut workers.flights);
+        self.discharge(&whole, |workers| &mut workers.fetches);
         self.crew.dismiss();
     }
 
@@ -606,6 +607,16 @@ impl<W: World> RelocationQueue<W> {
     ) {
         let replaced = roster(&mut self.workers.borrow_mut()).assign(keys, job);
         drop(replaced);
+    }
+
+    fn discharge(
+        &self,
+        whole: &KeyRange,
+        roster: impl FnOnce(&mut Workers) -> &mut Partition<Option<Job>>,
+    ) {
+        let vacant = Partition::new(whole, None);
+        let discharged = replace(roster(&mut self.workers.borrow_mut()), vacant);
+        drop(discharged);
     }
 }
 

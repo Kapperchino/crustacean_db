@@ -83,6 +83,7 @@ struct Shipment {
     content: Content,
     lookup: Lookup,
     parts: RefCell<VecDeque<Result<(), Fault>>>,
+    receiver: Result<(), Fault>,
 }
 
 fn done() -> Operation<()> {
@@ -121,8 +122,9 @@ impl Transfer for Shipment {
     fn has_room(&self) -> Operation<()> {
         done()
     }
-    fn send(&self) {
+    fn send(&self) -> Result<(), Fault> {
         self.host.note("send");
+        self.receiver
     }
     fn report_end(&self, fault: &Fault) {
         self.host.note(format!("end {}", fault.code.0));
@@ -141,12 +143,22 @@ fn ship(
     lookup: Lookup,
     parts: Vec<Result<(), Fault>>,
 ) -> (Option<Result<(), Fault>>, Vec<String>) {
+    ship_to(Ok(()), content, lookup, parts)
+}
+
+fn ship_to(
+    receiver: Result<(), Fault>,
+    content: Content,
+    lookup: Lookup,
+    parts: Vec<Result<(), Fault>>,
+) -> (Option<Result<(), Fault>>, Vec<String>) {
     let host = Machine::default();
     let outcome = send_checkpoint(Shipment {
         host: host.clone(),
         content,
         lookup,
         parts: RefCell::new(parts.into()),
+        receiver,
     })
     .now_or_never();
     let notes = host.notes.borrow().clone();
@@ -181,6 +193,17 @@ fn an_obsolete_file_request_ends_quietly() {
     let (outcome, notes) = ship(Content::Files, Lookup::Found, vec![obsolete]);
     assert_eq!(outcome, Some(Ok(())));
     assert_eq!(notes, ["start", "close"]);
+}
+
+#[test]
+fn a_receiver_that_left_does_not_fail_the_server() {
+    let left = Err(Fault::genuine(ErrorCode::OPERATION_OBSOLETE));
+    let (outcome, notes) = ship_to(left, Content::Files, Lookup::Found, vec![Ok(())]);
+    assert_eq!(outcome, Some(Ok(())));
+    assert_eq!(notes, ["start", "send", "close"]);
+    let (outcome, notes) = ship_to(left, Content::Rows, Lookup::Found, vec![Ok(())]);
+    assert_eq!(outcome, Some(Ok(())));
+    assert_eq!(notes, ["slot", "start", "send", "failure 1002", "close"]);
 }
 
 #[test]

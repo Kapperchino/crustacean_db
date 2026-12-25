@@ -186,10 +186,10 @@ impl<H: Host, C: Cluster, P: Post> Scan<H, C, P> {
 
     pub async fn serve(self) -> Result<(), Fault> {
         self.report(Event::info(c"ConsistencyScan_Starting"));
-        match self.inspection.host.setting() {
-            Setting::Simulated => self.set_up_simulation().await?,
-            Setting::Real => {}
-        }
+        let _configured = match self.inspection.host.setting() {
+            Setting::Simulated => Some(self.set_up_simulation().await?),
+            Setting::Real => None,
+        };
         let crew = Crew::default();
         crew.rely_on(self.post.companions());
         let journal = self.inspection.cluster.journal();
@@ -210,7 +210,7 @@ impl<H: Host, C: Cluster, P: Post> Scan<H, C, P> {
         self.inspection.host.report(event);
     }
 
-    async fn set_up_simulation(&self) -> Result<(), Fault> {
+    async fn set_up_simulation(&self) -> Result<C::Journal, Fault> {
         let record = match self.inspection.host.uniform() < 0.5 {
             true => ScanRecord {
                 target_interval: self.inspection.cluster.limits().usual_interval,
@@ -232,7 +232,9 @@ impl<H: Host, C: Cluster, P: Post> Scan<H, C, P> {
             .detail(c"MaxRate", record.ceiling)
             .detail(c"Interval", record.target_interval);
         self.report(event);
-        save(&self.inspection.cluster.journal(), &record).await
+        let journal = self.inspection.cluster.journal();
+        save(&journal, &record).await?;
+        Ok(journal)
     }
 
     async fn decide(&self, lingering: &mut Lingering<'_>) -> Result<Stage, Fault> {

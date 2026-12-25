@@ -5,12 +5,12 @@ use crate::{error::ErrorCode, key::KeyRange, protocol::Row, tuple};
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Piece {
     Literal(Bytes),
-    FromKey(usize),
-    FromValue(usize),
+    FromKey(Option<usize>),
+    FromValue(Option<usize>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Shape {
+pub enum Shape {
     Point,
     Range,
 }
@@ -27,24 +27,49 @@ pub struct Mapper {
     shape: Shape,
 }
 
+fn unescaped(text: &[u8], brace: u8) -> Vec<u8> {
+    text.chunk_by(|first, second| *first == brace && *second == brace)
+        .flat_map(|run| match run.first() {
+            Some(first) if *first == brace => &run[..run.len().div_ceil(2)],
+            _ => run,
+        })
+        .copied()
+        .collect()
+}
+
+fn index(text: &[u8]) -> Option<usize> {
+    let text = text.trim_ascii_start();
+    let digits = text.strip_prefix(b"+").unwrap_or(text);
+    let count = digits
+        .iter()
+        .take_while(|byte| byte.is_ascii_digit())
+        .count();
+    std::str::from_utf8(&digits[..count])
+        .ok()?
+        .parse::<i32>()
+        .ok()?
+        .try_into()
+        .ok()
+}
+
 impl Piece {
     fn parse(element: &Bytes) -> Result<Self, ErrorCode> {
-        let text = tuple::text(element).and_then(|text| String::from_utf8(text).ok());
-        let reference = |opening: &str| {
-            text.as_deref()
-                .and_then(|text| text.strip_prefix(opening))
-                .and_then(|text| text.strip_suffix("]}"))
-                .map(|index| index.parse().map_err(|_| ErrorCode::MAPPER_BAD_INDEX))
-        };
-        match (text.as_deref(), reference("{K["), reference("{V[")) {
-            (_, Some(index), _) => index.map(Self::FromKey),
-            (_, _, Some(index)) => index.map(Self::FromValue),
-            (Some("{...}"), _, _) => Err(ErrorCode::MAPPER_BAD_RANGE_DESCRIPTOR),
-            (Some(text), _, _) => Ok(Self::Literal(tuple::with_text(
-                element,
-                text.replace("{{", "{").replace("}}", "}").as_bytes(),
-            ))),
-            (None, _, _) => Ok(Self::Literal(element.clone())),
+        match tuple::text(element) {
+            None => Ok(Self::Literal(element.clone())),
+            Some(text) => {
+                let plain = unescaped(&unescaped(&text, b'{'), b'}');
+                match (plain == text, text.as_slice()) {
+                    (false, _) => Ok(Self::Literal(tuple::bytes(&plain))),
+                    (true, [b'{', b'K', b'[', place @ .., b']', b'}']) if !place.is_empty() => {
+                        Ok(Self::FromKey(index(place)))
+                    }
+                    (true, [b'{', b'V', b'[', place @ .., b']', b'}']) if !place.is_empty() => {
+                        Ok(Self::FromValue(index(place)))
+                    }
+                    (true, b"{...}") => Err(ErrorCode::MAPPER_BAD_RANGE_DESCRIPTOR),
+                    (true, _) => Ok(Self::Literal(element.clone())),
+                }
+            }
         }
     }
 }
@@ -53,7 +78,7 @@ impl TryFrom<&Bytes> for Mapper {
     type Error = ErrorCode;
 
     fn try_from(packed: &Bytes) -> Result<Self, ErrorCode> {
-        let elements = tuple::elements(packed).ok_or(ErrorCode::MAPPER_NOT_TUPLE)?;
+        let elements = tuple::parsed(packed).ok_or(ErrorCode::MAPPER_NOT_TUPLE)?;
         let ranged = elements
             .split_last()
             .filter(|(last, _)| tuple::text(last).as_deref() == Some(b"{...}"));
@@ -69,27 +94,35 @@ impl TryFrom<&Bytes> for Mapper {
 }
 
 impl Mapper {
-    pub fn target(&self, row: &Row) -> Result<Target, ErrorCode> {
-        let pick = |source: &Bytes, index: usize, invalid: ErrorCode| {
-            tuple::elements(source)
+    pub fn shape(&self) -> Shape {
+        self.shape
+    }
+
+    pub fn mapped(&self, key: &Bytes, value: &Bytes) -> Result<Bytes, ErrorCode> {
+        let pick = |source: &Bytes, index: Option<usize>, invalid: ErrorCode| {
+            let index = index.ok_or(ErrorCode::MAPPER_BAD_INDEX)?;
+            tuple::parsed(source)
                 .ok_or(invalid)?
                 .get(index)
                 .cloned()
                 .ok_or(ErrorCode::MAPPER_BAD_INDEX)
         };
-        let key = self
-            .pieces
+        self.pieces
             .iter()
             .map(|piece| match piece {
                 Piece::Literal(element) => Ok(element.clone()),
-                Piece::FromKey(index) => pick(&row.key, *index, ErrorCode::KEY_NOT_TUPLE),
-                Piece::FromValue(index) => pick(&row.value, *index, ErrorCode::VALUE_NOT_TUPLE),
+                Piece::FromKey(index) => pick(key, *index, ErrorCode::KEY_NOT_TUPLE),
+                Piece::FromValue(index) => pick(value, *index, ErrorCode::VALUE_NOT_TUPLE),
             })
-            .collect::<Result<Vec<_>, _>>()?
-            .concat();
-        match self.shape {
-            Shape::Point => Ok(Target::Point(key.into())),
-            Shape::Range => Ok(Target::Range(KeyRange::starting_with(key.into()))),
-        }
+            .collect::<Result<Vec<_>, _>>()
+            .map(|pieces| pieces.concat().into())
+    }
+
+    pub fn target(&self, row: &Row) -> Result<Target, ErrorCode> {
+        let mapped = self.mapped(&row.key, &row.value)?;
+        Ok(match self.shape {
+            Shape::Point => Target::Point(mapped),
+            Shape::Range => Target::Range(KeyRange::starting_with(mapped)),
+        })
     }
 }

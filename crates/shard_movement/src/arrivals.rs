@@ -9,18 +9,31 @@ use crate::{
     transfer::{all_end, all_succeed, within},
 };
 
-pub struct Arrival {
-    pub server: Id,
+pub struct Arrival<S> {
+    pub id: Id,
     ready: Job,
+    _server: S,
 }
 
-impl Arrival {
-    fn expect<M: Mover>(mover: &M, server: M::Server, keys: &KeyRange, version: Version) -> Self {
+impl<S: Clone + 'static> Arrival<S> {
+    fn expect<M: Mover<Server = S>>(
+        mover: &M,
+        server: S,
+        keys: &KeyRange,
+        version: Version,
+    ) -> Self {
         let (id, keys) = (mover.server_id(&server), keys.clone());
-        let ready = shard_ready(mover.clone(), server, keys, version, Readiness::Readable);
+        let ready = shard_ready(
+            mover.clone(),
+            server.clone(),
+            keys,
+            version,
+            Readiness::Readable,
+        );
         Self {
-            server: id,
+            id,
             ready: Job::start(ready),
+            _server: server,
         }
     }
 
@@ -29,16 +42,24 @@ impl Arrival {
     }
 }
 
-#[derive(Default)]
-pub struct Arrivals {
-    pub servers: Vec<Arrival>,
-    pub twins: Vec<Arrival>,
+pub struct Arrivals<S> {
+    pub servers: Vec<Arrival<S>>,
+    pub twins: Vec<Arrival<S>>,
 }
 
-impl Arrivals {
-    pub fn expect<M: Mover>(
+impl<S> Default for Arrivals<S> {
+    fn default() -> Self {
+        Self {
+            servers: Vec::new(),
+            twins: Vec::new(),
+        }
+    }
+}
+
+impl<S: Clone + 'static> Arrivals<S> {
+    pub fn expect<M: Mover<Server = S>>(
         mover: &M,
-        servers: Vec<M::Server>,
+        servers: Vec<S>,
         keys: &KeyRange,
         version: Version,
         awaits_twin: impl Fn(Id) -> bool,
@@ -56,7 +77,7 @@ impl Arrivals {
     }
 
     pub async fn settle<M: Mover>(&self, mover: &M) -> Result<(), Fault> {
-        let jobs = |arrivals: &[Arrival]| -> Vec<Job> {
+        let jobs = |arrivals: &[Arrival<S>]| -> Vec<Job> {
             arrivals
                 .iter()
                 .map(|arrival| arrival.ready.clone())
@@ -69,12 +90,12 @@ impl Arrivals {
         Ok(())
     }
 
-    pub fn everyone(arrivals: &[Arrival]) -> Vec<Id> {
-        arrivals.iter().map(|arrival| arrival.server).collect()
+    pub fn everyone(arrivals: &[Arrival<S>]) -> Vec<Id> {
+        arrivals.iter().map(|arrival| arrival.id).collect()
     }
 
-    pub fn ready(arrivals: &[Arrival]) -> Vec<Id> {
+    pub fn ready(arrivals: &[Arrival<S>]) -> Vec<Id> {
         let ready = arrivals.iter().filter(|arrival| arrival.is_ready());
-        ready.map(|arrival| arrival.server).collect()
+        ready.map(|arrival| arrival.id).collect()
     }
 }

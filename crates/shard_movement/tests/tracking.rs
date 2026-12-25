@@ -252,6 +252,22 @@ fn surveys_answer_from_the_measured_shards() {
 }
 
 #[test]
+fn the_hottest_search_gives_way_after_every_shard() {
+    let trial = Trial::begin(1);
+    trial.settle();
+    let shards: Vec<KeyRange> = trial.known().into_iter().map(|(keys, _)| keys).collect();
+    let compared = shards.len().min(10);
+    let before = trial.land.clock.turns();
+    trial.desk.hottest.send(HottestQuery {
+        shards,
+        least_reads: 0.0,
+        most_reads: 1000.0,
+        answer: Box::new(|found| assert!(found.is_ok())),
+    });
+    assert_eq!(trial.land.clock.turns() - before, compared);
+}
+
+#[test]
 fn the_lower_bound_is_rounded_once() {
     let limits = Limits {
         smallest_shard: 200_000,

@@ -95,3 +95,16 @@ private:
 
 	const DDTeamCollection* owner;
 };
+
+class CrustaceanLingeringInterfaces {
+public:
+	static void keep(const StorageServerInterface& server) { instance().servers.push_back(server); }
+
+private:
+	static CrustaceanLingeringInterfaces& instance() {
+		static auto& lingering = *new CrustaceanLingeringInterfaces();
+		return lingering;
+	}
+
+	std::vector<StorageServerInterface> servers;
+};

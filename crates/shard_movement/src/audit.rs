@@ -13,9 +13,10 @@ use crate::{
     database::{Blank, Database, Dialect, Privilege, Transaction},
     identity::{Id, describe},
     mover::{Mover, read_holding, tag_book},
-    placement::{Holding, Placement},
+    placement::{Holding, Placement, TagBook},
+    reading::Reading,
     reasons::METADATA_CORRUPTED,
-    region_map::{RegionMap, covered},
+    region_map::{Region, RegionMap, covered},
 };
 
 const CORRUPTED: Fault = Fault::genuine(METADATA_CORRUPTED);
@@ -260,6 +261,8 @@ impl<M: Mover> Auditor<'_, M> {
         let mut round = Round {
             begin: keys.begin().clone(),
             findings: Vec::new(),
+            regions: Reading::default(),
+            book: Reading::default(),
             retries: 0,
         };
         let kind = c"CheckLocationMetadataStart";
@@ -313,17 +316,23 @@ impl<M: Mover> Auditor<'_, M> {
         keys: &KeyRange,
         round: &mut Round,
     ) -> Result<(), Fault> {
+        round.regions.forget();
+        round.book.forget();
         round.findings.clear();
         transaction.hurry(Priority::MOVE_KEYS);
         transaction.claim(Privilege::FirstInLine);
         transaction.claim(Privilege::ReadSystemKeys);
         let rest = keys.since(&round.begin);
         let portion = self.mover.rules().audit_portion();
-        let map = RegionMap::key_servers();
-        let (regions, book) = try_join!(
-            map.read(transaction, &rest, portion),
-            tag_book(self.mover, transaction)
-        )?;
+        let reader = transaction.clone();
+        let regions = round
+            .regions
+            .renew(async move { RegionMap::key_servers().read(&reader, &rest, portion).await });
+        let (mover, reader) = (self.mover.clone(), transaction.clone());
+        let book = round
+            .book
+            .renew(async move { tag_book(&mover, &reader).await });
+        let (regions, book) = try_join!(regions, book)?;
         let kind = c"CheckLocationMetadataReadDone";
         self.mover
             .mention(Event::new(Severity::Verbose, kind), |event| {
@@ -359,5 +368,7 @@ impl<M: Mover> Auditor<'_, M> {
 struct Round {
     begin: Bytes,
     findings: Findings,
+    regions: Reading<Vec<Region>>,
+    book: Reading<TagBook>,
     retries: i32,
 }

@@ -61,6 +61,7 @@ pub fn decode_tag(value: &Bytes) -> Result<Tag, Fault> {
     Ok(tag)
 }
 
+#[derive(Clone)]
 pub struct TagBook {
     naming: Naming,
     badges: Result<Vec<Badge>, Fault>,

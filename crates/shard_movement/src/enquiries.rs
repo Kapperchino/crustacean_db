@@ -353,11 +353,12 @@ pub async fn current_activity<M: Mover>(mover: M) -> Result<Activity, Fault> {
 pub async fn poll_lease<M: Mover>(mover: M, lease: Lease) -> Result<(), Fault> {
     mover.database().spend(Blank::Transaction);
     let mut held = Ok(());
+    let mut latest = None;
     while held.is_ok() {
         let pause = mover.rules().lease_pause;
         mover.pause(pause, Priority::DEFAULT_DELAY).await?;
-        let transaction = mover.database().begin(Dialect::Native);
-        held = persist(&transaction, async |transaction| {
+        let transaction = latest.insert(mover.database().begin(Dialect::Native));
+        held = persist(transaction, async |transaction| {
             start_reading(transaction);
             lease.hold(&mover, transaction, Intent::Observe).await
         })

@@ -345,14 +345,14 @@ void crustacean_storage_feed_stream_watch_end(CrustaceanFeedSubscription* self) 
 	self->view.filters = !request.range.contains(range);
 	self->view.commonPrefix = self->view.filters ? commonPrefixLength(range.begin, range.end) : 0;
 }
-void crustacean_storage_feed_stream_greet(CrustaceanFeedSubscription* self, int64_t version) {
+CrustaceanOutcome crustacean_storage_feed_stream_greet(CrustaceanFeedSubscription* self, int64_t version) {
 	ChangeFeedStreamReply greeting;
 	MutationsAndVersionRef nothing;
 	nothing.version = version;
 	greeting.mutations.push_back_deep(greeting.arena, nothing);
 	ASSERT(greeting.atLatestVersion == false);
 	ASSERT(greeting.minStreamVersion == invalidVersion);
-	self->request.reply.send(greeting);
+	return attempted([&] { self->request.reply.send(greeting); });
 }
 uint32_t crustacean_storage_feed_stream_ask_room(CrustaceanFeedSubscription* self) {
 	self->room = self->request.reply.onReady();
@@ -407,19 +407,21 @@ int64_t crustacean_storage_feed_stream_slowest(CrustaceanFeedSubscription* self,
 	}
 	return slowest;
 }
-void crustacean_storage_feed_stream_send(CrustaceanFeedSubscription* self,
-                                         int64_t begin,
-                                         uint32_t latest,
-                                         int64_t slowest) {
+CrustaceanOutcome crustacean_storage_feed_stream_send(CrustaceanFeedSubscription* self,
+                                                      int64_t begin,
+                                                      uint32_t latest,
+                                                      int64_t slowest) {
 	auto& reply = self->reply;
 	self->request.begin = begin;
 	reply.atLatestVersion = latest;
 	reply.minStreamVersion = slowest;
 	self->data->counters.feedRowsQueried += reply.mutations.size();
 	self->data->counters.feedBytesQueried += reply.mutations.expectedSize();
-	self->request.reply.send(reply);
-	self->reading = Future<int>();
-	self->reply = ChangeFeedStreamReply();
+	return attempted([&] {
+		self->request.reply.send(reply);
+		self->reading = Future<int>();
+		self->reply = ChangeFeedStreamReply();
+	});
 }
 CrustaceanOperation* crustacean_storage_feed_stream_triggered(CrustaceanFeedSubscription* self) {
 	return awaited(self->feed->newMutations.onTrigger());

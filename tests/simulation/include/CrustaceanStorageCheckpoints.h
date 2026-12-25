@@ -331,8 +331,8 @@ CrustaceanOperation* crustacean_storage_checkpoint_transfer_next(CrustaceanCheck
 CrustaceanOperation* crustacean_storage_checkpoint_transfer_has_room(CrustaceanCheckpointTransfer* self) {
 	return awaited(guarded([&] { return self->hasRoom(); }));
 }
-void crustacean_storage_checkpoint_transfer_send(CrustaceanCheckpointTransfer* self) {
-	self->send();
+CrustaceanOutcome crustacean_storage_checkpoint_transfer_send(CrustaceanCheckpointTransfer* self) {
+	return attempted([&] { self->send(); });
 }
 void crustacean_storage_checkpoint_transfer_report_end(CrustaceanCheckpointTransfer* self, CrustaceanOutcome outcome) {
 	self->reportEnd(toError(outcome));

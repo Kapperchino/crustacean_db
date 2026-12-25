@@ -73,7 +73,7 @@ pub trait Transaction: Clone + 'static {
 
 pub async fn persist<T: Transaction, R>(
     transaction: &T,
-    attempt: impl AsyncFn(&T) -> Result<R, Fault>,
+    mut attempt: impl AsyncFnMut(&T) -> Result<R, Fault>,
 ) -> Result<R, Fault> {
     let mut outcome = attempt(transaction).await;
     while let Err(fault) = outcome {

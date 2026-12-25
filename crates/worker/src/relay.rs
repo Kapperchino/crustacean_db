@@ -58,10 +58,12 @@ impl<P: Post> Relay<P> {
             let followers = &self.recipients[share.followers.clone()];
             self.post.forward(recipient, followers)
         });
-        let answers = try_join_all(answers.collect::<Vec<_>>()).await?;
+        let mut answers: Vec<_> = answers.collect();
+        answers.reverse();
+        let answers = try_join_all(answers).await?;
         let missed = shares
             .iter()
-            .zip(answers)
+            .zip(answers.into_iter().rev())
             .flat_map(|(share, answer)| match answer {
                 Answer::Missed(missed) => missed,
                 Answer::Unreachable => self.recipients[share.followers.clone()]

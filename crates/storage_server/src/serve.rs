@@ -33,12 +33,12 @@ const SHORT_PAGE: Site = Site {
     number: 1,
 };
 
-struct Stages {
-    before: &'static CStr,
-    after_version: &'static CStr,
-    after_keys: &'static CStr,
-    send: &'static CStr,
-    after_read: &'static CStr,
+pub(crate) struct Stages {
+    pub(crate) before: &'static CStr,
+    pub(crate) after_version: &'static CStr,
+    pub(crate) after_keys: &'static CStr,
+    pub(crate) send: &'static CStr,
+    pub(crate) after_read: &'static CStr,
 }
 
 const RANGE_STAGES: Stages = Stages {
@@ -65,7 +65,7 @@ pub struct Selected {
 }
 
 impl Selected {
-    fn farthest_offset(&self) -> u32 {
+    pub(crate) fn farthest_offset(&self) -> u32 {
         self.begin
             .offset
             .unsigned_abs()
@@ -73,31 +73,31 @@ impl Selected {
     }
 }
 
-struct Bounds {
-    version: Version,
-    since: Epoch,
+pub(crate) struct Bounds {
+    pub(crate) version: Version,
+    pub(crate) since: Epoch,
     prefix: Bytes,
     begin: Bytes,
     end: Bytes,
-    asked: KeyRange,
+    pub(crate) asked: KeyRange,
 }
 
 impl Bounds {
-    fn covered(&self) -> KeyRange {
+    pub(crate) fn covered(&self) -> KeyRange {
         KeyRange::covering(
             self.begin.clone(),
             [&self.end, self.asked.begin(), self.asked.end()].map(Bytes::clone),
         )
     }
 
-    fn contents(&self) -> Contents {
+    pub(crate) fn contents(&self) -> Contents {
         match self.begin < self.end {
             true => Contents::Possible,
             false => Contents::None,
         }
     }
 
-    fn section(&self, limits: Limits) -> Result<Section, Fault> {
+    pub(crate) fn section(&self, limits: Limits) -> Result<Section, Fault> {
         KeyRange::new(self.begin.clone(), self.end.clone())
             .map(|range| Section {
                 version: self.version,
@@ -109,7 +109,7 @@ impl Bounds {
     }
 }
 
-enum Contents {
+pub(crate) enum Contents {
     Possible,
     None,
 }
@@ -156,7 +156,10 @@ pub async fn serve_value(request: impl ValueRequest, asked: Bytes) -> Result<(),
     Ok(())
 }
 
-fn settled<T: Default>(request: &impl Request, outcome: Result<T, Fault>) -> Result<T, Fault> {
+pub(crate) fn settled<T: Default>(
+    request: &impl Request,
+    outcome: Result<T, Fault>,
+) -> Result<T, Fault> {
     outcome.or_else(|fault| request.refuse(fault).map(|()| T::default()))
 }
 
@@ -286,14 +289,13 @@ pub async fn serve_range(request: impl RangeRequest, selected: Selected) -> Resu
     Ok(())
 }
 
-async fn resolve<R: Request>(
+pub(crate) async fn resolve<R: Request>(
     request: &R,
     selected: &Selected,
     version: Version,
     stages: &Stages,
     span: &R::Span,
 ) -> Result<Bounds, Fault> {
-    request.admit_tenant(version)?;
     let prefix = request.tenant().unwrap_or_default();
     let [first, last] =
         [&selected.begin, &selected.end].map(|selector| within_tenant(&prefix, selector));
@@ -314,6 +316,7 @@ async fn resolve<R: Request>(
         search.locate_unless_exact(&last),
     )
     .await?;
+    request.admit_ends([&ends[0].key, &ends[1].key])?;
     request.mark(stages.after_keys);
     ends.iter()
         .all(Located::is_in_reach)
@@ -366,6 +369,7 @@ async fn answer_range<R: RangeRequest>(
     request.mark(RANGE_STAGES.before);
     let version = admit(request, request.wanted(), Some(span)).await?;
     request.got_version();
+    request.admit_tenant(version)?;
     let bounds = resolve(request, selected, version, &RANGE_STAGES, span).await?;
     match bounds.contents() {
         Contents::None => {
@@ -416,6 +420,7 @@ async fn answer_stream<R: StreamRequest>(
 ) -> Result<(), Fault> {
     request.mark(STREAM_STAGES.before);
     let version = admit(request, request.wanted(), Some(span)).await?;
+    request.admit_tenant(version)?;
     let bounds = resolve(request, selected, version, &STREAM_STAGES, span).await?;
     let mut following = match bounds.contents() {
         Contents::None => {

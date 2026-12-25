@@ -4,7 +4,10 @@ use crustacean_core::address::{Address, Contact, Ip, Origin};
 use crustacean_runtime::{fault::Fault, host::Operation, promise::Promise};
 use crustacean_wire::uid::Uid;
 use crustacean_worker::relay::{Answer, Endpoint, Post, Relay};
-use futures::{FutureExt, future::ready};
+use futures::{
+    FutureExt,
+    future::{pending, ready},
+};
 
 fn endpoint(id: u64) -> Endpoint {
     Endpoint {
@@ -166,4 +169,44 @@ fn a_fault_in_one_answer_ends_the_relay() {
         amount: 2,
     };
     assert_eq!(relay.run().now_or_never(), Some(Err(Fault::INTERNAL)));
+}
+
+struct Envelope {
+    recipient: u64,
+    returned: Rc<RefCell<Vec<u64>>>,
+}
+
+impl Drop for Envelope {
+    fn drop(&mut self) {
+        self.returned.borrow_mut().push(self.recipient);
+    }
+}
+
+struct Silence(Rc<RefCell<Vec<u64>>>);
+
+impl Post for Silence {
+    fn forward(&self, recipient: &Endpoint, _: &[Endpoint]) -> Operation<Answer> {
+        let envelope = Envelope {
+            recipient: recipient.token.first,
+            returned: self.0.clone(),
+        };
+        async move {
+            let _envelope = envelope;
+            pending().await
+        }
+        .boxed_local()
+    }
+}
+
+#[test]
+fn an_abandoned_relay_withdraws_its_last_letter_first() {
+    let returned = Rc::new(RefCell::new(Vec::new()));
+    let relay = Relay {
+        post: Silence(returned.clone()),
+        recipients: endpoints(1..=3),
+        behind: None,
+        amount: 3,
+    };
+    assert!(relay.run().now_or_never().is_none());
+    assert_eq!(*returned.borrow(), [3, 2, 1]);
 }

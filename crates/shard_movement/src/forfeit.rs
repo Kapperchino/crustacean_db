@@ -55,12 +55,18 @@ async fn holders<M: Mover>(
     let checks = servers
         .iter()
         .map(|server| serving(mover, server, keys, Version(0)));
-    let checks = join_all(checks).await;
-    Ok(servers
+    let checks: Vec<_> = checks.collect();
+    let ids: Vec<Id> = servers
         .iter()
+        .map(|server| mover.server_id(server))
+        .collect();
+    drop(servers);
+    let checks = join_all(checks).await;
+    Ok(ids
+        .into_iter()
         .zip(checks)
         .filter(|(_, serving)| *serving)
-        .map(|(server, _)| mover.server_id(server))
+        .map(|(id, _)| id)
         .collect())
 }
 

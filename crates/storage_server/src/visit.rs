@@ -3,6 +3,7 @@ use std::ffi::CStr;
 use bytes::Bytes;
 use crustacean_core::{
     key::KeyRange,
+    mapper::Shape,
     selector::{Anchor, KeySelector},
     version::Version,
 };
@@ -115,6 +116,9 @@ pub trait Request: Visit {
     fn left_queue(&self);
     fn got_version(&self);
     fn admit_tenant(&self, version: Version) -> Result<(), Fault>;
+    fn admit_ends(&self, _ends: [&Bytes; 2]) -> Result<(), Fault> {
+        Ok(())
+    }
     fn epoch(&self) -> Epoch;
     fn serves(&self, key: &Bytes) -> bool;
     fn served_around(&self, selector: &KeySelector) -> Result<KeyRange, Fault>;
@@ -138,6 +142,52 @@ pub trait RangeRequest: Request {
     fn started_reading(&self);
     fn finished_reading(&self);
     fn answer(&self, tray: Self::Tray);
+    fn answer_empty(&self, version: Version);
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Enforcement {
+    PerBatch,
+    PerRow,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Mapping {
+    pub index_share: f64,
+    pub parallel: usize,
+    pub enforcement: Enforcement,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Untupled {
+    Mapper,
+    Key,
+    Value,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Whereabouts {
+    Here,
+    Elsewhere,
+}
+
+pub trait MappedRequest: Request {
+    fn mapping(&self) -> Mapping;
+    fn mapper(&self) -> Bytes;
+    fn report_untupled(&self, untupled: Untupled, text: &Bytes);
+    fn receive(&self, tray: &Self::Tray, parallel: usize);
+    fn clear(&self, place: usize);
+    fn begin(&self, place: usize, shape: Shape, mapped: &Bytes) -> Result<(), Fault>;
+    fn whereabouts(&self, place: usize) -> Whereabouts;
+    fn ask_here(&self, place: usize) -> Operation<Whereabouts>;
+    fn ask_elsewhere(&self, place: usize) -> Option<Operation<()>>;
+    fn finish(&self, place: usize, row: usize);
+    fn end(&self, place: usize);
+    fn take(&self, place: usize, row: usize) -> i32;
+    fn conclude(&self, taken: usize, extent: Extent);
+    fn report_failure(&self, fault: &Fault);
+    fn tally_mapped(&self, rows: usize, bytes: i64);
+    fn answer(&self);
     fn answer_empty(&self, version: Version);
 }
 
