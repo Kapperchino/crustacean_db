@@ -123,10 +123,6 @@ impl<D: Desk> Session<D> {
         Ok(self.data.insert(transaction).clone())
     }
 
-    pub fn latest(&self) -> Option<D::Transaction> {
-        self.data.clone()
-    }
-
     pub fn management(&mut self) -> Result<D::Transaction, Fault> {
         let transaction = self.renewed(self.data.as_ref(), Place::Cluster)?;
         Ok(self.data.insert(transaction).clone())

@@ -10,24 +10,25 @@ use crustacean_console::{
     commands::{
         blobs::{Deed, Force},
         feeds::Change,
+        metaclusters::{self, Authority, Rehearsal, Restoration},
+        status::{self, Saved},
         tenancy::{Access, Listing, Stage, Subject},
     },
     completion::completions,
     desk::{
-        AuditKind, AuditOrder, AuditPhase, AuditRecord, ClusterKind, Desk, Errand, Examination,
-        Feed, Granule, HotRange, Measure, Place, Presence, Reboot, Sampling, Scan, Shard, Store,
-        TenantOrder, Verdict,
+        AuditKind, AuditOrder, AuditPhase, AuditRecord, Capacity, ClusterKind, ClusterSettings,
+        Desk, Examination, Feed, Granule, HotRange, Measure, Place, Presence, Reach, Reboot,
+        Registration, Restored, Sampling, Scan, Shard, Store, TenantOrder, Verdict, Versions,
     },
     hints::hint,
     manual::Manual,
-    session::Extent,
     settings::{Choice, Settings, Stop},
     shell::{Greeting, Shell, Source},
     switches::Catalogue,
 };
-use crustacean_core::{key::KeyRange, version::Version};
+use crustacean_core::{error::ErrorCode, key::KeyRange, version::Version};
 use crustacean_exported::exported;
-use crustacean_runtime::{eventual::Eventual, fault::Fault, host::Operation};
+use crustacean_runtime::{fault::Fault, host::Operation};
 use futures::{FutureExt, TryFutureExt};
 
 use crate::{
@@ -66,14 +67,6 @@ pub struct RawLimits {
     memory: u64,
     api_version: i32,
     timeout: i32,
-}
-
-#[repr(C)]
-struct RawErrand {
-    words: Items<Items<u8>>,
-    transaction: *mut RawTransaction,
-    alarm: *mut Eventual<()>,
-    is_open: i32,
 }
 
 #[repr(C)]
@@ -205,6 +198,64 @@ impl From<&Listing> for RawListing {
             stages: Items::from(&listing.stages[..]),
             count: listing.count,
             skipped: listing.skipped,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+#[repr(i32)]
+enum ClusterDeed {
+    Create,
+    Decommission,
+    Register,
+    Remove,
+    Restore,
+    Configure,
+}
+
+#[repr(C)]
+struct RawCluster {
+    name: Items<u8>,
+    connection: Items<u8>,
+    prefix: i64,
+    groups: i32,
+    has_groups: i32,
+    has_connection: i32,
+    deed: ClusterDeed,
+    kind: ClusterKind,
+    force: metaclusters::Force,
+    authority: Authority,
+    rehearsal: Rehearsal,
+    joining: metaclusters::Force,
+    reuse: metaclusters::Force,
+}
+
+impl RawCluster {
+    fn about(deed: ClusterDeed, name: &[u8]) -> Self {
+        Self {
+            name: name.into(),
+            connection: b""[..].into(),
+            prefix: 0,
+            groups: 0,
+            has_groups: 0,
+            has_connection: 0,
+            deed,
+            kind: ClusterKind::Standalone,
+            force: metaclusters::Force::Never,
+            authority: Authority::DataCluster,
+            rehearsal: Rehearsal::Real,
+            joining: metaclusters::Force::Never,
+            reuse: metaclusters::Force::Never,
+        }
+    }
+
+    fn with(self, settings: &ClusterSettings<'_>) -> Self {
+        Self {
+            connection: settings.connection.unwrap_or_default().into(),
+            has_connection: i32::from(settings.connection.is_some()),
+            groups: settings.groups.unwrap_or_default(),
+            has_groups: i32::from(settings.groups.is_some()),
+            ..self
         }
     }
 }
@@ -353,7 +404,8 @@ pub struct RawConsoleDesk {
     remember: extern "C-unwind" fn(*mut RawConsole, Items<u8>),
     interrupted: extern "C-unwind" fn() -> *mut RawOperation,
     connected: Start,
-    show_status: Start,
+    status: Start,
+    versions: extern "C-unwind" fn() -> Versions,
     letters: extern "C-unwind" fn(i32) -> *mut c_void,
     reboot: extern "C-unwind" fn(*mut RawConsole, Items<u8>, Examination, i32) -> *mut RawOperation,
     snapshot: extern "C-unwind" fn(*mut RawConsole, Items<u8>, Items<u8>) -> *mut RawOperation,
@@ -367,7 +419,13 @@ pub struct RawConsoleDesk {
     store_address: Decode,
     stable_address: Decode,
     hot_ranges: extern "C-unwind" fn(*mut RawConsole, RawHeat) -> *mut RawOperation,
-    cluster_kind: extern "C-unwind" fn(Items<u8>, *mut i32) -> Outcome,
+    registration: extern "C-unwind" fn(Items<u8>) -> *mut RawOperation,
+    check_connection: extern "C-unwind" fn(Items<u8>) -> Outcome,
+    order_cluster: extern "C-unwind" fn(*mut RawConsole, RawCluster) -> *mut RawOperation,
+    configure_cluster: extern "C-unwind" fn(*mut RawTransaction, RawCluster) -> *mut RawOperation,
+    list_clusters: extern "C-unwind" fn(*mut RawConsole, RawListing) -> *mut RawOperation,
+    cluster: extern "C-unwind" fn(*mut RawConsole, Items<u8>) -> *mut RawOperation,
+    metacluster_capacity: extern "C-unwind" fn(*mut RawTransaction) -> *mut RawOperation,
     order_tenant: extern "C-unwind" fn(*mut RawConsole, RawTenancy) -> *mut RawOperation,
     list_tenants: extern "C-unwind" fn(*mut RawConsole, RawListing) -> *mut RawOperation,
     tenant: extern "C-unwind" fn(*mut RawTransaction, RawTenant) -> *mut RawOperation,
@@ -408,7 +466,6 @@ pub struct RawConsoleDesk {
     held_rows: extern "C-unwind" fn(RawHeld) -> *mut RawOperation,
     scan: extern "C-unwind" fn(Items<u8>, *mut RawScan) -> Outcome,
     scan_record: extern "C-unwind" fn(Items<u8>, RawScan) -> Outcome,
-    perform: extern "C-unwind" fn(*mut RawConsole, RawErrand) -> *mut RawOperation,
 }
 
 #[derive(Clone)]
@@ -480,8 +537,14 @@ impl Desk for FlowDesk {
         finished((self.raw.connected)(self.raw.console))
     }
 
-    fn show_status(&self) -> Operation<()> {
-        finished((self.raw.show_status)(self.raw.console))
+    fn status(&self) -> Operation<Option<Bytes>> {
+        sought((self.raw.status)(self.raw.console))
+            .map_ok(|stored| stored.map(Bytes::from))
+            .boxed_local()
+    }
+
+    fn versions(&self) -> Versions {
+        (self.raw.versions)()
     }
 
     fn unique_id(&self) -> Uid {
@@ -569,14 +632,144 @@ impl Desk for FlowDesk {
             .boxed_local()
     }
 
-    fn cluster_kind(&self, registration: &[u8]) -> Result<ClusterKind, Fault> {
-        let mut kind = 0;
-        (self.raw.cluster_kind)(registration.into(), &raw mut kind).finished()?;
-        Ok(match kind {
-            0 => ClusterKind::Standalone,
-            1 => ClusterKind::Management,
-            _ => ClusterKind::Data,
-        })
+    fn registration(&self, stored: &[u8]) -> Operation<Registration> {
+        fetched((self.raw.registration)(stored.into()))
+            .map(|encoded| {
+                let encoded = encoded?;
+                let mut reader = Reader::new(&encoded);
+                let kind = match reader.i32()? {
+                    0 => ClusterKind::Standalone,
+                    1 => ClusterKind::Management,
+                    _ => ClusterKind::Data,
+                };
+                Ok(Registration {
+                    kind,
+                    metacluster: Bytes::copy_from_slice(reader.text()?),
+                    cluster: Bytes::copy_from_slice(reader.text()?),
+                })
+            })
+            .boxed_local()
+    }
+
+    fn check_connection(&self, text: &[u8]) -> Result<(), Fault> {
+        (self.raw.check_connection)(text.into()).finished()
+    }
+
+    fn create_metacluster(&self, name: &[u8], prefix: i64) -> Operation<Option<Bytes>> {
+        let wanted = RawCluster {
+            prefix,
+            ..RawCluster::about(ClusterDeed::Create, name)
+        };
+        fetched((self.raw.order_cluster)(self.raw.console, wanted))
+            .map(|encoded| {
+                let encoded = encoded?;
+                let mut reader = Reader::new(&encoded);
+                let is_refused = reader.i32()? != 0;
+                let complaint = Bytes::copy_from_slice(reader.text()?);
+                Ok(is_refused.then_some(complaint))
+            })
+            .boxed_local()
+    }
+
+    fn decommission_metacluster(&self) -> Operation<()> {
+        let wanted = RawCluster::about(ClusterDeed::Decommission, b"");
+        fetched((self.raw.order_cluster)(self.raw.console, wanted))
+            .map_ok(drop)
+            .boxed_local()
+    }
+
+    fn register_cluster(&self, name: &[u8], settings: &ClusterSettings<'_>) -> Operation<()> {
+        let wanted = RawCluster::about(ClusterDeed::Register, name).with(settings);
+        fetched((self.raw.order_cluster)(self.raw.console, wanted))
+            .map_ok(drop)
+            .boxed_local()
+    }
+
+    fn remove_cluster(
+        &self,
+        name: &[u8],
+        kind: ClusterKind,
+        force: metaclusters::Force,
+    ) -> Operation<Reach> {
+        let wanted = RawCluster {
+            kind,
+            force,
+            ..RawCluster::about(ClusterDeed::Remove, name)
+        };
+        fetched((self.raw.order_cluster)(self.raw.console, wanted))
+            .map(|encoded| match Reader::new(&encoded?).i32()? {
+                0 => Ok(Reach::ManagementOnly),
+                _ => Ok(Reach::Everywhere),
+            })
+            .boxed_local()
+    }
+
+    fn restore_cluster(&self, restoration: &Restoration<'_>) -> Operation<Restored> {
+        let settings = ClusterSettings {
+            connection: Some(restoration.connection),
+            groups: None,
+        };
+        let wanted = RawCluster {
+            authority: restoration.authority,
+            rehearsal: restoration.rehearsal,
+            joining: restoration.joining,
+            reuse: restoration.reuse,
+            ..RawCluster::about(ClusterDeed::Restore, restoration.name).with(&settings)
+        };
+        fetched((self.raw.order_cluster)(self.raw.console, wanted))
+            .map(|encoded| {
+                let encoded = encoded?;
+                let outcome = match Reader::new(&encoded).i32()? {
+                    0 => Ok(()),
+                    code => Err(Fault::genuine(ErrorCode(code))),
+                };
+                let messages = names(&encoded[size_of::<i32>()..])?;
+                Ok(Restored { outcome, messages })
+            })
+            .boxed_local()
+    }
+
+    fn configure_cluster(
+        &self,
+        transaction: &FlowTransaction,
+        name: &[u8],
+        settings: &ClusterSettings<'_>,
+    ) -> Operation<()> {
+        let wanted = RawCluster::about(ClusterDeed::Configure, name).with(settings);
+        finished((self.raw.configure_cluster)(transaction.raw(), wanted))
+    }
+
+    fn list_clusters(&self, begin: &[u8], end: &[u8], limit: i32) -> Operation<Vec<Bytes>> {
+        let wanted = RawListing {
+            begin: begin.into(),
+            end: end.into(),
+            stages: Items::NONE,
+            count: limit,
+            skipped: 0,
+        };
+        fetched((self.raw.list_clusters)(self.raw.console, wanted))
+            .map(|found| names(&found?))
+            .boxed_local()
+    }
+
+    fn cluster(&self, name: &[u8]) -> Operation<Bytes> {
+        fetched((self.raw.cluster)(self.raw.console, name.into()))
+            .map_ok(Bytes::from)
+            .boxed_local()
+    }
+
+    fn metacluster_capacity(&self, transaction: &FlowTransaction) -> Operation<Capacity> {
+        fetched((self.raw.metacluster_capacity)(transaction.raw()))
+            .map(|encoded| {
+                let encoded = encoded?;
+                let mut reader = Reader::new(&encoded);
+                Ok(Capacity {
+                    clusters: reader.i32()?,
+                    groups: reader.i32()?,
+                    allocated: reader.i32()?,
+                })
+            })
+            .boxed_local()
     }
 
     fn order_tenant(&self, order: &TenantOrder<'_>) -> Operation<()> {
@@ -902,31 +1095,6 @@ impl Desk for FlowDesk {
     fn canonical(&self, place: &[u8]) -> Result<Bytes, Fault> {
         text_of((self.raw.canonical)(place.into())).map(Option::unwrap_or_default)
     }
-
-    fn delegate(&self, errand: Errand<'_, FlowTransaction>) -> Operation<Verdict> {
-        let words: Vec<Items<u8>> = errand
-            .words
-            .iter()
-            .map(|word| word.deref().into())
-            .collect();
-        let raw = RawErrand {
-            words: Items::from(&words[..]),
-            transaction: errand
-                .transaction
-                .as_ref()
-                .map_or(std::ptr::null_mut(), FlowTransaction::raw),
-            alarm: errand
-                .alarm
-                .map_or(std::ptr::null_mut(), |alarm| Box::into_raw(Box::new(alarm))),
-            is_open: i32::from(errand.extent == Extent::Open),
-        };
-        started((self.raw.perform)(self.raw.console, raw))
-            .map_ok(|done| match done {
-                0 => Verdict::Failed,
-                _ => Verdict::Done,
-            })
-            .boxed_local()
-    }
 }
 
 unsafe fn owned(text: &Items<u8>) -> String {
@@ -953,11 +1121,27 @@ impl RawConsoleRelease {
     }
 }
 
+fn show_saved(say: Write, path: &[u8]) -> i32 {
+    let (text, code) = match status::saved(&OFFICE, path) {
+        Saved::Shown(text) => (text, 0),
+        Saved::Unreadable(mismatch) => {
+            let text = format!("Exception printing status: {mismatch}\n");
+            (text.into_bytes(), 1)
+        }
+        Saved::Missing(fault) => {
+            let reason = explained(fault);
+            let text = format!("Error printing status: {} {reason}\n", fault.code.0);
+            (text.into_bytes(), 2)
+        }
+    };
+    say(text[..].into());
+    code
+}
+
 #[exported]
 pub unsafe extern "C-unwind" fn crustacean_console_receive(
     words: Items<Items<u8>>,
     release: RawConsoleRelease,
-    show_status: extern "C-unwind" fn(Items<u8>) -> i32,
     say: Write,
     complain: Write,
     status: *mut i32,
@@ -975,7 +1159,7 @@ pub unsafe extern "C-unwind" fn crustacean_console_receive(
         Stop::Help => tell(say, &release.usage(&name), 0),
         Stop::Version => tell(say, &release.details(), 0),
         Stop::BuildFlags => tell(say, &unsafe { owned(&release.build) }, 0),
-        Stop::ShowStatus(path) => show_status(path.as_bytes().into()),
+        Stop::ShowStatus(path) => show_saved(say, path.as_bytes()),
     };
     match Settings::read(words, |warning| complain(warning.as_bytes().into())) {
         Ok(settings) => Box::into_raw(Box::new(settings)),
@@ -1037,16 +1221,6 @@ pub unsafe extern "C-unwind" fn crustacean_console_run(
         let verdict = Shell::new(desk).run(source).await?;
         Ok(u64::from(verdict == Verdict::Failed))
     })
-}
-
-#[exported]
-pub unsafe extern "C-unwind" fn crustacean_console_silence(alarm: *const Eventual<()>) {
-    unsafe { &*alarm }.cancel();
-}
-
-#[exported]
-pub unsafe extern "C-unwind" fn crustacean_console_forget(alarm: *mut Eventual<()>) {
-    drop(unsafe { Box::from_raw(alarm) });
 }
 
 #[exported]

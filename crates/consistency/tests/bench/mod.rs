@@ -32,6 +32,7 @@ use crustacean_runtime::{
     host::{Host, Odds, Operation, Setting, Site},
     priority::Priority,
     promise::{Promise, Promised},
+    question::Question,
     tasks::TaskId,
     trigger::Trigger,
 };
@@ -586,7 +587,7 @@ impl Cluster for Town {
         self.node(ServerId([twin, twin]))
     }
 
-    fn pages(&self, servers: &[Node], query: &Query) -> Operation<Vec<Result<Page, Fault>>> {
+    fn pages(&self, servers: &[Node], query: &Query) -> Question<Vec<Result<Page, Fault>>> {
         let located = query.begin.key.starts_with(PREFIX);
         let shards = Node {
             rows: self
@@ -606,14 +607,15 @@ impl Cluster for Town {
         };
         let pages = servers.iter().map(answer).collect();
         self.0.queries.borrow_mut().push(query.clone());
-        ready(Ok(pages))
+        ready(Ok(pages)).into()
     }
 
-    fn loads(&self, servers: &[Node], range: &KeyRange) -> Operation<Vec<Result<Load, Fault>>> {
+    fn loads(&self, servers: &[Node], range: &KeyRange) -> Question<Vec<Result<Load, Fault>>> {
         ready(Ok(servers
             .iter()
             .map(|server| server.load(range))
             .collect()))
+        .into()
     }
 
     fn split_points(&self, _range: &KeyRange, _limit: Load, _estimated: Load) -> Operation<usize> {

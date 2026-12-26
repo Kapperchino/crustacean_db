@@ -1,0 +1,8 @@
+Using unknown cluster file.
+
+Recruiting new transaction servers.
+
+Need at least 3 log servers across unique zones, 1 commit proxies, 1 GRV
+proxies and 1 resolvers.
+
+Have 1 non-excluded processes on 1 machines across 1 zones.

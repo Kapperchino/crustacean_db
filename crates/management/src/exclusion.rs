@@ -57,19 +57,11 @@ fn ip_of(text: &str) -> Option<Ip> {
 }
 
 fn endpoint_of(text: &str) -> Option<Exclusion> {
-    let (host, port) = text.rsplit_once(':')?;
-    let bracketed = host
-        .strip_prefix('[')
-        .and_then(|host| host.strip_suffix(']'));
-    let ip = match bracketed {
-        Some(host) => host.parse::<Ipv6Addr>().ok().map(|ip| Ip::Six(ip.octets())),
-        None => host
-            .parse::<Ipv4Addr>()
-            .ok()
-            .map(|ip| Ip::Four(ip.to_bits())),
-    }?;
-    let port = port.parse().ok()?;
-    Some(Exclusion { ip, port })
+    let address = text.parse::<Address>().ok()?;
+    match (address.flags, address.origin) {
+        (0, Origin::Literal) => Some(Exclusion::of(&address)),
+        _ => None,
+    }
 }
 
 impl Exclusion {

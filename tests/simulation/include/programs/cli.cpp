@@ -1,7 +1,6 @@
 #include "CrustaceanConsole.h"
 #include "CrustaceanManagement.h"
 #include "fdbcli/FlowLineNoise.h"
-#include "fdbcli/fdbcli.actor.h"
 #include "fdbclient/Audit.h"
 #include "fdbclient/BlobGranuleCommon.h"
 #include "fdbclient/BuildFlags.h"
@@ -14,6 +13,7 @@
 #include "fdbclient/TenantManagement.actor.h"
 #include "fdbclient/versions.h"
 #include "metacluster/Metacluster.h"
+#include "metacluster/MetaclusterUtil.actor.h"
 #include "flow/ApiVersion.h"
 #include "fdbclient/ConsistencyScanInterface.actor.h"
 #include "fdbclient/Schemas.h"
@@ -31,9 +31,7 @@
 extern const char* getSourceVersion();
 extern TLSConfig tlsConfig;
 
-using namespace fdb_cli;
 using Choice = CrustaceanConsoleChoice;
-using Tokens = std::vector<StringRef>;
 
 struct CrustaceanConsoleOutfit {
 	std::map<Choice, std::string> given;
@@ -58,60 +56,7 @@ struct CrustaceanConsole {
 	Optional<TenantMapEntry> tenantEntry;
 };
 
-void fdb_cli::arrayGenerator(const char* text, const char* line, const char** options, std::vector<std::string>& found) {
-	for (; *options; ++options) {
-		if (!strncmp(*options, text, strlen(text))) {
-			found.push_back(format("%s%s ", line, *options));
-		}
-	}
-}
-
 namespace {
-
-class Alarm final : public SAV<Void>, public FastAllocated<Alarm> {
-public:
-	using FastAllocated<Alarm>::operator new;
-	using FastAllocated<Alarm>::operator delete;
-
-	explicit Alarm(CrustaceanConsoleAlarm* alarm) : SAV<Void>(1, 0), alarm(alarm) {}
-	~Alarm() { crustacean_console_forget(alarm); }
-	void cancel() override { crustacean_console_silence(alarm); }
-	void destroy() override { delete this; }
-
-private:
-	CrustaceanConsoleAlarm* alarm;
-};
-
-struct Errand {
-	Standalone<VectorRef<StringRef>> words;
-	Reference<ITransaction> transaction;
-	Future<Void> alarm;
-	bool isOpen;
-
-	explicit Errand(const CrustaceanConsoleErrand& errand)
-	  : alarm(errand.alarm ? Future<Void>(new Alarm(errand.alarm)) : Future<Void>()),
-	    isOpen(errand.isOpen) {
-		if (errand.transaction) {
-			transaction = toThreaded(errand.transaction);
-		}
-		for (size_t at = 0; at < errand.words.count; ++at) {
-			words.push_back_deep(words.arena(), toRef(errand.words.first[at]));
-		}
-	}
-	Tokens tokens() const { return Tokens(words.begin(), words.end()); }
-};
-
-using Command = Future<bool> (*)(CrustaceanConsole&, Errand&);
-
-#define ON_CLUSTER(actor) [](CrustaceanConsole& at, Errand& errand) { return actor(at.cluster, errand.tokens()); }
-
-const std::map<std::string, Command> commands = {
-	{ "metacluster", ON_CLUSTER(metaclusterCommand) },
-	{ "status",
-	  [](CrustaceanConsole& at, Errand& errand) {
-	      return statusCommandActor(at.cluster, at.local, errand.tokens(), at.isGiven);
-	  } },
-};
 
 void say(CrustaceanKey text) {
 	fwrite(toRef(text).begin(), 1, toRef(text).size(), stdout);
@@ -169,37 +114,23 @@ CrustaceanOperation* connected(CrustaceanConsole* console) {
 	return toOperation(console->local->onConnected());
 }
 
-void showBriefly(const StatusObject& status) {
-	printf("\n");
-	printStatus(status, StatusClient::MINIMAL, true);
-	printf("\n");
-}
-
-Void showFetched(const Optional<Value>& status) {
-	if (status.present()) {
-		json_spirit::mValue document;
-		json_spirit::read_string(status.get().toString(), document);
-		showBriefly(StatusObject(document.get_obj()));
-	} else {
-		fprintf(stderr, "ERROR: Failed to get status json from the cluster\n");
-	}
-	return Void();
-}
-
-Future<Void> fetchStatus(CrustaceanConsole* console) {
+Future<Optional<Value>> fetchStatus(CrustaceanConsole* console) {
 	Reference<ITransaction> transaction = console->cluster->createTransaction();
 	if (!transaction->isValid()) {
 		return map(StatusClient::statusFetcher(console->local), [](const StatusObject& status) {
-			showBriefly(status);
-			return Void();
+			return Optional<Value>(StringRef(json_spirit::write_string(json_spirit::mValue(status))));
 		});
 	}
 	ThreadFuture<Optional<Value>> stored = transaction->get("\xff\xff/status/json"_sr);
-	return holdWhile(transaction, holdWhile(stored, map(safeThreadFutureToFuture(stored), &showFetched)));
+	return holdWhile(transaction, holdWhile(stored, safeThreadFutureToFuture(stored)));
 }
 
-CrustaceanOperation* showStatus(CrustaceanConsole* console) {
+CrustaceanOperation* status(CrustaceanConsole* console) {
 	return toOperation(guarded([&] { return fetchStatus(console); }));
+}
+CrustaceanConsoleVersions versions() {
+	return FlowTransport::transport().incompatibleOutgoingConnectionsPresent() ? CrustaceanConsoleVersions::Mixed
+	                                                                          : CrustaceanConsoleVersions::Matching;
 }
 
 Standalone<StringRef>* letters(int32_t count) {
@@ -286,11 +217,13 @@ CrustaceanOperation* hotRanges(CrustaceanConsole* console, CrustaceanConsoleHeat
 KeyRange rangeOf(CrustaceanKey begin, CrustaceanKey end) {
 	return KeyRange(KeyRangeRef(toRef(begin), toRef(end)));
 }
-CrustaceanOutcome clusterKind(CrustaceanKey registration, int32_t* kind) {
-	return attempted([&] {
-		*kind = int32_t(
-		    ObjectReader::fromStringRef<MetaclusterRegistrationEntry>(toRef(registration), IncludeVersion()).clusterType);
-	});
+CrustaceanOperation* registration(CrustaceanKey stored) {
+	return toOperation(guarded([&]() -> Future<Value> {
+		const auto entry = ObjectReader::fromStringRef<MetaclusterRegistrationEntry>(toRef(stored), IncludeVersion());
+		BinaryWriter writer(Unversioned());
+		writer << int32_t(entry.clusterType) << StringRef(entry.metaclusterName) << StringRef(entry.name);
+		return writer.toValue();
+	}));
 }
 std::map<Standalone<StringRef>, Optional<Value>> settingsOf(const CrustaceanConsoleTenancy& wanted) {
 	std::map<Standalone<StringRef>, Optional<Value>> settings;
@@ -359,6 +292,132 @@ CrustaceanOperation* listTenants(CrustaceanConsole* console, CrustaceanConsoleLi
 		return map(metacluster::listTenantMetadata(
 		               console->cluster, begin, end, wanted.count, wanted.skipped, stages),
 		           &namesOf<metacluster::MetaclusterTenantMapEntry>);
+	}));
+}
+CrustaceanOutcome checkConnection(CrustaceanKey text) {
+	return attempted([&] { ClusterConnectionString(toRef(text).toString()); });
+}
+Optional<ClusterConnectionString> connectionOf(const CrustaceanConsoleCluster& wanted) {
+	return wanted.hasConnection ? ClusterConnectionString(toRef(wanted.connection).toString())
+	                            : Optional<ClusterConnectionString>();
+}
+metacluster::DataClusterEntry sized(metacluster::DataClusterEntry entry, const CrustaceanConsoleCluster& wanted) {
+	entry.capacity.numTenantGroups = wanted.hasGroups ? wanted.groups : entry.capacity.numTenantGroups;
+	return entry;
+}
+Value nothingToTell(const Void&) {
+	return Value();
+}
+Value complaintOf(const Optional<std::string>& complaint) {
+	BinaryWriter writer(Unversioned());
+	writer << int32_t(complaint.present()) << StringRef(complaint.orDefault(""));
+	return writer.toValue();
+}
+Value reachOf(const bool& isEverywhere) {
+	return BinaryWriter::toValue(int32_t(isEverywhere), Unversioned());
+}
+Future<Value> restoredCluster(CrustaceanConsole* console, const CrustaceanConsoleCluster& wanted) {
+	const auto messages = std::make_shared<std::vector<std::string>>();
+	const auto restored = guarded([&]() -> Future<Void> {
+		return metacluster::restoreCluster(
+		    console->cluster,
+		    ClusterName(toRef(wanted.name)),
+		    connectionOf(wanted).get(),
+		    metacluster::ApplyManagementClusterUpdates(wanted.followsManagement != 0),
+		    metacluster::RestoreDryRun(wanted.isRehearsal != 0),
+		    metacluster::ForceJoin(wanted.isJoining != 0),
+		    metacluster::ForceReuseTenantIdPrefix(wanted.isReusing != 0),
+		    messages.get());
+	});
+	return map(errorOr(restored), [messages](const ErrorOr<Void>& outcome) {
+		BinaryWriter writer(Unversioned());
+		writer << int32_t(outcome.isError() ? outcome.getError().code() : 0) << int32_t(messages->size());
+		for (const auto& message : *messages) {
+			writer << StringRef(message);
+		}
+		return writer.toValue();
+	});
+}
+CrustaceanOperation* orderCluster(CrustaceanConsole* console, CrustaceanConsoleCluster wanted) {
+	enum Deed { Create, Decommission, Register, Remove, Restore };
+	return toOperation(guarded([&]() -> Future<Value> {
+		const auto db = console->cluster;
+		const ClusterName name(toRef(wanted.name));
+		switch (wanted.deed) {
+		case Deed::Create:
+			return map(metacluster::createMetacluster(db, name, wanted.prefix, true), &complaintOf);
+		case Deed::Decommission:
+			return map(metacluster::decommissionMetacluster(db), &nothingToTell);
+		case Deed::Register:
+			return map(metacluster::registerCluster(
+			               db, name, connectionOf(wanted).get(), sized(metacluster::DataClusterEntry(), wanted)),
+			           &nothingToTell);
+		case Deed::Remove:
+			return map(metacluster::removeCluster(db,
+			                                      name,
+			                                      static_cast<ClusterType>(wanted.kind),
+			                                      metacluster::ForceRemove(wanted.isForced != 0),
+			                                      15.0),
+			           &reachOf);
+		default:
+			return restoredCluster(console, wanted);
+		}
+	}));
+}
+CrustaceanOperation* configureCluster(CrustaceanBackupTransaction* raw, CrustaceanConsoleCluster wanted) {
+	return toOperation(guarded([&]() -> Future<Void> {
+		const Reference<ITransaction> transaction = toThreaded(raw);
+		const ClusterName name(toRef(wanted.name));
+		const auto connection = connectionOf(wanted);
+		return map(metacluster::tryGetClusterTransaction(transaction, name),
+		           [transaction, name, connection, wanted](const Optional<metacluster::DataClusterMetadata>& known) {
+			           if (!known.present()) {
+				           throw cluster_not_found();
+			           }
+			           const auto entry = wanted.hasGroups ? sized(known.get().entry, wanted)
+			                                               : Optional<metacluster::DataClusterEntry>();
+			           metacluster::updateClusterMetadata(transaction, name, known.get(), connection, entry);
+			           return Void();
+		           });
+	}));
+}
+using KnownClusters = std::map<ClusterName, metacluster::DataClusterMetadata>;
+Value clusterNames(const KnownClusters& clusters) {
+	BinaryWriter writer(Unversioned());
+	writer << int32_t(clusters.size());
+	for (const auto& [name, _] : clusters) {
+		writer << StringRef(name);
+	}
+	return writer.toValue();
+}
+CrustaceanOperation* listClusters(CrustaceanConsole* console, CrustaceanConsoleListing wanted) {
+	return toOperation(guarded([&]() -> Future<Value> {
+		return map(metacluster::listClusters(console->cluster,
+		                                     ClusterName(toRef(wanted.begin)),
+		                                     ClusterName(toRef(wanted.end)),
+		                                     wanted.count),
+		           &clusterNames);
+	}));
+}
+Value clusterDocument(const metacluster::DataClusterMetadata& known) {
+	return Value(StringRef(json_spirit::write_string(json_spirit::mValue(known.toJson()))));
+}
+CrustaceanOperation* cluster(CrustaceanConsole* console, CrustaceanKey name) {
+	return toOperation(guarded([&]() -> Future<Value> {
+		return map(metacluster::getCluster(console->cluster, ClusterName(toRef(name))), &clusterDocument);
+	}));
+}
+Value capacityOf(const KnownClusters& clusters) {
+	const auto [capacity, allocated] = metacluster::util::metaclusterCapacity(clusters);
+	BinaryWriter writer(Unversioned());
+	writer << int32_t(clusters.size()) << int32_t(capacity.numTenantGroups) << int32_t(allocated.numTenantGroups);
+	return writer.toValue();
+}
+CrustaceanOperation* metaclusterCapacity(CrustaceanBackupTransaction* raw) {
+	return toOperation(guarded([&]() -> Future<Value> {
+		return map(metacluster::listClustersTransaction(
+		               toThreaded(raw), ""_sr, "\xff"_sr, CLIENT_KNOBS->MAX_DATA_CLUSTERS),
+		           &capacityOf);
 	}));
 }
 bool isManagement(int32_t cluster) {
@@ -725,38 +784,6 @@ CrustaceanOutcome canonical(CrustaceanKey place) {
 	});
 }
 
-CrustaceanOperation* perform(CrustaceanConsole* console, CrustaceanConsoleErrand raw) {
-	Errand errand(raw);
-	const std::string name = errand.words[0].toString();
-	auto known = commands.find(name);
-	if (known == commands.end()) {
-		fprintf(stderr, "ERROR: Unknown command `%s'. Try `help'?\n", name.c_str());
-		return toOperation(Future<int>(0));
-	}
-	return toOperation(guarded([&] {
-		Future<int> performed = map(known->second(*console, errand), [](const bool& done) { return int(done); });
-		return holdWhile(errand.words, performed);
-	}));
-}
-
-int32_t showSavedStatus(CrustaceanKey path) {
-	try {
-		json_spirit::mValue value;
-		json_spirit::read_string(readFileBytes(toRef(path).toString(), 10000000), value);
-		printStatus(value.get_obj(), StatusClient::DETAILED, false, true);
-		return 0;
-	} catch (std::exception& error) {
-		printf("Exception printing status: %s\n", error.what());
-		return 1;
-	} catch (Error& error) {
-		printf("Error printing status: %d %s\n", error.code(), error.what());
-		return 2;
-	} catch (...) {
-		printf("Unknown exception printing status.\n");
-		return 3;
-	}
-}
-
 CrustaceanConsoleSettings* receive(int argc, char* argv[], int32_t* status) {
 	std::vector<CrustaceanKey> words;
 	for (int at = 0; at < argc; ++at) {
@@ -771,7 +798,6 @@ CrustaceanConsoleSettings* receive(int argc, char* argv[], int32_t* status) {
 	                                    toCrustacean(StringRef(build)),
 	                                    toCrustacean(StringRef(clusterFile)),
 	                                    currentProtocolVersion().version() },
-	                                  &showSavedStatus,
 	                                  &say,
 	                                  &complain,
 	                                  status);
@@ -981,16 +1007,17 @@ int converse(CrustaceanConsoleSettings* settings,
 		}
 		const CrustaceanConsoleDesk desk = { &console,     &say,         &complain,  &flush,    &begin,
 			                                 &enterTenant, &leaveTenant, &readLine,  &remember, &interrupted,
-			                                 &connected,   &showStatus,  &letters,   &reboot,   &snapshot,
+			                                 &connected,   &status, &versions,  &letters,   &reboot,   &snapshot,
 			                                 &recoverInto, &advance,     &sampling,  &secondAddress,
 			                                 &partner,     &canonical,   &schema, &storeAddress, &stableAddress, &hotRanges,
-			                                 &clusterKind, &orderTenant, &listTenants, &tenant, &lockTenant,
+			                                 &registration, &checkConnection, &orderCluster, &configureCluster,
+			                                 &listClusters, &cluster, &metaclusterCapacity, &orderTenant, &listTenants, &tenant, &lockTenant,
 			                                 &tenantGroups, &tenantGroup, &tenantPrefix, &newestVersion, &orderBlobs, &purge, &purged, &verifyBlobs,
 			                                 &granules, &granuleKey, &granule, &feedRange, &changeFeed, &popFeed,
 			                                 &followFeed, &feedChanges, &feedReaches, &leaveFeed, &storeId,
 			                                 &audit,       &auditRecord, &shards,
 			                                 &holders,     &held,        &heldRows, &scanOf,
-			                                 &scanRecord,  &perform };
+			                                 &scanRecord };
 		performed = CrustaceanActor<int>::run(
 		    [&](CrustaceanCompletion completion) { return crustacean_console_run(settings, desk, completion); });
 	}

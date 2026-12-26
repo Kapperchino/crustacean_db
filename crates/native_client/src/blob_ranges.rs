@@ -443,19 +443,13 @@ pub trait Marking: Host {
     fn settle(&self, verdict: Verdict);
 }
 
-fn verdict_if(is_done: bool) -> Verdict {
-    match is_done {
-        true => Verdict::Done,
-        false => Verdict::Refused,
-    }
-}
-
 async fn objection(marking: &impl Marking, wish: Wish) -> Result<Option<Verdict>, Fault> {
     let range = marking.range();
     marking.find_begin().await?;
     match (wish, marking.found()) {
         (Wish::Mark, None) => Ok(None),
-        (Wish::Mark, Some(found)) => Ok(Some(verdict_if(found == range))),
+        (Wish::Mark, Some(found)) if found == range => Ok(Some(Verdict::Done)),
+        (Wish::Mark, Some(_)) => Ok(Some(Verdict::Refused)),
         (Wish::Clear, None) => Ok(Some(Verdict::Done)),
         (Wish::Clear, Some(found)) if found.begin < range.begin => Ok(Some(Verdict::Refused)),
         (Wish::Clear, Some(_)) => {

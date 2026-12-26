@@ -3,6 +3,7 @@ use crustacean_core::{
     key::{KeyRange, successor},
     treap::Treap,
 };
+use crustacean_runtime::{codec::Coded, fault::Fault};
 
 pub const END: Bytes = Bytes::from_static(b"\xff\xff");
 
@@ -209,6 +210,19 @@ impl<P: Clone + PartialEq> Chart<P> {
 pub enum Direction {
     Forward,
     Backward,
+}
+
+impl Coded for Direction {
+    fn write(&self, output: &mut Vec<u8>) {
+        (*self == Self::Backward).write(output);
+    }
+
+    fn read(input: &mut Bytes) -> Result<Self, Fault> {
+        Ok(match bool::read(input)? {
+            true => Self::Backward,
+            false => Self::Forward,
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

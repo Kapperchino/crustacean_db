@@ -1,0 +1,47 @@
+{
+ "client": {
+  "coordinators": {
+   "quorum_reachable": true,
+   "coordinators": [
+    {
+     "address": "10.0.0.1:4500",
+     "reachable": true
+    }
+   ]
+  },
+  "database_status": {
+   "available": false
+  }
+ },
+ "cluster": {
+  "recovery_state": {
+   "name": "recruiting_transaction_servers",
+   "description": "Recruiting new transaction servers.",
+   "required_logs": 3,
+   "required_commit_proxies": 1,
+   "required_grv_proxies": 1,
+   "required_resolvers": 1
+  },
+  "machines": {
+   "m": {
+    "excluded": false
+   }
+  },
+  "processes": {
+   "p": {
+    "locality": {
+     "zoneid": "z"
+    }
+   },
+   "q": {
+    "excluded": true
+   }
+  },
+  "messages": [
+   {
+    "name": "read_probe_timeout",
+    "description": "hidden"
+   }
+  ]
+ }
+}

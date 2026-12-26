@@ -57,12 +57,6 @@ fn shared(granule: &Shard, keys: &Shard) -> Shard {
     }
 }
 
-fn ensured(holds: bool, expectation: &str) -> Result<(), Fault> {
-    holds
-        .then_some(())
-        .ok_or_else(|| Fault::violated(expectation))
-}
-
 async fn listing_from_proxies(directory: &impl Directory) -> Result<Listed, Fault> {
     let mut listed = None;
     while listed.is_none() {
@@ -85,10 +79,9 @@ pub async fn list_granules(
     listing: Listing,
 ) -> Result<(), Fault> {
     let Listed { granules, more } = listing_from_proxies(&directory).await?;
-    ensured(
-        !granules.is_empty() || (listing == Listing::JustGranules && !more),
-        "a listing with workers or with more has a granule",
-    )?;
+    (!granules.is_empty() || (listing == Listing::JustGranules && !more))
+        .then_some(())
+        .ok_or_else(|| Fault::violated("a listing with workers or with more has a granule"))?;
     for (at, granule) in granules.iter().enumerate() {
         match listing {
             Listing::JustGranules => directory.keep(at, granule),
@@ -139,7 +132,9 @@ pub async fn granule_ranges(
         let room = room_for_granules(limit, found.len());
         for granule in granules.into_iter().take(room) {
             let is_ordered = found.last().is_none_or(|last| last.end <= granule.end);
-            ensured(is_ordered, "listed granules are ordered")?;
+            is_ordered
+                .then_some(())
+                .ok_or_else(|| Fault::violated("listed granules are ordered"))?;
             found.push(granule);
         }
         left = match more && found.len() as i32 != limit {
@@ -205,10 +200,10 @@ impl Harvest {
     pub fn gather(&mut self, chunk: &Chunk) -> Result<usize, Fault> {
         let Chunk { keys, prefix } = chunk;
         let overlap = self.kept.last().filter(|last| last.end != keys.begin);
-        ensured(
-            overlap.is_none_or(|last| last.end > keys.begin && last.end <= keys.end),
-            "a chunk follows or replaces the chunks before it",
-        )?;
+        overlap
+            .is_none_or(|last| last.end > keys.begin && last.end <= keys.end)
+            .then_some(())
+            .ok_or_else(|| Fault::violated("a chunk follows or replaces the chunks before it"))?;
         let superseded = match overlap {
             None => 0,
             Some(_) => {
@@ -217,10 +212,13 @@ impl Harvest {
             }
         };
         self.kept.truncate(self.kept.len() - superseded);
-        ensured(
-            self.kept.last().is_none_or(|last| last.end == keys.begin),
-            "the chunks that stay end where the new chunk begins",
-        )?;
+        self.kept
+            .last()
+            .is_none_or(|last| last.end == keys.begin)
+            .then_some(())
+            .ok_or_else(|| {
+                Fault::violated("the chunks that stay end where the new chunk begins")
+            })?;
         self.kept.push(keys.clone());
         let prefix = prefix.as_ref().map_or(0, Bytes::len);
         let reached = keys.end.slice(prefix.min(keys.end.len())..);
@@ -285,14 +283,12 @@ async fn mapping(reader: &impl Reader, request: &Request) -> Result<Vec<Shard>, 
     let keys = &request.keys;
     match (granules.first(), granules.last()) {
         (Some(first), Some(last)) => {
-            ensured(
-                first.begin <= keys.begin,
-                "the mapping covers the first key",
-            )?;
-            ensured(
-                more == (last.end < keys.end),
-                "a mapping that ends early has more",
-            )
+            (first.begin <= keys.begin)
+                .then_some(())
+                .ok_or_else(|| Fault::violated("the mapping covers the first key"))?;
+            (more == (last.end < keys.end))
+                .then_some(())
+                .ok_or_else(|| Fault::violated("a mapping that ends early has more"))
         }
         _ => Err(Fault::genuine(ErrorCode::BLOB_GRANULE_TRANSACTION_TOO_OLD)),
     }?;
@@ -301,11 +297,10 @@ async fn mapping(reader: &impl Reader, request: &Request) -> Result<Vec<Shard>, 
             reader.refuse_mapping();
             Err(Fault::genuine(ErrorCode::UNSUPPORTED_OPERATION))
         }
-        false => ensured(
-            granules.len() <= request.most_granules,
-            "a mapping keeps to its limit",
-        )
-        .map(|()| granules),
+        false => (granules.len() <= request.most_granules)
+            .then_some(())
+            .ok_or_else(|| Fault::violated("a mapping keeps to its limit"))
+            .map(|()| granules),
     }
 }
 
@@ -335,12 +330,16 @@ async fn read_granule(
         Either::Left((chunks, _)) => chunks,
         Either::Right((failed, _)) => failed.and(Err(Fault::genuine(ErrorCode::CONNECTION_FAILED))),
     }?;
-    ensured(!chunks.is_empty(), "a granule has a chunk")?;
+    (!chunks.is_empty())
+        .then_some(())
+        .ok_or_else(|| Fault::violated("a granule has a chunk"))?;
     let prefix = reader.tenant_prefix();
     let mut left = chunks.iter().enumerate();
     let mut fullness = Fullness::Open;
     while let (Fullness::Open, Some((at, chunk))) = (fullness, left.next()) {
-        ensured(chunk.prefix == prefix, "a chunk belongs to the tenant")?;
+        (chunk.prefix == prefix)
+            .then_some(())
+            .ok_or_else(|| Fault::violated("a chunk belongs to the tenant"))?;
         reader.gather(at, harvest.gather(chunk)?);
         fullness = harvest.fullness();
     }

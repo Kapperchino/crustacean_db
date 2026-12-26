@@ -1,6 +1,6 @@
 use crustacean_runtime::{eventual::Eventual, fault::Fault, host::Host, priority::Priority};
 
-use crate::desk::Desk;
+use crate::{commands::status, desk::Desk};
 
 const DELAY: &str = "\nWARNING: Long delay (Ctrl-C to interrupt)\n";
 const PATIENCE: f64 = 5.0;
@@ -16,10 +16,6 @@ impl<D: Desk> Alarm<D> {
         Self { desk, armed: None }
     }
 
-    pub fn armed(&self) -> Option<Eventual<()>> {
-        self.armed.clone()
-    }
-
     pub fn silence(&mut self) {
         self.armed.take().inspect(Eventual::cancel);
     }
@@ -29,7 +25,7 @@ impl<D: Desk> Alarm<D> {
         self.replace(async move {
             desk.host().pause(PATIENCE, Priority::DEFAULT_DELAY).await?;
             desk.warn(DELAY);
-            desk.show_status().await
+            status::greet(&desk).await
         });
     }
 

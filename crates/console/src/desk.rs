@@ -12,15 +12,15 @@ use crustacean_management::{
     ranges::Planner,
     replication::Surveyor,
 };
-use crustacean_runtime::{eventual::Eventual, fault::Fault, host::Operation};
+use crustacean_runtime::{fault::Fault, host::Operation};
 
 use crate::{
     commands::{
         blobs::{Deed, Force},
         feeds::Change,
+        metaclusters::{self, Restoration},
         tenancy::{Access, Listing, Room, Settings, Subject},
     },
-    session::Extent,
     switches::Chosen,
     text::printable_range,
 };
@@ -37,6 +37,13 @@ pub enum Place {
 pub enum Presence {
     Known,
     Missing,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(i32)]
+pub enum Versions {
+    Matching,
+    Mixed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -194,12 +201,45 @@ pub struct Granule {
     pub boundaries: Vec<Bytes>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(i32)]
 pub enum ClusterKind {
+    #[default]
     Standalone,
     Management,
     Data,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Registration {
+    pub kind: ClusterKind,
+    pub metacluster: Bytes,
+    pub cluster: Bytes,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ClusterSettings<'a> {
+    pub connection: Option<&'a [u8]>,
+    pub groups: Option<i32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reach {
+    Everywhere,
+    ManagementOnly,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Capacity {
+    pub clusters: i32,
+    pub groups: i32,
+    pub allocated: i32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Restored {
+    pub outcome: Result<(), Fault>,
+    pub messages: Vec<Bytes>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -238,13 +278,6 @@ pub trait Draft: Transaction {
     fn erase(&self, key: &[u8]) -> Result<(), Fault>;
 }
 
-pub struct Errand<'a, X: Draft> {
-    pub words: &'a [Bytes],
-    pub transaction: Option<X>,
-    pub extent: Extent,
-    pub alarm: Option<Eventual<()>>,
-}
-
 pub trait Desk: Clone + 'static {
     type Host: Surveyor + Clerk + Notary + Planner;
     type Transaction: Draft + Estimating;
@@ -262,7 +295,8 @@ pub trait Desk: Clone + 'static {
     fn remember(&self, line: &[u8]);
     fn interrupted(&self) -> Operation<()>;
     fn connected(&self) -> Operation<()>;
-    fn show_status(&self) -> Operation<()>;
+    fn status(&self) -> Operation<Option<Bytes>>;
+    fn versions(&self) -> Versions;
     fn unique_id(&self) -> Uid;
     fn letters(&self, count: usize) -> String;
     fn reboot(&self, addresses: &[u8], reboot: Reboot) -> Operation<u64>;
@@ -281,7 +315,27 @@ pub trait Desk: Clone + 'static {
         range: &KeyRange,
         count: i32,
     ) -> Operation<Vec<HotRange>>;
-    fn cluster_kind(&self, registration: &[u8]) -> Result<ClusterKind, Fault>;
+    fn registration(&self, stored: &[u8]) -> Operation<Registration>;
+    fn check_connection(&self, text: &[u8]) -> Result<(), Fault>;
+    fn create_metacluster(&self, name: &[u8], prefix: i64) -> Operation<Option<Bytes>>;
+    fn decommission_metacluster(&self) -> Operation<()>;
+    fn register_cluster(&self, name: &[u8], settings: &ClusterSettings<'_>) -> Operation<()>;
+    fn remove_cluster(
+        &self,
+        name: &[u8],
+        kind: ClusterKind,
+        force: metaclusters::Force,
+    ) -> Operation<Reach>;
+    fn restore_cluster(&self, restoration: &Restoration<'_>) -> Operation<Restored>;
+    fn configure_cluster(
+        &self,
+        transaction: &Self::Transaction,
+        name: &[u8],
+        settings: &ClusterSettings<'_>,
+    ) -> Operation<()>;
+    fn list_clusters(&self, begin: &[u8], end: &[u8], limit: i32) -> Operation<Vec<Bytes>>;
+    fn cluster(&self, name: &[u8]) -> Operation<Bytes>;
+    fn metacluster_capacity(&self, transaction: &Self::Transaction) -> Operation<Capacity>;
     fn order_tenant(&self, order: &TenantOrder<'_>) -> Operation<()>;
     fn list_tenants(&self, listing: &Listing) -> Operation<Vec<Bytes>>;
     fn tenant(
@@ -343,7 +397,6 @@ pub trait Desk: Clone + 'static {
     fn scan_record(&self, stored: &[u8], scan: Scan) -> Result<Bytes, Fault>;
     fn schema(&self) -> Result<Bytes, Fault>;
     fn canonical(&self, place: &[u8]) -> Result<Bytes, Fault>;
-    fn delegate(&self, errand: Errand<'_, Self::Transaction>) -> Operation<Verdict>;
 
     fn tell(&self, text: &str) {
         self.say(text.as_bytes());

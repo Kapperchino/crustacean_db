@@ -255,6 +255,9 @@ void crustacean_note_close(TraceEvent* note) {
 	delete note;
 }
 
+void crustacean_request_drop(CrustaceanAsked* request) {
+	delete request;
+}
 void crustacean_future_release(Future<Void>* future) {
 	delete future;
 }

@@ -2,6 +2,7 @@ use bytes::Bytes;
 use crustacean_runtime::{
     fault::Fault,
     host::{Host, Operation},
+    question::Question,
 };
 
 use crate::{generation::Generation, identity::Identity, leader::Leader, register::Register};
@@ -12,13 +13,13 @@ pub trait Coordinators: Clone + 'static {
     fn host(&self) -> &Self::Host;
     fn fresh_identity(&self) -> Identity;
     fn count(&self) -> usize;
-    fn read(&self, coordinator: usize, generation: Generation) -> Operation<Register>;
+    fn read(&self, coordinator: usize, generation: Generation) -> Question<Register>;
     fn write(
         &self,
         coordinator: usize,
         generation: Generation,
         value: &Bytes,
-    ) -> Operation<Generation>;
+    ) -> Question<Generation>;
     fn stand(
         &self,
         coordinator: usize,

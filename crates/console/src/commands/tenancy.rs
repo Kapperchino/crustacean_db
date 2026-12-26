@@ -12,7 +12,7 @@ use futures::try_join;
 
 use crate::{
     commands::attempts::{attempt_and_describe, complaint},
-    desk::{ClusterKind, Desk, Place, TenantOrder, Verdict},
+    desk::{ClusterKind, Desk, Place, Registration, TenantOrder, Verdict},
     number,
     text::{before_nul, printable},
 };
@@ -147,13 +147,13 @@ enum Unsetting {
     Unknown,
 }
 
-struct Split<'a> {
-    name: &'a [u8],
-    value: Option<&'a [u8]>,
+pub struct Split<'a> {
+    pub name: &'a [u8],
+    pub value: Option<&'a [u8]>,
 }
 
 impl<'a> Split<'a> {
-    fn of(word: &'a [u8]) -> Self {
+    pub fn of(word: &'a [u8]) -> Self {
         let place = word.iter().position(|letter| *letter == b'=');
         Self {
             name: &word[..place.unwrap_or(word.len())],
@@ -275,7 +275,7 @@ fn read_settings(words: &[Bytes], end: usize, unsetting: Unsetting) -> Result<Se
     }
 }
 
-fn bounded(word: &[u8], least: i32) -> Option<i32> {
+pub fn bounded(word: &[u8], least: i32) -> Option<i32> {
     let number = number::whole(word)? as i32;
     (number >= least).then_some(number)
 }
@@ -344,14 +344,22 @@ impl Listing {
     }
 }
 
+pub async fn registration<D: Desk>(
+    desk: &D,
+    transaction: &D::Transaction,
+) -> Result<Registration, Fault> {
+    match transaction.property(REGISTRATION).await? {
+        None => Ok(Registration::default()),
+        Some(stored) => desk.registration(&stored).await,
+    }
+}
+
 pub async fn cluster_kind<D: Desk>(
     desk: &D,
     transaction: &D::Transaction,
 ) -> Result<ClusterKind, Fault> {
-    match transaction.property(REGISTRATION).await? {
-        None => Ok(ClusterKind::Standalone),
-        Some(stored) => desk.cluster_kind(&stored),
-    }
+    let known = registration(desk, transaction).await?;
+    Ok(known.kind)
 }
 
 fn apply(
@@ -1003,6 +1011,7 @@ mod tests {
     #[test]
     fn a_short_lock_id_is_padded() {
         assert_eq!(padded_id(b"1f"), Ok(Uid([0, 31])));
-        assert!(padded_id(b"nonsense").is_err());
+        assert_eq!(padded_id(b"nonsense").ok(), Some(Uid::default()));
+        assert!(padded_id(&[b'1'; 33]).is_err());
     }
 }

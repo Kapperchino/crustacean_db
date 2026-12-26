@@ -158,6 +158,15 @@ CrustaceanOperation* toOperation(Future<T> future) {
 	return awaited(future);
 }
 
+struct CrustaceanAsked {
+	virtual ~CrustaceanAsked() {}
+};
+template <class Request>
+struct CrustaceanAskedOf final : CrustaceanAsked {
+	explicit CrustaceanAskedOf(const Request& request) : request(request) {}
+	const Request request;
+};
+
 class IAsyncFile;
 CrustaceanOperation* crustaceanOpened(Future<Reference<IAsyncFile>>);
 

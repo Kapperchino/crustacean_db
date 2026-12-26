@@ -135,6 +135,7 @@ mod reign;
 mod relocations;
 mod replica;
 mod replica_agency;
+mod request;
 mod resolver;
 mod rest;
 mod restoration;

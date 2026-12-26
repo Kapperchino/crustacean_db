@@ -2,7 +2,7 @@ use std::fmt::{Display, Formatter, Result as Formatted};
 
 use bytes::Bytes;
 use crustacean_core::{key::KeyRange, selector::KeySelector, version::Version};
-use crustacean_runtime::{event::Value, fault::Fault, host::Operation};
+use crustacean_runtime::{event::Value, fault::Fault, host::Operation, question::Question};
 
 use crate::{
     measure::{Sample, SizeBounds, SplitRules},
@@ -191,13 +191,12 @@ pub trait Cluster: 'static {
     fn storage_servers(&self) -> Operation<usize>;
     fn custom_ranges(&self) -> Operation<Vec<CustomRange>>;
     fn twin_of(&self, id: ServerId) -> Option<Self::Server>;
-    fn pages(&self, servers: &[Self::Server], query: &Query)
-    -> Operation<Vec<Result<Page, Fault>>>;
+    fn pages(&self, servers: &[Self::Server], query: &Query) -> Question<Vec<Result<Page, Fault>>>;
     fn loads(
         &self,
         servers: &[Self::Server],
         range: &KeyRange,
-    ) -> Operation<Vec<Result<Load, Fault>>>;
+    ) -> Question<Vec<Result<Load, Fault>>>;
     fn split_points(&self, range: &KeyRange, limit: Load, estimated: Load) -> Operation<usize>;
     fn size_bounds(&self, range: &KeyRange, database_size: f64) -> SizeBounds;
     fn sample(&self, row: &Row) -> Sample;

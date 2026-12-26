@@ -13,7 +13,7 @@ use crustacean_coordination::{
     state::{Lag, Slowness, StateSettings},
 };
 use crustacean_exported::exported;
-use crustacean_runtime::{fault::Fault, host::Operation};
+use crustacean_runtime::{fault::Fault, host::Operation, question::Question};
 use futures::{FutureExt, TryFutureExt};
 
 use crate::{
@@ -24,6 +24,7 @@ use crate::{
     memory::Items,
     message::asked,
     queue::shared,
+    request::{RawRequest, questioned},
 };
 
 type State = MovableState<FlowCoordinators>;
@@ -52,12 +53,14 @@ unsafe extern "C-unwind" {
         coordinators: *mut RawCoordinators,
         coordinator: usize,
         generation: Items<u8>,
+        request: *mut *mut RawRequest,
     ) -> *mut RawOperation;
     fn crustacean_coordinators_write(
         coordinators: *mut RawCoordinators,
         coordinator: usize,
         generation: Items<u8>,
         value: Items<u8>,
+        request: *mut *mut RawRequest,
     ) -> *mut RawOperation;
     fn crustacean_coordinators_stand(
         coordinators: *mut RawCoordinators,
@@ -131,12 +134,16 @@ impl Coordinators for FlowCoordinators {
         unsafe { crustacean_coordinators_count(self.0.0) }
     }
 
-    fn read(&self, coordinator: usize, generation: Generation) -> Operation<Register> {
+    fn read(&self, coordinator: usize, generation: Generation) -> Question<Register> {
         let generation = generation.encoded();
         let generation = Items::from(generation.as_slice());
-        asked(unsafe { crustacean_coordinators_read(self.0.0, coordinator, generation) })
+        questioned(|request| {
+            asked(unsafe {
+                crustacean_coordinators_read(self.0.0, coordinator, generation, request)
+            })
             .map_ok(|Snapshot(register)| register)
             .boxed_local()
+        })
     }
 
     fn write(
@@ -144,11 +151,15 @@ impl Coordinators for FlowCoordinators {
         coordinator: usize,
         generation: Generation,
         value: &Bytes,
-    ) -> Operation<Generation> {
+    ) -> Question<Generation> {
         let generation = generation.encoded();
         let generation = Items::from(generation.as_slice());
         let value = Items::from(value.as_ref());
-        asked(unsafe { crustacean_coordinators_write(self.0.0, coordinator, generation, value) })
+        questioned(|request| {
+            asked(unsafe {
+                crustacean_coordinators_write(self.0.0, coordinator, generation, value, request)
+            })
+        })
     }
 
     fn stand(

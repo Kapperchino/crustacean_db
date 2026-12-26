@@ -579,7 +579,8 @@ const StorageServerInterface* crustacean_scan_cluster_twin(const CrustaceanScanC
 }
 CrustaceanOperation* crustacean_scan_cluster_pages(const CrustaceanScanCluster* cluster,
                                               CrustaceanScanServers servers,
-                                              CrustaceanScanQuery query) {
+                                              CrustaceanScanQuery query,
+                                                   CrustaceanAsked** kept) {
 	GetKeyValuesRequest request;
 	request.begin = KeySelectorRef(KeyRef(request.arena, toRef(query.begin)), query.orEqual, query.offset);
 	request.end = firstGreaterOrEqual(KeyRef(request.arena, toRef(query.end)));
@@ -587,7 +588,7 @@ CrustaceanOperation* crustacean_scan_cluster_pages(const CrustaceanScanCluster* 
 	request.limitBytes = query.size.bytes;
 	request.version = query.version;
 	request.tags = TagSet();
-	return packed<Pages>(guarded([&] {
+	auto* pages = packed<Pages>(guarded([&] {
 		std::vector<Future<ErrorOr<GetKeyValuesReply>>> replies;
 		for (const StorageServerInterface* server : servers) {
 			resetReply(request);
@@ -598,13 +599,15 @@ CrustaceanOperation* crustacean_scan_cluster_pages(const CrustaceanScanCluster* 
 		}
 		return getAll(replies);
 	}));
+	*kept = new CrustaceanAskedOf<GetKeyValuesRequest>(request);
+	return pages;
 }
-CrustaceanOperation* crustacean_scan_cluster_loads(CrustaceanScanServers servers, CrustaceanSpan range) {
+CrustaceanOperation* crustacean_scan_cluster_loads(CrustaceanScanServers servers, CrustaceanSpan range, CrustaceanAsked** kept) {
 	WaitMetricsRequest request;
 	request.keys = KeyRangeRef(request.arena, toRange(range));
 	request.max.bytes = -1;
 	request.min.bytes = 0;
-	return packed<Loads>(guarded([&] {
+	auto* loads = packed<Loads>(guarded([&] {
 		std::vector<Future<ErrorOr<StorageMetrics>>> replies;
 		for (const StorageServerInterface* server : servers) {
 			resetReply(request);
@@ -612,6 +615,8 @@ CrustaceanOperation* crustacean_scan_cluster_loads(CrustaceanScanServers servers
 		}
 		return getAll(replies);
 	}));
+	*kept = new CrustaceanAskedOf<WaitMetricsRequest>(request);
+	return loads;
 }
 CrustaceanOperation* crustacean_scan_cluster_split_points(const CrustaceanScanCluster* cluster,
                                                      CrustaceanSpan range,

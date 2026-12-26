@@ -1,0 +1,109 @@
+Using cluster file `/etc/fdb.cluster'.
+
+Could not communicate with all of the coordination servers.
+  The database will remain operational as long as we
+  can connect to a quorum of servers, however the fault
+  tolerance of the system is reduced as long as the
+  servers remain disconnected.
+
+  10.0.0.1:4500  (reachable)
+  10.0.0.2:4500:tls  (unreachable)
+
+A message for the operator that is long enough to need more than one line on an
+eighty column screen.
+
+And a second line.
+
+6 client(s) reported: Slow client.
+  1.1.1.1:1
+  1.1.1.1:2
+  1.1.1.1:3
+  1.1.1.1:4
+  ...
+
+Shown.
+
+Configuration:
+  Redundancy mode        - triple
+  Storage engine         - memory-1
+  Log engine             - ssd-2
+  Blob granules          - enabled
+  Encryption at-rest     - disabled
+  Coordinators           - 2
+  Exclusions             - 1 (type `exclude' for details)
+  Desired Logs           - 4
+  TSS                    - 1/2
+  TSS Storage Engine     - ssd-redwood-1
+  Usable Regions         - 2
+  Regions: 
+    Primary -
+        Datacenter                    - west
+        Satellite datacenters         - mid, far
+        Satellite Redundancy Mode     - one_satellite_double
+        Satellite Logs                - 3
+    Remote -
+        Datacenter                    - east
+
+Cluster:
+  FoundationDB processes - 4 (less 1 excluded; 1 with errors)
+  Zones                  - 3 (less 1 excluded)
+  Machines               - 2 (less 1 excluded)
+  Memory availability    - 8.0 GB per process on machine with least available
+  Retransmissions rate   - 3 Hz
+  Fault Tolerance        - -1 machines
+
+  Warning: the database may have data loss and availability loss. Please restart following tlog interfaces, otherwise storage servers may never be able to catch up.
+  Current log epoch: 7 begin: 100 end: (unknown), missing log interfaces(id,address): l1,10.0.0.1:4500 
+
+
+Data:
+  Replication health     - HEALING: Restoring replication factor
+  Moving data            - 1.750 GB
+  Sum of key-value sizes - 2.500 TB
+  Disk space used        - 7 MB
+
+Storage wiggle:
+  Wiggle server addresses- 10.0.0.1:4500
+  Wiggle server count    - 1
+
+Operating space:
+  Storage server         - 123.5 GB free on most full server
+  Log server             - 0.0 GB free on most full server
+
+Workload:
+  Read rate              - 13 Hz
+  Write rate             - 0 Hz
+  Transactions started   - 3 Hz
+  Transactions committed - unknown
+  Conflict rate          - 2 Hz
+  Performance limited by process: Log server write queue.
+  Most limiting process: 10.0.0.1:4500
+
+1 FoundationDB processes reported unable to update cluster file:
+  10.0.0.2:4500:tls
+
+Backup and DR:
+  Running backups        - 1
+  Running DRs            - 1 as secondary
+
+Running backup tags:
+  default                - 0123
+
+Running DR tags (as secondary):
+  copy                  
+
+Process performance details:
+  10.0.0.1:4500          ( 26% cpu; 40% machine; 0.250 Gbps;  3% disk IO; 3.0 GB / 8.0 GB RAM  )
+  [::1]:4501             (no metrics available)
+  nowhere                (invalid IP address or port)
+  10.0.0.2:4500:tls      ( 26% cpu;  3% disk IO; 3.0 GB / 8.0 GB RAM  )
+    Last logged error: Unable to update cluster file.
+
+Blob Granules:
+  Number of Workers      - 3
+  Number of Key Ranges   - 4
+  Restorable log version - 5 - 9
+
+WARNING: type `configure memory' to switch to a safer method of persisting data on the transaction logs.
+
+WARNING: Data distribution is currently turned on but one or both of shard size and read-load based balancing are disabled. Ignore code: 0x3

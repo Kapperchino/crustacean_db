@@ -3,9 +3,12 @@ use std::{
     collections::BTreeSet,
     fmt::{Display, Formatter, Result},
     net::{Ipv4Addr, Ipv6Addr},
+    str::FromStr,
 };
 
 pub const ENCRYPTED: u16 = 2;
+const ENCRYPTED_ENDING: &str = ":tls";
+const HOSTNAME_ENDING: &str = "(fromHostname)";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Ip {
@@ -60,13 +63,45 @@ impl Display for Address {
     fn fmt(&self, formatter: &mut Formatter) -> Result {
         let encryption = match self.flags & ENCRYPTED {
             0 => "",
-            _ => ":tls",
+            _ => ENCRYPTED_ENDING,
         };
         let origin = match self.origin {
             Origin::Literal => "",
-            Origin::Hostname => "(fromHostname)",
+            Origin::Hostname => HOSTNAME_ENDING,
         };
         write!(formatter, "{}:{}{encryption}{origin}", self.ip, self.port)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Unreadable;
+
+impl FromStr for Address {
+    type Err = Unreadable;
+
+    fn from_str(text: &str) -> std::result::Result<Self, Unreadable> {
+        let (text, origin) = match text.split_once(HOSTNAME_ENDING) {
+            Some((text, _)) => (text, Origin::Hostname),
+            None => (text, Origin::Literal),
+        };
+        let (text, flags) = match text.strip_suffix(ENCRYPTED_ENDING) {
+            Some(text) => (text, ENCRYPTED),
+            None => (text, 0),
+        };
+        let (host, port) = text.rsplit_once(':').ok_or(Unreadable)?;
+        let bracketed = host
+            .strip_prefix('[')
+            .and_then(|host| host.strip_suffix(']'));
+        let ip = match bracketed {
+            Some(host) => host.parse::<Ipv6Addr>().map(|ip| Ip::Six(ip.octets())),
+            None => host.parse::<Ipv4Addr>().map(|ip| Ip::Four(ip.to_bits())),
+        };
+        Ok(Self {
+            flags,
+            ip: ip.map_err(|_| Unreadable)?,
+            port: port.parse().map_err(|_| Unreadable)?,
+            origin,
+        })
     }
 }
 

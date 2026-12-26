@@ -219,35 +219,28 @@ fn admitted(judged: Result<Answer, Answer>) -> Verdict {
     judged.unwrap_or_else(|refusal| refusal).into()
 }
 
-fn unless(stops: bool, answer: Answer) -> Result<(), Answer> {
-    match stops {
-        true => Err(answer),
-        false => Ok(()),
-    }
-}
-
-fn unless_refused(stops: bool, code: ErrorCode) -> Result<(), Answer> {
-    unless(stops, Answer::Refused(code))
-}
-
 impl Caller<'_> {
     fn may_write(&self) -> Result<(), Answer> {
-        unless(self.stage == Stage::Committing, Answer::UsedDuringCommit)
+        (self.stage != Stage::Committing)
+            .then_some(())
+            .ok_or(Answer::UsedDuringCommit)
     }
 
     fn may_read(&self) -> Result<(), Answer> {
         self.may_write()?;
-        unless(self.stage == Stage::Reset, Answer::AlreadyReset)
+        (self.stage != Stage::Reset)
+            .then_some(())
+            .ok_or(Answer::AlreadyReset)
     }
 
     fn ends_of_reads_hold<'a>(
         &self,
         keys: impl IntoIterator<Item = &'a [u8]>,
     ) -> Result<(), Answer> {
-        unless_refused(
-            keys.into_iter().any(|key| key > self.end_of_reads),
-            ErrorCode::KEY_OUTSIDE_LEGAL_RANGE,
-        )
+        keys.into_iter()
+            .all(|key| key <= self.end_of_reads)
+            .then_some(())
+            .ok_or(Answer::Refused(ErrorCode::KEY_OUTSIDE_LEGAL_RANGE))
     }
 
     fn claimed(&self, size: usize) -> usize {
@@ -286,16 +279,17 @@ impl Caller<'_> {
 
     fn read(&self, key: &[u8]) -> Result<Answer, Answer> {
         match self.writer.api_version >= FIRST_API_THAT_READS_SPECIAL_KEYS {
-            true => unless(is_special(key), Answer::SpecialKeys),
+            true => (!is_special(key)).then_some(()).ok_or(Answer::SpecialKeys),
             false => Legacy::read(key).map_or(Ok(()), |legacy| Err(Answer::Legacy(legacy))),
         }?;
         self.may_read()?;
-        unless_refused(
-            key >= self.end_of_reads && key != METADATA_VERSION,
-            ErrorCode::KEY_OUTSIDE_LEGAL_RANGE,
-        )?;
+        (key < self.end_of_reads || key == METADATA_VERSION)
+            .then_some(())
+            .ok_or(Answer::Refused(ErrorCode::KEY_OUTSIDE_LEGAL_RANGE))?;
         let longest = self.writer.limits.longest(key, Addressing::Raw);
-        unless(key.len() > longest, Answer::Nothing)?;
+        (key.len() <= longest)
+            .then_some(())
+            .ok_or(Answer::Nothing)?;
         Ok(Answer::Proceed)
     }
 
@@ -307,19 +301,19 @@ impl Caller<'_> {
 
     fn watch(&self, key: &[u8]) -> Result<Answer, Answer> {
         self.may_read()?;
-        unless_refused(
-            self.own_writes == OwnWrites::Ignored,
-            ErrorCode::WATCHES_DISABLED,
-        )?;
+        (self.own_writes == OwnWrites::Shown)
+            .then_some(())
+            .ok_or(Answer::Refused(ErrorCode::WATCHES_DISABLED))?;
         let is_beyond_reads = key >= self.end_of_reads
             && key != METADATA_VERSION
             && self.writer.api_version >= FIRST_API_WITH_STRICT_RANGES;
-        unless_refused(
-            key >= SPECIAL_KEYS || is_beyond_reads,
-            ErrorCode::KEY_OUTSIDE_LEGAL_RANGE,
-        )?;
+        (key < SPECIAL_KEYS && !is_beyond_reads)
+            .then_some(())
+            .ok_or(Answer::Refused(ErrorCode::KEY_OUTSIDE_LEGAL_RANGE))?;
         let longest = self.writer.limits.longest(key, self.writer.addressing);
-        unless_refused(key.len() > longest, ErrorCode::KEY_TOO_LARGE)?;
+        (key.len() <= longest)
+            .then_some(())
+            .ok_or(Answer::Refused(ErrorCode::KEY_TOO_LARGE))?;
         Ok(Answer::Proceed)
     }
 
@@ -327,13 +321,14 @@ impl Caller<'_> {
         self.may_write()?;
         let is_special =
             is_special(key) && self.writer.api_version >= FIRST_API_THAT_WRITES_SPECIAL_KEYS;
-        unless(is_special, Answer::SpecialKeys)?;
-        unless_refused(
-            key >= self.writer.first_forbidden_key,
-            ErrorCode::KEY_OUTSIDE_LEGAL_RANGE,
-        )?;
+        (!is_special).then_some(()).ok_or(Answer::SpecialKeys)?;
+        (key < self.writer.first_forbidden_key)
+            .then_some(())
+            .ok_or(Answer::Refused(ErrorCode::KEY_OUTSIDE_LEGAL_RANGE))?;
         let longest = self.writer.limits.longest(key, Addressing::Raw);
-        unless(key.len() > longest, Answer::Nothing)?;
+        (key.len() <= longest)
+            .then_some(())
+            .ok_or(Answer::Nothing)?;
         let size = 2 * key.len() + 1;
         Ok(match self.own_writes {
             OwnWrites::Ignored => Answer::Proceed.into(),
@@ -362,10 +357,9 @@ impl Caller<'_> {
     }
 
     fn read_granules(&self, begin: &[u8], end: &[u8]) -> Result<Verdict, Answer> {
-        unless_refused(
-            self.own_writes == OwnWrites::Shown,
-            ErrorCode::BLOB_GRANULE_NO_RYW,
-        )?;
+        (self.own_writes == OwnWrites::Ignored)
+            .then_some(())
+            .ok_or(Answer::Refused(ErrorCode::BLOB_GRANULE_NO_RYW))?;
         self.survey(begin, end)
     }
 
@@ -389,10 +383,9 @@ impl Caller<'_> {
     }
 
     fn ends_of_writes_hold(&self, begin: &[u8], end: &[u8]) -> Result<(), Answer> {
-        unless_refused(
-            begin.max(end) > self.writer.first_forbidden_key,
-            ErrorCode::KEY_OUTSIDE_LEGAL_RANGE,
-        )
+        (begin.max(end) <= self.writer.first_forbidden_key)
+            .then_some(())
+            .ok_or(Answer::Refused(ErrorCode::KEY_OUTSIDE_LEGAL_RANGE))
     }
 
     fn claim_write(&self, begin: &[u8], end: &[u8]) -> Result<Verdict, Answer> {
@@ -415,7 +408,7 @@ impl Caller<'_> {
         let is_special = SPECIAL_KEYS <= begin
             && end <= END_OF_SPECIAL_KEYS
             && self.writer.api_version >= FIRST_API_THAT_WRITES_SPECIAL_KEYS;
-        unless(is_special, Answer::SpecialKeys)?;
+        (!is_special).then_some(()).ok_or(Answer::SpecialKeys)?;
         self.ends_of_writes_hold(begin, end)?;
         let size = begin.len() + end.len();
         let answer = match self.own_writes {
@@ -449,16 +442,25 @@ impl Caller<'_> {
 
     fn scanned(&self, scan: &Scan<'_>) -> Result<Answer, Answer> {
         match self.writer.api_version >= FIRST_API_THAT_READS_SPECIAL_KEYS {
-            true => unless(scan.is_special(), Answer::SpecialKeys),
+            true => (!scan.is_special())
+                .then_some(())
+                .ok_or(Answer::SpecialKeys),
             false => {
                 Legacy::scanned(scan.begin.key).map_or(Ok(()), |legacy| Err(Answer::Legacy(legacy)))
             }
         }?;
         self.may_read()?;
         self.ends_of_reads_hold([scan.begin.key, scan.end.key])?;
-        unless(scan.extent.is_reached(), Answer::Exhausted)?;
-        unless_refused(!scan.extent.is_valid(), ErrorCode::RANGE_LIMITS_INVALID)?;
-        unless(scan.begin.reaches(&scan.end), Answer::Inverted)?;
+        (!scan.extent.is_reached())
+            .then_some(())
+            .ok_or(Answer::Exhausted)?;
+        scan.extent
+            .is_valid()
+            .then_some(())
+            .ok_or(Answer::Refused(ErrorCode::RANGE_LIMITS_INVALID))?;
+        (!scan.begin.reaches(&scan.end))
+            .then_some(())
+            .ok_or(Answer::Inverted)?;
         Ok(Answer::Proceed)
     }
 
@@ -477,19 +479,17 @@ impl Caller<'_> {
     }
 
     fn may_set(&self, key: &[u8]) -> Result<(), Answer> {
-        unless(
-            key == METADATA_VERSION,
-            Answer::Impossible(ErrorCode::CLIENT_INVALID_OPERATION),
-        )?;
+        (key != METADATA_VERSION)
+            .then_some(())
+            .ok_or(Answer::Impossible(ErrorCode::CLIENT_INVALID_OPERATION))?;
         match self.writer.api_version >= FIRST_API_THAT_WRITES_SPECIAL_KEYS {
-            true => unless(is_special(key), Answer::SpecialKeys),
+            true => (!is_special(key)).then_some(()).ok_or(Answer::SpecialKeys),
             false => Legacy::written(key).map_or(Ok(()), |legacy| Err(Answer::Legacy(legacy))),
         }?;
         self.may_write()?;
-        unless_refused(
-            key >= self.writer.first_forbidden_key,
-            ErrorCode::KEY_OUTSIDE_LEGAL_RANGE,
-        )
+        (key < self.writer.first_forbidden_key)
+            .then_some(())
+            .ok_or(Answer::Refused(ErrorCode::KEY_OUTSIDE_LEGAL_RANGE))
     }
 
     fn mutation_weight(&self, stored: usize, conflict: usize) -> i64 {

@@ -4,6 +4,7 @@ use crustacean_runtime::{
     event::{Event, Severity},
     fault::Fault,
     host::Host,
+    question::Question,
 };
 
 use crate::{
@@ -94,7 +95,8 @@ async fn read<H: Host, C: Cluster>(
         end: end.clone(),
         size: inspection.cluster.limits().locations,
     };
-    let pages = inspection.cluster.pages(&holding.servers, &query).await?;
+    let Question { answer, .. } = inspection.cluster.pages(&holding.servers, &query);
+    let pages = answer.await?;
     let mut answers = holding
         .servers
         .iter()

@@ -182,23 +182,22 @@ impl From<Refusal> for ErrorCode {
     }
 }
 
-fn required(holds: bool, refusal: Refusal) -> Result<(), Refusal> {
-    holds.then_some(()).ok_or(refusal)
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Parameter<'a>(pub Option<&'a [u8]>);
 
 impl<'a> Parameter<'a> {
     pub fn absent(self) -> Result<(), Refusal> {
-        required(self.0.is_none_or(<[u8]>::is_empty), Refusal::BadValue)
+        self.0
+            .is_none_or(<[u8]>::is_empty)
+            .then_some(())
+            .ok_or(Refusal::BadValue)
     }
 
     pub fn filled(self) -> Result<(), Refusal> {
-        required(
-            self.0.is_some_and(|value| !value.is_empty()),
-            Refusal::BadValue,
-        )
+        self.0
+            .is_some_and(|value| !value.is_empty())
+            .then_some(())
+            .ok_or(Refusal::BadValue)
     }
 
     pub fn present(self) -> Result<&'a [u8], Refusal> {
@@ -242,35 +241,52 @@ impl Wish {
             Self::LimitRetryDelay => limited(Right::LimitRetryDelay, 0..=LARGEST_NUMBER),
             Self::LimitSize => limited(Right::LimitSize, SMALLEST_SIZE_LIMIT..=largest_size),
             Self::LimitLoggedFields => limited(Right::LimitLoggedFields, -1..=LARGEST_NUMBER)
-                .and_then(|grant| required(grant.amount != 0, Refusal::BadValue).map(|()| grant)),
+                .and_then(|grant| {
+                    (grant.amount != 0)
+                        .then_some(())
+                        .ok_or(Refusal::BadValue)
+                        .map(|()| grant)
+                }),
             Self::Unchecked(right) => Ok(right.into()),
             Self::WithoutValue(right) => parameter.absent().map(|()| right.into()),
             Self::WithValue(right) => parameter.present().map(|_| right.into()),
             Self::InitializeDatabase => {
                 parameter.absent()?;
                 let is_fresh = !standing.holds(Question::HasReadVersion);
-                required(is_fresh, Refusal::ReadVersionKnown).map(|()| Right::StartAtZero.into())
+                is_fresh
+                    .then_some(())
+                    .ok_or(Refusal::ReadVersionKnown)
+                    .map(|()| Right::StartAtZero.into())
             }
             Self::AccessRawKeys => {
                 parameter.absent()?;
                 let is_free = !standing.holds(Question::HasTenant);
-                required(is_free, Refusal::RawForTenant).map(|()| Right::AccessRawKeys.into())
+                is_free
+                    .then_some(())
+                    .ok_or(Refusal::RawForTenant)
+                    .map(|()| Right::AccessRawKeys.into())
             }
             Self::NameLog => {
                 let name = parameter.present()?;
                 let is_name = (1..=LONGEST_NAME_OF_A_LOG).contains(&name.len());
-                required(is_name, Refusal::BadValue)?;
+                is_name.then_some(()).ok_or(Refusal::BadValue)?;
                 name_of_log(standing).map(Grant::from)
             }
             Self::Log => {
                 parameter.absent()?;
                 let is_named = standing.holds(Question::HasNamedLog);
-                required(is_named, Refusal::LogUnnamed).map(|()| Right::StartLog.into())
+                is_named
+                    .then_some(())
+                    .ok_or(Refusal::LogUnnamed)
+                    .map(|()| Right::StartLog.into())
             }
             Self::IdentifyCommit => {
                 let len = parameter.present()?.len();
                 let is_id = (SHORTEST_IDEMPOTENCY_ID..=LONGEST_IDEMPOTENCY_ID).contains(&len);
-                required(is_id, Refusal::BadIdempotencyId).map(|()| Right::IdentifyCommit.into())
+                is_id
+                    .then_some(())
+                    .ok_or(Refusal::BadIdempotencyId)
+                    .map(|()| Right::IdentifyCommit.into())
             }
             Self::IdentifyCommitAutomatically => {
                 parameter.absent()?;
@@ -291,17 +307,22 @@ impl Wish {
             Self::UseProvisionalProxies => {
                 parameter.absent()?;
                 let is_free = !standing.holds(Question::HasResolvedTenant);
-                required(is_free, Refusal::ProvisionalForTenant)
+                is_free
+                    .then_some(())
+                    .ok_or(Refusal::ProvisionalForTenant)
                     .map(|()| Right::UseProvisionalProxies.into())
             }
             Self::AdoptSpanParent => {
                 let is_span = parameter.present()?.len() == SERIALIZED_SPAN;
-                required(is_span, Refusal::BadValue).map(|()| Right::AdoptSpanParent.into())
+                is_span
+                    .then_some(())
+                    .ok_or(Refusal::BadValue)
+                    .map(|()| Right::AdoptSpanParent.into())
             }
             Self::UseVersionCache => {
                 parameter.absent()?;
                 let is_shared = !standing.holds(Question::LacksSharedVersions);
-                required(is_shared, Refusal::NoSharedVersions)?;
+                is_shared.then_some(()).ok_or(Refusal::NoSharedVersions)?;
                 Ok(Grant::from(match standing.holds(Question::HasFailed) {
                     true => Right::Nothing,
                     false => Right::UseVersionCache,

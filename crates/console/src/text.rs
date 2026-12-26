@@ -40,16 +40,37 @@ pub fn before_nul(text: &[u8]) -> &[u8] {
     &text[..end.unwrap_or(text.len())]
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Breaks {
+    Dropped,
+    Kept,
+}
+
 struct Wrapping {
+    breaks: Breaks,
     start: usize,
     space: Option<usize>,
-    lines: String,
+    lines: Vec<u8>,
 }
 
 impl Wrapping {
-    fn advance(mut self, text: &str, at: usize) -> Self {
-        let letter = text.as_bytes().get(at);
+    fn new(breaks: Breaks) -> Self {
+        Self {
+            breaks,
+            start: 0,
+            space: None,
+            lines: Vec::new(),
+        }
+    }
+
+    fn wrap(self, text: &[u8]) -> Vec<u8> {
+        let ends = 1..=text.len();
+        ends.fold(self, |wrapping, at| wrapping.advance(text, at))
+            .lines
+    }
+
+    fn advance(mut self, text: &[u8], at: usize) -> Self {
+        let letter = text.get(at);
         let is_end = matches!(letter, None | Some(b'\n'));
         if is_end || letter == Some(&b' ') {
             self.space = Some(at);
@@ -60,20 +81,24 @@ impl Wrapping {
         }
     }
 
-    fn turn(mut self, text: &str, at: usize) -> Self {
+    fn turn(mut self, text: &[u8], at: usize) -> Self {
         let end = self.space.take().unwrap_or(at);
-        self.lines.push_str(&text[self.start..end]);
-        self.lines.push('\n');
-        let is_blank = matches!(text.as_bytes().get(end), Some(b' ' | b'\n'));
+        self.lines.extend_from_slice(&text[self.start..end]);
+        self.lines.push(b'\n');
+        let is_blank = matches!(
+            (text.get(end), self.breaks),
+            (Some(b' '), _) | (Some(b'\n'), Breaks::Dropped)
+        );
         self.start = end + usize::from(is_blank);
         self
     }
 }
 
 pub fn wrapped(text: &str) -> String {
-    let ends = 1..=text.len();
-    ends.fold(Wrapping::default(), |wrapping, at| {
-        wrapping.advance(text, at)
-    })
-    .lines
+    let lines = Wrapping::new(Breaks::Dropped).wrap(text.as_bytes());
+    String::from_utf8_lossy(&lines).into_owned()
+}
+
+pub fn wrapped_with_breaks(text: &[u8]) -> Vec<u8> {
+    Wrapping::new(Breaks::Kept).wrap(text)
 }

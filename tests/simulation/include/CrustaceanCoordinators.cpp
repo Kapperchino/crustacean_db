@@ -144,24 +144,25 @@ size_t crustacean_coordinators_count(const CrustaceanCoordinators* self) {
 }
 CrustaceanOperation* crustacean_coordinators_read(const CrustaceanCoordinators* self,
                                                   size_t coordinator,
-                                                  CrustaceanKey generation) {
+                                                  CrustaceanKey generation,
+                                                  CrustaceanAsked** kept) {
 	const GenerationRegInterface& server = self->coordinators.stateServers[coordinator];
-	return answered(
-	    asked(server.read,
-	          server.hostname,
-	          WLTOKEN_GENERATIONREG_READ,
-	          GenerationRegReadRequest(self->coordinators.clusterKey, fromContents<UniqueGeneration>(generation))));
+	auto* held = new CrustaceanAskedOf<GenerationRegReadRequest>(
+	    GenerationRegReadRequest(self->coordinators.clusterKey, fromContents<UniqueGeneration>(generation)));
+	*kept = held;
+	return answered(asked(server.read, server.hostname, WLTOKEN_GENERATIONREG_READ, held->request));
 }
 CrustaceanOperation* crustacean_coordinators_write(const CrustaceanCoordinators* self,
                                                    size_t coordinator,
                                                    CrustaceanKey generation,
-                                                   CrustaceanKey value) {
+                                                   CrustaceanKey value,
+                                                   CrustaceanAsked** kept) {
 	const GenerationRegInterface& server = self->coordinators.stateServers[coordinator];
-	return answered(asked(server.write,
-	                      server.hostname,
-	                      WLTOKEN_GENERATIONREG_WRITE,
-	                      GenerationRegWriteRequest(KeyValueRef(self->coordinators.clusterKey, toRef(value)),
-	                                                fromContents<UniqueGeneration>(generation))));
+	auto* held = new CrustaceanAskedOf<GenerationRegWriteRequest>(
+	    GenerationRegWriteRequest(KeyValueRef(self->coordinators.clusterKey, toRef(value)),
+	                              fromContents<UniqueGeneration>(generation)));
+	*kept = held;
+	return answered(asked(server.write, server.hostname, WLTOKEN_GENERATIONREG_WRITE, held->request));
 }
 CrustaceanOperation* crustacean_coordinators_stand(const CrustaceanCoordinators* self,
                                                    size_t coordinator,

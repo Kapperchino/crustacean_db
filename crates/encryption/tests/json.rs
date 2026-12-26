@@ -1,4 +1,4 @@
-use crustacean_encryption::json::{Json, Malformed};
+use crustacean_encryption::json::{Json, Malformed, Spelling};
 
 fn read(text: &[u8]) -> Result<Json, Malformed> {
     Json::try_from(text)
@@ -89,4 +89,15 @@ fn the_first_of_two_equal_names_counts() {
     assert_eq!(document.member("a"), Some(&Json::Integer(1)));
     assert_eq!(document.member("b"), None);
     assert_eq!(Json::Null.member("a"), None);
+}
+
+#[test]
+fn reals_in_the_byte_spelling_are_summed_digit_by_digit() {
+    let read = |text: &[u8]| Json::read(text, Spelling::Bytes);
+    assert_eq!(
+        read(b"0.06951537853084733"),
+        Ok(Json::Real(0.069_515_378_530_847_34))
+    );
+    assert_eq!(read(b"-2.5e2"), Ok(Json::Real(-250.0)));
+    assert_eq!(read(b"5E-1"), Ok(Json::Real(0.5)));
 }

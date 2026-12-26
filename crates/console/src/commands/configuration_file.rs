@@ -139,11 +139,11 @@ impl<D: Desk> Witness for Complaints<'_, D> {
     }
 }
 
-fn load<D: Desk>(desk: &D, path: &[u8]) -> Result<Vec<u8>, Fault> {
+pub fn load(host: &impl Host, path: &[u8]) -> Result<Vec<u8>, Fault> {
     let name = String::from_utf8_lossy(path);
     let refuse = |kind, code| {
         let event = Event::info(kind).by(Reporter::Nobody);
-        desk.host().report(event.detail(c"Filename", path));
+        host.report(event.detail(c"Filename", path));
         Err(Fault::genuine(code))
     };
     match fs::metadata(&*name).map(|file| file.len()) {
@@ -267,7 +267,7 @@ async fn apply<D: Desk>(
     prefix: &[u8],
     caution: Caution,
 ) -> Result<Verdict, Fault> {
-    match Document::read(&load(desk, path)?) {
+    match Document::read(&load(desk.host(), path)?) {
         None => {
             desk.warn("ERROR: Invalid JSON\n");
             Ok(Verdict::Failed)

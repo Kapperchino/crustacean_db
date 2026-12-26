@@ -62,50 +62,11 @@
    if(GENERATE_DEBUG_PACKAGES)
 --- x/fdbcli/CMakeLists.txt
 +++ x/fdbcli/CMakeLists.txt
-@@ -1,9 +1,61 @@
+@@ -1,9 +1,22 @@
  include(AddFdbTest)
  fdb_find_sources(FDBCLI_SRCS)
 +if(CRUSTACEAN_LIBRARY AND NOT CRUSTACEAN_SHADOW)
-+  foreach(command
-+          AdvanceVersion
-+          AuditStorage
-+          BlobKey
-+          BlobRange
-+          BlobRestore
-+          CacheRange
-+          ChangeFeed
-+          Configure
-+          ConsistencyCheck
-+          ConsistencyScan
-+          Coordinators
-+          DataDistribution
-+          Exclude
-+          ExpensiveDataCheck
-+          FileConfigure
-+          ForceRecoveryWithDataLoss
-+          GetAuditStatus
-+          HotRange
-+          IdempotencyIds
-+          Include
-+          Kill
-+          LocationMetadata
-+          Lock
-+          Maintenance
-+          Profile
-+          Quota
-+          RangeConfig
-+          SetClass
-+          Snapshot
-+          Suspend
-+          Tenant
-+          TenantGroup
-+          Throttle
-+          TriggerDDTeamInfoLog
-+          Tssq
-+          VersionEpoch)
-+    list(REMOVE_ITEM FDBCLI_SRCS ${command}Command.actor.cpp ${command}Commands.actor.cpp)
-+  endforeach()
-+  list(REMOVE_ITEM FDBCLI_SRCS fdbcli.actor.cpp DebugCommands.actor.cpp)
++  set(FDBCLI_SRCS FlowLineNoise.actor.cpp)
 +endif()
  
  add_flow_target(EXECUTABLE NAME fdbcli SRCS ${FDBCLI_SRCS})

@@ -30,12 +30,12 @@ enum class CrustaceanConsoleChoice : int32_t {
 	TlsAuthorities,
 };
 enum class CrustaceanConsoleExamination : int32_t { Skipped, Thorough };
+enum class CrustaceanConsoleVersions : int32_t { Matching, Mixed };
 enum class CrustaceanConsolePlace : int32_t { Cluster, Configuration, Tenant };
 
 struct CrustaceanConsole;
 struct CrustaceanConsoleFeed;
 struct CrustaceanConsoleSettings;
-struct CrustaceanConsoleAlarm;
 struct CrustaceanConsoleOutfit;
 
 struct CrustaceanConsoleRelease {
@@ -45,12 +45,6 @@ struct CrustaceanConsoleRelease {
 struct CrustaceanConsoleLimits {
 	uint64_t memory;
 	int32_t apiVersion, timeout;
-};
-struct CrustaceanConsoleErrand {
-	CrustaceanReignItems<CrustaceanKey> words;
-	CrustaceanBackupTransaction* transaction;
-	CrustaceanConsoleAlarm* alarm;
-	int32_t isOpen;
 };
 struct CrustaceanConsoleScan {
 	int64_t ceiling, interval;
@@ -81,6 +75,13 @@ struct CrustaceanConsoleListing {
 	CrustaceanReignItems<int32_t> stages;
 	int32_t count, skipped;
 };
+struct CrustaceanConsoleCluster {
+	CrustaceanKey name, connection;
+	int64_t prefix;
+	int32_t groups, hasGroups, hasConnection;
+	int32_t deed, kind, isForced;
+	int32_t followsManagement, isRehearsal, isJoining, isReusing;
+};
 struct CrustaceanConsoleTenant {
 	CrustaceanKey name;
 	int64_t id;
@@ -107,7 +108,8 @@ struct CrustaceanConsoleDesk {
 	void (*remember)(CrustaceanConsole*, CrustaceanKey line);
 	CrustaceanOperation* (*interrupted)();
 	CrustaceanOperation* (*connected)(CrustaceanConsole*);
-	CrustaceanOperation* (*showStatus)(CrustaceanConsole*);
+	CrustaceanOperation* (*status)(CrustaceanConsole*);
+	CrustaceanConsoleVersions (*versions)();
 	Standalone<StringRef>* (*letters)(int32_t count);
 	CrustaceanOperation* (*reboot)(CrustaceanConsole*,
 	                               CrustaceanKey addresses,
@@ -124,7 +126,13 @@ struct CrustaceanConsoleDesk {
 	CrustaceanOutcome (*storeAddress)(CrustaceanKey listing);
 	CrustaceanOutcome (*stableAddress)(CrustaceanKey listing);
 	CrustaceanOperation* (*hotRanges)(CrustaceanConsole*, CrustaceanConsoleHeat);
-	CrustaceanOutcome (*clusterKind)(CrustaceanKey registration, int32_t* kind);
+	CrustaceanOperation* (*registration)(CrustaceanKey stored);
+	CrustaceanOutcome (*checkConnection)(CrustaceanKey text);
+	CrustaceanOperation* (*orderCluster)(CrustaceanConsole*, CrustaceanConsoleCluster);
+	CrustaceanOperation* (*configureCluster)(CrustaceanBackupTransaction*, CrustaceanConsoleCluster);
+	CrustaceanOperation* (*listClusters)(CrustaceanConsole*, CrustaceanConsoleListing);
+	CrustaceanOperation* (*cluster)(CrustaceanConsole*, CrustaceanKey name);
+	CrustaceanOperation* (*metaclusterCapacity)(CrustaceanBackupTransaction*);
 	CrustaceanOperation* (*orderTenant)(CrustaceanConsole*, CrustaceanConsoleTenancy);
 	CrustaceanOperation* (*listTenants)(CrustaceanConsole*, CrustaceanConsoleListing);
 	CrustaceanOperation* (*tenant)(CrustaceanBackupTransaction*, CrustaceanConsoleTenant);
@@ -163,13 +171,11 @@ struct CrustaceanConsoleDesk {
 	CrustaceanOperation* (*heldRows)(CrustaceanConsoleHeld);
 	CrustaceanOutcome (*scan)(CrustaceanKey stored, CrustaceanConsoleScan* scan);
 	CrustaceanOutcome (*scanRecord)(CrustaceanKey stored, CrustaceanConsoleScan scan);
-	CrustaceanOperation* (*perform)(CrustaceanConsole*, CrustaceanConsoleErrand);
 };
 
 extern "C" {
 CrustaceanConsoleSettings* crustacean_console_receive(CrustaceanReignItems<CrustaceanKey> words,
                                                       CrustaceanConsoleRelease,
-                                                      int32_t (*showStatus)(CrustaceanKey path),
                                                       void (*say)(CrustaceanKey),
                                                       void (*complain)(CrustaceanKey),
                                                       int32_t* status);
@@ -181,8 +187,6 @@ void crustacean_console_equip(const CrustaceanConsoleSettings*,
                                             CrustaceanKey name,
                                             CrustaceanKey text));
 uint64_t crustacean_console_run(CrustaceanConsoleSettings*, CrustaceanConsoleDesk, CrustaceanCompletion);
-void crustacean_console_silence(CrustaceanConsoleAlarm*);
-void crustacean_console_forget(CrustaceanConsoleAlarm*);
 void crustacean_console_complete(CrustaceanKey text, void* list, void (*add)(void* list, CrustaceanKey));
 void crustacean_console_hint(CrustaceanKey text, void* hint, void (*show)(void* hint, CrustaceanKey));
 }

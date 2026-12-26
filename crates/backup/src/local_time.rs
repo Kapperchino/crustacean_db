@@ -1,11 +1,16 @@
-use std::{ffi::CString, fmt, mem::MaybeUninit};
+use std::{
+    ffi::{CStr, CString},
+    fmt,
+    mem::MaybeUninit,
+};
 
 use libc::{c_int, tm};
 
-const DATE: &std::ffi::CStr = c"%Y/%m/%d.%H:%M:%S";
-const DATE_WITH_ZONE: &std::ffi::CStr = c"%Y/%m/%d.%H:%M:%S%z";
+const DATE: &CStr = c"%Y/%m/%d.%H:%M:%S";
+const DATE_WITH_ZONE: &CStr = c"%Y/%m/%d.%H:%M:%S%z";
 const DATE_LENGTH: usize = 19;
 const ZONE_LENGTH: usize = 5;
+const LONGEST: usize = 128;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct LocalTime(pub i64);
@@ -42,24 +47,27 @@ impl LocalTime {
         let epochs = unsafe { libc::mktime(&mut fields) };
         Some(Self(epochs + fields.tm_gmtoff - zone.seconds_east))
     }
+
+    pub fn formatted(self, pattern: &CStr) -> Option<String> {
+        let mut fields: tm = unsafe { MaybeUninit::zeroed().assume_init() };
+        let mut text = [0_u8; LONGEST];
+        let found = unsafe { libc::localtime_r(&self.0, &mut fields) };
+        (!found.is_null()).then(|| {
+            let length = unsafe {
+                libc::strftime(
+                    text.as_mut_ptr().cast(),
+                    text.len(),
+                    pattern.as_ptr(),
+                    &fields,
+                )
+            };
+            String::from_utf8_lossy(&text[..length]).into_owned()
+        })
+    }
 }
 
 impl fmt::Display for LocalTime {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut fields: tm = unsafe { MaybeUninit::zeroed().assume_init() };
-        let mut text = [0_u8; 30];
-        let found = unsafe { libc::localtime_r(&self.0, &mut fields) };
-        let length = match found.is_null() {
-            true => Err(fmt::Error),
-            false => Ok(unsafe {
-                libc::strftime(
-                    text.as_mut_ptr().cast(),
-                    text.len(),
-                    DATE_WITH_ZONE.as_ptr(),
-                    &fields,
-                )
-            }),
-        }?;
-        formatter.write_str(&String::from_utf8_lossy(&text[..length]))
+        formatter.write_str(&self.formatted(DATE_WITH_ZONE).ok_or(fmt::Error)?)
     }
 }

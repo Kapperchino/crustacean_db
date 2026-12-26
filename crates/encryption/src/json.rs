@@ -404,16 +404,32 @@ impl<'a> Reader<'a> {
         let exponent = self.accept(b"eE").map(|_| self.exponent()).transpose()?;
         let number = &start[..start.len() - self.rest.len()];
         let number = std::str::from_utf8(number).map_err(|_| Malformed)?;
-        match (whole, fraction, exponent) {
-            ([b'0', _, ..], _, _) => Err(Malformed),
-            (_, None, None) => integer(number),
-            _ => real(number),
+        match (whole, fraction, exponent, self.spelling) {
+            ([b'0', _, ..], _, _, _) => Err(Malformed),
+            (_, None, None, _) => integer(number),
+            (_, _, _, Spelling::Characters) => real(number),
+            (_, _, _, Spelling::Bytes) => {
+                let sign = match start.first() {
+                    Some(b'-') => -1.0,
+                    _ => 1.0,
+                };
+                let fraction = fraction.unwrap_or_default();
+                let part = summed(fraction) * 10_f64.powf(-(fraction.len() as f64));
+                let power = exponent.map_or(1.0, |exponent| 10_f64.powf(exponent));
+                Some(sign * (summed(whole) + part) * power)
+                    .filter(|number| number.is_finite())
+                    .map(Json::Real)
+                    .ok_or(Malformed)
+            }
         }
     }
 
-    fn exponent(&mut self) -> Result<&'a [u8], Malformed> {
-        self.accept(b"+-");
-        self.digits()
+    fn exponent(&mut self) -> Result<f64, Malformed> {
+        let sign = match self.accept(b"+-") {
+            Some(b'-') => -1.0,
+            _ => 1.0,
+        };
+        self.digits().map(|digits| sign * summed(digits))
     }
 
     fn digits(&mut self) -> Result<&'a [u8], Malformed> {
@@ -457,6 +473,12 @@ impl<'a> Reader<'a> {
         self.rest = self.rest.strip_prefix(wanted).ok_or(Malformed)?;
         Ok(())
     }
+}
+
+fn summed(digits: &[u8]) -> f64 {
+    digits
+        .iter()
+        .fold(0.0, |sum, digit| sum * 10.0 + f64::from(digit - b'0'))
 }
 
 fn integer(number: &str) -> Result<Json, Malformed> {

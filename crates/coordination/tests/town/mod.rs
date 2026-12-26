@@ -34,6 +34,7 @@ use crustacean_runtime::{
     host::{Host, Odds, Operation, Setting, Site},
     priority::Priority,
     promise::{Promise, Promised},
+    question::Question,
     tasks::TaskId,
 };
 use futures::{
@@ -665,7 +666,7 @@ impl Coordinators for Cluster {
         self.desks.len()
     }
 
-    fn read(&self, coordinator: usize, generation: Generation) -> Operation<Register> {
+    fn read(&self, coordinator: usize, generation: Generation) -> Question<Register> {
         let key = self.key.clone();
         self.ask(coordinator, move |reply| {
             let question = ReadRegister {
@@ -677,6 +678,7 @@ impl Coordinators for Cluster {
         })
         .map(|answer| answer.map(|Snapshot(register)| register))
         .boxed_local()
+        .into()
     }
 
     fn write(
@@ -684,7 +686,7 @@ impl Coordinators for Cluster {
         coordinator: usize,
         generation: Generation,
         value: &Bytes,
-    ) -> Operation<Generation> {
+    ) -> Question<Generation> {
         let (key, value) = (self.key.clone(), value.clone());
         self.ask(coordinator, move |reply| {
             let question = WriteRegister {
@@ -695,6 +697,7 @@ impl Coordinators for Cluster {
             };
             Letter::Register(RegisterRequest::Write(Ask { question, reply }))
         })
+        .into()
     }
 
     fn stand(

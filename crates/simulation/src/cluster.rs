@@ -13,7 +13,7 @@ use crustacean_consistency::{
 };
 use crustacean_core::{key::KeyRange, selector::Anchor, version::Version};
 use crustacean_encryption::inquiry::UniqueId;
-use crustacean_runtime::{fault::Fault, host::Operation};
+use crustacean_runtime::{fault::Fault, host::Operation, question::Question};
 use futures::{FutureExt, TryFutureExt};
 
 use crate::{
@@ -21,6 +21,7 @@ use crate::{
     inquiry::RawId,
     memory::{Items, Span},
     parcel::{Parcel, delivered, unpacked},
+    request::{RawRequest, questioned},
 };
 
 pub type RawCluster = c_void;
@@ -364,10 +365,12 @@ unsafe extern "C-unwind" {
         cluster: *const RawCluster,
         servers: Items<*const RawServer>,
         query: RawQuery,
+        request: *mut *mut RawRequest,
     ) -> *mut RawOperation;
     fn crustacean_scan_cluster_loads(
         servers: Items<*const RawServer>,
         range: Span,
+        request: *mut *mut RawRequest,
     ) -> *mut RawOperation;
     fn crustacean_scan_cluster_split_points(
         cluster: *const RawCluster,
@@ -668,7 +671,7 @@ impl Cluster for FlowCluster {
         unsafe { FlowServer::cloned(crustacean_scan_cluster_twin(self.0, raw_id(id))) }
     }
 
-    fn pages(&self, servers: &[FlowServer], query: &Query) -> Operation<Vec<Result<Page, Fault>>> {
+    fn pages(&self, servers: &[FlowServer], query: &Query) -> Question<Vec<Result<Page, Fault>>> {
         let servers = Self::pointers(servers);
         let query = RawQuery {
             begin: Items::from(query.begin.key.as_ref()),
@@ -681,28 +684,28 @@ impl Cluster for FlowCluster {
             size: query.size.into(),
             version: query.version.0,
         };
-        unsafe {
+        questioned(|request| unsafe {
             let servers = Items::from(servers.as_slice());
             unpacked(
-                crustacean_scan_cluster_pages(self.0, servers, query),
+                crustacean_scan_cluster_pages(self.0, servers, query, request),
                 |pages: &Items<RawPage>| {
                     let pages = pages.as_slice().iter();
                     pages.map(|page| page.to_page()).collect()
                 },
             )
-        }
+        })
     }
 
     fn loads(
         &self,
         servers: &[FlowServer],
         range: &KeyRange,
-    ) -> Operation<Vec<Result<Load, Fault>>> {
+    ) -> Question<Vec<Result<Load, Fault>>> {
         let servers = Self::pointers(servers);
-        unsafe {
+        questioned(|request| unsafe {
             let servers = Items::from(servers.as_slice());
             unpacked(
-                crustacean_scan_cluster_loads(servers, Span::from(range)),
+                crustacean_scan_cluster_loads(servers, Span::from(range), request),
                 |replies: &Items<RawLoad>| {
                     let replies = replies.as_slice().iter();
                     replies
@@ -710,7 +713,7 @@ impl Cluster for FlowCluster {
                         .collect()
                 },
             )
-        }
+        })
     }
 
     fn split_points(&self, range: &KeyRange, limit: Load, estimated: Load) -> Operation<usize> {

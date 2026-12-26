@@ -1,4 +1,7 @@
-use std::fmt::{Display, Formatter, Result};
+use std::{
+    ffi::CString,
+    fmt::{Display, Formatter, Result},
+};
 
 use bytes::Bytes;
 use crustacean_runtime::{event::Value, fault::Fault};
@@ -16,11 +19,14 @@ impl Uid {
     const DIGITS: usize = 32;
 
     pub fn parse(text: &[u8]) -> Option<Self> {
-        let digits = std::str::from_utf8(text).ok()?;
-        let is_id = text.len() == Self::DIGITS && text.iter().all(u8::is_ascii_hexdigit);
-        let halves = is_id.then(|| digits.split_at(Self::DIGITS / 2))?;
-        let half = |digits| u64::from_str_radix(digits, 16).ok();
-        Some(Self([half(halves.0)?, half(halves.1)?]))
+        let digits = text.split(|byte| *byte == 0).next()?;
+        let digits = CString::new(digits).ok()?;
+        let mut halves = [0_u64; 2];
+        let [first, second] = &mut halves;
+        let (first, second): (*mut u64, *mut u64) = (first, second);
+        let found =
+            unsafe { libc::sscanf(digits.as_ptr(), c"%16llx%16llx".as_ptr(), first, second) };
+        (text.len() == Self::DIGITS && found == 2).then_some(Self(halves))
     }
 
     pub fn read(reader: &mut Reader) -> std::result::Result<Self, Fault> {

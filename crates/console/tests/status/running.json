@@ -1,0 +1,338 @@
+{
+ "client": {
+  "cluster_file": {
+   "path": "/etc/fdb.cluster",
+   "up_to_date": false
+  },
+  "coordinators": {
+   "quorum_reachable": true,
+   "coordinators": [
+    {
+     "address": "10.0.0.1:4500",
+     "reachable": true
+    },
+    {
+     "address": "10.0.0.2:4500:tls",
+     "reachable": false
+    }
+   ]
+  },
+  "database_status": {
+   "available": true,
+   "healthy": false
+  },
+  "messages": [
+   {
+    "name": "x",
+    "description": "A message for the operator that is long enough to need more than one line on an eighty column screen.\nAnd a second line."
+   }
+  ]
+ },
+ "cluster": {
+  "active_primary_dc": "west",
+  "recovery_state": {
+   "name": "accepting_commits",
+   "description": "d"
+  },
+  "messages": [
+   {
+    "name": "client_issues",
+    "issues": [
+     {
+      "name": "slow",
+      "description": "Slow client.",
+      "addresses": [
+       "1.1.1.1:1",
+       "1.1.1.1:2",
+       "1.1.1.1:3",
+       "1.1.1.1:4",
+       "1.1.1.1:5",
+       "1.1.1.1:6"
+      ]
+     }
+    ]
+   },
+   {
+    "name": "unreachable_process",
+    "description": "hidden"
+   },
+   {
+    "name": "note",
+    "description": "Shown."
+   }
+  ],
+  "configuration": {
+   "redundancy_mode": "triple",
+   "storage_engine": "memory-1",
+   "log_engine": "ssd-2",
+   "blob_granules_enabled": 1,
+   "coordinators_count": 2,
+   "excluded_servers": [
+    {
+     "address": "9.9.9.9"
+    }
+   ],
+   "logs": 4,
+   "tss_count": 2,
+   "tss_storage_engine": "ssd-redwood-1",
+   "usable_regions": 2,
+   "regions": [
+    {
+     "datacenters": [
+      {
+       "id": "west",
+       "priority": 1
+      },
+      {
+       "id": "mid",
+       "satellite": 1
+      },
+      {
+       "id": "far",
+       "satellite": 1
+      }
+     ],
+     "satellite_redundancy_mode": "one_satellite_double",
+     "satellite_logs": 3
+    },
+    {
+     "datacenters": [
+      {
+       "id": "east",
+       "priority": 0
+      }
+     ]
+    }
+   ]
+  },
+  "active_tss_count": 1,
+  "processes": {
+   "p1": {
+    "address": "10.0.0.1:4500",
+    "locality": {
+     "zoneid": "z1",
+     "machineid": "z1"
+    },
+    "machine_id": "m1",
+    "roles": [
+     {
+      "role": "storage",
+      "id": "abcdef0123"
+     },
+     {
+      "role": "log",
+      "id": "1"
+     }
+    ],
+    "messages": [],
+    "memory": {
+     "rss_bytes": 3221225472,
+     "available_bytes": 8589934592
+    },
+    "cpu": {
+     "usage_cores": 0.256
+    },
+    "disk": {
+     "busy": 0.031
+    }
+   },
+   "p2": {
+    "address": "10.0.0.2:4500:tls",
+    "locality": {
+     "zoneid": "z2",
+     "machineid": "z2"
+    },
+    "machine_id": "m2",
+    "roles": [
+     {
+      "role": "proxy",
+      "id": "2"
+     }
+    ],
+    "messages": [
+     {
+      "name": "e",
+      "type": "x",
+      "description": "Unable to update cluster file."
+     }
+    ],
+    "memory": {
+     "rss_bytes": 3221225472,
+     "available_bytes": 8589934592
+    },
+    "cpu": {
+     "usage_cores": 0.256
+    },
+    "disk": {
+     "busy": 0.031
+    },
+    "excluded": true
+   },
+   "p3": {
+    "address": "nowhere",
+    "locality": {
+     "zoneid": "z1",
+     "machineid": "z1"
+    },
+    "machine_id": "m1",
+    "roles": [],
+    "messages": [],
+    "memory": {
+     "rss_bytes": 3221225472,
+     "available_bytes": 8589934592
+    },
+    "cpu": {
+     "usage_cores": 0.256
+    },
+    "disk": {
+     "busy": 0.031
+    }
+   },
+   "p4": {
+    "address": "[::1]:4501",
+    "locality": {
+     "zoneid": "z3",
+     "machineid": "z3"
+    },
+    "machine_id": 5,
+    "roles": [],
+    "messages": [],
+    "memory": {
+     "rss_bytes": 3221225472,
+     "available_bytes": 8589934592
+    },
+    "cpu": {
+     "usage_cores": 0.256
+    },
+    "disk": {
+     "busy": 0.031
+    }
+   }
+  },
+  "machines": {
+   "m1": {
+    "cpu": {
+     "logical_core_utilization": 0.4
+    },
+    "network": {
+     "megabits_sent": {
+      "hz": 12.5
+     },
+     "megabits_received": {
+      "hz": 250.0
+     },
+     "tcp_segments_retransmitted": {
+      "hz": 2.6
+     }
+    }
+   },
+   "m2": {
+    "excluded": true
+   }
+  },
+  "fault_tolerance": {
+   "max_zone_failures_without_losing_data": -1,
+   "max_zone_failures_without_losing_availability": -1
+  },
+  "logs": [
+   {
+    "epoch": 7,
+    "begin_version": 100,
+    "current": true,
+    "possibly_losing_data": true,
+    "log_interfaces": [
+     {
+      "id": "l1",
+      "healthy": false,
+      "address": "10.0.0.1:4500"
+     },
+     {
+      "id": "l2",
+      "healthy": true
+     }
+    ]
+   },
+   {
+    "epoch": 6,
+    "begin_version": 1,
+    "end_version": 99,
+    "current": false,
+    "possibly_losing_data": false
+   }
+  ],
+  "data": {
+   "state": {
+    "name": "healing",
+    "description": "Restoring replication factor",
+    "healthy": false
+   },
+   "moving_data": {
+    "in_queue_bytes": 1500000000,
+    "in_flight_bytes": 250000000
+   },
+   "total_kv_size_bytes": 2500000000000,
+   "total_disk_used_bytes": 7300000,
+   "least_operating_space_bytes_storage_server": 123456789012,
+   "least_operating_space_bytes_log_server": -5
+  },
+  "storage_wiggler": {
+   "wiggle_server_addresses": [
+    "10.0.0.1:4500"
+   ]
+  },
+  "qos": {
+   "performance_limited_by": {
+    "name": "log_server_write_queue",
+    "description": "Log server write queue.",
+    "reason_server_id": "abcdef"
+   }
+  },
+  "workload": {
+   "operations": {
+    "reads": {
+     "hz": 12.5
+    },
+    "writes": {
+     "hz": 0.4
+    }
+   },
+   "transactions": {
+    "started": {
+     "hz": 3
+    },
+    "conflicted": {
+     "hz": 1.5
+    }
+   }
+  },
+  "layers": {
+   "backup": {
+    "tags": {
+     "default": {
+      "running_backup": true,
+      "mutation_stream_id": "0123"
+     },
+     "idle": {
+      "running_backup": false
+     }
+    }
+   },
+   "dr_backup_dest": {
+    "tags": {
+     "copy": {
+      "running_backup": true
+     }
+    }
+   }
+  },
+  "blob_granules": {
+   "number_of_blob_workers": 3,
+   "number_of_key_ranges": 4,
+   "mutation_log_location": "x",
+   "mutation_log_begin_version": 5,
+   "mutation_log_end_version": 9
+  },
+  "data_distribution_disabled_for_rebalance": true,
+  "data_distribution_disabled_hex": "0x3"
+ }
+}

@@ -8,6 +8,7 @@ use crustacean_runtime::{
     fault::Fault,
     host::{Host, Odds, Operation, Site},
     priority::Priority,
+    question::Question,
 };
 use futures::future::pending;
 
@@ -250,7 +251,11 @@ impl<C: Coordinators> CoordinatedState<C> {
             let (coordinators, lag) = (self.coordinators.clone(), self.settings.lag);
             self.crew.launch(async move {
                 lag.suffer(coordinators.host(), BEFORE_READ).await?;
-                let register = coordinators.read(coordinator, generation).await?;
+                let Question {
+                    answer,
+                    request: _request,
+                } = coordinators.read(coordinator, generation);
+                let register = answer.await?;
                 lag.suffer(coordinators.host(), AFTER_READ).await?;
                 Ok(register)
             })
@@ -268,7 +273,11 @@ impl<C: Coordinators> CoordinatedState<C> {
             let value = value.clone();
             self.crew.launch(async move {
                 lag.suffer(coordinators.host(), BEFORE_WRITE).await?;
-                let newest = coordinators.write(coordinator, generation, &value).await?;
+                let Question {
+                    answer,
+                    request: _request,
+                } = coordinators.write(coordinator, generation, &value);
+                let newest = answer.await?;
                 lag.suffer(coordinators.host(), AFTER_WRITE).await?;
                 Ok(newest)
             })

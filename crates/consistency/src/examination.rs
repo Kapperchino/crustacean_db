@@ -13,6 +13,7 @@ use crustacean_runtime::{
     fault::Fault,
     host::{Host, Setting},
     priority::Priority,
+    question::{Question, Request},
 };
 
 use crate::{
@@ -192,6 +193,7 @@ struct Examination<'a, H: Host, C: Cluster> {
     ledger: Ledger,
     team: Option<Rc<Team<C::Server>>>,
     journal: Option<C::Journal>,
+    request: Option<Request>,
 }
 
 pub async fn examine<H: Host, C: Cluster>(
@@ -240,6 +242,7 @@ pub async fn examine<H: Host, C: Cluster>(
         ledger: Ledger::default(),
         team: None,
         journal: None,
+        request: None,
     };
     let first = round.share.first_shard();
     for (turn, index) in order.into_iter().enumerate().skip(first) {
@@ -292,8 +295,11 @@ impl<H: Host, C: Cluster> Examination<'_, H, C> {
 
     async fn loads(&self, shard: &Shard, team: &Team<C::Server>) -> Vec<Result<Load, Fault>> {
         let cluster = &self.inspection.cluster;
-        let loads = cluster.loads(&team.servers, &shard.range).await;
-        loads.unwrap_or_else(|fault| {
+        let Question {
+            answer,
+            request: _request,
+        } = cluster.loads(&team.servers, &shard.range);
+        answer.await.unwrap_or_else(|fault| {
             let event = Event::info(c"ConsistencyCheck_ErrorFetchingMetrics")
                 .because(fault)
                 .detail(c"Begin", printable(shard.range.begin()))
@@ -592,7 +598,10 @@ impl<H: Host, C: Cluster> Examination<'_, H, C> {
         let event = Event::info(c"ConsistencyCheck_StoringGetFutures")
             .detail(c"SSISize", team.servers.len());
         self.inspection.report(event);
-        let pages = cluster.pages(&team.servers, &query).await?;
+        self.request = None;
+        let Question { answer, request } = cluster.pages(&team.servers, &query);
+        self.request = Some(request);
+        let pages = answer.await?;
         self.compare(shard, team, &query, &pages)?;
         self.ledger.shard.checking += host.now() - started_at;
         let reference = pages.iter().find_map(|page| page.as_ref().ok());

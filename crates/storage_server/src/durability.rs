@@ -247,12 +247,6 @@ pub async fn make_durable(store: impl Store) -> Result<Infallible, Fault> {
     }
 }
 
-fn holds(condition: bool, expectation: &'static str) -> Result<(), Fault> {
-    condition
-        .then_some(())
-        .ok_or_else(|| Fault::violated(expectation))
-}
-
 async fn run_round<S: Store>(store: &S, commits: &mut VecDeque<Commit>) -> Result<(), Fault> {
     wait_for_work(store).await?;
     let mut round = Round::plan(store).await?;
@@ -291,10 +285,9 @@ async fn run_round<S: Store>(store: &S, commits: &mut VecDeque<Commit>) -> Resul
 }
 
 async fn wait_for_work(store: &impl Store) -> Result<(), Fault> {
-    holds(
-        store.durable() == store.oldest(),
-        "the oldest version is the durable one between rounds",
-    )?;
+    (store.durable() == store.oldest())
+        .then_some(())
+        .ok_or_else(|| Fault::violated("the oldest version is the durable one between rounds"))?;
     let host = store.host();
     let disabled = store.disabled_until() - host.now();
     if disabled > 0.0 {
@@ -407,10 +400,11 @@ impl Round {
                         .detail(c"OldestRemoveKVSRangesVersion", next)
                 },
             );
-            holds(
-                self.reached.0 == next && self.reached == self.desired,
-                "ranges are added at the version that becomes durable",
-            )?;
+            (self.reached.0 == next && self.reached == self.desired)
+                .then_some(())
+                .ok_or_else(|| {
+                    Fault::violated("ranges are added at the version that becomes durable")
+                })?;
             store.map_added_ranges();
         }
         Ok(())
@@ -435,10 +429,9 @@ impl Round {
                     next,
                 ),
         );
-        holds(
-            self.reached.0 <= next,
-            "a round stops at the first version with an errand",
-        )?;
+        (self.reached.0 <= next)
+            .then_some(())
+            .ok_or_else(|| Fault::violated("a round stops at the first version with an errand"))?;
         Ok(self.reached.0 == next)
     }
 
@@ -519,10 +512,9 @@ impl Round {
             && self.reports(store, c"CheckpointVersionDurable", Errand::Checkpoint)?
         {
             store.create_checkpoints().await?;
-            holds(
-                store.next(Errand::Checkpoint) == Some(self.reached),
-                "a checkpoint is created at its version",
-            )?;
+            (store.next(Errand::Checkpoint) == Some(self.reached))
+                .then_some(())
+                .ok_or_else(|| Fault::violated("a checkpoint is created at its version"))?;
             store.forget_checkpoints();
         }
         Ok(())

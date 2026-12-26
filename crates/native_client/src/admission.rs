@@ -118,10 +118,6 @@ pub struct Atomic {
     pub operand_padding: usize,
 }
 
-fn required(holds: bool, code: ErrorCode) -> Result<(), ErrorCode> {
-    holds.then_some(()).ok_or(code)
-}
-
 fn holds_position(operand: &[u8], padding: usize) -> bool {
     let position = match padding {
         0 => operand
@@ -138,15 +134,13 @@ fn holds_position(operand: &[u8], padding: usize) -> bool {
 impl Writer<'_> {
     fn may_change(&self, code: u32, key: &[u8], operand: &[u8]) -> Result<(), ErrorCode> {
         match key == METADATA_VERSION {
-            true => required(
-                code == Operation::SetVersionstampedValue as u32
-                    && operand == REQUIRED_METADATA_OPERAND,
-                ErrorCode::CLIENT_INVALID_OPERATION,
-            ),
-            false => required(
-                key < self.first_forbidden_key,
-                ErrorCode::KEY_OUTSIDE_LEGAL_RANGE,
-            ),
+            true => (code == Operation::SetVersionstampedValue as u32
+                && operand == REQUIRED_METADATA_OPERAND)
+                .then_some(())
+                .ok_or(ErrorCode::CLIENT_INVALID_OPERATION),
+            false => (key < self.first_forbidden_key)
+                .then_some(())
+                .ok_or(ErrorCode::KEY_OUTSIDE_LEGAL_RANGE),
         }
     }
 
@@ -160,11 +154,10 @@ impl Writer<'_> {
             (Operation::SetVersionstampedValue, true) => (0, POSITION),
             _ => (0, 0),
         };
-        required(
-            operation != Operation::SetVersionstampedValue
-                || holds_position(operand, operand_padding),
-            ErrorCode::CLIENT_INVALID_OPERATION,
-        )?;
+        (operation != Operation::SetVersionstampedValue
+            || holds_position(operand, operand_padding))
+        .then_some(())
+        .ok_or(ErrorCode::CLIENT_INVALID_OPERATION)?;
         Ok(Atomic {
             operation,
             key_padding,

@@ -15,12 +15,13 @@ use crate::{
         data::{self, Change, Shown},
         distribution, exclusion, feeds,
         heat::{self, Stores},
-        idempotency, inclusion, knobs, locations, locks, maintenance, options, profile, quarantine,
-        quotas, ranges, replicas, rescue, scans, tenancy, tenant_groups, tenants, throttles,
-        transactions, versions,
+        idempotency, inclusion, knobs, locations, locks, maintenance, metaclusters, options,
+        profile, quarantine, quotas, ranges, replicas, rescue, scans,
+        status::{self, Frame},
+        tenancy, tenant_groups, tenants, throttles, transactions, versions,
         workers::{self, Deed, Roster},
     },
-    desk::{Desk, Errand, Verdict},
+    desk::{Desk, Verdict},
     manual::{Manual, Standing},
     number,
     session::{Extent, Session, interruptible},
@@ -75,6 +76,7 @@ pub struct Shell<D: Desk> {
     writes: Writes,
     roster: Roster,
     stores: Stores,
+    frame: Frame,
 }
 
 fn spelled(words: &[Bytes]) -> String {
@@ -82,6 +84,13 @@ fn spelled(words: &[Bytes]) -> String {
         .iter()
         .map(|word| format!(" {}", escaped(word)))
         .collect()
+}
+
+fn unknown(command: &[u8]) -> String {
+    format!(
+        "ERROR: Unknown command `{}'. Try `help'?\n",
+        visible(command)
+    )
 }
 
 fn statements(line: &Line) -> Vec<Vec<Bytes>> {
@@ -103,6 +112,7 @@ impl<D: Desk> Shell<D> {
             writes: Writes::Refused,
             roster: Roster::new(),
             stores: Stores::new(),
+            frame: Frame::Spaced,
             desk,
         }
     }
@@ -110,7 +120,10 @@ impl<D: Desk> Shell<D> {
     pub async fn run(mut self, source: Source) -> Result<Verdict, Fault> {
         self.connect().await?;
         match source {
-            Source::Given(line) => self.perform(&line).await,
+            Source::Given(line) => {
+                self.frame = Frame::Bare;
+                self.perform(&line).await
+            }
             Source::Prompt(greeting) => {
                 self.greet(greeting).await?;
                 self.converse().await
@@ -155,7 +168,7 @@ impl<D: Desk> Shell<D> {
 
     async fn greet(&self, greeting: Greeting) -> Result<(), Fault> {
         match greeting {
-            Greeting::WithStatus => interruptible(&self.desk, self.desk.show_status()).await?,
+            Greeting::WithStatus => interruptible(&self.desk, status::greet(&self.desk)).await?,
             Greeting::WithoutStatus => self.desk.tell("\n"),
         }
         let welcome = "Welcome to the fdbcli. For help, type `help'.\n";
@@ -283,10 +296,7 @@ impl<D: Desk> Shell<D> {
                 }
                 match self.manual.standing(first) {
                     Standing::Unknown => {
-                        self.desk.warn(&format!(
-                            "ERROR: Unknown command `{}'. Try `help'?\n",
-                            visible(first)
-                        ));
+                        self.desk.warn(&unknown(first));
                         Ok(Verdict::Failed)
                     }
                     Standing::Documented | Standing::Hidden => match self.command(words).await? {
@@ -369,16 +379,6 @@ impl<D: Desk> Shell<D> {
         }
     }
 
-    async fn delegate(&mut self, words: &[Bytes]) -> Result<Verdict, Fault> {
-        let errand = Errand {
-            words,
-            transaction: self.session.latest(),
-            extent: self.session.extent(),
-            alarm: self.alarm.armed(),
-        };
-        interruptible(&self.desk, self.desk.delegate(errand)).await
-    }
-
     async fn manage_tenants(&mut self, deed: &[u8], rest: &[Bytes]) -> Result<Verdict, Fault> {
         match tenancy::Deed::named(deed) {
             None => {
@@ -401,6 +401,22 @@ impl<D: Desk> Shell<D> {
                 Ok(verdict)
             }
             _ => self.manage_tenants(b"", &[]).await,
+        }
+    }
+
+    async fn manage_metacluster(&mut self, words: &[Bytes]) -> Result<Verdict, Fault> {
+        let deed = words
+            .get(1)
+            .and_then(|word| metaclusters::Deed::named(word));
+        match deed {
+            None => {
+                self.misuse(b"metacluster");
+                Ok(Verdict::Done)
+            }
+            Some(deed) => {
+                let work = metaclusters::run(&self.desk, deed, &words[2..]);
+                interruptible(&self.desk, work).await
+            }
         }
     }
 
@@ -494,6 +510,7 @@ impl<D: Desk> Shell<D> {
             b"snapshot" => interruptible(desk, rescue::snapshot(desk, words)).await,
             b"suspend" => self.manage_workers(Deed::Suspend, words).await,
             b"triggerddteaminfolog" => interruptible(desk, distribution::report_teams(desk)).await,
+            b"metacluster" => self.manage_metacluster(words).await,
             b"tenant" => self.use_tenants(words).await,
             b"tenantgroup" => self.use_tenant_groups(words).await,
             b"createtenant" => self.manage_tenants(b"create", &words[1..]).await,
@@ -504,7 +521,10 @@ impl<D: Desk> Shell<D> {
             b"renametenant" => self.manage_tenants(b"rename", &words[1..]).await,
             b"tssq" => interruptible(desk, quarantine::run(desk, words)).await,
             b"versionepoch" => interruptible(desk, versions::manage_epoch(desk, words)).await,
-            _ => self.delegate(words).await,
+            name => {
+                desk.warn(&unknown(name));
+                Ok(Verdict::Failed)
+            }
         }
     }
 
@@ -576,7 +596,8 @@ impl<D: Desk> Shell<D> {
             ([b"unlock", ..], _) => Ok(Verdict::Misused),
             ([b"status", ..], _) => {
                 alarm.arm_for_status();
-                self.delegate(words).await
+                let shown = status::run(&self.desk, words, self.frame);
+                interruptible(&self.desk, shown).await
             }
             _ => self.manage(words).await,
         }

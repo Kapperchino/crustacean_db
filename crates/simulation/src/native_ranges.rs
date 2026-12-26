@@ -32,22 +32,15 @@ struct Travel {
     begin: Selector,
     end: Selector,
     limits: Limits,
-    reverse: bool,
+    direction: Direction,
 }
 
 coded!(Travel {
     begin,
     end,
     limits,
-    reverse
+    direction
 });
-
-fn direction(reverse: bool) -> Direction {
-    match reverse {
-        true => Direction::Backward,
-        false => Direction::Forward,
-    }
-}
 
 impl From<Travel> for Trip {
     fn from(travel: Travel) -> Self {
@@ -55,7 +48,7 @@ impl From<Travel> for Trip {
             begin: travel.begin,
             end: travel.end,
             limits: travel.limits,
-            direction: direction(travel.reverse),
+            direction: travel.direction,
         }
     }
 }
@@ -242,13 +235,13 @@ pub unsafe extern "C-unwind" fn crustacean_range_conflict(question: Items<u8>, r
 struct Plan {
     keys: Shard,
     limits: Limits,
-    reverse: bool,
+    direction: Direction,
 }
 
 coded!(Plan {
     keys,
     limits,
-    reverse
+    direction
 });
 
 #[exported]
@@ -256,9 +249,9 @@ pub unsafe extern "C-unwind" fn crustacean_exact_open(question: Items<u8>) -> *m
     let Plan {
         keys,
         limits,
-        reverse,
+        direction,
     } = unsafe { asked(&question) };
-    let survey = Survey::new(keys, limits, direction(reverse));
+    let survey = Survey::new(keys, limits, direction);
     Box::into_raw(Box::new(survey))
 }
 

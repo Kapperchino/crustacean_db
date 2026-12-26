@@ -35,7 +35,7 @@ fn a_register_keeps_its_documented_promises() {
             owner: town.fresh_identity(),
         };
         let value = Bytes::from_static(b"Value1");
-        let empty = settled(&town, cluster.read(0, first));
+        let empty = settled(&town, cluster.read(0, first).answer);
         assert_eq!(
             empty,
             Register {
@@ -44,8 +44,11 @@ fn a_register_keeps_its_documented_promises() {
                 value: None,
             }
         );
-        assert_eq!(settled(&town, cluster.write(0, first, &value)), first);
-        let written = settled(&town, cluster.read(0, Generation::ZERO));
+        assert_eq!(
+            settled(&town, cluster.write(0, first, &value).answer),
+            first
+        );
+        let written = settled(&town, cluster.read(0, Generation::ZERO).answer);
         assert_eq!(
             written,
             Register {
