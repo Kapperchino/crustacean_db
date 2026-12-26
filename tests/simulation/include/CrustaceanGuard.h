@@ -168,7 +168,7 @@ uint64_t crustacean_guard_clear_outdated(CrustaceanGuardDepot, CrustaceanComplet
 
 struct CrustaceanGuardContext {
 	DDTeamCollection* collection;
-	TCServerInfo* server;
+	Reference<TCServerInfo> server;
 	Promise<Void> errorOut;
 	const DDEnabledState* enabled;
 	Future<std::pair<StorageServerInterface, ProcessClass>> interfaceChanged;
