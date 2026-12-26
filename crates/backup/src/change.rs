@@ -19,6 +19,7 @@ pub const METADATA_VERSION: &[u8] = b"\xff/metadataVersion";
 const REGISTRATION: &[u8] = b"\xff/metacluster/clusterRegistration";
 const SYSTEM_PREFIXES: [&[u8]; 3] = [b"\xff/tenant/", b"\xff/tagQuota/", b"\xff\x02/blobRange/"];
 
+const TENANT_PREFIX_BYTES: usize = 8;
 const CHECKSUM: u8 = 0x80;
 const CHECKSUM_INDEX: u8 = 0x40;
 const CHECKSUM_BYTES: usize = 4;
@@ -58,10 +59,20 @@ pub struct Kind(pub u8);
 impl Kind {
     pub const SET: Self = Self(0);
     pub const CLEAR_RANGE: Self = Self(1);
+    pub const ADD: Self = Self(2);
     pub const PROTOCOL: Self = Self(11);
+    pub const STAMPED_KEY: Self = Self(14);
     pub const SPAN: Self = Self(21);
     pub const OPEN_TELEMETRY_SPAN: Self = Self(22);
     pub const SEALED: Self = Self(23);
+
+    pub fn is_known(self) -> bool {
+        usize::from(self.0) < KINDS.len()
+    }
+
+    pub fn is_single_key(self) -> bool {
+        matches!(self.0, 0 | 2 | 6..=9 | 12..=20)
+    }
 
     pub fn name(self) -> &'static str {
         KINDS.get(usize::from(self.0)).copied().unwrap_or("Unset")
@@ -103,6 +114,16 @@ fn system_ranges() -> impl Iterator<Item = KeyRange> {
 }
 
 impl Change {
+    pub fn tenant(&self) -> Option<i64> {
+        let stamped_at = match (self.kind, self.first.last_chunk()) {
+            (Kind::STAMPED_KEY, Some(offset)) => i32::from_le_bytes(*offset),
+            _ => i32::MAX,
+        };
+        let prefix = self.first.first_chunk::<TENANT_PREFIX_BYTES>()?;
+        let is_stamped = stamped_at < TENANT_PREFIX_BYTES as i32;
+        (!is_stamped).then(|| i64::from_be_bytes(*prefix))
+    }
+
     pub fn is_backed_up(&self) -> bool {
         let is_shared = self.first.as_ref() < NORMAL_END || self.first == METADATA_VERSION;
         is_shared

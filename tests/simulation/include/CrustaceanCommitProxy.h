@@ -127,6 +127,15 @@ inline CrustaceanPipelineHandle crustaceanPipeline(Version committed) {
 	return CrustaceanPipelineHandle(crustacean_pipeline_create(limits));
 }
 
+struct CrustaceanRestorations;
+extern "C" {
+CrustaceanRestorations* crustacean_restorations_create(ProxyCommitData*);
+void crustacean_restorations_destroy(CrustaceanRestorations*);
+}
+using CrustaceanRestorationsHandle =
+    std::unique_ptr<CrustaceanRestorations,
+                    CrustaceanRelease<CrustaceanRestorations, crustacean_restorations_destroy>>;
+
 struct CrustaceanProxyCommitData : ProxyCommitData {
 	using ProxyCommitData::ProxyCommitData;
 
@@ -134,6 +143,7 @@ struct CrustaceanProxyCommitData : ProxyCommitData {
 	CrustaceanRegistry registry;
 	CrustaceanPipelineHandle pipeline = crustaceanPipeline(committedVersion.get());
 
+	CrustaceanRestorationsHandle restorations{ crustacean_restorations_create(this) };
 	std::unique_ptr<CrustaceanFront> front;
 };
 

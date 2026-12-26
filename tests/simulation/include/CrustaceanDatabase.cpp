@@ -248,6 +248,19 @@ CrustaceanOperation* crustacean_transaction_select(CrustaceanBackupTransaction* 
 		                             Reverse(selection->reverse != 0));
 	}));
 }
+CrustaceanOperation* crustacean_transaction_select_properties(CrustaceanBackupTransaction* transaction,
+                                                   const CrustaceanBackupSelection* selection) {
+	return toOperation(guarded([&] {
+		GetRangeLimits limits(selection->rows, selection->bytes);
+		limits.minRows = selection->leastRows;
+		Future<RangeResult> stored = transaction->getRange(toSelector(selection->begin),
+		                             toSelector(selection->end),
+		                             limits,
+		                             Snapshot(selection->snapshot != 0),
+		                             Reverse(selection->reverse != 0));
+		return holdWhile(stored, map(safeThreadFutureToFuture(stored), &copiedRows));
+	}));
+}
 CrustaceanOperation* crustacean_transaction_resolve(CrustaceanBackupTransaction* transaction,
                                                     CrustaceanBackupSelector selector,
                                                     int32_t snapshot) {

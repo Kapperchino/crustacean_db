@@ -61,6 +61,11 @@ fn hashed_range(prefix: &[u8], hash: u8, versions: Range<i64>) -> Result<KeyRang
     KeyRange::new(begin, end).map_err(Fault::genuine)
 }
 
+pub fn hashed_key(prefix: &[u8], version: Version, versions_per_hash: i64) -> Bytes {
+    let hash = hashed(((version.0 - 1) / versions_per_hash) as u32);
+    [prefix, &[hash], &version.0.to_be_bytes()].concat().into()
+}
+
 pub fn hashed(word: u32) -> u8 {
     const START: u32 = 0xdead_beef_u32.wrapping_add(4);
     let mixed = |onto: u32, by: u32, turn: u32| (onto ^ by).wrapping_sub(by.rotate_left(turn));

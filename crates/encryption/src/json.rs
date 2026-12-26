@@ -30,6 +30,12 @@ impl From<Kind> for Value {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Spelling {
+    Characters,
+    Bytes,
+}
+
 #[derive(Clone, PartialEq)]
 pub struct Member {
     pub name: Vec<u8>,
@@ -137,23 +143,40 @@ impl Json {
     }
 
     pub fn to_bytes(&self) -> Vec<u8> {
+        self.spelled(Spelling::Characters)
+    }
+
+    pub fn spelled(&self, spelling: Spelling) -> Vec<u8> {
         let mut written = Vec::new();
-        self.write(&mut written);
+        self.write(&mut written, spelling);
         written
     }
 
-    fn write(&self, written: &mut Vec<u8>) {
+    pub fn read(contents: &[u8], spelling: Spelling) -> Result<Self, Malformed> {
+        let mut reader = Reader {
+            rest: contents,
+            spelling,
+        };
+        let root = reader.value()?;
+        reader.skip_space();
+        match reader.rest.is_empty() {
+            true => Ok(root),
+            false => Err(Malformed),
+        }
+    }
+
+    fn write(&self, written: &mut Vec<u8>, spelling: Spelling) {
         match self {
             Self::Null => written.extend_from_slice(b"null"),
             Self::Boolean(truth) => written.extend_from_slice(truth.to_string().as_bytes()),
             Self::Integer(number) => written.extend_from_slice(number.to_string().as_bytes()),
             Self::Real(number) => written.extend_from_slice(format!("{number:?}").as_bytes()),
-            Self::Text(text) => write_text(text, written),
+            Self::Text(text) => write_text(text, written, spelling),
             Self::Array(items) => {
                 written.push(b'[');
                 items.iter().enumerate().for_each(|(index, item)| {
                     separate(index, written);
-                    item.write(written);
+                    item.write(written, spelling);
                 });
                 written.push(b']');
             }
@@ -161,9 +184,9 @@ impl Json {
                 written.push(b'{');
                 members.iter().enumerate().for_each(|(index, member)| {
                     separate(index, written);
-                    write_text(&member.name, written);
+                    write_text(&member.name, written, spelling);
                     written.push(b':');
-                    member.value.write(written);
+                    member.value.write(written, spelling);
                 });
                 written.push(b'}');
             }
@@ -177,7 +200,7 @@ fn separate(index: usize, written: &mut Vec<u8>) {
     }
 }
 
-fn write_text(text: &[u8], written: &mut Vec<u8>) {
+fn write_text(text: &[u8], written: &mut Vec<u8>, spelling: Spelling) {
     written.push(b'"');
     text.iter().for_each(|byte| match byte {
         b'"' | b'\\' => written.extend_from_slice(&[b'\\', *byte]),
@@ -187,6 +210,9 @@ fn write_text(text: &[u8], written: &mut Vec<u8>) {
         0x0c => written.extend_from_slice(b"\\f"),
         b'\r' => written.extend_from_slice(b"\\r"),
         0x00..=0x1f => written.extend_from_slice(format!("\\u{byte:04X}").as_bytes()),
+        0x7f.. if spelling == Spelling::Bytes => {
+            written.extend_from_slice(format!("\\u{byte:04X}").as_bytes());
+        }
         _ => written.push(*byte),
     });
     written.push(b'"');
@@ -196,13 +222,7 @@ impl TryFrom<&[u8]> for Json {
     type Error = Malformed;
 
     fn try_from(contents: &[u8]) -> Result<Self, Malformed> {
-        let mut reader = Reader(contents);
-        let root = reader.value()?;
-        reader.skip_space();
-        match reader.0.is_empty() {
-            true => Ok(root),
-            false => Err(Malformed),
-        }
+        Self::read(contents, Spelling::Characters)
     }
 }
 
@@ -212,12 +232,15 @@ enum Progress {
     Closed,
 }
 
-struct Reader<'a>(&'a [u8]);
+struct Reader<'a> {
+    rest: &'a [u8],
+    spelling: Spelling,
+}
 
 impl<'a> Reader<'a> {
     fn value(&mut self) -> Result<Json, Malformed> {
         self.skip_space();
-        match self.0.first() {
+        match self.rest.first() {
             Some(b'n') => self.literal(b"null", Json::Null),
             Some(b't') => self.literal(b"true", Json::Boolean(true)),
             Some(b'f') => self.literal(b"false", Json::Boolean(false)),
@@ -288,7 +311,10 @@ impl<'a> Reader<'a> {
             b'n' => Ok(vec![b'\n']),
             b'r' => Ok(vec![b'\r']),
             b't' => Ok(vec![b'\t']),
-            b'u' => self.code_point().map(encode),
+            b'u' => match self.spelling {
+                Spelling::Characters => self.code_point().map(encode),
+                Spelling::Bytes => self.code_unit().map(|unit| vec![unit as u8]),
+            },
             _ => Err(Malformed),
         }
     }
@@ -317,12 +343,12 @@ impl<'a> Reader<'a> {
     }
 
     fn number(&mut self) -> Result<Json, Malformed> {
-        let start = self.0;
+        let start = self.rest;
         self.accept(b"-");
         let whole = self.digits()?;
         let fraction = self.accept(b".").map(|_| self.digits()).transpose()?;
         let exponent = self.accept(b"eE").map(|_| self.exponent()).transpose()?;
-        let number = &start[..start.len() - self.0.len()];
+        let number = &start[..start.len() - self.rest.len()];
         let number = std::str::from_utf8(number).map_err(|_| Malformed)?;
         match (whole, fraction, exponent) {
             ([b'0', _, ..], _, _) => Err(Malformed),
@@ -351,15 +377,15 @@ impl<'a> Reader<'a> {
     }
 
     fn run(&mut self, belongs: impl Fn(&u8) -> bool) -> &'a [u8] {
-        let length = self.0.iter().take_while(|byte| belongs(byte)).count();
-        let (run, rest) = self.0.split_at(length);
-        self.0 = rest;
+        let length = self.rest.iter().take_while(|byte| belongs(byte)).count();
+        let (run, rest) = self.rest.split_at(length);
+        self.rest = rest;
         run
     }
 
     fn take(&mut self, length: usize) -> Result<&'a [u8], Malformed> {
-        let (taken, rest) = self.0.split_at_checked(length).ok_or(Malformed)?;
-        self.0 = rest;
+        let (taken, rest) = self.rest.split_at_checked(length).ok_or(Malformed)?;
+        self.rest = rest;
         Ok(taken)
     }
 
@@ -368,13 +394,13 @@ impl<'a> Reader<'a> {
     }
 
     fn accept(&mut self, allowed: &[u8]) -> Option<u8> {
-        let next = self.0.first().filter(|byte| allowed.contains(byte))?;
-        self.0 = &self.0[1..];
+        let next = self.rest.first().filter(|byte| allowed.contains(byte))?;
+        self.rest = &self.rest[1..];
         Some(*next)
     }
 
     fn expect(&mut self, wanted: &[u8]) -> Result<(), Malformed> {
-        self.0 = self.0.strip_prefix(wanted).ok_or(Malformed)?;
+        self.rest = self.rest.strip_prefix(wanted).ok_or(Malformed)?;
         Ok(())
     }
 }

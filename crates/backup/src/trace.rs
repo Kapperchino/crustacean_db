@@ -34,6 +34,22 @@ impl Display for Bounds<'_> {
     }
 }
 
+pub struct Stretch<'a>(pub &'a KeyRange);
+
+impl Display for Stretch<'_> {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> Result {
+        let [begin, end] = [self.0.begin(), self.0.end()].map(|key| Printable(key));
+        write!(formatter, "{begin} - {end}")
+    }
+}
+
+pub fn stretches(ranges: &[KeyRange]) -> String {
+    ranges
+        .iter()
+        .map(|range| format!("{} ", Stretch(range)))
+        .collect()
+}
+
 pub struct Grouped<'a>(pub &'a [u8]);
 
 impl Display for Grouped<'_> {

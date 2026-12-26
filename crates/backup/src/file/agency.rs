@@ -16,8 +16,8 @@ use crate::{
     trace::unsigned,
 };
 
-const DUPLICATE: Fault = Fault::genuine(ErrorCode(2311));
-const UNNEEDED: Fault = Fault::genuine(ErrorCode(2312));
+pub const DUPLICATE: Fault = Fault::genuine(ErrorCode(2311));
+pub const UNNEEDED: Fault = Fault::genuine(ErrorCode(2312));
 const UNKNOWN_CONTAINER: Fault = Fault::genuine(ErrorCode(2315));
 const PAUSED: &[u8] = b"\xff\x02/backupPaused";
 const URGENT_ACCESS: [Privilege; 3] = [

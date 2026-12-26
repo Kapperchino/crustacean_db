@@ -156,10 +156,11 @@
  struct RangeFileWriter : public IRangeFileWriter {
  	RangeFileWriter(Reference<IBackupFile> file = Reference<IBackupFile>(), int blockSize = 0)
  	  : file(file), blockSize(blockSize), blockEnd(0), fileVersion(BACKUP_AGENT_SNAPSHOT_FILE_VERSION) {}
-@@ -5089,6 +5231,83 @@
+@@ -5088,6 +5230,83 @@
+ 
  	LogInfo() : offset(0){};
  };
- 
++
 +#ifdef CRUSTACEAN
 +extern "C" CrustaceanTaskBucket crustacean_task_workshop_bucket(CrustaceanTaskWorkshop* workshop);
 +
@@ -236,10 +237,9 @@
 +	return EBackupState(state_);
 +}
 +#endif
-+
+ 
  class FileBackupAgentImpl {
  public:
- 	static constexpr int MAX_RESTORABLE_FILE_METASECTION_BYTES = 1024 * 8;
 @@ -5536,6 +5755,57 @@
  			wait(checkDatabaseLock(tr, uid));
  
@@ -307,7 +307,161 @@
  				                   tr,
  				                   tagName,
  				                   url,
-@@ -6702,6 +6972,20 @@
+@@ -6504,7 +6774,15 @@
+ 
+ // Return if parallel restore has finished
+ Future<Void> FileBackupAgent::parallelRestoreFinish(Database cx, UID randomUID, UnlockDB unlockDB) {
++#ifdef CRUSTACEAN
++	return crustaceanTaskActor<Void>(crustacean_file_finish_parallel_restore,
++	                                 describeAgency(this),
++	                                 cx.getPtr(),
++	                                 CrustaceanRestoreJob{ { randomUID.first(), randomUID.second() } },
++	                                 int32_t(bool(unlockDB)));
++#else
+ 	return FileBackupAgentImpl::parallelRestoreFinish(cx, randomUID, unlockDB);
++#endif
+ }
+ 
+ Future<Void> FileBackupAgent::submitParallelRestore(Database cx,
+@@ -6517,8 +6795,22 @@
+                                                     UID randomUID,
+                                                     Key addPrefix,
+                                                     Key removePrefix) {
++#ifdef CRUSTACEAN
++	CrustaceanBackupTexts texts(bcUrl.toString(), proxy, {}, backupRanges);
++	CrustaceanParallelRestore restore{ { randomUID.first(), randomUID.second() },
++		                               toCrustacean(backupTag),
++		                               texts.all(),
++		                               texts.place(),
++		                               targetVersion,
++		                               int32_t(bool(lockDB)),
++		                               toCrustacean(addPrefix),
++		                               toCrustacean(removePrefix) };
++	return crustaceanTaskActor<Void>(
++	    crustacean_file_submit_parallel_restore, describeAgency(this), cx.getPtr(), restore);
++#else
+ 	return FileBackupAgentImpl::submitParallelRestore(
+ 	    cx, backupTag, backupRanges, bcUrl, proxy, targetVersion, lockDB, randomUID, addPrefix, removePrefix);
++#endif
+ }
+ 
+ Future<Void> FileBackupAgent::atomicParallelRestore(Database cx,
+@@ -6526,7 +6818,16 @@
+                                                     Standalone<VectorRef<KeyRangeRef>> ranges,
+                                                     Key addPrefix,
+                                                     Key removePrefix) {
++#ifdef CRUSTACEAN
++	CrustaceanBackupTexts texts("", {}, {}, ranges);
++	CrustaceanAtomicRestore order{
++		toCrustacean(tagName), texts.all(), toCrustacean(addPrefix), toCrustacean(removePrefix), 1
++	};
++	return success(crustaceanTaskActor<int64_t>(
++	    crustacean_file_restore_atomically, describeAgency(this), cx.getPtr(), order));
++#else
+ 	return FileBackupAgentImpl::atomicParallelRestore(this, cx, tagName, ranges, addPrefix, removePrefix);
++#endif
+ }
+ 
+ Future<Version> FileBackupAgent::restore(Database cx,
+@@ -6546,6 +6847,28 @@
+                                          OnlyApplyMutationLogs onlyApplyMutationLogs,
+                                          InconsistentSnapshotOnly inconsistentSnapshotOnly,
+                                          Optional<std::string> const& encryptionKeyFileName) {
++#ifdef CRUSTACEAN
++	UID job = deterministicRandom()->randomUniqueID();
++	CrustaceanBackupTexts texts(url.toString(), proxy, encryptionKeyFileName, ranges);
++	std::vector<int64_t> begins(versions.begin(), versions.end());
++	CrustaceanRestoreRequest request{ { { job.first(), job.second() },
++		                                toCrustacean(tagName),
++		                                texts.place(),
++		                                texts.all(),
++		                                targetVersion,
++		                                invalidVersion,
++		                                toCrustacean(addPrefix),
++		                                toCrustacean(removePrefix),
++		                                int32_t(bool(lockDB)),
++		                                int32_t(bool(unlockDB)),
++		                                int32_t(bool(onlyApplyMutationLogs)),
++		                                int32_t(bool(inconsistentSnapshotOnly)) },
++		                              begins,
++		                              cxOrig.present() ? cxOrig.get().getPtr() : nullptr,
++		                              int32_t(bool(waitForComplete)),
++		                              int32_t(bool(verbose)) };
++	return crustaceanTaskActor<int64_t>(crustacean_file_restore, describeAgency(this), cx.getPtr(), request);
++#else
+ 	return FileBackupAgentImpl::restore(this,
+ 	                                    cx,
+ 	                                    cxOrig,
+@@ -6565,6 +6888,7 @@
+ 	                                    inconsistentSnapshotOnly,
+ 	                                    encryptionKeyFileName,
+ 	                                    deterministicRandom()->randomUniqueID());
++#endif
+ }
+ 
+ Future<Version> FileBackupAgent::restore(Database cx,
+@@ -6670,24 +6994,60 @@
+                                                Standalone<VectorRef<KeyRangeRef>> ranges,
+                                                Key addPrefix,
+                                                Key removePrefix) {
++#ifdef CRUSTACEAN
++	CrustaceanBackupTexts texts("", {}, {}, ranges);
++	CrustaceanAtomicRestore order{
++		toCrustacean(tagName), texts.all(), toCrustacean(addPrefix), toCrustacean(removePrefix), 0
++	};
++	return crustaceanTaskActor<int64_t>(
++	    crustacean_file_restore_atomically, describeAgency(this), cx.getPtr(), order);
++#else
+ 	return FileBackupAgentImpl::atomicRestore(
+ 	    this, cx, tagName, ranges, addPrefix, removePrefix, UsePartitionedLog::False);
++#endif
+ }
+ 
+ Future<ERestoreState> FileBackupAgent::abortRestore(Reference<ReadYourWritesTransaction> tr, Key tagName) {
++#ifdef CRUSTACEAN
++	return map(crustaceanTaskActor<int64_t>(crustacean_file_abort_restore, toBackupTransaction(tr), toCrustacean(tagName)),
++	           [](int64_t state) { return ERestoreState(state); });
++#else
+ 	return fileBackup::abortRestore(tr, tagName);
++#endif
+ }
+ 
+ Future<ERestoreState> FileBackupAgent::abortRestore(Database cx, Key tagName) {
++#ifdef CRUSTACEAN
++	return map(crustaceanTaskActor<int64_t>(crustacean_file_abort_restore_for_good, cx.getPtr(), toCrustacean(tagName)),
++	           [](int64_t state) { return ERestoreState(state); });
++#else
+ 	return fileBackup::abortRestore(cx, tagName);
++#endif
+ }
+ 
+ Future<std::string> FileBackupAgent::restoreStatus(Reference<ReadYourWritesTransaction> tr, Key tagName) {
++#ifdef CRUSTACEAN
++	return map(crustaceanTaskActor<Value>(crustacean_file_describe_restores,
++	                                      describeAgency(this),
++	                                      toBackupTransaction(tr),
++	                                      toCrustacean(tagName)),
++	           [](const Value& text) { return text.toString(); });
++#else
+ 	return fileBackup::restoreStatus(tr, tagName);
++#endif
+ }
+ 
+ Future<ERestoreState> FileBackupAgent::waitRestore(Database cx, Key tagName, Verbose verbose) {
++#ifdef CRUSTACEAN
++	return map(crustaceanTaskActor<int64_t>(crustacean_file_wait_for_restore,
++	                                        describeAgency(this),
++	                                        cx.getPtr(),
++	                                        toCrustacean(tagName),
++	                                        int32_t(bool(verbose))),
++	           [](int64_t state) { return ERestoreState(state); });
++#else
+ 	return FileBackupAgentImpl::waitRestore(cx, tagName, verbose);
++#endif
+ };
+ 
+ Future<Void> FileBackupAgent::submitBackup(Reference<ReadYourWritesTransaction> tr,
+@@ -6702,6 +7062,20 @@
                                             UsePartitionedLog partitionedLog,
                                             IncrementalBackupOnly incrementalBackupOnly,
                                             Optional<std::string> const& encryptionKeyFileName) {
@@ -328,7 +482,7 @@
  	return FileBackupAgentImpl::submitBackup(this,
  	                                         tr,
  	                                         outContainer,
-@@ -6718,10 +7002,18 @@
+@@ -6718,25 +7092,60 @@
  }
  
  Future<Void> FileBackupAgent::discontinueBackup(Reference<ReadYourWritesTransaction> tr, Key tagName) {
@@ -347,7 +501,49 @@
  	return FileBackupAgentImpl::abortBackup(this, tr, tagName);
  }
  
-@@ -6750,10 +7042,17 @@
+ Future<std::string> FileBackupAgent::getStatus(Database cx, ShowErrors showErrors, std::string tagName) {
++#ifdef CRUSTACEAN
++	return map(crustaceanTaskActor<Value>(crustacean_file_describe_backup,
++	                                      describeAgency(this),
++	                                      cx.getPtr(),
++	                                      toCrustacean(StringRef(tagName)),
++	                                      int32_t(bool(showErrors))),
++	           [](const Value& text) { return text.toString(); });
++#else
+ 	return FileBackupAgentImpl::getStatus(this, cx, showErrors, tagName);
++#endif
+ }
+ 
+ Future<std::string> FileBackupAgent::getStatusJSON(Database cx, std::string tagName) {
++#ifdef CRUSTACEAN
++	return map(crustaceanTaskActor<Value>(crustacean_file_document_backup,
++	                                      describeAgency(this),
++	                                      cx.getPtr(),
++	                                      toCrustacean(StringRef(tagName))),
++	           [](const Value& text) { return text.toString(); });
++#else
+ 	return FileBackupAgentImpl::getStatusJSON(this, cx, tagName);
++#endif
+ }
+ 
+ Future<Optional<Version>> FileBackupAgent::getLastRestorable(Reference<ReadYourWritesTransaction> tr,
+                                                              Key tagName,
+                                                              Snapshot snapshot) {
++#ifdef CRUSTACEAN
++	return map(crustaceanTaskActor<int64_t>(crustacean_file_last_restorable,
++	                                        toBackupTransaction(tr),
++	                                        toCrustacean(tagName),
++	                                        int32_t(bool(snapshot))),
++	           [](int64_t version) {
++		           return version == invalidVersion ? Optional<Version>() : Optional<Version>(version);
++	           });
++#else
+ 	return FileBackupAgentImpl::getLastRestorable(this, tr, tagName, snapshot);
++#endif
+ }
+ 
+ void FileBackupAgent::setLastRestorable(Reference<ReadYourWritesTransaction> tr, Key tagName, Version version) {
+@@ -6750,10 +7159,17 @@
                                                   StopWhenDone stopWhenDone,
                                                   Reference<IBackupContainer>* pContainer,
                                                   UID* pUID) {

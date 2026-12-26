@@ -25,7 +25,7 @@ use crate::{
         schema::{MISSING, Parameter},
     },
     task_bucket::workshop::TransactionOf,
-    trace::{Printable, unsigned},
+    trace::{Printable, Stretch, unsigned},
 };
 
 pub const TRADE: Trade = Trade {
@@ -270,15 +270,11 @@ impl<D: Depot> Loading<'_, D> {
                 .detail(c"EndIndex", taken.start)
                 .detail(c"DataSize", piece.rows.len())
                 .detail(c"Bytes", taken.bytes)
-                .detail(c"OriginalFileRange", shown(&piece.original))
+                .detail(c"OriginalFileRange", Stretch(&piece.original).to_string())
                 .detail(c"TaskInstance", 0_i64),
         );
         Ok(taken.start)
     }
-}
-
-fn shown(range: &KeyRange) -> String {
-    format!("{} - {}", Printable(range.begin()), Printable(range.end()))
 }
 
 pub async fn finish<D: Depot>(

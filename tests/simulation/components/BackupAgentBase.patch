@@ -1,51 +1,39 @@
 --- x/fdbclient/BackupAgentBase.actor.cpp
-+++ x/fdbclient/BackupAgentBase.actor.cpp
-@@ -36,6 +36,12 @@
++++ y/fdbclient/BackupAgentBase.actor.cpp
+@@ -36,18 +36,28 @@
  #include "flow/ActorCollection.h"
  #include "flow/network.h"
  
 +#ifdef CRUSTACEAN
-+#include "CrustaceanFileBackup.h"
-+#define SHARED_BUGGIFY(site) crustaceanBackupMisbehaves(site)
-+#else
-+#define SHARED_BUGGIFY(site) BUGGIFY
++#include "CrustaceanContainer.h"
 +#endif
  #include "flow/actorcompiler.h" // has to be last include
  
  std::string BackupAgentBase::formatTime(int64_t epochs) {
-@@ -548,7 +554,7 @@
++#ifdef CRUSTACEAN
++	return crustaceanText([&](CrustaceanContainerReceiver receiver) { crustacean_time_text(epochs, receiver); });
++#else
+ 	time_t curTime = (time_t)epochs;
+ 	char buffer[30];
+ 	struct tm timeinfo;
+ 	getLocalTime(&curTime, &timeinfo);
+ 	strftime(buffer, 30, "%Y/%m/%d.%H:%M:%S%z", &timeinfo);
+ 	return buffer;
++#endif
+ }
  
- 			// When this buggify line is enabled, if there are more than 1 result then use half of the results
- 			// Copy the data instead of messing with the results directly to avoid TSS issues.
--			if (values.size() > 1 && BUGGIFY) {
-+			if (values.size() > 1 && SHARED_BUGGIFY(3)) {
- 				RangeResult copy;
- 				// only copy first half of values into copy
- 				for (int i = 0; i < values.size() / 2; i++) {
-@@ -620,7 +626,7 @@
+ int64_t BackupAgentBase::parseTime(std::string timestamp) {
++#ifdef CRUSTACEAN
++	return crustacean_time_parse(toCrustacean(StringRef(timestamp)));
++#else
+ 	struct tm out;
+ 	out.tm_isdst = -1; // This field is not set by strptime. -1 tells mktime to determine whether DST is in effect
  
- 			// When this buggify line is enabled, if there are more than 1 result then use half of the results.
- 			// Copy the data instead of messing with the results directly to avoid TSS issues.
--			if (rangevalue.size() > 1 && BUGGIFY) {
-+			if (rangevalue.size() > 1 && SHARED_BUGGIFY(4)) {
- 				RangeResult copy;
- 				// only copy first half of rangevalue into copy
- 				for (int i = 0; i < rangevalue.size() / 2; i++) {
-@@ -1062,7 +1068,7 @@
- 		}
- 	}
+@@ -105,6 +115,7 @@
+ 	// string
+ 	ts += (localTZOffset - tzOffset);
+ 	return ts;
++#endif
+ }
  
--	if (endVersion.present() || backupVersions.size() != 1 || BUGGIFY) {
-+	if (endVersion.present() || backupVersions.size() != 1 || SHARED_BUGGIFY(1)) {
- 		if (!endVersion.present()) {
- 			// Clear current backup version history
- 			tr->clear(backupLatestVersionsKey);
-@@ -1078,7 +1084,7 @@
- 		if (clearLogRangesRequired) {
- 			if ((nextSmallestVersion - currBeginVersion) / CLIENT_KNOBS->LOG_RANGE_BLOCK_SIZE >=
- 			        std::numeric_limits<uint8_t>::max() ||
--			    BUGGIFY) {
-+			    SHARED_BUGGIFY(2)) {
- 				Key baLogRangePrefix = destUidValue.withPrefix(backupLogKeys.begin);
- 
- 				for (int h = 0; h <= std::numeric_limits<uint8_t>::max(); h++) {
+ const Key BackupAgentBase::keyFolderId = "config_folderid"_sr;

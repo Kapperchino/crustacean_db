@@ -11,11 +11,7 @@ use crustacean_runtime::{
 use crate::{
     channel::Channel,
     database::{Database, Dialect, Row, Rows, Selection, Transaction},
-    file::{
-        depot::{ACCESS, Keeper},
-        logs::LOG_PREFIX,
-        reading::Extent,
-    },
+    file::{depot::ACCESS, logs::LOG_PREFIX, reading::Extent},
     wire::Reader,
 };
 
@@ -55,7 +51,15 @@ impl Group {
 
 pub type Groups = Channel<Result<Group, Fault>>;
 
-pub struct GroupedReading<K: Keeper> {
+pub trait Origin: Clone + 'static {
+    type Host: Host;
+    type Database: Database;
+
+    fn host(&self) -> &Self::Host;
+    fn read_limit(&self) -> i32;
+}
+
+pub struct GroupedReading<K: Origin> {
     pub keeper: K,
     pub database: K::Database,
     pub permits: Rc<Permits<K::Host>>,
@@ -70,7 +74,7 @@ struct Progress<H: Host> {
     held: Option<Permit<H>>,
 }
 
-impl<K: Keeper> GroupedReading<K> {
+impl<K: Origin> GroupedReading<K> {
     pub async fn run(self) -> Result<(), Fault> {
         let transaction = self.database.begin(Dialect::Native);
         let mut progress = Progress {

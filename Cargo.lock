@@ -255,8 +255,11 @@ dependencies = [
  "bytes",
  "crc32c",
  "crustacean-core",
+ "crustacean-encryption",
  "crustacean-runtime",
+ "crustacean-status",
  "futures",
+ "libc",
 ]
 
 [[package]]
@@ -480,6 +483,10 @@ dependencies = [
  "crustacean-storage",
  "futures",
 ]
+
+[[package]]
+name = "crustacean-options"
+version = "0.1.0"
 
 [[package]]
 name = "crustacean-ratekeeper"

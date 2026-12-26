@@ -4,6 +4,8 @@ use crustacean_core::{
 };
 use crustacean_runtime::{fault::Fault, host::Operation};
 
+use crate::uid::Uid;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(i32)]
 pub enum Privilege {
@@ -131,6 +133,9 @@ pub trait Transaction: Clone + 'static {
         self.scan(range, rows)
     }
     fn select(&self, selection: &Selection) -> Operation<Rows>;
+    fn select_properties(&self, selection: &Selection) -> Operation<Rows> {
+        self.select(selection)
+    }
     fn resolve(&self, selector: &KeySelector, isolation: Isolation) -> Operation<Bytes>;
     fn read_version(&self) -> Operation<Version>;
     fn watch(&self, key: &[u8]) -> Operation<()>;
@@ -145,6 +150,9 @@ pub trait Transaction: Clone + 'static {
     fn recover(&self, fault: Fault) -> Operation<()>;
     fn reset(&self) -> Result<(), Fault>;
     fn renew(&self) -> Result<(), Fault>;
+    fn follow(&self, _id: Uid) -> Result<(), Fault> {
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy)]

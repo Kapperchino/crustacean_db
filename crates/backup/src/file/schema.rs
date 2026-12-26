@@ -6,7 +6,7 @@ use crustacean_runtime::fault::Fault;
 
 use crate::{
     config::{packed_number, unpacked_number},
-    database::{Row, Rows, Transaction},
+    database::{Isolation, Row, Rows, Selection, Transaction},
     packed::{Element, Packed},
     task_bucket::task::Task,
     wire::Reader,
@@ -93,6 +93,11 @@ impl<T: Stored> Property<T> {
         self.get(transaction).await?.ok_or(MISSING)
     }
 
+    pub async fn glance(self, transaction: &impl Transaction) -> Result<T, Fault> {
+        let value = transaction.glance(&self.key).await?.ok_or(MISSING)?;
+        T::unpacked(&value)
+    }
+
     pub fn set(&self, transaction: &impl Transaction, value: &T) -> Result<(), Fault> {
         transaction.set(&self.key, &value.packed())
     }
@@ -104,6 +109,12 @@ impl<T: Stored> Property<T> {
 
 pub struct Tally(Bytes);
 
+fn count_in(value: Option<Bytes>) -> Result<Option<i64>, Fault> {
+    value
+        .map(|value| Reader::new(&value).array().map(i64::from_le_bytes))
+        .transpose()
+}
+
 impl Tally {
     pub fn at(key: Bytes) -> Self {
         Self(key)
@@ -111,9 +122,12 @@ impl Tally {
 
     pub async fn get(self, transaction: &impl Transaction) -> Result<Option<i64>, Fault> {
         let value = transaction.property(&self.0).await?;
-        value
-            .map(|value| Reader::new(&value).array().map(i64::from_le_bytes))
-            .transpose()
+        count_in(value)
+    }
+
+    pub async fn glance(self, transaction: &impl Transaction) -> Result<i64, Fault> {
+        let value = transaction.glance(&self.0).await?;
+        count_in(value).map(Option::unwrap_or_default)
     }
 
     pub fn set(&self, transaction: &impl Transaction, count: i64) -> Result<(), Fault> {
@@ -182,6 +196,20 @@ impl<K: Stored, V: Stored> Directory<K, V> {
             Rows::Complete(rows) => self.entries(&rows).map(Page::Last),
             Rows::Limited(rows) => self.entries(&rows).map(Page::Partial),
         }
+    }
+
+    pub async fn all(
+        &self,
+        transaction: &impl Transaction,
+        rows: i32,
+        isolation: Isolation,
+    ) -> Result<Vec<Entry<K, V>>, Fault> {
+        let selection = Selection {
+            rows: Some(rows),
+            isolation,
+            ..Selection::from(&self.range())
+        };
+        self.entries(&Vec::from(transaction.select(&selection).await?))
     }
 
     pub fn clear(&self, transaction: &impl Transaction) -> Result<(), Fault> {

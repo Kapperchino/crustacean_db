@@ -128,7 +128,7 @@ impl Bench {
         self.after(self.dice.below(1_000_000) as f64 / 1e8)
     }
 
-    fn step(&self) {
+    pub fn step(&self) {
         let ((time, _), promise) = self
             .clock
             .borrow_mut()

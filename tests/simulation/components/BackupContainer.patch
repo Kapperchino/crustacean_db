@@ -1,0 +1,106 @@
+--- x/fdbclient/BackupContainer.actor.cpp
++++ y/fdbclient/BackupContainer.actor.cpp
+@@ -51,6 +51,9 @@
+ #include <algorithm>
+ #include <cinttypes>
+ #include <time.h>
++#ifdef CRUSTACEAN
++#include "CrustaceanContainer.h"
++#endif
+ #include "flow/actorcompiler.h" // has to be last include
+ 
+ namespace IBackupFile_impl {
+@@ -106,6 +109,17 @@
+ }
+ 
+ Future<Void> BackupDescription::resolveVersionTimes(Database cx) {
++#ifdef CRUSTACEAN
++	Value description = toValue(*this);
++	return map(crustaceanTaskActor<Value>(crustacean_description_find_times,
++	                                      toCrustacean(description),
++	                                      cx.getPtr(),
++	                                      int64_t(CLIENT_KNOBS->CORE_VERSIONSPERSECOND)),
++	           [this](const Value& times) {
++		           versionTimeMap = toVersionTimes(times);
++		           return Void();
++	           });
++#else
+ 	// Populate map with versions needed
+ 	versionTimeMap.clear();
+ 
+@@ -126,9 +140,16 @@
+ 
+ 	return runRYWTransaction(cx,
+ 	                         [=](Reference<ReadYourWritesTransaction> tr) { return fetchTimes(tr, &versionTimeMap); });
++#endif
+ };
+ 
+ std::string BackupDescription::toString() const {
++#ifdef CRUSTACEAN
++	Value description = toValue(*this);
++	return crustaceanText([&](CrustaceanContainerReceiver receiver) {
++		crustacean_description_text(toCrustacean(description), CLIENT_KNOBS->CORE_VERSIONSPERSECOND, receiver);
++	});
++#else
+ 	std::string info;
+ 
+ 	info.append(format("URL: %s\n", url.c_str()));
+@@ -183,9 +204,16 @@
+ 		info.append("ExtendedDetail: ").append(extendedDetail);
+ 
+ 	return info;
++#endif
+ }
+ 
+ std::string BackupDescription::toJSON() const {
++#ifdef CRUSTACEAN
++	Value description = toValue(*this);
++	return crustaceanText([&](CrustaceanContainerReceiver receiver) {
++		crustacean_description_document(toCrustacean(description), CLIENT_KNOBS->CORE_VERSIONSPERSECOND, receiver);
++	});
++#else
+ 	JsonBuilderObject doc;
+ 
+ 	doc.setKey("SchemaVersion", "1.0.0");
+@@ -242,6 +270,7 @@
+ 		doc.setKey("ExtendedDetail", extendedDetail);
+ 
+ 	return doc.getJson();
++#endif
+ }
+ 
+ std::string IBackupContainer::lastOpenError;
+@@ -422,6 +451,25 @@
+ 	return listContainers_impl(baseURL, proxy);
+ }
+ 
++#ifdef CRUSTACEAN
++ACTOR Future<Version> timeKeeperVersionFromDatetime(std::string datetime, Database db) {
++	state int64_t time = BackupAgentBase::parseTime(datetime);
++	if (time < 0) {
++		fprintf(
++		    stderr, "ERROR: Incorrect date/time or format.  Format is %s.\n", BackupAgentBase::timeFormat().c_str());
++		throw backup_error();
++	}
++	ErrorOr<Value> version = wait(errorOr(crustaceanTaskActor<Value>(
++	    crustacean_moment_version, time, db.getPtr(), int64_t(CLIENT_KNOBS->CORE_VERSIONSPERSECOND))));
++	if (version.isError()) {
++		if (version.getError().code() == error_code_backup_error) {
++			fprintf(stderr, "ERROR: Unable to calculate a version for given date/time.\n");
++		}
++		throw version.getError();
++	}
++	return BinaryReader::fromStringRef<Version>(version.get(), Unversioned());
++}
++#else
+ ACTOR Future<Version> timeKeeperVersionFromDatetime(std::string datetime, Database db) {
+ 	state KeyBackedMap<int64_t, Version> versionMap(timeKeeperPrefixRange.begin);
+ 	state Reference<ReadYourWritesTransaction> tr = makeReference<ReadYourWritesTransaction>(db);
+@@ -459,6 +507,7 @@
+ 		}
+ 	}
+ }
++#endif
+ 
+ ACTOR Future<Optional<int64_t>> timeKeeperEpochsFromVersion(Version v, Reference<ReadYourWritesTransaction> tr) {
+ 	state KeyBackedMap<int64_t, Version> versionMap(timeKeeperPrefixRange.begin);

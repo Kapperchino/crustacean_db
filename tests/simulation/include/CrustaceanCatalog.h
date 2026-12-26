@@ -9,13 +9,6 @@ struct CrustaceanAttendant {
 	const Reference<ILogSystem> logSystem;
 	const bool provisional;
 	const Version version;
-
-	Reference<KeyRangeMap<Version>> versionsOf(CrustaceanKey name) const;
-};
-struct CrustaceanRestore {
-	CrustaceanKey name;
-	int64_t begin, end;
-	CrustaceanKey addedPrefix, removedPrefix;
 };
 struct CrustaceanKeys {
 	const CrustaceanKey* first;

@@ -40,6 +40,19 @@ impl BackupState {
         }
     }
 
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Errored => "Errored",
+            Self::NeverRan => "NeverRan",
+            Self::Submitted => "Submitted",
+            Self::Running => "Running",
+            Self::Differential => "RunningDifferentially",
+            Self::Completed => "Completed",
+            Self::Aborted => "Aborted",
+            Self::PartiallyAborted => "Aborting",
+        }
+    }
+
     pub fn told(text: &[u8]) -> Self {
         match text {
             b"" => Self::NeverRan,

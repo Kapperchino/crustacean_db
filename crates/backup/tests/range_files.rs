@@ -10,8 +10,9 @@ use crustacean_backup::{
         back_range::{self, RangeOrder},
         decoding::{SealedBlock, Unsealer},
         depot::{
-            ACCESS, Archive, Block, Completion, Configuration, Depot, Encryption, Keeper, Knobs,
-            Manifest, RangeFileName, Restorable, Shop, Source, Tenancy, Tenants, Wanted, Workers,
+            ACCESS, Account, Archive, Block, Completion, Configuration, Depot, Depth, Encryption,
+            Keeper, Knobs, Manifest, Order, RangeFileName, Restorable, Shop, Source, Tenancy,
+            Tenants, Wanted, Workers,
         },
         encrypted::{CipherKeys, Frame, Freshness, Sealed, VECTOR_BYTES, Vault},
         records::{BACKUP_AGENT, BackupRecords, Claim, Standing, claim_of},
@@ -91,6 +92,20 @@ impl LogFile for Folder {
 impl Archive for Folder {
     type File = Self;
     type Source = Self;
+    type Account = Nothing;
+    type Database = Store;
+
+    fn place(&self) -> Place {
+        Place {
+            url: Bytes::new(),
+            proxy: None,
+            key_file: None,
+        }
+    }
+
+    fn describe(&self, _: Depth) -> Operation<Nothing> {
+        settled(Nothing)
+    }
 
     fn through_proxy(&self) -> Result<Self, Fault> {
         Ok(self.clone())
@@ -193,6 +208,24 @@ struct Cellar {
 
 struct Nothing;
 
+impl Account<Store> for Nothing {
+    fn date(&self, _: &Store) -> Operation<()> {
+        settled(())
+    }
+
+    fn text(&self) -> String {
+        String::new()
+    }
+
+    fn last_restorable(&self) -> Option<Version> {
+        None
+    }
+
+    fn logs_end(&self) -> Option<Version> {
+        None
+    }
+}
+
 impl Craft<Cellar> for Nothing {
     fn execute(&self, _: &Store, _: &Paper) -> Operation<()> {
         settled(())
@@ -255,6 +288,10 @@ impl Keeper for Cellar {
         format!("{fault:?}")
     }
 
+    fn dated(&self, epochs: i64) -> String {
+        epochs.to_string()
+    }
+
     fn database_of(&self, _: &Attempt) -> Store {
         self.folder.store.clone()
     }
@@ -273,6 +310,14 @@ impl Depot for Cellar {
 
     fn archive(&self, _: &Bytes) -> Result<Folder, Fault> {
         Ok(self.folder.clone())
+    }
+
+    fn open(&self, _: &Place) -> Result<Folder, Fault> {
+        Ok(self.folder.clone())
+    }
+
+    fn order_text(&self, _: &Order<'_>) -> Bytes {
+        Bytes::new()
     }
 
     fn found(&self, _: &Place) -> Operation<Founded> {

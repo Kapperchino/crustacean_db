@@ -137,6 +137,10 @@ unsafe extern "C-unwind" {
         transaction: *mut RawTransaction,
         selection: *const RawSelection,
     ) -> *mut RawOperation;
+    fn crustacean_transaction_select_properties(
+        transaction: *mut RawTransaction,
+        selection: *const RawSelection,
+    ) -> *mut RawOperation;
     fn crustacean_transaction_resolve(
         transaction: *mut RawTransaction,
         selector: RawSelector,
@@ -306,6 +310,15 @@ impl Transaction for FlowTransaction {
     fn select(&self, selection: &Selection) -> Operation<Rows> {
         let selection = RawSelection::from(selection);
         scanned(unsafe { crustacean_transaction_select(self.raw(), &selection) })
+    }
+
+    fn select_properties(&self, selection: &Selection) -> Operation<Rows> {
+        let selection = RawSelection::from(selection);
+        scanned(unsafe { crustacean_transaction_select_properties(self.raw(), &selection) })
+    }
+
+    fn follow(&self, id: Uid) -> Result<(), Fault> {
+        self.trace(id)
     }
 
     fn resolve(&self, selector: &KeySelector, isolation: Isolation) -> Operation<Bytes> {

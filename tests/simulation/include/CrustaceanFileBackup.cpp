@@ -2,16 +2,12 @@
 #include "fdbclient/BackupAgent.actor.h"
 #include "fdbclient/DatabaseContext.h"
 #include "fdbclient/ManagementAPI.actor.h"
+#include "fdbclient/RestoreInterface.h"
 #include "fdbrpc/simulator.h"
 #include "flow/genericactors.actor.h"
 #include "flow/actorcompiler.h"
 
 using BackupContainerReference = Reference<IBackupContainer>;
-extern "C" int32_t crustacean_misbehaves(CrustaceanKey component, uint32_t number, double probability);
-
-bool crustaceanBackupMisbehaves(uint32_t site) {
-	return crustacean_misbehaves(toCrustacean("BackupAgentBase"_sr), site, 0) != 0;
-}
 
 using BackupFileReference = Reference<IBackupFile>;
 
@@ -26,6 +22,13 @@ static uint64_t encode(const CrustaceanTenants& tenants) {
 
 static uint64_t encode(const Optional<RestorableFileSet>& found) {
 	return found.present() ? reinterpret_cast<uint64_t>(new RestorableFileSet(found.get())) : 0;
+}
+
+static uint64_t encode(const BackupDescription& account) {
+	return reinterpret_cast<uint64_t>(new BackupDescription(account));
+}
+static Optional<std::string> toOptionalText(CrustaceanReignItems<CrustaceanKey> texts) {
+	return texts.count ? Optional<std::string>(toRef(texts.first[0]).toString()) : Optional<std::string>();
 }
 
 void simulateBlobFailure();
@@ -140,6 +143,50 @@ CrustaceanOperation* crustacean_file_archive_restorable(const BackupContainerRef
 		}
 		return holdWhile(ranges, (*container)->getRestoreSet(goal.version, ranges, goal.logsOnly != 0, goal.begin));
 	}));
+}
+void crustacean_file_archive_place(const BackupContainerReference* container,
+                                   CrustaceanCollector<CrustaceanKey> texts) {
+	texts(toCrustacean(StringRef((*container)->getURL())));
+	if ((*container)->getProxy().present()) {
+		texts(toCrustacean(StringRef((*container)->getProxy().get())));
+	}
+}
+CrustaceanOutcome crustacean_file_archive_open_place(CrustaceanBackupPlace place) {
+	return attempted([&] {
+		return new BackupContainerReference(IBackupContainer::openContainer(
+		    toRef(place.url).toString(), toOptionalText(place.proxy), toOptionalText(place.keyFile)));
+	});
+}
+CrustaceanOperation* crustacean_file_archive_describe(const BackupContainerReference* container, int32_t isDeep) {
+	return toOperation(guarded([&] { return (*container)->describeBackup(isDeep != 0); }));
+}
+CrustaceanOperation* crustacean_file_account_date(BackupDescription* account, DatabaseContext* database) {
+	return toOperation(guarded([&] { return account->resolveVersionTimes(toDatabase(database)); }));
+}
+Standalone<StringRef>* crustacean_file_account_text(const BackupDescription* account) {
+	return new Standalone<StringRef>(StringRef(account->toString()));
+}
+int64_t crustacean_file_account_last_restorable(const BackupDescription* account) {
+	return account->maxRestorableVersion.orDefault(invalidVersion);
+}
+int64_t crustacean_file_account_logs_end(const BackupDescription* account) {
+	return account->contiguousLogEnd.orDefault(invalidVersion);
+}
+void crustacean_file_account_drop(BackupDescription* account) {
+	delete account;
+}
+Standalone<StringRef>* crustacean_file_order_text(CrustaceanRestoreOrder order) {
+	Key added(toRef(order.added));
+	RestoreRequest request(order.index,
+	                       toRef(order.tag),
+	                       toRef(order.place.url),
+	                       toOptionalText(order.place.proxy),
+	                       order.version,
+	                       KeyRange(KeyRangeRef(toRef(order.range.begin), toRef(order.range.end))),
+	                       deterministicRandom()->randomUniqueID(),
+	                       added,
+	                       toRef(order.removed));
+	return new Standalone<StringRef>(restoreRequestValue(request));
 }
 CrustaceanOutcome crustacean_file_archive_through_proxy(const BackupContainerReference* container) {
 	return attempted([&] {

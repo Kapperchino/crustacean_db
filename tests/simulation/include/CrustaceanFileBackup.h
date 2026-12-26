@@ -4,7 +4,6 @@
 #include "fdbclient/BackupContainer.h"
 #include "fdbclient/TenantEntryCache.actor.h"
 
-bool crustaceanBackupMisbehaves(uint32_t site);
 
 using CrustaceanTenants = Reference<TenantEntryCache<Void>>;
 
@@ -93,7 +92,78 @@ public:
 	CrustaceanReignItems<CrustaceanSpan> all() const { return spans; }
 };
 
+struct CrustaceanRestoreRequest {
+	CrustaceanRestoreSubmission submission;
+	CrustaceanReignItems<int64_t> begins;
+	DatabaseContext* calendar;
+	int32_t waits, speaks;
+};
+struct CrustaceanAtomicRestore {
+	CrustaceanKey tag;
+	CrustaceanReignItems<CrustaceanSpan> ranges;
+	CrustaceanKey added, removed;
+	int32_t usesWorkers;
+};
+struct CrustaceanParallelRestore {
+	uint64_t job[2];
+	CrustaceanKey tag;
+	CrustaceanReignItems<CrustaceanSpan> ranges;
+	CrustaceanBackupPlace place;
+	int64_t version;
+	int32_t locks;
+	CrustaceanKey added, removed;
+};
+struct CrustaceanRestoreJob {
+	uint64_t part[2];
+};
+struct CrustaceanRestoreOrder {
+	int32_t index;
+	CrustaceanKey tag;
+	CrustaceanBackupPlace place;
+	int64_t version;
+	CrustaceanSpan range;
+	CrustaceanKey added, removed;
+};
+
 extern "C" {
+uint64_t crustacean_file_restore(CrustaceanTaskBucket, DatabaseContext*, CrustaceanRestoreRequest, CrustaceanCompletion);
+uint64_t crustacean_file_restore_atomically(CrustaceanTaskBucket,
+                                            DatabaseContext*,
+                                            CrustaceanAtomicRestore,
+                                            CrustaceanCompletion);
+uint64_t crustacean_file_submit_parallel_restore(CrustaceanTaskBucket,
+                                                 DatabaseContext*,
+                                                 CrustaceanParallelRestore,
+                                                 CrustaceanCompletion);
+uint64_t crustacean_file_finish_parallel_restore(CrustaceanTaskBucket,
+                                                 DatabaseContext*,
+                                                 CrustaceanRestoreJob,
+                                                 int32_t unlocks,
+                                                 CrustaceanCompletion);
+uint64_t crustacean_file_wait_for_restore(CrustaceanTaskBucket,
+                                          DatabaseContext*,
+                                          CrustaceanKey tag,
+                                          int32_t speaks,
+                                          CrustaceanCompletion);
+uint64_t crustacean_file_abort_restore(CrustaceanBackupTransaction*, CrustaceanKey tag, CrustaceanCompletion);
+uint64_t crustacean_file_abort_restore_for_good(DatabaseContext*, CrustaceanKey tag, CrustaceanCompletion);
+uint64_t crustacean_file_describe_restores(CrustaceanTaskBucket,
+                                           CrustaceanBackupTransaction*,
+                                           CrustaceanKey tag,
+                                           CrustaceanCompletion);
+uint64_t crustacean_file_describe_backup(CrustaceanTaskBucket,
+                                         DatabaseContext*,
+                                         CrustaceanKey tag,
+                                         int32_t showsErrors,
+                                         CrustaceanCompletion);
+uint64_t crustacean_file_document_backup(CrustaceanTaskBucket,
+                                         DatabaseContext*,
+                                         CrustaceanKey tag,
+                                         CrustaceanCompletion);
+uint64_t crustacean_file_last_restorable(CrustaceanBackupTransaction*,
+                                         CrustaceanKey tag,
+                                         int32_t snapshot,
+                                         CrustaceanCompletion);
 uint64_t crustacean_file_submit(CrustaceanTaskBucket,
                                 CrustaceanBackupTransaction*,
                                 CrustaceanBackupSubmission,

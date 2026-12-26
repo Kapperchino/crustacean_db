@@ -8,12 +8,15 @@ use crustacean_backup::file::{
 use crustacean_backup::{
     file::{
         depot::{
-            Archive, Block, Configuration, Consistency, Depot, Encryption, Keeper, KeyMap, Knobs,
-            Manifest, RangeFileName, Restorable, Shop, Source, Tenancy, Tenants, Wanted, Workers,
+            Account, Archive, Block, Configuration, Consistency, Depot, Depth, Encryption, Keeper,
+            KeyMap, Knobs, Manifest, Order, RangeFileName, Restorable, Shop, Source, Tenancy,
+            Tenants, Wanted, Workers,
         },
         restoring::records::{FileKind, RestoreFile},
         submission::{Founded, Place},
     },
+    keys::INVALID,
+    local_time::LocalTime,
     task_bucket::{
         milestone::Milestones,
         workshop::{Tally, Workshop},
@@ -43,6 +46,18 @@ type RawCipherPair = c_void;
 type RawCipherKey = c_void;
 type RawSource = c_void;
 type RawRestorable = c_void;
+type RawAccount = c_void;
+
+#[repr(C)]
+struct RawOrder {
+    index: i32,
+    tag: Items<u8>,
+    place: RawPlace,
+    version: i64,
+    range: Span,
+    added: Items<u8>,
+    removed: Items<u8>,
+}
 
 #[repr(C)]
 struct RawRangeFileName {
@@ -112,6 +127,21 @@ unsafe extern "C-unwind" {
         key: Items<u8>,
     ) -> *mut RawOperation;
     fn crustacean_file_tenants_know(tenants: *const RawTenants, tenant: i64) -> *mut RawOperation;
+    fn crustacean_file_archive_open_place(place: RawPlace) -> Outcome;
+    fn crustacean_file_archive_place(container: *const RawContainer, texts: Collector<Items<u8>>);
+    fn crustacean_file_archive_describe(
+        container: *const RawContainer,
+        is_deep: i32,
+    ) -> *mut RawOperation;
+    fn crustacean_file_account_date(
+        account: *mut RawAccount,
+        database: *mut RawDatabase,
+    ) -> *mut RawOperation;
+    fn crustacean_file_account_text(account: *const RawAccount) -> *mut c_void;
+    fn crustacean_file_account_last_restorable(account: *const RawAccount) -> i64;
+    fn crustacean_file_account_logs_end(account: *const RawAccount) -> i64;
+    fn crustacean_file_account_drop(account: *mut RawAccount);
+    fn crustacean_file_order_text(order: RawOrder) -> *mut c_void;
     fn crustacean_file_archive_through_proxy(container: *const RawContainer) -> Outcome;
     fn crustacean_file_archive_read(
         container: *const RawContainer,
@@ -186,6 +216,30 @@ pub fn read_limit() -> i32 {
 
 pub fn explained(fault: Fault) -> String {
     lossy(unsafe { crustacean_file_explain(fault.into()) })
+}
+
+pub fn configuration_of(database: &FlowDatabase) -> Operation<Configuration> {
+    started(unsafe { crustacean_file_configuration(database.raw()) })
+        .map_ok(|packed| Configuration {
+            tenancy: match packed / 2 % 2 {
+                0 => Tenancy::Other,
+                _ => Tenancy::Required,
+            },
+            workers: match packed % 2 {
+                0 => Workers::Disabled,
+                _ => Workers::Enabled,
+            },
+            encryption: match packed / 4 {
+                0 => Encryption::Off,
+                1 => Encryption::ClusterAware,
+                _ => Encryption::DomainAware,
+            },
+        })
+        .boxed_local()
+}
+
+pub fn dated(epochs: i64) -> String {
+    LocalTime(epochs).to_string()
 }
 
 pub fn lossy(text: *mut c_void) -> String {
@@ -300,9 +354,62 @@ impl TryFrom<Outcome> for FlowArchive {
     }
 }
 
+pub struct FlowAccount(*mut RawAccount);
+
+impl Drop for FlowAccount {
+    fn drop(&mut self) {
+        unsafe { crustacean_file_account_drop(self.0) };
+    }
+}
+
+fn known(version: i64) -> Option<Version> {
+    Some(Version(version)).filter(|version| *version != INVALID)
+}
+
+impl Account<FlowDatabase> for FlowAccount {
+    fn date(&self, database: &FlowDatabase) -> Operation<()> {
+        finished(unsafe { crustacean_file_account_date(self.0, database.raw()) })
+    }
+
+    fn text(&self) -> String {
+        lossy(unsafe { crustacean_file_account_text(self.0) })
+    }
+
+    fn last_restorable(&self) -> Option<Version> {
+        known(unsafe { crustacean_file_account_last_restorable(self.0) })
+    }
+
+    fn logs_end(&self) -> Option<Version> {
+        known(unsafe { crustacean_file_account_logs_end(self.0) })
+    }
+}
+
 impl Archive for FlowArchive {
     type File = FlowLogFile;
     type Source = FlowSource;
+    type Account = FlowAccount;
+    type Database = FlowDatabase;
+
+    fn place(&self) -> Place {
+        let texts: Vec<Bytes> =
+            collected(|texts| unsafe { crustacean_file_archive_place(self.0.raw(), texts) });
+        let mut texts = texts.into_iter();
+        Place {
+            url: texts.next().unwrap_or_default(),
+            proxy: texts.next(),
+            key_file: None,
+        }
+    }
+
+    fn describe(&self, depth: Depth) -> Operation<FlowAccount> {
+        let is_deep = match depth {
+            Depth::Surface => 0,
+            Depth::Deep => 1,
+        };
+        started(unsafe { crustacean_file_archive_describe(self.0.raw(), is_deep) })
+            .map_ok(|account| FlowAccount(account as *mut RawAccount))
+            .boxed_local()
+    }
 
     fn through_proxy(&self) -> Result<Self, Fault> {
         unsafe { crustacean_file_archive_through_proxy(self.0.raw()) }.try_into()
@@ -587,6 +694,10 @@ impl Keeper for FlowDepot {
         explained(fault)
     }
 
+    fn dated(&self, epochs: i64) -> String {
+        dated(epochs)
+    }
+
     fn database_of(&self, transaction: &FlowTransaction) -> FlowDatabase {
         database_of(transaction)
     }
@@ -607,6 +718,25 @@ impl Depot for FlowDepot {
 
     fn archive(&self, described: &Bytes) -> Result<FlowArchive, Fault> {
         unsafe { crustacean_file_archive_open(described.as_ref().into()) }.try_into()
+    }
+
+    fn open(&self, place: &Place) -> Result<FlowArchive, Fault> {
+        let texts = PlaceTexts::from(place);
+        unsafe { crustacean_file_archive_open_place(texts.raw(place)) }.try_into()
+    }
+
+    fn order_text(&self, order: &Order<'_>) -> Bytes {
+        let texts = PlaceTexts::from(order.place);
+        let order = RawOrder {
+            index: order.index,
+            tag: order.tag.as_ref().into(),
+            place: texts.raw(order.place),
+            version: order.version.0,
+            range: order.range.into(),
+            added: order.moving.added.as_ref().into(),
+            removed: order.moving.removed.as_ref().into(),
+        };
+        text(unsafe { crustacean_file_order_text(order) }).into()
     }
 
     fn found(&self, place: &Place) -> Operation<Founded> {
@@ -634,23 +764,7 @@ impl Depot for FlowDepot {
     }
 
     fn configuration(&self, database: &FlowDatabase) -> Operation<Configuration> {
-        started(unsafe { crustacean_file_configuration(database.raw()) })
-            .map_ok(|packed| Configuration {
-                tenancy: match packed / 2 % 2 {
-                    0 => Tenancy::Other,
-                    _ => Tenancy::Required,
-                },
-                workers: match packed % 2 {
-                    0 => Workers::Disabled,
-                    _ => Workers::Enabled,
-                },
-                encryption: match packed / 4 {
-                    0 => Encryption::Off,
-                    1 => Encryption::ClusterAware,
-                    _ => Encryption::DomainAware,
-                },
-            })
-            .boxed_local()
+        configuration_of(database)
     }
 
     fn enable_workers(&self, database: &FlowDatabase) -> Operation<()> {

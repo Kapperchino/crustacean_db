@@ -1,8 +1,10 @@
 pub mod agency;
 pub mod back_range;
+pub mod cleaning;
 pub mod craft;
 pub mod decoding;
 pub mod depot;
+pub mod describing;
 pub mod dispatch_logs;
 pub mod encrypted;
 pub mod erase_logs;
@@ -21,4 +23,5 @@ pub mod snapshot;
 pub mod start;
 pub mod status;
 pub mod submission;
+pub mod timekeeping;
 pub mod writing;

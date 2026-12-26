@@ -178,6 +178,12 @@ impl Span {
     }
 }
 
+impl From<Items<u8>> for Bytes {
+    fn from(items: Items<u8>) -> Self {
+        unsafe { items.to_bytes() }
+    }
+}
+
 impl From<Span> for KeyRange {
     fn from(span: Span) -> Self {
         unsafe { span.to_range() }

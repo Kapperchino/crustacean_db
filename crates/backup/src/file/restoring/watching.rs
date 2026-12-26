@@ -1,6 +1,11 @@
 use bytes::Bytes;
 use crustacean_core::version::Version;
-use crustacean_runtime::{event::Severity, fault::Fault, host::Host, priority::Priority};
+use crustacean_runtime::{
+    event::Severity,
+    fault::Fault,
+    host::{Host, Operation},
+    priority::Priority,
+};
 use futures::future::{Either, select};
 
 use crate::{
@@ -38,10 +43,11 @@ pub async fn wait_for_restore<D: Depot>(
     reporting: Reporting,
 ) -> Result<RestoreState, Fault> {
     let mut look = Look::Changed;
+    let mut watch = None;
     while let Look::Changed = look {
         let transaction = database.begin(Dialect::ReadsItsWrites);
         look = match Attempt::on(&transaction)
-            .settle(observe(shop, &transaction, tag, reporting))
+            .settle(observe(shop, &transaction, tag, reporting, &mut watch))
             .await
         {
             Ok(look) => look,
@@ -62,6 +68,7 @@ async fn observe<D: Depot>(
     transaction: &impl Transaction,
     tag: &Bytes,
     reporting: Reporting,
+    watch: &mut Option<Operation<()>>,
 ) -> Result<Look, Fault> {
     claim(transaction, &URGENT_ACCESS)?;
     match claim_of(RESTORE_AGENT, tag).get(transaction).await? {
@@ -82,7 +89,7 @@ async fn observe<D: Depot>(
             match state_of(&records, transaction).await?.is_runnable() {
                 false => Ok(Look::Ended(state)),
                 true => {
-                    let changed = transaction.watch(&records.state().key);
+                    let changed = watch.insert(transaction.watch(&records.state().key));
                     transaction.commit().await?;
                     match reporting {
                         Reporting::Silent => changed.await?,

@@ -14,10 +14,11 @@ use crate::{
     file::{
         logs::Blocks,
         records::{BackupRecords, Binding, JOB, Mishap, Records},
-        restoring::records::RestoreFile,
+        restoring::{moving::Moving, records::RestoreFile},
         schema::{MISSING, Parameter, Setting},
         submission::{Founded, Place},
     },
+    replica::grouping::Origin,
     services::LogFile,
     task_bucket::{
         bucket::Bucket,
@@ -128,7 +129,11 @@ pub struct Manifest {
 pub trait Archive: Clone + 'static {
     type File: LogFile;
     type Source: Source;
+    type Account: Account<Self::Database>;
+    type Database;
 
+    fn place(&self) -> Place;
+    fn describe(&self, depth: Depth) -> Operation<Self::Account>;
     fn through_proxy(&self) -> Result<Self, Fault>;
     fn open(&self, name: &Bytes) -> Operation<Self::Source>;
     fn restorable(&self, wanted: Wanted<'_>) -> Operation<Option<Restorable>>;
@@ -141,6 +146,19 @@ pub trait Archive: Clone + 'static {
 pub struct Block {
     pub offset: i64,
     pub bytes: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Depth {
+    Surface,
+    Deep,
+}
+
+pub trait Account<D>: 'static {
+    fn date(&self, database: &D) -> Operation<()>;
+    fn text(&self) -> String;
+    fn last_restorable(&self) -> Option<Version>;
+    fn logs_end(&self) -> Option<Version>;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -182,17 +200,33 @@ pub trait Keeper: Workshop {
     fn row_bytes(&self) -> i64;
     fn milestones(&self) -> &Milestones;
     fn explain(&self, fault: Fault) -> String;
+    fn dated(&self, epochs: i64) -> String;
     fn database_of(&self, transaction: &TransactionOf<Self>) -> Self::Database;
 }
 
+impl<K: Keeper> Origin for K {
+    type Host = K::Host;
+    type Database = K::Database;
+
+    fn host(&self) -> &K::Host {
+        Workshop::host(self)
+    }
+
+    fn read_limit(&self) -> i32 {
+        Keeper::read_limit(self)
+    }
+}
+
 pub trait Depot: Keeper {
-    type Archive: Archive;
+    type Archive: Archive<Database = Self::Database>;
     type Tenants: Tenants;
     type Vault: Vault + Unsealer;
 
     fn knobs(&self) -> &Knobs;
     fn meet_agent(&self);
     fn archive(&self, described: &Bytes) -> Result<Self::Archive, Fault>;
+    fn open(&self, place: &Place) -> Result<Self::Archive, Fault>;
+    fn order_text(&self, order: &Order<'_>) -> Bytes;
     fn found(&self, place: &Place) -> Operation<Founded>;
     fn describe(&self, place: &Place) -> Result<Bytes, Fault>;
     fn standard_ranges(&self) -> Vec<KeyRange>;
@@ -200,6 +234,15 @@ pub trait Depot: Keeper {
     fn enable_workers(&self, database: &Self::Database) -> Operation<()>;
     fn tenants(&self, database: &Self::Database) -> Operation<Self::Tenants>;
     fn vault(&self, database: &Self::Database) -> Self::Vault;
+}
+
+pub struct Order<'a> {
+    pub index: i32,
+    pub tag: Bytes,
+    pub place: &'a Place,
+    pub version: Version,
+    pub range: &'a KeyRange,
+    pub moving: &'a Moving,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

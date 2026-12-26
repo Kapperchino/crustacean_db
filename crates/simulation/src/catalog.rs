@@ -9,7 +9,7 @@ use crustacean_commit_proxy::{
     scope::{Domain, Keyring},
     tenants::TenantIds,
     uid::Uid,
-    world::{Restore, Restores},
+    world::Restores,
 };
 use crustacean_core::{interval::Interval, tag::Tag, version::Version};
 use crustacean_exported::exported;
@@ -20,6 +20,7 @@ use crate::{
     memory::{Collector, Items, Span},
     metadata::{Applied, Batch, EncodedTag},
     mutation::RawMutation,
+    restorations::FlowRestorations,
     store::Store,
     world::{FlowContact, FlowWorld, RawContact},
 };
@@ -31,15 +32,6 @@ pub struct RawAttendant {
     opaque: [u8; 0],
 }
 
-#[repr(C)]
-struct RawRestore {
-    name: Items<u8>,
-    begin: i64,
-    end: i64,
-    added_prefix: Items<u8>,
-    removed_prefix: Items<u8>,
-}
-
 unsafe extern "C-unwind" {
     fn crustacean_attendant_retire(
         attendant: *mut RawAttendant,
@@ -48,25 +40,7 @@ unsafe extern "C-unwind" {
     );
     fn crustacean_attendant_tenant_added(attendant: *mut RawAttendant, id: i64, name: Items<u8>);
     fn crustacean_attendant_tenants_removed(attendant: *mut RawAttendant, first: i64, end: i64);
-    fn crustacean_attendant_restores(attendant: *mut RawAttendant) -> i32;
-    fn crustacean_attendant_advance(attendant: *mut RawAttendant, restore: RawRestore);
-    fn crustacean_attendant_set_version(
-        attendant: *mut RawAttendant,
-        name: Items<u8>,
-        key: Items<u8>,
-        version: i64,
-    );
-    fn crustacean_attendant_clear_versions(
-        attendant: *mut RawAttendant,
-        name: Items<u8>,
-        keys: Span,
-    );
-    fn crustacean_attendant_forget_between(
-        attendant: *mut RawAttendant,
-        first: Items<u8>,
-        end: Items<u8>,
-    );
-    fn crustacean_attendant_forget_from(attendant: *mut RawAttendant, first: Items<u8>);
+    fn crustacean_attendant_restores(attendant: *mut RawAttendant) -> *const FlowRestorations;
 }
 
 pub struct FlowAttendant(pub *mut RawAttendant);
@@ -87,41 +61,8 @@ impl Attendant for FlowAttendant {
     }
 
     fn restores(&self) -> Option<&dyn Restores> {
-        match unsafe { crustacean_attendant_restores(self.0) } {
-            0 => None,
-            _ => Some(self),
-        }
-    }
-}
-
-impl Restores for FlowAttendant {
-    fn advance(&self, restore: Restore) {
-        let restore = RawRestore {
-            name: Items::from(restore.name),
-            begin: restore.begin.0,
-            end: restore.end.0,
-            added_prefix: Items::from(restore.added_prefix),
-            removed_prefix: Items::from(restore.removed_prefix),
-        };
-        unsafe { crustacean_attendant_advance(self.0, restore) };
-    }
-
-    fn set_version(&self, name: &[u8], key: &[u8], version: Version) {
-        let (name, key) = (Items::from(name), Items::from(key));
-        unsafe { crustacean_attendant_set_version(self.0, name, key, version.0) };
-    }
-
-    fn clear_versions(&self, name: &[u8], keys: Interval) {
-        let (name, keys) = (Items::from(name), Span::from(keys));
-        unsafe { crustacean_attendant_clear_versions(self.0, name, keys) };
-    }
-
-    fn forget(&self, first: &[u8], end: Option<&[u8]>) {
-        let first = Items::from(first);
-        match end.map(Items::from) {
-            Some(end) => unsafe { crustacean_attendant_forget_between(self.0, first, end) },
-            None => unsafe { crustacean_attendant_forget_from(self.0, first) },
-        }
+        let restorations = unsafe { crustacean_attendant_restores(self.0).as_ref() };
+        restorations.map(|restorations| restorations as &dyn Restores)
     }
 }
 

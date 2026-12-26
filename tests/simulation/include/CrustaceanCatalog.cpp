@@ -1,16 +1,9 @@
 #include "CrustaceanCatalog.h"
+#include "CrustaceanCommitProxy.h"
 #include "CrustaceanMemoryStore.h"
 #include "fdbclient/BackupAgent.actor.h"
 #include "fdbclient/NativeAPI.actor.h"
 #include "fdbclient/Tenant.h"
-
-Reference<KeyRangeMap<Version>> CrustaceanAttendant::versionsOf(CrustaceanKey name) const {
-	Reference<KeyRangeMap<Version>>& versions = proxy.uid_applyMutationsData[toRef(name)].keyVersion;
-	if (!versions) {
-		versions = makeReference<KeyRangeMap<Version>>();
-	}
-	return versions;
-}
 
 extern "C" {
 void crustacean_attendant_retire(CrustaceanAttendant* attendant, CrustaceanProxyTags tag, int64_t version) {
@@ -24,44 +17,8 @@ void crustacean_attendant_tenants_removed(CrustaceanAttendant* attendant, int64_
 	auto& tenants = attendant->proxy.tenantMap;
 	tenants.erase(tenants.lower_bound(first), tenants.lower_bound(end));
 }
-int32_t crustacean_attendant_restores(CrustaceanAttendant* attendant) {
-	return attendant->proxy.firstProxy;
-}
-void crustacean_attendant_advance(CrustaceanAttendant* attendant, CrustaceanRestore restore) {
-	ProxyCommitData& proxy = attendant->proxy;
-	Reference<KeyRangeMap<Version>> versions = attendant->versionsOf(restore.name);
-	ApplyMutationsData& progress = proxy.uid_applyMutationsData[toRef(restore.name)];
-	progress.endVersion = restore.end;
-	if (!progress.worker.isValid() || progress.worker.isReady()) {
-		progress.worker = applyMutations(proxy.cx,
-		                                 toRef(restore.name),
-		                                 toRef(restore.addedPrefix),
-		                                 toRef(restore.removedPrefix),
-		                                 restore.begin,
-		                                 &progress.endVersion,
-		                                 proxy.commit,
-		                                 &proxy.committedVersion,
-		                                 versions,
-		                                 &proxy.tenantMap,
-		                                 attendant->provisional);
-	}
-}
-void crustacean_attendant_set_version(CrustaceanAttendant* attendant,
-                                      CrustaceanKey name,
-                                      CrustaceanKey key,
-                                      int64_t version) {
-	attendant->versionsOf(name)->rawInsert(toRef(key), version);
-}
-void crustacean_attendant_clear_versions(CrustaceanAttendant* attendant, CrustaceanKey name, CrustaceanSpan keys) {
-	attendant->versionsOf(name)->rawErase(toRef(keys));
-}
-void crustacean_attendant_forget_between(CrustaceanAttendant* attendant, CrustaceanKey first, CrustaceanKey end) {
-	auto& restores = attendant->proxy.uid_applyMutationsData;
-	restores.erase(restores.lower_bound(toRef(first)), restores.lower_bound(toRef(end)));
-}
-void crustacean_attendant_forget_from(CrustaceanAttendant* attendant, CrustaceanKey first) {
-	auto& restores = attendant->proxy.uid_applyMutationsData;
-	restores.erase(restores.lower_bound(toRef(first)), restores.end());
+const CrustaceanRestorations* crustacean_attendant_restores(CrustaceanAttendant* attendant) {
+	return attendant->proxy.firstProxy ? crustacean(&attendant->proxy).restorations.get() : nullptr;
 }
 }
 

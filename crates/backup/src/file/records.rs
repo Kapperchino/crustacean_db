@@ -106,9 +106,12 @@ impl Stored for Slice {
     }
 }
 
+pub fn claims_of(agency: &[u8]) -> Directory<Bytes, Claim> {
+    Directory::at([agency, b"tag->uid/"].concat().into())
+}
+
 pub fn claim_of(agency: &[u8], tag: &Bytes) -> Property<Claim> {
-    let tags = [agency, b"tag->uid/"].concat().into();
-    Directory::at(tags).entry(tag)
+    claims_of(agency).entry(tag)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

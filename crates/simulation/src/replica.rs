@@ -15,7 +15,7 @@ use crustacean_runtime::{fault::Fault, host::Operation};
 
 use crate::{
     database::{FlowDatabase, FlowTransaction, RawDatabase, RawTransaction},
-    file_backup::{database_of, explained, lossy, read_limit, standard_ranges},
+    file_backup::{database_of, dated, explained, lossy, read_limit, standard_ranges},
     flow::{Outcome, RawOperation, finished},
     host::FlowHost,
     memory::{Items, flagged},
@@ -126,6 +126,10 @@ impl Keeper for FlowMirror {
 
     fn explain(&self, fault: Fault) -> String {
         explained(fault)
+    }
+
+    fn dated(&self, epochs: i64) -> String {
+        dated(epochs)
     }
 
     fn database_of(&self, transaction: &FlowTransaction) -> FlowDatabase {

@@ -55,6 +55,17 @@ pub struct RawMutation {
     checksums: [u32; 4],
 }
 
+impl From<&crustacean_backup::change::Change> for RawMutation {
+    fn from(change: &crustacean_backup::change::Change) -> Self {
+        Self {
+            kind: change.kind.0,
+            first: change.first.as_ref().into(),
+            second: change.second.as_ref().into(),
+            checksums: [0; 4],
+        }
+    }
+}
+
 impl RawMutation {
     pub fn set(key: &[u8], value: &[u8]) -> Self {
         Self {

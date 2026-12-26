@@ -1,0 +1,231 @@
+--- x/fdbclient/BackupContainerFileSystem.actor.cpp
++++ y/fdbclient/BackupContainerFileSystem.actor.cpp
+@@ -28,6 +28,9 @@
+ #include "fdbclient/BackupContainerLocalDirectory.h"
+ #include "fdbclient/BackupContainerS3BlobStore.h"
+ #include "fdbclient/JsonBuilder.h"
++#ifdef CRUSTACEAN
++#include "CrustaceanContainer.h"
++#endif
+ #include "flow/StreamCipher.h"
+ #include "flow/UnitTest.h"
+ 
+@@ -294,6 +297,9 @@
+ 	// Returns the end version such that [begin, end] is continuous.
+ 	// "logs" should be already sorted.
+ 	static Version getPartitionedLogsContinuousEndVersion(const std::vector<LogFile>& logs, Version begin) {
++#ifdef CRUSTACEAN
++		return crustacean_logs_end(toLogSpans(logs), begin);
++#else
+ 		Version end = 0;
+ 
+ 		std::map<int, std::vector<int>> tagIndices; // tagId -> indices in files
+@@ -347,6 +353,7 @@
+ 		}
+ 
+ 		return end;
++#endif
+ 	}
+ 
+ 	// Analyze partitioned logs and set contiguousLogEnd for "desc" if larger
+@@ -831,6 +838,9 @@
+ 	// Returns true if logs are continuous in the range [begin, end].
+ 	// "files" should be pre-sorted according to version order.
+ 	static bool isPartitionedLogsContinuous(const std::vector<LogFile>& files, Version begin, Version end) {
++#ifdef CRUSTACEAN
++		return crustacean_logs_reach(toLogSpans(files), begin, end);
++#else
+ 		std::map<int, std::vector<int>> tagIndices; // tagId -> indices in files
+ 		for (int i = 0; i < files.size(); i++) {
+ 			ASSERT(files[i].tagId >= 0 && files[i].tagId < files[i].totalTags);
+@@ -861,6 +871,7 @@
+ 			}
+ 		}
+ 		return true;
++#endif
+ 	}
+ 
+ 	// Returns log files that are not duplicated, or subset of another log.
+@@ -1170,12 +1181,18 @@
+ Future<Reference<IBackupFile>> BackupContainerFileSystem::writeLogFile(Version beginVersion,
+                                                                        Version endVersion,
+                                                                        int blockSize) {
++#ifdef CRUSTACEAN
++	return writeFile(crustaceanText([&](CrustaceanContainerReceiver receiver) {
++		crustacean_container_log_path(this, beginVersion, endVersion, blockSize, -1, 0, receiver);
++	}));
++#else
+ 	return writeFile(BackupContainerFileSystemImpl::logVersionFolderString(beginVersion, false) +
+ 	                 format("log,%lld,%lld,%s,%d",
+ 	                        beginVersion,
+ 	                        endVersion,
+ 	                        deterministicRandom()->randomUniqueID().toString().c_str(),
+ 	                        blockSize));
++#endif
+ }
+ 
+ Future<Reference<IBackupFile>> BackupContainerFileSystem::writeTaggedLogFile(Version beginVersion,
+@@ -1183,6 +1200,11 @@
+                                                                              int blockSize,
+                                                                              uint16_t tagId,
+                                                                              int totalTags) {
++#ifdef CRUSTACEAN
++	return writeFile(crustaceanText([&](CrustaceanContainerReceiver receiver) {
++		crustacean_container_log_path(this, beginVersion, endVersion, blockSize, tagId, totalTags, receiver);
++	}));
++#else
+ 	return writeFile(BackupContainerFileSystemImpl::logVersionFolderString(beginVersion, true) +
+ 	                 format("log,%lld,%lld,%s,%d-of-%d,%d",
+ 	                        beginVersion,
+@@ -1191,12 +1213,19 @@
+ 	                        tagId,
+ 	                        totalTags,
+ 	                        blockSize));
++#endif
+ }
+ 
+ Future<Reference<IBackupFile>> BackupContainerFileSystem::writeRangeFile(Version snapshotBeginVersion,
+                                                                          int snapshotFileCount,
+                                                                          Version fileVersion,
+                                                                          int blockSize) {
++#ifdef CRUSTACEAN
++	return writeFile(crustaceanText([&](CrustaceanContainerReceiver receiver) {
++		crustacean_container_range_path(
++		    this, snapshotBeginVersion, snapshotFileCount, fileVersion, blockSize, receiver);
++	}));
++#else
+ 	std::string fileName = format(
+ 	    "range,%" PRId64 ",%s,%d", fileVersion, deterministicRandom()->randomUniqueID().toString().c_str(), blockSize);
+ 
+@@ -1207,6 +1236,7 @@
+ 
+ 	return writeFile(BackupContainerFileSystemImpl::snapshotFolderString(snapshotBeginVersion) +
+ 	                 format("/%d/", snapshotFileCount / (BUGGIFY ? 1 : 5000)) + fileName);
++#endif
+ }
+ 
+ Future<std::pair<std::vector<RangeFile>, std::map<std::string, KeyRange>>>
+@@ -1219,8 +1249,25 @@
+                                                                   const std::vector<std::pair<Key, Key>>& beginEndKeys,
+                                                                   int64_t totalBytes,
+                                                                   IncludeKeyRangeMap includeKeyRangeMap) {
++#ifdef CRUSTACEAN
++	std::vector<CrustaceanKey> names;
++	std::vector<CrustaceanSpan> ranges;
++	for (const std::string& name : fileNames) {
++		names.push_back(toCrustacean(StringRef(name)));
++	}
++	for (const auto& [begin, end] : beginEndKeys) {
++		ranges.push_back({ toCrustacean(begin), toCrustacean(end) });
++	}
++	return crustaceanTaskActor<Void>(crustacean_container_conclude,
++	                                 this,
++	                                 CrustaceanReignItems<CrustaceanKey>(names),
++	                                 CrustaceanReignItems<CrustaceanSpan>(ranges),
++	                                 totalBytes,
++	                                 int32_t(bool(includeKeyRangeMap)));
++#else
+ 	return BackupContainerFileSystemImpl::writeKeyspaceSnapshotFile(
+ 	    Reference<BackupContainerFileSystem>::addRef(this), fileNames, beginEndKeys, totalBytes, includeKeyRangeMap);
++#endif
+ };
+ 
+ Future<std::vector<LogFile>> BackupContainerFileSystem::listLogFiles(Version beginVersion,
+@@ -1333,20 +1380,40 @@
+ }
+ 
+ Future<BackupFileList> BackupContainerFileSystem::dumpFileList(Version begin, Version end) {
++#ifdef CRUSTACEAN
++	return map(crustaceanTaskActor<Value>(crustacean_container_take_inventory, this, begin, end),
++	           [](const Value& encoded) { return toFileList(encoded); });
++#else
+ 	return BackupContainerFileSystemImpl::dumpFileList(Reference<BackupContainerFileSystem>::addRef(this), begin, end);
++#endif
+ }
+ 
+ Future<BackupDescription> BackupContainerFileSystem::describeBackup(bool deepScan, Version logStartVersionOverride) {
++#ifdef CRUSTACEAN
++	return map(crustaceanTaskActor<Value>(
++	               crustacean_container_describe, this, int32_t(deepScan), logStartVersionOverride),
++	           [proxy = getProxy()](const Value& encoded) { return toDescription(encoded, proxy); });
++#else
+ 	return BackupContainerFileSystemImpl::describeBackup(
+ 	    Reference<BackupContainerFileSystem>::addRef(this), deepScan, logStartVersionOverride);
++#endif
+ }
+ 
+ Future<Void> BackupContainerFileSystem::expireData(Version expireEndVersion,
+                                                    bool force,
+                                                    ExpireProgress* progress,
+                                                    Version restorableBeginVersion) {
++#ifdef CRUSTACEAN
++	return crustaceanTaskActor<Void>(crustacean_container_expire,
++	                                 this,
++	                                 expireEndVersion,
++	                                 restorableBeginVersion,
++	                                 int32_t(force),
++	                                 progress);
++#else
+ 	return BackupContainerFileSystemImpl::expireData(
+ 	    Reference<BackupContainerFileSystem>::addRef(this), expireEndVersion, force, progress, restorableBeginVersion);
++#endif
+ }
+ 
+ ACTOR static Future<KeyRange> getSnapshotFileKeyRange_impl(Reference<BackupContainerFileSystem> bc,
+@@ -1438,16 +1505,40 @@
+ }
+ 
+ Future<KeyRange> BackupContainerFileSystem::getSnapshotFileKeyRange(const RangeFile& file, Database cx) {
++#ifdef CRUSTACEAN
++	ASSERT(g_network->isSimulated());
++	return map(crustaceanTaskActor<Value>(crustacean_container_span,
++	                                      this,
++	                                      toCrustacean(StringRef(file.fileName)),
++	                                      CrustaceanFileBlocks{ int64_t(file.fileSize), int64_t(file.blockSize) },
++	                                      cx.getPtr()),
++	           [](const Value& encoded) { return toKeyRange(encoded); });
++#else
+ 	ASSERT(g_network->isSimulated());
+ 	return getSnapshotFileKeyRange_impl(Reference<BackupContainerFileSystem>::addRef(this), file, cx);
++#endif
+ }
+ 
+ Future<Optional<RestorableFileSet>> BackupContainerFileSystem::getRestoreSet(Version targetVersion,
+                                                                              VectorRef<KeyRangeRef> keyRangesFilter,
+                                                                              bool logsOnly,
+                                                                              Version beginVersion) {
++#ifdef CRUSTACEAN
++	std::vector<CrustaceanSpan> ranges;
++	for (const KeyRangeRef& range : keyRangesFilter) {
++		ranges.push_back({ toCrustacean(range.begin), toCrustacean(range.end) });
++	}
++	return map(crustaceanTaskActor<Value>(crustacean_container_find_restorable,
++	                                      this,
++	                                      targetVersion,
++	                                      CrustaceanReignItems<CrustaceanSpan>(ranges),
++	                                      int32_t(logsOnly),
++	                                      beginVersion),
++	           [](const Value& encoded) { return toRestorableSet(encoded); });
++#else
+ 	return BackupContainerFileSystemImpl::getRestoreSet(
+ 	    Reference<BackupContainerFileSystem>::addRef(this), targetVersion, keyRangesFilter, logsOnly, beginVersion);
++#endif
+ }
+ 
+ Future<Optional<Version>> BackupContainerFileSystem::VersionProperty::get() {
+@@ -1484,8 +1575,15 @@
+ 
+ Future<Void> BackupContainerFileSystem::writeEntireFileFallback(const std::string& fileName,
+                                                                 const std::string& fileContents) {
++#ifdef CRUSTACEAN
++	return crustaceanTaskActor<Void>(crustacean_container_store,
++	                                 this,
++	                                 toCrustacean(StringRef(fileName)),
++	                                 toCrustacean(StringRef(fileContents)));
++#else
+ 	return BackupContainerFileSystemImpl::writeEntireFileFallback(
+ 	    Reference<BackupContainerFileSystem>::addRef(this), fileName, fileContents);
++#endif
+ }
+ 
+ void BackupContainerFileSystem::setEncryptionKey(Optional<std::string> const& encryptionKeyFileName) {
