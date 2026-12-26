@@ -4,13 +4,13 @@ use bytes::Bytes;
 use crustacean_core::error::ErrorCode;
 use crustacean_exported::exported;
 use crustacean_native_client::{
-    batching::{BatchPolicy, Contact, Filling, Freshness, KnownVersion, Strain, Upkeep},
+    batching::{KnownVersion, Strain},
     chart::{Chart, Direction, Located, Order, Prefix, Side},
     cost::{Clear, Tariff},
     patience::{Absences, Backoff, BackoffPolicy, Health, RefreshPolicy, Verdict},
     retreat::{CommitFailure, Growth, Retreat, Setback},
     throttle::{Gate, Limit, Priority, ThrottlePolicy, Throttles},
-    watch::{Audience, Meeting, Outcome, Trouble, Watched},
+    watch::{Audience, Meeting, Outcome, Watched},
 };
 
 use crate::memory::{Collector, Items, flagged};
@@ -513,24 +513,6 @@ pub unsafe extern "C-unwind" fn crustacean_clears_sampled(
 }
 
 #[exported]
-pub extern "C-unwind" fn crustacean_batch_is_full(requests: usize, most_requests: usize) -> i32 {
-    let policy = BatchPolicy {
-        most_requests,
-        longest: 0.0,
-    };
-    i32::from(policy.filling(requests) == Filling::Full)
-}
-
-#[exported]
-pub extern "C-unwind" fn crustacean_batch_wait(wait: f64, latency: f64, longest: f64) -> f64 {
-    BatchPolicy {
-        most_requests: 0,
-        longest,
-    }
-    .wait_after(wait, latency)
-}
-
-#[exported]
 pub extern "C-unwind" fn crustacean_strain_has_cooled_down(
     level: i32,
     last: f64,
@@ -578,40 +560,6 @@ pub extern "C-unwind" fn crustacean_known_version_is_fresh(
 }
 
 #[repr(C)]
-pub struct RawContact {
-    confirmed: f64,
-    contacted: f64,
-    delay: f64,
-}
-
-#[exported]
-pub extern "C-unwind" fn crustacean_version_upkeep(
-    contact: RawContact,
-    longest_lag: f64,
-    longest_silence: f64,
-    now: f64,
-) -> f64 {
-    let RawContact {
-        confirmed,
-        contacted,
-        delay,
-    } = contact;
-    let freshness = Freshness {
-        longest_lag,
-        longest_silence,
-    };
-    let contact = Contact {
-        confirmed,
-        contacted,
-        delay,
-    };
-    match freshness.upkeep(&contact, now) {
-        Upkeep::Renew => 0.0,
-        Upkeep::Rest(rest) => rest,
-    }
-}
-
-#[repr(C)]
 pub struct RawWatched {
     present: i32,
     value: Items<u8>,
@@ -640,16 +588,6 @@ pub unsafe extern "C-unwind" fn crustacean_watch_meet(
         Meeting::Replace => 3,
         Meeting::Compare => 4,
         Meeting::AlreadyChanged => 5,
-    }
-}
-
-#[exported]
-pub extern "C-unwind" fn crustacean_watch_trouble(code: i32) -> i32 {
-    match Trouble::from(ErrorCode(code)) {
-        Trouble::Moved => 0,
-        Trouble::Overloaded => 1,
-        Trouble::TimedOut => 2,
-        Trouble::Fatal => 3,
     }
 }
 

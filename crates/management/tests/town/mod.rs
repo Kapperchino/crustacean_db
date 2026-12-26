@@ -28,6 +28,7 @@ use crustacean_management::{
     mode::{Clerk as Registrar, PREFIX, ProxyLimits, Settings},
     office::{Limits, Office},
     quorum::{Connection, Council, Portrait, Recognition, Reliability, Tolerance},
+    ranges::{self, Planner},
     replication::{Layout, Surveyor},
     staff::{Class, Staff, Worker},
     survey::Usual,
@@ -431,6 +432,25 @@ impl Notary for Town {
     }
     fn record(&self, expired: Stamp) -> Result<Bytes, Fault> {
         let numbers = [expired.version.0, expired.time];
+        Ok(numbers.map(i64::to_le_bytes).concat().into())
+    }
+}
+
+impl Planner for Town {
+    fn settings(&self, stored: &[u8]) -> Result<ranges::Settings, Fault> {
+        let mut reader = Reader::new(stored);
+        let mut number = || {
+            let number = reader.array().map(i64::from_le_bytes)?;
+            Ok(i32::try_from(number).ok())
+        };
+        Ok(ranges::Settings {
+            replication: number()?,
+            team: number()?,
+        })
+    }
+    fn settings_record(&self, settings: ranges::Settings) -> Result<Bytes, Fault> {
+        let numbers = [settings.replication, settings.team];
+        let numbers = numbers.map(|number| number.map_or(i64::MAX, i64::from));
         Ok(numbers.map(i64::to_le_bytes).concat().into())
     }
 }

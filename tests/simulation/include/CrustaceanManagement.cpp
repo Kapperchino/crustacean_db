@@ -1,5 +1,6 @@
 #include "CrustaceanManagement.h"
 #include "CrustaceanMarks.h"
+#include "fdbclient/DataDistributionConfig.actor.h"
 #include "fdbclient/DatabaseConfiguration.h"
 #include "fdbclient/JsonBuilder.h"
 #include "fdbclient/Knobs.h"
@@ -20,6 +21,17 @@ struct CrustaceanManagementProxyLimits {
 };
 struct CrustaceanManagementSizes {
 	int32_t usableRegions, teamSize;
+};
+struct CrustaceanManagementNumber {
+	int32_t number, isGiven;
+
+	static CrustaceanManagementNumber from(const Optional<int>& number) {
+		return { number.orDefault(0), number.present() };
+	}
+	Optional<int> get() const { return isGiven ? Optional<int>(number) : Optional<int>(); }
+};
+struct CrustaceanManagementRangeSettings {
+	CrustaceanManagementNumber replication, team;
 };
 struct CrustaceanManagementUsual {
 	int32_t resolvers, commitProxies, grvProxies, logs;
@@ -254,6 +266,20 @@ CrustaceanOutcome crustacean_management_expired_record(int64_t version, int64_t 
 	return attempted([&] {
 		return toKeptText(
 		    Value(ObjectWriter::toValue(IdempotencyIdsExpiredVersion{ version, time }, Unversioned())));
+	});
+}
+CrustaceanOutcome crustacean_management_range_settings(CrustaceanKey stored,
+                                                       CrustaceanManagementRangeSettings* settings) {
+	return attempted([&] {
+		const auto config = ObjectReader::fromStringRef<DDRangeConfig>(toRef(stored), IncludeVersion());
+		*settings = { CrustaceanManagementNumber::from(config.replicationFactor),
+			          CrustaceanManagementNumber::from(config.teamID) };
+	});
+}
+CrustaceanOutcome crustacean_management_range_settings_record(CrustaceanManagementRangeSettings settings) {
+	return attempted([&] {
+		const DDRangeConfig config(settings.replication.get(), settings.team.get());
+		return toKeptText(Value(ObjectWriter::toValue(config, IncludeVersion())));
 	});
 }
 CrustaceanManagementUsual crustacean_management_usual() {

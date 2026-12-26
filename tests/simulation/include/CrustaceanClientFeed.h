@@ -77,9 +77,6 @@ CrustaceanFeedRecording crustacean_feed_recording(CrustaceanFeedCached,
                                                   int64_t end);
 size_t crustacean_feed_unsaved(CrustaceanItems<int64_t> versions, int64_t latest);
 CrustaceanClientFeedExtent crustacean_feed_wanted(CrustaceanItems<int64_t> versions, int64_t begin, int64_t end);
-int32_t crustacean_feed_trouble(int32_t code);
-double crustacean_feed_pause(int32_t code, int64_t lastBegin, int64_t begin, double previous, double shortest);
-int32_t crustacean_feed_pop_falls_back(int32_t code);
 void crustacean_feed_stretches(CrustaceanItems<CrustaceanItems<UID>> teams, CrustaceanCollector<CrustaceanFeedStretch>);
 int32_t crustacean_feed_buffer(int32_t bytes, int32_t smallest, size_t streams);
 int64_t crustacean_feed_lowest_version(CrustaceanItems<CrustaceanFeedFollower>, double now, double grace);

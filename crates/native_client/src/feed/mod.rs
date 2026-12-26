@@ -1,6 +1,13 @@
 pub mod cache;
 pub mod check;
 pub mod cursor;
+pub mod follow;
 pub mod heap;
 pub mod merge;
+pub mod overlap;
+pub mod pop;
+pub mod progress;
+pub mod registration;
+pub mod relay;
 pub mod route;
+pub mod upkeep;

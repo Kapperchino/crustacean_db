@@ -114,6 +114,17 @@ enum Ending {
     Halted,
 }
 
+struct Parting<'a> {
+    handlers: &'a Crew,
+    leaving: &'a Crew,
+}
+
+impl Drop for Parting<'_> {
+    fn drop(&mut self) {
+        self.handlers.hand_over(self.leaving);
+    }
+}
+
 struct Epitaph<H: Host> {
     host: H,
     ending: Ending,
@@ -220,29 +231,38 @@ impl<H: Host, P: Port> KeyProxy<H, P> {
     }
 
     pub async fn serve(self: Rc<Self>) -> Result<(), Fault> {
-        let (upkeep, handlers) = (Crew::default(), Crew::default());
+        let (upkeep, handlers, leaving) = <(Crew, Crew, Crew)>::default();
+        upkeep.add(self.clone().refresh_keys_regularly());
+        upkeep.add(self.clone().refresh_metadata_regularly());
+        upkeep.add(self.clone().check_health_regularly());
+        let mut trouble = select(handlers.failure(), self.port.companions())
+            .map(|trouble| trouble.factor_first().0);
         let mut epitaph = Epitaph {
             host: self.host.clone(),
             ending: Ending::Cancelled,
         };
-        epitaph.ending = match asserting(self.work(&upkeep, &handlers)).await {
+        let _parting = Parting {
+            handlers: &handlers,
+            leaving: &leaving,
+        };
+        epitaph.ending = match asserting(self.work(&handlers, &mut trouble)).await {
             Ok(()) => Ending::Halted,
             Err(fault) => Ending::Failed(fault),
         };
         Ok(())
     }
 
-    async fn work(self: Rc<Self>, upkeep: &Crew, handlers: &Crew) -> Result<(), Fault> {
-        upkeep.add(self.clone().refresh_keys_regularly());
-        upkeep.add(self.clone().refresh_metadata_regularly());
-        upkeep.add(self.clone().check_health_regularly());
-        let mut trouble = select(handlers.failure(), self.port.companions());
+    async fn work(
+        self: &Rc<Self>,
+        handlers: &Crew,
+        trouble: &mut (impl Future<Output = Result<(), Fault>> + Unpin),
+    ) -> Result<(), Fault> {
         let mut shift = Shift::Working;
         while shift == Shift::Working {
-            shift = match select(self.port.next_request(), &mut trouble).await {
+            shift = match select(self.port.next_request(), &mut *trouble).await {
                 Either::Left((request, _)) => self.accept(request?, handlers)?,
                 Either::Right((trouble, _)) => {
-                    trouble.factor_first().0?;
+                    trouble?;
                     Err(Fault::violated("the companions never finish"))?
                 }
             };

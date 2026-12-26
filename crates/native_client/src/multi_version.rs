@@ -130,6 +130,79 @@ impl From<&[u8]> for EnvironmentNumber {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BuiltIn {
+    Enabled,
+    Disabled,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shortcut {
+    Allowed,
+    Forbidden,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(i32)]
+pub enum Route {
+    Direct,
+    ThroughLibraries,
+}
+
+impl Route {
+    pub fn choose(
+        libraries: usize,
+        built_in: BuiltIn,
+        shortcut: Shortcut,
+    ) -> Result<Self, ErrorCode> {
+        match (libraries, built_in, shortcut) {
+            (0, BuiltIn::Disabled, _) => Err(ErrorCode::NO_EXTERNAL_CLIENT_PROVIDED),
+            (0, BuiltIn::Enabled, Shortcut::Allowed) => Ok(Self::Direct),
+            _ => Ok(Self::ThroughLibraries),
+        }
+    }
+}
+
+const RESERVED_TRANSPORTS: u64 = 2;
+
+pub fn transport_id(high: u32, low: u32) -> u64 {
+    let id = u64::from(high) << 32 | u64::from(low);
+    match id < RESERVED_TRANSPORTS {
+        true => id + RESERVED_TRANSPORTS,
+        false => id,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(i32)]
+pub enum Initialization {
+    Initializing,
+    Failed,
+    Created,
+    Incompatible,
+    Closed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(i32)]
+pub enum Verdict {
+    Ignored,
+    Cancelled,
+    Reported,
+    Fatal,
+}
+
+impl Verdict {
+    pub fn on_failed_query(initialization: Initialization, code: ErrorCode) -> Self {
+        match (initialization, code) {
+            (Initialization::Closed, _) => Self::Ignored,
+            (_, ErrorCode::OPERATION_CANCELLED) => Self::Cancelled,
+            (Initialization::Initializing, _) => Self::Fatal,
+            _ => Self::Reported,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -144,6 +217,44 @@ mod tests {
         [r"a\", r"\a", r"a:\b"].into_iter().for_each(|text| {
             assert_eq!(read(text), Err(ErrorCode::INVALID_OPTION_VALUE));
         });
+    }
+
+    #[test]
+    fn a_network_without_libraries_needs_the_built_in_client() {
+        use {BuiltIn::*, Shortcut::*};
+        assert_eq!(
+            Route::choose(0, Disabled, Allowed),
+            Err(ErrorCode::NO_EXTERNAL_CLIENT_PROVIDED)
+        );
+        assert_eq!(Route::choose(0, Enabled, Allowed), Ok(Route::Direct));
+        assert_eq!(
+            Route::choose(0, Enabled, Forbidden),
+            Ok(Route::ThroughLibraries)
+        );
+        assert_eq!(
+            Route::choose(1, Disabled, Allowed),
+            Ok(Route::ThroughLibraries)
+        );
+    }
+
+    #[test]
+    fn small_transport_ids_are_reserved() {
+        assert_eq!(transport_id(0, 0), 2);
+        assert_eq!(transport_id(0, 1), 3);
+        assert_eq!(transport_id(0, 2), 2);
+        assert_eq!(transport_id(1, 1), (1 << 32) + 1);
+    }
+
+    #[test]
+    fn a_failed_query_is_fatal_only_at_the_start() {
+        let verdict = |initialization, code| Verdict::on_failed_query(initialization, code);
+        let cancelled = ErrorCode::OPERATION_CANCELLED;
+        let missing = ErrorCode::INTERNAL_ERROR;
+        use Initialization::{Closed, Created, Initializing};
+        assert_eq!(verdict(Closed, cancelled), Verdict::Ignored);
+        assert_eq!(verdict(Initializing, cancelled), Verdict::Cancelled);
+        assert_eq!(verdict(Initializing, missing), Verdict::Fatal);
+        assert_eq!(verdict(Created, missing), Verdict::Reported);
     }
 
     #[test]

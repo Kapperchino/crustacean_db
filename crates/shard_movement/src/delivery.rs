@@ -65,6 +65,7 @@ fn describe_shard(event: Event, region: &Region, placement: &Placement) -> Event
 }
 
 struct Courier<M: Mover> {
+    latest: Option<TransactionOf<M>>,
     mover: M,
     order: Booking,
     permit: Option<M::Permit>,
@@ -412,6 +413,7 @@ impl<M: Mover> Courier<M> {
         let failed = self.event(Severity::Warning, c"TryFinishMoveShardsError");
         let failure = move |fault| Some(failed.clone().because(fault));
         let transaction = mover.database().begin(Dialect::Native);
+        self.latest = Some(transaction.clone());
         let outcome = narrated(&mover, failure, self.attempt(&transaction)).await;
         match outcome {
             Ok(step) => Ok(step),
@@ -463,6 +465,7 @@ pub async fn deliver<M: Mover>(mover: M, order: Booking) -> Result<(), Fault> {
     let permit = mover.permit(Stage::Finishing).await?;
     assert!(!team.is_empty(), "a move has destinations");
     let mut courier = Courier {
+        latest: None,
         permit: Some(permit),
         course: Course::Delivering,
         audits: mover.rules().audits_before,

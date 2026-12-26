@@ -1,11 +1,12 @@
 use crustacean_exported::exported;
 use crustacean_native_client::{
     commit::{Placed, TenantSpace, first_overlap},
+    departure::{Access, Counted, Departure, Load},
     write_check::{Content, expected},
 };
 
 use crate::{
-    memory::{Collector, Items},
+    memory::{Collector, Items, flagged},
     mutation::{RawMutation, RawRange},
 };
 
@@ -103,4 +104,38 @@ pub unsafe extern "C-unwind" fn crustacean_commit_expected(
             cleared,
         }]);
     }
+}
+
+#[repr(C)]
+pub struct RawLoad {
+    mutations: u64,
+    write_conflicts: u64,
+    bytes: u64,
+    mutation_bytes: u64,
+    limit: u64,
+    counts_everything: i32,
+    is_read_only: i32,
+}
+
+impl From<RawLoad> for Load {
+    fn from(raw: RawLoad) -> Self {
+        Self {
+            mutations: raw.mutations as usize,
+            write_conflicts: raw.write_conflicts as usize,
+            bytes: raw.bytes,
+            mutation_bytes: raw.mutation_bytes,
+            counted: flagged(
+                raw.counts_everything,
+                Counted::Everything,
+                Counted::Mutations,
+            ),
+            limit: raw.limit,
+            access: flagged(raw.is_read_only, Access::ReadOnly, Access::ReadWrite),
+        }
+    }
+}
+
+#[exported]
+pub extern "C-unwind" fn crustacean_commit_departure(load: RawLoad) -> i32 {
+    Departure::from(Load::from(load)) as i32
 }

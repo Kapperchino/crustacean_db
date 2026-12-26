@@ -6,7 +6,7 @@ use std::{
 };
 
 use bytes::Bytes;
-use crustacean_core::{error::ErrorCode, key::KeyRange, version::Version};
+use crustacean_core::{error::ErrorCode, key::KeyRange, number::General, version::Version};
 use crustacean_runtime::{
     crew::Crew,
     event::{Event, Severity},
@@ -27,12 +27,7 @@ use super::{
     role::{Novelty, Reply, Role, RoleKnobs, Stage, Tenure, Title},
     routes::Routes,
 };
-use crate::{
-    actor::Actor,
-    change::Kind,
-    trace::{General, unsigned},
-    uid::Uid,
-};
+use crate::{actor::Actor, change::Kind, trace::unsigned, uid::Uid};
 
 const TRACED_LOADS: i64 = 10;
 const SAMPLE_OVERHEAD: usize = 8;
@@ -240,7 +235,7 @@ impl Display for Turn {
             formatter,
             "RestoreLoaderSchedSendLoadParamRequest:  batchIndex:{} toSchedFutureIsReady:0 start:{}",
             self.batch,
-            General(self.start)
+            General::brief(self.start)
         )
     }
 }

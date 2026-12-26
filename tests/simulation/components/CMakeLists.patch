@@ -62,13 +62,18 @@
    if(GENERATE_DEBUG_PACKAGES)
 --- x/fdbcli/CMakeLists.txt
 +++ x/fdbcli/CMakeLists.txt
-@@ -1,9 +1,50 @@
+@@ -1,9 +1,61 @@
  include(AddFdbTest)
  fdb_find_sources(FDBCLI_SRCS)
 +if(CRUSTACEAN_LIBRARY AND NOT CRUSTACEAN_SHADOW)
 +  foreach(command
 +          AdvanceVersion
++          AuditStorage
++          BlobKey
++          BlobRange
++          BlobRestore
 +          CacheRange
++          ChangeFeed
 +          Configure
 +          ConsistencyCheck
 +          ConsistencyScan
@@ -78,23 +83,29 @@
 +          ExpensiveDataCheck
 +          FileConfigure
 +          ForceRecoveryWithDataLoss
++          GetAuditStatus
++          HotRange
 +          IdempotencyIds
 +          Include
 +          Kill
++          LocationMetadata
 +          Lock
 +          Maintenance
 +          Profile
 +          Quota
++          RangeConfig
 +          SetClass
 +          Snapshot
 +          Suspend
++          Tenant
++          TenantGroup
 +          Throttle
 +          TriggerDDTeamInfoLog
 +          Tssq
 +          VersionEpoch)
-+    list(REMOVE_ITEM FDBCLI_SRCS ${command}Command.actor.cpp)
++    list(REMOVE_ITEM FDBCLI_SRCS ${command}Command.actor.cpp ${command}Commands.actor.cpp)
 +  endforeach()
-+  list(REMOVE_ITEM FDBCLI_SRCS fdbcli.actor.cpp)
++  list(REMOVE_ITEM FDBCLI_SRCS fdbcli.actor.cpp DebugCommands.actor.cpp)
 +endif()
  
  add_flow_target(EXECUTABLE NAME fdbcli SRCS ${FDBCLI_SRCS})
@@ -115,15 +126,17 @@
    # the types in fdbcli and external libfdb_c clients agree for ubsan's vptr
 --- x/fdbclient/CMakeLists.txt
 +++ x/fdbclient/CMakeLists.txt
-@@ -99,3 +99,26 @@
+@@ -99,3 +99,28 @@
    target_link_libraries(fdbclient_sampling PUBLIC awssdk_target)
  endif()
  
 +if(CRUSTACEAN_LIBRARY)
 +  set(CRUSTACEAN_CLIENT_BRIDGE)
-+  foreach(name Admission Automatic BackupTool Cipher ClientFeed Commit Connection Container Council Database FileBackup
-+               Flow Folder GranuleReads Layers Lifetime Management Monitoring NativeClient RangeStream ReadYourWrites Replica SpecialKeys
-+               Schema SpecialRegistry Splits StatusClient Submission TaskBucket Wishes)
++  foreach(name Admission Automatic BackupTool BlobRanges Cipher ClientFeed Commit Connection Container Council
++               Database Departures Entrance FeedStreams FileBackup Flow Folder GranuleReads Layers Lifetime Management
++               Measuring Monitoring NativeClient Profiling RangeStream ReadVersions ReadYourWrites Replica Rounds
++               Schema SpecialKeys SpecialRegistry Splits StatusClient Submission Succession TaskBucket Twins Upheaval Upkeep
++               ValueReads Watching Wishes)
 +    list(APPEND CRUSTACEAN_CLIENT_BRIDGE ${CRUSTACEAN_INCLUDE}/Crustacean${name}.cpp)
 +  endforeach()
 +  set(CRUSTACEAN_CLIENT_BRIDGE ${CRUSTACEAN_CLIENT_BRIDGE} PARENT_SCOPE)

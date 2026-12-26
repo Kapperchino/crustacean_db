@@ -160,6 +160,7 @@ pub enum Behaviour {
     Uncheckable(Fault),
     Broken,
     Silent,
+    Owing,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -169,12 +170,28 @@ pub enum Call {
     Metadata(Vec<DomainId>),
 }
 
+#[derive(Default)]
+struct Debts(RefCell<Vec<Promise<()>>>);
+
+struct Creditor(Rc<Debts>);
+
+impl Drop for Creditor {
+    fn drop(&mut self) {
+        self.0
+            .0
+            .take()
+            .into_iter()
+            .for_each(|debt| debt.settle(Err(Fault::ABANDONED)));
+    }
+}
+
 struct Desk {
     behaviour: Cell<Behaviour>,
     generation: Cell<u64>,
     refresh_after: Cell<Option<i64>>,
     expire_after: Cell<Option<i64>>,
     calls: RefCell<Vec<Call>>,
+    owed: Rc<Debts>,
     tallies: RefCell<Vec<(Tally, usize)>>,
     inbox: RefCell<UnboundedReceiver<ProxyRequest>>,
 }
@@ -227,6 +244,13 @@ impl Kms {
             | Behaviour::Broken => futures::future::ok(value()).boxed_local(),
             Behaviour::Failing(fault) => futures::future::err(fault).boxed_local(),
             Behaviour::Silent => futures::future::pending().boxed_local(),
+            Behaviour::Owing => {
+                let debt = Promise::default();
+                let paid = debt.promised();
+                self.0.owed.0.borrow_mut().push(debt);
+                let value = value();
+                async move { paid.await.map(|()| value) }.boxed_local()
+            }
         }
     }
 
@@ -257,7 +281,12 @@ impl Port for Kms {
     }
 
     fn companions(&self) -> Operation<()> {
-        futures::future::pending().boxed_local()
+        let creditor = Creditor(self.0.owed.clone());
+        async move {
+            let _creditor = creditor;
+            futures::future::pending().await
+        }
+        .boxed_local()
     }
 
     fn known_keys(&self, wanted: &[KeyAddress], _trace: Option<UniqueId>) -> Operation<Vec<Grant>> {
@@ -332,6 +361,7 @@ impl Bench {
             refresh_after: Cell::new(None),
             expire_after: Cell::new(None),
             calls: RefCell::default(),
+            owed: Rc::default(),
             tallies: RefCell::default(),
             inbox: RefCell::new(inbox),
         }));

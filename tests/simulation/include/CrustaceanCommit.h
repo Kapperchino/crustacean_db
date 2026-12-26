@@ -13,7 +13,15 @@ struct CrustaceanExpected {
 	int32_t cleared;
 };
 
+struct CrustaceanCommitLoad {
+	uint64_t mutations, writeConflicts, bytes, mutationBytes, limit;
+	int32_t countsEverything, isReadOnly;
+};
+
+enum class CrustaceanDeparture : int32_t { Leaving, Empty, Forbidden, TooLarge };
+
 extern "C" {
+CrustaceanDeparture crustacean_commit_departure(CrustaceanCommitLoad load);
 CrustaceanKey crustacean_commit_overlap(CrustaceanItems<KeyRangeRef> writes, CrustaceanItems<KeyRangeRef> reads);
 void crustacean_commit_place_mutations(CrustaceanKey prefix,
                                        CrustaceanItems<MutationRef>,

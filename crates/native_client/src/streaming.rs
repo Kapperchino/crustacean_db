@@ -276,23 +276,22 @@ async fn read_shard(fragment: &impl Fragment, route: &mut Route) -> Result<Stage
 }
 
 async fn choose_replica(fragment: &impl Fragment) -> Result<usize, Fault> {
-    let mut chosen = pick(fragment);
+    let mut chosen = pick(fragment, fragment.replicas());
     while chosen.is_none() {
         fragment.await_replica().await?;
-        chosen = pick(fragment);
+        chosen = pick(fragment, fragment.replicas());
     }
     chosen.ok_or(Fault::INTERNAL)
 }
 
-fn pick(fragment: &impl Fragment) -> Option<usize> {
-    fragment
-        .replicas()
+pub fn pick(host: &impl Host, replicas: Vec<Condition>) -> Option<usize> {
+    replicas
         .into_iter()
         .enumerate()
         .filter(|(_, condition)| *condition == Condition::Healthy)
         .zip(1..)
         .fold(None, |chosen, ((replica, _), rivals)| {
-            match fragment.uniform() <= 1.0 / f64::from(rivals) {
+            match host.uniform() <= 1.0 / f64::from(rivals) {
                 true => Some(replica),
                 false => chosen,
             }

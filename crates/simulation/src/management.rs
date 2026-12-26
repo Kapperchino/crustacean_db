@@ -26,6 +26,7 @@ use crustacean_management::{
     maintenance::{self, Manner, Scope},
     mode::{self, Clerk, ProxyLimits, Settings},
     office::{Limits, Office},
+    ranges::{self, Planner},
     replication::{Layout, Surveyor, await_replication},
     staff::{self, Class, Staff, Worker},
     steward::{Audit, Presence, Steward, force_recovery},
@@ -208,6 +209,11 @@ unsafe extern "C-unwind" {
         time: *mut i64,
     ) -> Outcome;
     fn crustacean_management_expired_record(version: i64, time: i64) -> Outcome;
+    fn crustacean_management_range_settings(
+        stored: Items<u8>,
+        settings: *mut RawRangeSettings,
+    ) -> Outcome;
+    fn crustacean_management_range_settings_record(settings: RawRangeSettings) -> Outcome;
     fn crustacean_management_attribute(listing: Items<u8>, name: Items<u8>) -> Outcome;
     fn crustacean_management_restarted_wiggle(stored: Items<u8>) -> Outcome;
     fn crustacean_management_worker_stores(worker: *mut RawWorker) -> i32;
@@ -372,6 +378,55 @@ impl Notary for FlowOffice {
     fn record(&self, expired: Stamp) -> Result<Bytes, Fault> {
         let Stamp { version, time } = expired;
         text_of(unsafe { crustacean_management_expired_record(version.0, time) })
+            .map(Option::unwrap_or_default)
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+#[repr(C)]
+struct RawNumber {
+    number: i32,
+    is_given: i32,
+}
+
+#[derive(Clone, Copy, Default)]
+#[repr(C)]
+struct RawRangeSettings {
+    replication: RawNumber,
+    team: RawNumber,
+}
+
+impl From<RawNumber> for Option<i32> {
+    fn from(raw: RawNumber) -> Self {
+        (raw.is_given != 0).then_some(raw.number)
+    }
+}
+
+impl From<Option<i32>> for RawNumber {
+    fn from(number: Option<i32>) -> Self {
+        Self {
+            number: number.unwrap_or_default(),
+            is_given: i32::from(number.is_some()),
+        }
+    }
+}
+
+impl Planner for FlowOffice {
+    fn settings(&self, stored: &[u8]) -> Result<ranges::Settings, Fault> {
+        let mut raw = RawRangeSettings::default();
+        unsafe { crustacean_management_range_settings(stored.into(), &raw mut raw) }.finished()?;
+        Ok(ranges::Settings {
+            replication: raw.replication.into(),
+            team: raw.team.into(),
+        })
+    }
+
+    fn settings_record(&self, settings: ranges::Settings) -> Result<Bytes, Fault> {
+        let raw = RawRangeSettings {
+            replication: settings.replication.into(),
+            team: settings.team.into(),
+        };
+        text_of(unsafe { crustacean_management_range_settings_record(raw) })
             .map(Option::unwrap_or_default)
     }
 }

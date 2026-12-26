@@ -1,9 +1,10 @@
-use std::{collections::HashMap, convert::Infallible, ffi::CStr, rc::Rc};
+use std::{cell::RefCell, collections::HashMap, convert::Infallible, ffi::CStr, rc::Rc};
 
 use bytes::Bytes;
 use crustacean_core::key::KeyRange;
 use crustacean_runtime::assertion::asserting;
 use crustacean_runtime::{event::Event, fault::Fault, priority::Priority};
+use futures::future::join;
 
 use crate::{
     census::Part,
@@ -61,6 +62,7 @@ enum Obstruction {
     LimitReached,
 }
 
+#[derive(Clone)]
 struct Pair<P> {
     source: P,
     destination: P,
@@ -126,6 +128,7 @@ pub struct Balancer<W: World> {
     skips: u32,
     checked: f64,
     suspended: Switch,
+    latest: RefCell<Option<Pair<W::Party>>>,
 }
 
 impl<W: World> Balancer<W> {
@@ -146,6 +149,7 @@ impl<W: World> Balancer<W> {
             skips: 0,
             checked: 0.0,
             suspended: Switch::Off,
+            latest: RefCell::default(),
         }
     }
 
@@ -283,15 +287,19 @@ impl<W: World> Balancer<W> {
             holding_shards: Switch::Off,
             ..source.clone()
         };
-        let destination = self.find(destination, c"DestTeam", note).await?;
+        let search = self.find(destination, c"DestTeam", note);
+        let (destination, _) = join(search, async { self.latest.take() }).await;
+        let destination = destination?;
         let source = match destination {
             None => None,
             Some(_) => self.find(source, c"SourceTeam", note).await?,
         };
-        Ok(source.zip(destination).map(|(source, destination)| Pair {
+        let pair = source.zip(destination).map(|(source, destination)| Pair {
             source,
             destination,
-        }))
+        });
+        self.latest.replace(pair.clone());
+        Ok(pair)
     }
 
     async fn find(

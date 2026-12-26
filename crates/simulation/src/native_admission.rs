@@ -23,7 +23,7 @@ pub struct RawWriter {
 }
 
 impl RawWriter {
-    unsafe fn to_writer(&self) -> Writer<'_> {
+    pub unsafe fn to_writer(&self) -> Writer<'_> {
         Writer {
             api_version: self.api_version,
             addressing: self.addressing,

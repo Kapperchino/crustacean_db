@@ -1,14 +1,11 @@
-use crustacean_core::{error::ErrorCode, version::Version};
+use crustacean_core::version::Version;
 use crustacean_exported::exported;
 use crustacean_native_client::feed::{
     cache::{Cached, Extent, Occupancy, Opening, Reading, Recording, opening, unsaved, wanted},
     check::{Batch, FeedCheck, Mismatch, Side, Verdict},
     cursor::{Cursor, Reply},
     merge::Merge,
-    route::{
-        FeedTrouble, Follower, Headway, Member, ReplyBuffer, falls_back_to_transaction,
-        lowest_version, stretches,
-    },
+    route::{Follower, Member, ReplyBuffer, lowest_version, stretches},
 };
 
 use crate::memory::{Collector, Items};
@@ -311,34 +308,6 @@ pub unsafe extern "C-unwind" fn crustacean_feed_wanted(
         last: kept.end,
         ends,
     }
-}
-
-#[exported]
-pub extern "C-unwind" fn crustacean_feed_trouble(code: i32) -> i32 {
-    match FeedTrouble::from(ErrorCode(code)) {
-        FeedTrouble::Popped => 0,
-        FeedTrouble::Cancelled => 1,
-        FeedTrouble::Moved | FeedTrouble::Crowded => 2,
-        FeedTrouble::Finished => 3,
-        FeedTrouble::Fatal => 4,
-    }
-}
-
-#[exported]
-pub extern "C-unwind" fn crustacean_feed_pause(
-    code: i32,
-    last_begin: Version,
-    begin: Version,
-    previous: f64,
-    shortest: f64,
-) -> f64 {
-    let headway = Headway::between(last_begin, begin);
-    FeedTrouble::from(ErrorCode(code)).pause(headway, previous, shortest)
-}
-
-#[exported]
-pub extern "C-unwind" fn crustacean_feed_pop_falls_back(code: i32) -> i32 {
-    i32::from(falls_back_to_transaction(ErrorCode(code)))
 }
 
 #[repr(C)]

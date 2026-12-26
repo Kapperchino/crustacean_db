@@ -46,6 +46,11 @@ impl Crew {
         self.failed.promised()
     }
 
+    pub fn hand_over(&self, successor: &Self) {
+        let mut leaving = self.members.take();
+        successor.members.borrow_mut().append(&mut leaving);
+    }
+
     pub fn dismiss(&self) {
         disband(&self.members);
     }

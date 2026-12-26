@@ -10,6 +10,7 @@ pub mod mode;
 mod number;
 pub mod office;
 pub mod quorum;
+pub mod ranges;
 pub mod replication;
 pub mod staff;
 pub mod steward;

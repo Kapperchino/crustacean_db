@@ -32,6 +32,10 @@ pub struct Connection {
     pub coordinators: Vec<Bytes>,
 }
 
+pub fn connection_text(key: &[u8], coordinators: &[&[u8]]) -> Vec<u8> {
+    [key, &coordinators.join(&b',')].join(&b'@')
+}
+
 fn without_comments(text: &[u8]) -> Vec<u8> {
     text.split(|byte| matches!(byte, b'\n' | b'\r'))
         .flat_map(|line| line.iter().take_while(|byte| **byte != b'#'))
@@ -99,6 +103,13 @@ mod tests {
         assert_eq!(connection.key.text, "desc_1:id2");
         assert_eq!(connection.key.description, "desc_1");
         assert_eq!(connection.coordinators, ["1.1.1.1:34534", "[::1]:12:tls"]);
+    }
+
+    #[test]
+    fn a_connection_is_written_as_it_is_read() {
+        let written = connection_text(b"a:b", &[b"1.1.1.1:1", b"host:2"]);
+        assert_eq!(written, b"a:b@1.1.1.1:1,host:2");
+        assert_eq!(connection_text(b"", &[]), b"@");
     }
 
     #[test]

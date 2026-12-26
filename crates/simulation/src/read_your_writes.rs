@@ -9,9 +9,13 @@ use crustacean_core::{
     selector::{Anchor, KeySelector},
 };
 use crustacean_exported::exported;
+use crustacean_native_client::{
+    entrance::{self, Bound, Extent, Scan},
+    race::unless_interrupted,
+};
 use crustacean_read_your_writes::{
     change::{Change, Changes},
-    conflicts::{Bounds, Tolerance},
+    conflicts::{Bounds, Stretch, Tolerance},
     ledger::{Isolation, Ledger, Outlook, Reading, Step},
     page::{Limits, Page, Query, Rest},
     scan::Source,
@@ -26,7 +30,7 @@ use crustacean_runtime::{
 use futures::{FutureExt, TryFutureExt};
 
 use crate::{
-    flow::{Outcome, RawCompletion, RawOperation, sought, started},
+    flow::{Outcome, RawCompletion, RawOperation, finished, sought, started},
     foresight::operation,
     host::FlowHost,
     memory::{Collector, Items, Span, flagged},
@@ -61,6 +65,18 @@ impl From<&KeySelector> for RawSelector {
 }
 
 impl RawSelector {
+    unsafe fn as_bound(&self) -> Bound<'_> {
+        Bound {
+            key: unsafe { self.key.as_slice() },
+            anchor: flagged(
+                self.after,
+                entrance::Anchor::After,
+                entrance::Anchor::Before,
+            ),
+            offset: self.offset,
+        }
+    }
+
     unsafe fn to_selector(&self) -> KeySelector {
         KeySelector {
             key: unsafe { self.key.to_bytes() },
@@ -99,6 +115,18 @@ impl RawQuery {
         }
     }
 
+    pub unsafe fn as_scan(&self) -> Scan<'_> {
+        Scan {
+            begin: unsafe { self.begin.as_bound() },
+            end: unsafe { self.end.as_bound() },
+            extent: Extent {
+                rows: self.rows,
+                least_rows: self.least_rows,
+                bytes: self.bytes,
+            },
+        }
+    }
+
     unsafe fn to_query(&self) -> Query {
         Query {
             begin: unsafe { self.begin.to_selector() },
@@ -127,6 +155,19 @@ impl From<&Row> for RawRow {
         Self {
             key: Items::from(row.key.as_ref()),
             value: Items::from(row.value.as_ref()),
+        }
+    }
+}
+
+impl From<&Stretch> for RawRow {
+    fn from(stretch: &Stretch) -> Self {
+        let label: &[u8] = match stretch.claim {
+            Claim::Conflicting => b"1",
+            Claim::Free => b"0",
+        };
+        Self {
+            key: Items::from(stretch.begin.as_ref()),
+            value: Items::from(label),
         }
     }
 }
@@ -386,9 +427,25 @@ pub struct RawReading {
     merges: i32,
     serializable: i32,
     unguarded: i32,
+    interruption: *mut RawOperation,
+    size: *mut i64,
 }
 
 impl RawReading {
+    fn held<T>(
+        &self,
+        ledger: Rc<Ledger>,
+        work: Operation<T>,
+    ) -> impl Future<Output = Result<T, Fault>> + use<T> {
+        let size = self.size;
+        let interruption = finished(self.interruption);
+        async move {
+            let found = unless_interrupted(work, interruption).await?;
+            unsafe { *size += ledger.take_read_size() as i64 };
+            Ok(found)
+        }
+    }
+
     unsafe fn to_reading(&self) -> Reading<FlowSource, FlowHost> {
         let ledger = unsafe {
             Rc::increment_strong_count(self.ledger);
@@ -608,16 +665,7 @@ pub unsafe extern "C-unwind" fn crustacean_own_ledger_read_stretches(
     collector: Collector<RawRow>,
 ) {
     let stretches = unsafe { (*ledger).read_stretches(&span.to_range()) };
-    collector.extend(stretches.iter().map(|stretch| {
-        let label: &[u8] = match stretch.claim {
-            Claim::Conflicting => b"1",
-            Claim::Free => b"0",
-        };
-        RawRow {
-            key: Items::from(stretch.begin.as_ref()),
-            value: Items::from(label),
-        }
-    }));
+    collector.extend(stretches.iter().map(RawRow::from));
 }
 
 #[exported]
@@ -671,8 +719,10 @@ pub unsafe extern "C-unwind" fn crustacean_own_ledger_get(
     key: Items<u8>,
     completion: RawCompletion,
 ) -> u64 {
-    let (reading, key) = unsafe { (reading.to_reading(), key.to_bytes()) };
-    completion.run_holding(reading.value(key).map_ok(|value| {
+    let key = unsafe { key.to_bytes() };
+    let own = unsafe { reading.to_reading() };
+    let read = reading.held(own.ledger.clone(), own.value(key).boxed_local());
+    completion.run_holding(read.map_ok(|value| {
         let found = value.map(|value| {
             Box::new(FoundValue {
                 raw: Items::from(value.as_ref()),
@@ -692,8 +742,9 @@ pub unsafe extern "C-unwind" fn crustacean_own_ledger_find(
     selector: &RawSelector,
     completion: RawCompletion,
 ) -> u64 {
-    let (reading, selector) = unsafe { (reading.to_reading(), selector.to_selector()) };
-    completion.run(reading.key(selector))
+    let selector = unsafe { selector.to_selector() };
+    let own = unsafe { reading.to_reading() };
+    completion.run(reading.held(own.ledger.clone(), own.key(selector).boxed_local()))
 }
 
 #[exported]
@@ -703,8 +754,13 @@ pub unsafe extern "C-unwind" fn crustacean_own_ledger_scan(
     completion: RawCompletion,
 ) -> u64 {
     let direction = query.direction();
-    let (reading, query) = unsafe { (reading.to_reading(), query.to_query()) };
-    completion.run_holding(reading.range(query, direction).map_ok(|page| {
+    let query = unsafe { query.to_query() };
+    let own = unsafe { reading.to_reading() };
+    let read = reading.held(
+        own.ledger.clone(),
+        own.range(query, direction).boxed_local(),
+    );
+    completion.run_holding(read.map_ok(|page| {
         let answer = Box::<Answer>::from(page);
         ((&raw const answer.raw) as u64, answer)
     }))

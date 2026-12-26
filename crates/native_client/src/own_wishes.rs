@@ -1,5 +1,6 @@
 use crate::wishes::{Parameter, Refusal};
 
+const LIMIT_TIME: i32 = 500;
 const LARGEST_NUMBER: i64 = i32::MAX as i64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,6 +54,19 @@ impl From<Refusal> for Denial {
     }
 }
 
+pub fn replayed(options: &[i32]) -> Vec<usize> {
+    let places = |chosen: fn(&i32) -> bool| {
+        options
+            .iter()
+            .enumerate()
+            .filter(move |(_, option)| chosen(option))
+            .map(|(place, _)| place)
+    };
+    places(|option| *option != LIMIT_TIME)
+        .chain(places(|option| *option == LIMIT_TIME).next_back())
+        .collect()
+}
+
 impl OwnGrant {
     pub fn asked(option: i32, parameter: Parameter<'_>, history: History) -> Result<Self, Denial> {
         let plainly = |right: OwnRight| Ok(parameter.absent().map(|()| right.into())?);
@@ -67,7 +81,7 @@ impl OwnGrant {
             (301, _) => plainly(OwnRight::AccessSystemKeys),
             (302, _) => plainly(OwnRight::ReadSystemKeys),
             (401, _) => Ok(OwnRight::LogRetries.into()),
-            (500, _) => Ok(Self {
+            (LIMIT_TIME, _) => Ok(Self {
                 right: OwnRight::LimitTime,
                 amount: parameter.number(0..=LARGEST_NUMBER)?,
             }),
@@ -83,5 +97,17 @@ impl OwnGrant {
             (1100, _) => plainly(OwnRight::ReadUnreadable),
             _ => Ok(OwnRight::Nothing.into()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_last_time_limit_is_replayed_and_it_comes_last() {
+        assert_eq!(replayed(&[500, 301, 500, 501]), [1, 3, 2]);
+        assert_eq!(replayed(&[30, 51]), [0, 1]);
+        assert!(replayed(&[]).is_empty());
     }
 }

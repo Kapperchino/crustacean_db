@@ -55,6 +55,7 @@ impl ErrorCode {
     pub const UNSUPPORTED_FORMAT_VERSION: Self = Self(1058);
     pub const UNKNOWN_CHANGE_FEED: Self = Self(1059);
     pub const CHANGE_FEED_NOT_REGISTERED: Self = Self(1060);
+    pub const CHANGE_FEED_CANCELLED: Self = Self(1062);
     pub const GRANULE_ASSIGNMENT_CONFLICT: Self = Self(1061);
     pub const BLOB_GRANULE_TRANSACTION_TOO_OLD: Self = Self(1064);
     pub const CHANGE_FEED_POPPED: Self = Self(1066);
@@ -62,6 +63,7 @@ impl ErrorCode {
     pub const GRV_PROXY_MEMORY_LIMIT_EXCEEDED: Self = Self(1078);
     pub const STORAGE_TOO_MANY_FEED_STREAMS: Self = Self(1080);
     pub const BLOB_GRANULE_REQUEST_FAILED: Self = Self(1079);
+    pub const UNKNOWN_STORAGE_ENGINE: Self = Self(1082);
     pub const DUPLICATE_SNAPSHOT_REQUEST: Self = Self(1083);
     pub const BROKEN_PROMISE: Self = Self(1100);
     pub const OPERATION_CANCELLED: Self = Self(1101);
@@ -103,6 +105,7 @@ impl ErrorCode {
     pub const RANGE_LIMITS_INVALID: Self = Self(2012);
     pub const ATTRIBUTE_NOT_FOUND: Self = Self(2014);
     pub const USED_DURING_COMMIT: Self = Self(2017);
+    pub const BLOB_GRANULE_NO_RYW: Self = Self(2036);
     pub const INVALID_MUTATION_TYPE: Self = Self(2018);
     pub const ATTRIBUTE_TOO_LARGE: Self = Self(2019);
     pub const TRANSACTION_INVALID_VERSION: Self = Self(2020);
@@ -135,15 +138,19 @@ impl ErrorCode {
     pub const SPECIAL_KEYS_NO_WRITE_MODULE_FOUND: Self = Self(2115);
     pub const SPECIAL_KEYS_CROSS_MODULE_CLEAR: Self = Self(2116);
     pub const SPECIAL_KEYS_API_FAILURE: Self = Self(2117);
+    pub const NO_EXTERNAL_CLIENT_PROVIDED: Self = Self(2123);
     pub const TENANT_NAME_REQUIRED: Self = Self(2130);
     pub const TENANT_NOT_FOUND: Self = Self(2131);
+    pub const TENANT_ALREADY_EXISTS: Self = Self(2132);
     pub const TENANT_NOT_EMPTY: Self = Self(2133);
     pub const INVALID_TENANT_NAME: Self = Self(2134);
     pub const TENANT_PREFIX_ALLOCATOR_CONFLICT: Self = Self(2135);
     pub const ILLEGAL_TENANT_ACCESS: Self = Self(2138);
+    pub const INVALID_TENANT_CONFIGURATION: Self = Self(2140);
     pub const TENANT_REMOVED: Self = Self(2142);
     pub const TENANT_LOCKED: Self = Self(2144);
     pub const INVALID_TUPLE_TYPE: Self = Self(2250);
+    pub const KEY_NOT_FOUND: Self = Self(2400);
     pub const SNAP_PATH_NOT_WHITELISTED: Self = Self(2505);
     pub const SNAP_NOT_FULLY_RECOVERED_UNSUPPORTED: Self = Self(2506);
     pub const SNAP_LOG_ANTI_QUORUM_UNSUPPORTED: Self = Self(2507);

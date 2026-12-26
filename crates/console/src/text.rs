@@ -1,3 +1,5 @@
+use crustacean_core::key::KeyRange;
+
 pub const COLUMNS: usize = 80;
 
 pub fn visible(text: &[u8]) -> String {
@@ -20,6 +22,10 @@ pub fn printable(text: &[u8]) -> String {
         byte => shown(*byte),
     });
     letters.collect()
+}
+
+pub fn printable_range(range: &KeyRange) -> String {
+    format!("{} - {}", printable(range.begin()), printable(range.end()))
 }
 
 fn shown(byte: u8) -> String {

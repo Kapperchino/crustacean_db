@@ -3,7 +3,7 @@ use crustacean_backup::{
     database::{Privilege, Transaction},
     uid::Uid,
 };
-use crustacean_core::{error::ErrorCode, version::Version};
+use crustacean_core::error::ErrorCode;
 use crustacean_options::line::{Dialect, Ending, Line};
 use crustacean_runtime::{event::Event, fault::Fault, host::Host, priority::Priority};
 use futures::future::{Either, select};
@@ -11,10 +11,13 @@ use futures::future::{Either, select};
 use crate::{
     alarm::Alarm,
     commands::{
-        caches, checks, classes, configuration, configuration_file, coordinators,
+        audits, blobs, caches, checks, classes, configuration, configuration_file, coordinators,
         data::{self, Change, Shown},
-        distribution, exclusion, idempotency, inclusion, knobs, locks, maintenance, options,
-        profile, quarantine, quotas, rescue, scans, tenants, throttles, transactions, versions,
+        distribution, exclusion, feeds,
+        heat::{self, Stores},
+        idempotency, inclusion, knobs, locations, locks, maintenance, options, profile, quarantine,
+        quotas, ranges, replicas, rescue, scans, tenancy, tenant_groups, tenants, throttles,
+        transactions, versions,
         workers::{self, Deed, Roster},
     },
     desk::{Desk, Errand, Verdict},
@@ -28,7 +31,6 @@ use crate::{
 const BROKEN: &[u8] = b"parse_error";
 const PROMPT: &str = "fdb> ";
 const DANGEROUS: [&str; 4] = ["writemode", "expensive_data_check", "unlock", "blobrange"];
-const INVALID: Version = Version(-1);
 const PASSPHRASE_LENGTH: usize = 10;
 const PASSPHRASE_PROMPT: &str = "Repeat the above passphrase if you would like to proceed:";
 const CONNECTION_PATIENCE: f64 = 3.0;
@@ -72,6 +74,7 @@ pub struct Shell<D: Desk> {
     alarm: Alarm<D>,
     writes: Writes,
     roster: Roster,
+    stores: Stores,
 }
 
 fn spelled(words: &[Bytes]) -> String {
@@ -99,6 +102,7 @@ impl<D: Desk> Shell<D> {
             alarm: Alarm::new(desk.clone()),
             writes: Writes::Refused,
             roster: Roster::new(),
+            stores: Stores::new(),
             desk,
         }
     }
@@ -365,25 +369,55 @@ impl<D: Desk> Shell<D> {
         }
     }
 
-    async fn delegate(&mut self, words: &[Bytes], version: Version) -> Result<Verdict, Fault> {
+    async fn delegate(&mut self, words: &[Bytes]) -> Result<Verdict, Fault> {
         let errand = Errand {
             words,
             transaction: self.session.latest(),
             extent: self.session.extent(),
-            version,
             alarm: self.alarm.armed(),
         };
-        let verdict = interruptible(&self.desk, self.desk.delegate(errand)).await?;
-        let deletes_own = match (words, &self.session.tenant) {
-            ([command, action, name, ..], Some(own)) => {
-                command == "tenant" && action == "delete" && name == own
+        interruptible(&self.desk, self.desk.delegate(errand)).await
+    }
+
+    async fn manage_tenants(&mut self, deed: &[u8], rest: &[Bytes]) -> Result<Verdict, Fault> {
+        match tenancy::Deed::named(deed) {
+            None => {
+                self.misuse(b"tenant");
+                Ok(Verdict::Done)
             }
-            _ => false,
-        };
-        if verdict == Verdict::Done && deletes_own {
-            self.desk.tell(&wrapped(TENANT_GONE));
+            Some(deed) => interruptible(&self.desk, tenancy::run(&self.desk, deed, rest)).await,
         }
-        Ok(verdict)
+    }
+
+    async fn use_tenants(&mut self, words: &[Bytes]) -> Result<Verdict, Fault> {
+        match words {
+            [_, deed, rest @ ..] => {
+                let verdict = self.manage_tenants(deed, rest).await?;
+                let own = self.session.tenant.as_ref();
+                let is_gone = deed == "delete" && own.is_some() && rest.first() == own;
+                if verdict == Verdict::Done && is_gone {
+                    self.desk.tell(&wrapped(TENANT_GONE));
+                }
+                Ok(verdict)
+            }
+            _ => self.manage_tenants(b"", &[]).await,
+        }
+    }
+
+    async fn use_tenant_groups(&mut self, words: &[Bytes]) -> Result<Verdict, Fault> {
+        let deed = words
+            .get(1)
+            .and_then(|word| tenant_groups::Deed::named(word));
+        match deed {
+            None => {
+                self.misuse(b"tenantgroup");
+                Ok(Verdict::Done)
+            }
+            Some(deed) => {
+                let work = tenant_groups::run(&self.desk, deed, &words[2..]);
+                interruptible(&self.desk, work).await
+            }
+        }
     }
 
     async fn unlock(&mut self, id: Uid) -> Result<Verdict, Fault> {
@@ -414,6 +448,14 @@ impl<D: Desk> Shell<D> {
         let desk = &self.desk;
         match &words[0][..] {
             b"advanceversion" => interruptible(desk, versions::advance(desk, words)).await,
+            b"audit_storage" => interruptible(desk, audits::run(desk, words)).await,
+            b"get_audit_status" => interruptible(desk, audits::status(desk, words)).await,
+            b"blobkey" => interruptible(desk, blobs::trace(desk, words)).await,
+            b"blobrange" => interruptible(desk, blobs::manage(desk, words)).await,
+            b"blobrestore" => interruptible(desk, blobs::restore(desk, words)).await,
+            b"changefeed" => interruptible(desk, feeds::run(desk, &mut self.alarm, words)).await,
+            b"checkall" => interruptible(desk, replicas::check(desk, words)).await,
+            b"getlocation" => interruptible(desk, replicas::locate(desk, words)).await,
             b"cache_range" => interruptible(desk, caches::run(desk, words)).await,
             b"consistencycheck" => {
                 let transaction = self.session.management()?;
@@ -425,6 +467,9 @@ impl<D: Desk> Shell<D> {
                 interruptible(desk, work).await
             }
             b"fileconfigure" => interruptible(desk, configuration_file::run(desk, words)).await,
+            b"hotrange" => interruptible(desk, heat::run(desk, &mut self.stores, words)).await,
+            b"location_metadata" => interruptible(desk, locations::run(desk, words)).await,
+            b"rangeconfig" => interruptible(desk, ranges::run(desk, words)).await,
             b"idempotencyids" => interruptible(desk, idempotency::run(desk, words)).await,
             b"consistencyscan" => interruptible(desk, scans::run(desk, words)).await,
             b"coordinators" => interruptible(desk, coordinators::run(desk, words)).await,
@@ -449,9 +494,17 @@ impl<D: Desk> Shell<D> {
             b"snapshot" => interruptible(desk, rescue::snapshot(desk, words)).await,
             b"suspend" => self.manage_workers(Deed::Suspend, words).await,
             b"triggerddteaminfolog" => interruptible(desk, distribution::report_teams(desk)).await,
+            b"tenant" => self.use_tenants(words).await,
+            b"tenantgroup" => self.use_tenant_groups(words).await,
+            b"createtenant" => self.manage_tenants(b"create", &words[1..]).await,
+            b"deletetenant" => self.manage_tenants(b"delete", &words[1..]).await,
+            b"listtenants" => self.manage_tenants(b"list", &words[1..]).await,
+            b"gettenant" => self.manage_tenants(b"get", &words[1..]).await,
+            b"configuretenant" => self.manage_tenants(b"configure", &words[1..]).await,
+            b"renametenant" => self.manage_tenants(b"rename", &words[1..]).await,
             b"tssq" => interruptible(desk, quarantine::run(desk, words)).await,
             b"versionepoch" => interruptible(desk, versions::manage_epoch(desk, words)).await,
-            _ => self.delegate(words, INVALID).await,
+            _ => self.delegate(words).await,
         }
     }
 
@@ -514,7 +567,7 @@ impl<D: Desk> Shell<D> {
             ([b"getall", ..], _) => {
                 let transaction = session.transaction()?;
                 let version = interruptible(&self.desk, transaction.read_version()).await?;
-                self.delegate(words, version).await
+                interruptible(&self.desk, replicas::values(&self.desk, words, version)).await
             }
             ([b"unlock", id], _) => match Uid::parse(id) {
                 Some(id) => self.unlock(id).await,
@@ -523,7 +576,7 @@ impl<D: Desk> Shell<D> {
             ([b"unlock", ..], _) => Ok(Verdict::Misused),
             ([b"status", ..], _) => {
                 alarm.arm_for_status();
-                self.delegate(words, INVALID).await
+                self.delegate(words).await
             }
             _ => self.manage(words).await,
         }

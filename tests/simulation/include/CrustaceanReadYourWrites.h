@@ -35,6 +35,8 @@ struct CrustaceanOwnReading {
 	CrustaceanKey last;
 	size_t ordinaryKey, systemKey;
 	int32_t mostBytes, merges, serializable, unguarded;
+	CrustaceanOperation* interruption;
+	int64_t* size;
 };
 
 template <class Item>
@@ -203,7 +205,13 @@ public:
 		demand(crustacean_own_ledger_replay(ledger, toCrustacean(within), &transaction));
 	}
 
-	CrustaceanOwnReading reading(Transaction& transaction, KeyRef last, bool merges, bool serializable, bool unguarded) {
+	CrustaceanOwnReading reading(Transaction& transaction,
+	                             KeyRef last,
+	                             bool merges,
+	                             bool serializable,
+	                             bool unguarded,
+	                             const Future<Void>& interruption,
+	                             int64_t& size) {
 		return { ledger,
 			     &transaction,
 			     toCrustacean(last),
@@ -212,7 +220,9 @@ public:
 			     int32_t(CLIENT_KNOBS->REPLY_BYTE_LIMIT),
 			     merges,
 			     serializable,
-			     unguarded };
+			     unguarded,
+			     toOperation(interruption),
+			     &size };
 	}
 
 private:

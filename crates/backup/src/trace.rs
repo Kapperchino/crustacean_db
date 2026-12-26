@@ -10,9 +10,6 @@ use crustacean_runtime::{
     host::Host,
 };
 
-const LEAST_FIXED: i32 = -4;
-const DIGITS: i32 = 6;
-
 pub struct Printable<'a>(pub &'a [u8]);
 
 impl Display for Printable<'_> {
@@ -63,27 +60,6 @@ impl Display for Grouped<'_> {
             };
             write!(formatter, "{mark}{byte:02x}")
         })
-    }
-}
-
-pub struct General(pub f64);
-
-impl Display for General {
-    fn fmt(&self, formatter: &mut Formatter<'_>) -> Result {
-        let scientific = format!("{:.*e}", DIGITS as usize - 1, self.0);
-        let (mantissa, exponent) = scientific.split_once('e').unwrap_or((&scientific, "0"));
-        let exponent: i32 = exponent.parse().map_err(|_| std::fmt::Error)?;
-        let shortened = |text: &str| match text.contains('.') {
-            true => text.trim_end_matches('0').trim_end_matches('.').to_string(),
-            false => text.to_string(),
-        };
-        match (LEAST_FIXED..DIGITS).contains(&exponent) {
-            true => {
-                let decimals = (DIGITS - 1 - exponent) as usize;
-                formatter.write_str(&shortened(&format!("{:.decimals$}", self.0)))
-            }
-            false => write!(formatter, "{}e{exponent:+03}", shortened(mantissa)),
-        }
     }
 }
 

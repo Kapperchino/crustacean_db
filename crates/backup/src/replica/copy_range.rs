@@ -107,6 +107,13 @@ impl Batch {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Surroundings {
+    Apart,
+    Adjacent,
+    Enclosed,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Supply {
     Flowing,
@@ -354,11 +361,15 @@ impl<M: Mirror> RangeCopy<M> {
         let count = count.map_or(Ok(0), |count| {
             Reader::new(&count).array().map(i64::from_le_bytes)
         })?;
-        let neighbours = [before, after].map(|rows| is_copied(Vec::from(rows).first()));
-        let [before, after] = neighbours;
+        let [before, after] = [before, after].map(|rows| is_copied(Vec::from(rows).first()));
+        let surroundings = match (before?, after?) {
+            (false, false) => Surroundings::Apart,
+            (true, true) => Surroundings::Enclosed,
+            (true, false) | (false, true) => Surroundings::Adjacent,
+        };
         let applied = applied.as_deref().map_or(Ok(INVALID), version_in)?;
         match (
-            self.is_crowded(count, before?, after?),
+            self.is_crowded(count, surroundings),
             applied >= batch.version,
         ) {
             (true, _) => {
@@ -398,13 +409,14 @@ impl<M: Mirror> RangeCopy<M> {
         })
     }
 
-    fn is_crowded(&self, count: i64, before: bool, after: bool) -> bool {
+    fn is_crowded(&self, count: i64, surroundings: Surroundings) -> bool {
         let knobs = self.shop.depot.knobs();
-        let limit = match before || after {
-            true => knobs.overcrowded_ranges,
-            false => knobs.crowded_ranges,
+        let is_beyond = match surroundings {
+            Surroundings::Apart => count > knobs.crowded_ranges,
+            Surroundings::Adjacent => count > knobs.overcrowded_ranges,
+            Surroundings::Enclosed => false,
         };
-        !(before && after) && count > limit && self.shop.depot.crowding() == Crowding::Heeded
+        is_beyond && self.shop.depot.crowding() == Crowding::Heeded
     }
 
     fn announce_crowding(&self, count: i64) {

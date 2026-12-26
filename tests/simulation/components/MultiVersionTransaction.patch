@@ -31,7 +31,43 @@
  }
  
  } // namespace
-@@ -2377,6 +2387,15 @@
+@@ -2345,6 +2355,28 @@
+ 
+ 	Reference<DatabaseState> self = Reference<DatabaseState>::addRef(this);
+ 	return mapThreadFuture<ProtocolVersion, Void>(f, [self, expected](ErrorOr<ProtocolVersion> cv) {
++#ifdef CRUSTACEAN
++		if (cv.isError()) {
++			const CrustaceanQueryVerdict verdict =
++			    crustacean_failed_query(int32_t(self->initializationState.load()), cv.getError().code());
++			if (verdict == CrustaceanQueryVerdict::Cancelled) {
++				return ErrorOr<Void>(cv.getError());
++			}
++			if (verdict != CrustaceanQueryVerdict::Ignored) {
++				TraceEvent("ErrorGettingClusterProtocolVersion")
++				    .error(cv.getError())
++				    .detail("ExpectedProtocolVersion", expected);
++			}
++			if (verdict == CrustaceanQueryVerdict::Fatal) {
++				self->initializationError = cv.getError();
++				self->initializationState = InitializationState::INITIALIZATION_FAILED;
++				self->dbVar->set(Reference<IDatabase>(), true);
++			}
++		} else if (self->initializationState != InitializationState::CLOSED) {
++			const ProtocolVersion clusterVersion = cv.get();
++			onMainThreadVoid([self, clusterVersion]() { self->protocolVersionChanged(clusterVersion); });
++		}
++#else
+ 		if (self->initializationState == InitializationState::CLOSED) {
+ 			return ErrorOr<Void>(Void());
+ 		}
+@@ -2371,12 +2403,22 @@
+ 			clusterVersion = cv.get();
+ 			onMainThreadVoid([self, clusterVersion]() { self->protocolVersionChanged(clusterVersion); });
+ 		}
++#endif
+ 		return ErrorOr<Void>(Void());
+ 	});
+ }
  
  // Called when a change to the protocol version of the cluster has been detected.
  // Must be called from the main thread
@@ -47,7 +83,7 @@
  void MultiVersionDatabase::DatabaseState::protocolVersionChanged(ProtocolVersion protocolVersion) {
  	if (initializationState == InitializationState::CLOSED) {
  		return;
-@@ -2384,8 +2403,7 @@
+@@ -2384,8 +2426,7 @@
  
  	// If the protocol version changed but is still compatible, update our local version but keep the
  	// same connection
@@ -57,7 +93,7 @@
  		dbProtocolVersion = protocolVersion;
  
  		ASSERT(protocolVersionMonitor.isValid());
-@@ -2561,6 +2579,7 @@
+@@ -2561,6 +2602,7 @@
  
  namespace {
  
@@ -65,7 +101,7 @@
  const char* initializationStateToString(MultiVersionDatabase::InitializationState initState) {
  	switch (initState) {
  	case MultiVersionDatabase::InitializationState::INITIALIZING:
-@@ -2578,6 +2597,7 @@
+@@ -2578,6 +2620,7 @@
  		return "invalid_state";
  	}
  }
@@ -73,7 +109,7 @@
  
  } // namespace
  
-@@ -2608,6 +2628,7 @@
+@@ -2608,6 +2651,7 @@
  //
  Standalone<StringRef> MultiVersionDatabase::DatabaseState::getClientStatus(
      ErrorOr<Standalone<StringRef>> dbContextStatus) {
@@ -81,7 +117,7 @@
  	json_spirit::mObject statusObj;
  	statusObj["InitializationState"] = initializationStateToString(initializationState);
  	if (initializationState == InitializationState::INITIALIZATION_FAILED) {
-@@ -2642,7 +2663,32 @@
+@@ -2642,7 +2686,32 @@
  		}
  	}
  	statusObj["Healthy"] = initializationState == InitializationState::CREATED && dbContextHealthy;
@@ -114,7 +150,7 @@
  }
  
  // Starts the connection monitor by creating a database object at an old version.
-@@ -2990,6 +3036,80 @@
+@@ -2990,6 +3059,80 @@
  		throw invalid_option();
  	}
  
@@ -195,7 +231,7 @@
  	if (option == FDBNetworkOptions::DISABLE_MULTI_VERSION_CLIENT_API) {
  		validateOption(value, false, true);
  		disableMultiVersionClientApi();
-@@ -3063,6 +3183,7 @@
+@@ -3063,6 +3206,7 @@
  	} else {
  		forwardOption = true;
  	}
@@ -203,7 +239,45 @@
  
  	if (forwardOption) {
  		MutexHolder holder(lock);
-@@ -3440,6 +3561,9 @@
+@@ -3098,6 +3242,19 @@
+ 
+ 			networkStartSetup = true;
+ 
++#ifdef CRUSTACEAN
++			CrustaceanNetworkRoute route = CrustaceanNetworkRoute::ThroughLibraries;
++			const int32_t refusal = crustacean_network_route(
++			    externalClientDescriptions.size(), localClientDisabled, disableBypass, &route);
++			if (refusal != error_code_success) {
++				TraceEvent(SevWarn, "CannotSetupNetwork")
++				    .detail("Reason", "Local client is disabled and no external clients configured");
++				throw Error(refusal);
++			}
++			if (route == CrustaceanNetworkRoute::Direct) {
++				bypassMultiClientApi = true;
++			}
++#else
+ 			if (externalClientDescriptions.empty() && localClientDisabled) {
+ 				TraceEvent(SevWarn, "CannotSetupNetwork")
+ 				    .detail("Reason", "Local client is disabled and no external clients configured");
+@@ -3109,12 +3266,17 @@
+ 				bypassMultiClientApi = true; // SOMEDAY: we won't be able to set this option once it becomes possible to
+ 				                             // add clients after setupNetwork is called
+ 			}
++#endif
+ 
+ 			if (!bypassMultiClientApi) {
++#ifdef CRUSTACEAN
++				transportId = crustacean_transport_id(platform::getRandomSeed(), platform::getRandomSeed());
++#else
+ 				transportId =
+ 				    (uint64_t(uint32_t(platform::getRandomSeed())) << 32) ^ uint32_t(platform::getRandomSeed());
+ 				if (transportId <= 1)
+ 					transportId += 2;
++#endif
+ 				localClient->api->setNetworkOption(FDBNetworkOptions::EXTERNAL_CLIENT_TRANSPORT_ID,
+ 				                                   std::to_string(transportId));
+ 			}
+@@ -3440,6 +3602,9 @@
  }
  
  std::vector<std::string> parseOptionValues(std::string valueStr) {
@@ -213,7 +287,7 @@
  	std::string specialCharacters = "\\";
  	specialCharacters += ENV_VAR_PATH_SEPARATOR;
  
-@@ -3476,6 +3600,7 @@
+@@ -3476,6 +3641,7 @@
  	}
  
  	return values;
@@ -221,7 +295,7 @@
  }
  
  // This function sets all environment variable options which have not been set previously by a call to this
-@@ -3497,11 +3622,19 @@
+@@ -3497,11 +3663,19 @@
  						int64_t intParamVal;
  						if (curParamType == FDBOptionInfo::ParamType::Int) {
  							try {
@@ -241,7 +315,7 @@
  							} catch (std::exception e) {
  								TraceEvent(SevError, "EnvironmentVariableParseIntegerFailed")
  								    .detail("Option", option.second.name)
-@@ -3566,6 +3699,11 @@
+@@ -3566,6 +3740,11 @@
  }
  
  bool ClientInfo::canReplace(Reference<ClientInfo> other) const {
@@ -253,7 +327,7 @@
  	if (protocolVersion > other->protocolVersion) {
  		return true;
  	}
-@@ -3575,6 +3713,7 @@
+@@ -3575,6 +3754,7 @@
  	}
  
  	return !protocolVersion.isCompatible(other->protocolVersion);
@@ -261,10 +335,11 @@
  }
  
  std::string ClientInfo::getTraceFileIdentifier(const std::string& baseIdentifier) {
-@@ -3868,6 +4007,71 @@
+@@ -3867,7 +4047,72 @@
+ 		return newFuture;
  	}
  };
- 
++
 +#ifdef CRUSTACEAN_SHADOW
 +TEST_CASE("Lcrustacean/multiVersion/status") {
 +	using Phase = MultiVersionDatabase::InitializationState;
@@ -293,7 +368,7 @@
 +	}
 +	return Void();
 +}
-+
+ 
 +namespace {
 +
 +std::string readByUpstream(const std::string& text) {

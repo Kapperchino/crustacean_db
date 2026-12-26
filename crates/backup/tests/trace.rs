@@ -6,36 +6,10 @@ use crustacean_backup::{
         parsing::{Container, File, Source},
         plan::{BackupFile, Contents},
     },
-    trace::General,
     uid::Uid,
 };
 use crustacean_core::{key::KeyRange, version::Version};
 use crustacean_runtime::event::Value;
-
-#[test]
-fn numbers_are_shown_as_upstream_prints_them() {
-    [
-        (0.0, "0"),
-        (1.0, "1"),
-        (0.5, "0.5"),
-        (-2.25, "-2.25"),
-        (100000.0, "100000"),
-        (999999.0, "999999"),
-        (999999.5, "1e+06"),
-        (1000000.0, "1e+06"),
-        (1234567.0, "1.23457e+06"),
-        (0.0001, "0.0001"),
-        (1.234e-05, "1.234e-05"),
-        (1e+100, "1e+100"),
-        (-1.0, "-1"),
-        (8.31622, "8.31622"),
-        (0.6666666666666666, "0.666667"),
-        (123.456789, "123.457"),
-        (500000000.0, "5e+08"),
-    ]
-    .into_iter()
-    .for_each(|(number, text): (f64, &str)| assert_eq!(General(number).to_string(), text));
-}
 
 #[test]
 fn changes_are_escaped_once_as_details_and_twice_as_texts() {

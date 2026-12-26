@@ -191,6 +191,7 @@ struct Examination<'a, H: Host, C: Cluster> {
     shards: usize,
     ledger: Ledger,
     team: Option<Rc<Team<C::Server>>>,
+    journal: Option<C::Journal>,
 }
 
 pub async fn examine<H: Host, C: Cluster>(
@@ -238,6 +239,7 @@ pub async fn examine<H: Host, C: Cluster>(
         shards: shards.len(),
         ledger: Ledger::default(),
         team: None,
+        journal: None,
     };
     let first = round.share.first_shard();
     for (turn, index) in order.into_iter().enumerate().skip(first) {
@@ -655,9 +657,9 @@ impl<H: Host, C: Cluster> Examination<'_, H, C> {
         Ok(())
     }
 
-    async fn save_progress(&self, key: &Bytes) -> Result<(), Fault> {
-        let journal = self.inspection.cluster.journal();
-        persistently(&journal, async || {
+    async fn save_progress(&mut self, key: &Bytes) -> Result<(), Fault> {
+        let journal = &*self.journal.insert(self.inspection.cluster.journal());
+        persistently(journal, async || {
             journal.begin()?;
             let record = journal.read().await?;
             journal.commit().await?;

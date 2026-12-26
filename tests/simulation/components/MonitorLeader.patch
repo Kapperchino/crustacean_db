@@ -1,12 +1,13 @@
 --- x/fdbclient/MonitorLeader.actor.cpp
 +++ x/fdbclient/MonitorLeader.actor.cpp
-@@ -27,8 +27,13 @@
+@@ -27,8 +27,14 @@
  #include "fdbrpc/genericactors.actor.h"
  #include "flow/Platform.h"
  #include "flow/IConnection.h"
 +#ifdef CRUSTACEAN
 +#include "CrustaceanConnection.h"
 +#include "CrustaceanMonitoring.h"
++#include "CrustaceanSuccession.h"
 +#endif
  #include "flow/actorcompiler.h" // has to be last include
  
@@ -14,7 +15,7 @@
  namespace {
  
  std::string trim(std::string const& connectionString) {
-@@ -50,6 +55,7 @@
+@@ -50,6 +56,7 @@
  }
  
  } // namespace
@@ -22,7 +23,7 @@
  
  // Returns the connection string currently held in this object. This may not match the stored record if it hasn't
  // been persisted or if the persistent storage for the record has been modified externally.
-@@ -85,6 +91,26 @@
+@@ -85,6 +92,26 @@
  }
  
  ClusterConnectionString::ClusterConnectionString(const std::string& connectionString) {
@@ -49,7 +50,7 @@
  	auto trimmed = trim(connectionString);
  	// Split on '@' into key@addrs
  	int pAt = trimmed.find_first_of('@');
-@@ -123,6 +149,7 @@
+@@ -123,6 +150,7 @@
  		p = pComma + 1;
  	}
  	ASSERT((coords.size() + hostnames.size()) > 0);
@@ -57,7 +58,7 @@
  }
  
  TEST_CASE("/fdbclient/MonitorLeader/parseConnectionString/addresses") {
-@@ -407,6 +434,11 @@
+@@ -407,6 +435,11 @@
  }
  
  void ClusterConnectionString::parseKey(const std::string& key) {
@@ -69,15 +70,39 @@
  	// Check the structure of the given key, and fill in this->key and this->keyDesc
  
  	// The key must contain one (and only one) : character
-@@ -433,6 +465,7 @@
+@@ -433,9 +466,23 @@
  
  	this->key = StringRef(key);
  	this->keyDesc = StringRef(desc);
 +#endif
  }
  
++#ifdef CRUSTACEAN
  std::string ClusterConnectionString::toString() const {
-@@ -494,6 +527,49 @@
++	std::vector<std::string> coordinators;
++	coordinators.reserve(coords.size() + hostnames.size());
++	for (auto const& coord : coords) {
++		coordinators.push_back(coord.toString());
++	}
++	for (auto const& host : hostnames) {
++		coordinators.push_back(host.toString());
++	}
++	return crustaceanConnectionText(key, coordinators);
++}
++#else
++std::string ClusterConnectionString::toString() const {
+ 	std::string s = key.toString();
+ 	s += '@';
+ 	for (auto const& coord : coords) {
+@@ -452,6 +499,7 @@
+ 	}
+ 	return s;
+ }
++#endif
+ 
+ ClientCoordinators::ClientCoordinators(Reference<IClusterConnectionRecord> ccr) : ccr(ccr) {
+ 	ClusterConnectionString cs = ccr->getConnectionString();
+@@ -494,6 +542,49 @@
  
  // Nominee is the worker among all workers that are considered as leader by one coordinator
  // This function contacts a coordinator coord to ask who is its nominee.
@@ -127,7 +152,7 @@
  ACTOR Future<Void> monitorNominee(Key key,
                                    ClientLeaderRegInterface coord,
                                    AsyncTrigger* nomineeChange,
-@@ -531,11 +607,15 @@
+@@ -531,11 +622,15 @@
  		}
  	}
  }
@@ -143,7 +168,7 @@
  	// If any coordinator says that the quorum is forwarded, then it is
  	for (int i = 0; i < nominees.size(); i++)
  		if (nominees[i].present() && nominees[i].get().forward)
-@@ -577,9 +657,91 @@
+@@ -577,9 +672,91 @@
  
  	bool majority = bestCount >= nominees.size() / 2 + 1;
  	return std::pair<LeaderInfo, bool>(nominees[maskedNominees[bestIdx].second].get(), majority);
@@ -235,17 +260,103 @@
  ACTOR Future<MonitorLeaderInfo> monitorLeaderOneGeneration(Reference<IClusterConnectionRecord> connRecord,
                                                             Reference<AsyncVar<Value>> outSerializedLeaderInfo,
                                                             MonitorLeaderInfo info) {
-@@ -634,6 +796,7 @@
+@@ -634,7 +811,31 @@
  		wait(nomineeChange.onTrigger() || allActors);
  	}
  }
 +#endif
  
++#ifdef CRUSTACEAN
++class LeaderSuccession final : public CrustaceanSuccessionDesk {
++public:
++	LeaderSuccession(Reference<IClusterConnectionRecord> connRecord, Reference<AsyncVar<Value>> outSerializedLeaderInfo)
++	  : connRecord(connRecord), outSerializedLeaderInfo(outSerializedLeaderInfo), info(connRecord) {}
++
++	Future<Void> generation() override {
++		return store(info, monitorLeaderOneGeneration(connRecord, outSerializedLeaderInfo, info));
++	}
++	Optional<Future<Void>> replaced() override { return Optional<Future<Void>>(); }
++	void restart() override {}
++
++private:
++	Reference<IClusterConnectionRecord> connRecord;
++	Reference<AsyncVar<Value>> outSerializedLeaderInfo;
++	MonitorLeaderInfo info;
++};
++
++Future<Void> monitorLeaderInternal(Reference<IClusterConnectionRecord> const& connRecord,
++                                   Reference<AsyncVar<Value>> const& outSerializedLeaderInfo) {
++	return crustaceanSucceed(new LeaderSuccession(connRecord, outSerializedLeaderInfo));
++}
++#else
  ACTOR Future<Void> monitorLeaderInternal(Reference<IClusterConnectionRecord> connRecord,
                                           Reference<AsyncVar<Value>> outSerializedLeaderInfo) {
-@@ -706,6 +869,43 @@
+ 	state MonitorLeaderInfo info(connRecord);
+@@ -643,7 +844,34 @@
+ 		info = _info;
+ 	}
+ }
++#endif
+ 
++#ifdef CRUSTACEAN
++class ClusterInterfaceRelay final : public CrustaceanRelayDesk {
++public:
++	ClusterInterfaceRelay(Reference<AsyncVar<Value>> serializedInfo,
++	                      Reference<AsyncVar<Optional<ClusterInterface>>> outKnownLeader)
++	  : serializedInfo(serializedInfo), outKnownLeader(outKnownLeader),
++	    knownLeader(new AsyncVar<Optional<ClusterControllerClientInterface>>{}) {}
++
++	Future<Void> receive() override { return asyncDeserialize(serializedInfo, knownLeader); }
++	Future<Void> changed() override { return knownLeader->onChange(); }
++	void passOn() override {
++		outKnownLeader->set(knownLeader->get().map(
++		    [](ClusterControllerClientInterface const& leader) { return leader.clientInterface; }));
++	}
++
++private:
++	Reference<AsyncVar<Value>> serializedInfo;
++	Reference<AsyncVar<Optional<ClusterInterface>>> outKnownLeader;
++	Reference<AsyncVar<Optional<ClusterControllerClientInterface>>> knownLeader;
++};
++
++Future<Void> asyncDeserializeClusterInterface(Reference<AsyncVar<Value>> const& serializedInfo,
++                                              Reference<AsyncVar<Optional<ClusterInterface>>> const& outKnownLeader) {
++	return crustaceanRelay(new ClusterInterfaceRelay(serializedInfo, outKnownLeader));
++}
++#else
+ ACTOR Future<Void> asyncDeserializeClusterInterface(Reference<AsyncVar<Value>> serializedInfo,
+                                                     Reference<AsyncVar<Optional<ClusterInterface>>> outKnownLeader) {
+ 	state Reference<AsyncVar<Optional<ClusterControllerClientInterface>>> knownLeader(
+@@ -664,7 +892,9 @@
+ 		}
+ 	}
+ }
++#endif
+ 
++#ifndef CRUSTACEAN
+ namespace {
+ 
+ void tryInsertIntoSamples(OpenDatabaseRequest::Samples& samples,
+@@ -677,8 +907,14 @@
+ }
+ 
+ } // namespace
++#endif
+ 
++#ifdef CRUSTACEAN
+ OpenDatabaseRequest ClientData::getRequest() {
++	return crustaceanSurveyed(clientStatusInfoMap, CLIENT_KNOBS->CLIENT_EXAMPLE_AMOUNT);
++}
++#else
++OpenDatabaseRequest ClientData::getRequest() {
+ 	OpenDatabaseRequest req;
+ 
+ 	for (auto& ci : clientStatusInfoMap) {
+@@ -705,7 +941,46 @@
+ 
  	return req;
  }
++#endif
  
 +#ifdef CRUSTACEAN
 +class LeaderFollower final : public CrustaceanFollowerDesk {
@@ -260,10 +371,11 @@
 +
 +	Future<Void> ask() override {
 +		req.knownClientInfoID = clientData->clientInfo->get().read().id;
-+		return store(ni, brokenPromiseToNever(knownLeader->get().get().clientInterface.openDatabase.getReply(req)));
++		return store(answer, brokenPromiseToNever(knownLeader->get().get().clientInterface.openDatabase.getReply(req)));
 +	}
 +
 +	void adopt() override {
++		const ClientDBInfo ni = std::exchange(answer, ClientDBInfo());
 +		TraceEvent("GetClientInfoFromLeaderGotClientInfo", knownLeader->get().get().clientInterface.id())
 +		    .detail("CommitProxy0", ni.commitProxies.size() ? ni.commitProxies[0].address().toString() : "")
 +		    .detail("GrvProxy0", ni.grvProxies.size() ? ni.grvProxies[0].address().toString() : "")
@@ -275,7 +387,7 @@
 +	Reference<AsyncVar<Optional<ClusterControllerClientInterface>>> knownLeader;
 +	ClientData* clientData;
 +	OpenDatabaseRequest req;
-+	ClientDBInfo ni;
++	ClientDBInfo answer;
 +};
 +
 +static Future<Void> getClientInfoFromLeader(
@@ -287,12 +399,10 @@
  ACTOR Future<Void> getClientInfoFromLeader(Reference<AsyncVar<Optional<ClusterControllerClientInterface>>> knownLeader,
                                             ClientData* clientData) {
  	while (!knownLeader->get().present()) {
-@@ -734,9 +934,88 @@
- 			}
- 			when(wait(knownLeader->onChange())) {}
+@@ -736,7 +1011,86 @@
  		}
-+	}
-+}
+ 	}
+ }
 +#endif
 +
 +#ifdef CRUSTACEAN
@@ -302,13 +412,13 @@
 +	servers.reserve(hostnames.size() + coordinators.size());
 +	for (const auto& h : hostnames) {
 +		servers.push_back(ClientLeaderRegInterface(h));
- 	}
++	}
 +	for (const auto& s : coordinators) {
 +		servers.push_back(ClientLeaderRegInterface(s));
 +	}
 +	return servers;
- }
- 
++}
++
 +class CoordinatorElectorate final : public CrustaceanElectorateDesk {
 +public:
 +	CoordinatorElectorate(Key clusterKey,
@@ -317,7 +427,7 @@
 +	                      Reference<AsyncVar<Optional<LeaderInfo>>> leaderInfo)
 +	  : clusterKey(clusterKey), clientData(clientData), leaderInfo(leaderInfo), nominations(clusterKey, servers),
 +	    knownLeader(new AsyncVar<Optional<ClusterControllerClientInterface>>{}) {}
-+
+ 
 +	size_t coordinators() override { return nominations.coordinators(); }
 +	Future<Void> ask(size_t coordinator) override { return nominations.ask(coordinator); }
 +	CrustaceanNomination adopt(size_t coordinator) override { return nominations.adopt(coordinator); }
@@ -376,18 +486,73 @@
  ACTOR Future<Void> monitorLeaderAndGetClientInfo(Key clusterKey,
                                                   std::vector<Hostname> hostnames,
                                                   std::vector<NetworkAddress> coordinators,
-@@ -796,6 +1075,7 @@
+@@ -796,12 +1150,60 @@
  		wait(nomineeChange.onTrigger() || allActors);
  	}
  }
 +#endif
  
++#ifdef CRUSTACEAN
++template <class Proxy, class Announce>
++static bool isAcquainted(const std::vector<Proxy>& proxies,
++                         std::vector<UID>& lastUIDs,
++                         std::vector<Proxy>& last,
++                         size_t most,
++                         Announce announce) {
++	std::vector<UID> ids;
++	ids.reserve(proxies.size());
++	for (const auto& proxy : proxies) {
++		ids.push_back(proxy.id());
++	}
++	const CrustaceanAcquaintance acquaintance = crustaceanAcquaintance(ids, lastUIDs, most);
++	if (acquaintance == CrustaceanAcquaintance::Renewed) {
++		lastUIDs.swap(ids);
++		last = proxies;
++		deterministicRandom()->randomShuffle(last);
++		last.resize(most);
++		for (const auto& proxy : last) {
++			announce(proxy.id());
++		}
++	}
++	return acquaintance != CrustaceanAcquaintance::Everyone;
++}
++
  void shrinkProxyList(ClientDBInfo& ni,
                       std::vector<UID>& lastCommitProxyUIDs,
-@@ -837,6 +1117,141 @@
+                      std::vector<CommitProxyInterface>& lastCommitProxies,
+                      std::vector<UID>& lastGrvProxyUIDs,
+                      std::vector<GrvProxyInterface>& lastGrvProxies) {
++	if (isAcquainted(ni.commitProxies,
++	                 lastCommitProxyUIDs,
++	                 lastCommitProxies,
++	                 CLIENT_KNOBS->MAX_COMMIT_PROXY_CONNECTIONS,
++	                 [](UID id) { TraceEvent("ConnectedCommitProxy").detail("CommitProxy", id); })) {
++		ni.firstCommitProxy = ni.commitProxies[0];
++		ni.commitProxies = lastCommitProxies;
++	}
++	if (isAcquainted(ni.grvProxies,
++	                 lastGrvProxyUIDs,
++	                 lastGrvProxies,
++	                 CLIENT_KNOBS->MAX_GRV_PROXY_CONNECTIONS,
++	                 [](UID id) { TraceEvent("ConnectedGrvProxy").detail("GrvProxy", id); })) {
++		ni.grvProxies = lastGrvProxies;
++	}
++}
++#else
++void shrinkProxyList(ClientDBInfo& ni,
++                     std::vector<UID>& lastCommitProxyUIDs,
++                     std::vector<CommitProxyInterface>& lastCommitProxies,
++                     std::vector<UID>& lastGrvProxyUIDs,
++                     std::vector<GrvProxyInterface>& lastGrvProxies) {
+ 	if (ni.commitProxies.size() > CLIENT_KNOBS->MAX_COMMIT_PROXY_CONNECTIONS) {
+ 		std::vector<UID> commitProxyUIDs;
+ 		for (auto& commitProxy : ni.commitProxies) {
+@@ -836,7 +1238,143 @@
+ 		ni.grvProxies = lastGrvProxies;
  	}
  }
- 
++#endif
++
 +#ifdef CRUSTACEAN
 +class ProxiesRegistrant final : public CrustaceanRegistrantDesk {
 +public:
@@ -432,7 +597,7 @@
 +			return done;
 +		});
 +	}
-+
+ 
 +	void reportStaleFile(CrustaceanStaleness staleness) override {
 +		req.issues.push_back_deep(req.issues.arena(), "incorrect_cluster_file_contents"_sr);
 +		describeFile(TraceEvent(staleness == CrustaceanStaleness::Lasting ? SevWarnAlways : SevWarn,
@@ -526,11 +691,63 @@
  ACTOR Future<MonitorLeaderInfo> monitorProxiesOneGeneration(
      Reference<IClusterConnectionRecord> connRecord,
      Reference<AsyncVar<ClientDBInfo>> clientInfo,
-@@ -980,6 +1395,7 @@
+@@ -980,7 +1518,54 @@
  		}
  	}
  }
 +#endif
  
++#ifdef CRUSTACEAN
++class ProxiesSuccession final : public CrustaceanSuccessionDesk {
++public:
++	ProxiesSuccession(Reference<AsyncVar<Reference<IClusterConnectionRecord>>> connRecord,
++	                  Reference<AsyncVar<ClientDBInfo>> clientInfo,
++	                  Reference<AsyncVar<Optional<ClientLeaderRegInterface>>> coordinator,
++	                  Reference<ReferencedObject<Standalone<VectorRef<ClientVersionRef>>>> supportedVersions,
++	                  Key traceLogGroup,
++	                  IsInternal internal)
++	  : connRecord(connRecord), clientInfo(clientInfo), coordinator(coordinator), supportedVersions(supportedVersions),
++	    traceLogGroup(traceLogGroup), internal(internal), info(connRecord->get()) {}
++
++	Future<Void> generation() override {
++		ASSERT(connRecord->get().isValid());
++		return store(
++		    info,
++		    monitorProxiesOneGeneration(
++		        connRecord->get(), clientInfo, coordinator, info, supportedVersions, traceLogGroup, internal));
++	}
++	Optional<Future<Void>> replaced() override { return connRecord->onChange(); }
++	void restart() override {
++		info.hasConnected = false;
++		info.intermediateConnRecord = connRecord->get();
++	}
++
++private:
++	Reference<AsyncVar<Reference<IClusterConnectionRecord>>> connRecord;
++	Reference<AsyncVar<ClientDBInfo>> clientInfo;
++	Reference<AsyncVar<Optional<ClientLeaderRegInterface>>> coordinator;
++	Reference<ReferencedObject<Standalone<VectorRef<ClientVersionRef>>>> supportedVersions;
++	Key traceLogGroup;
++	IsInternal internal;
++	MonitorLeaderInfo info;
++};
++
++Future<Void> monitorProxies(
++    Reference<AsyncVar<Reference<IClusterConnectionRecord>>> const& connRecord,
++    Reference<AsyncVar<ClientDBInfo>> const& clientInfo,
++    Reference<AsyncVar<Optional<ClientLeaderRegInterface>>> const& coordinator,
++    Reference<ReferencedObject<Standalone<VectorRef<ClientVersionRef>>>> const& supportedVersions,
++    Key const& traceLogGroup,
++    IsInternal const& internal) {
++	return crustaceanSucceed(new ProxiesSuccession(
++	    connRecord, clientInfo, coordinator, supportedVersions, traceLogGroup, internal));
++}
++#else
  ACTOR Future<Void> monitorProxies(
      Reference<AsyncVar<Reference<IClusterConnectionRecord>>> connRecord,
+     Reference<AsyncVar<ClientDBInfo>> clientInfo,
+@@ -1003,3 +1588,4 @@
+ 		}
+ 	}
+ }
++#endif

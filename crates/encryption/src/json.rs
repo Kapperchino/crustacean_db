@@ -1,5 +1,6 @@
 use std::{fmt, ops::RangeInclusive};
 
+use crustacean_core::number::General;
 use crustacean_runtime::event::Value;
 
 use crate::key::Redacted;
@@ -7,6 +8,7 @@ use crate::key::Redacted;
 const INTEGERS: RangeInclusive<i128> = i64::MIN as i128..=u64::MAX as i128;
 const LEADING: RangeInclusive<u32> = 0xd800..=0xdbff;
 const TRAILING: RangeInclusive<u32> = 0xdc00..=0xdfff;
+const INDENT: &[u8] = b"    ";
 const BEYOND_BASIC: u32 = 0x1_0000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -152,6 +154,37 @@ impl Json {
         written
     }
 
+    pub fn pretty(&self, spelling: Spelling) -> Vec<u8> {
+        let mut written = Vec::new();
+        self.write_indented(&mut written, spelling, 0);
+        written
+    }
+
+    fn write_indented(&self, written: &mut Vec<u8>, spelling: Spelling, depth: usize) {
+        match self {
+            Self::Array(items) => {
+                let write = |item: &Self, written: &mut Vec<u8>| {
+                    item.write_indented(written, spelling, depth + 1);
+                };
+                write_lines(*b"[]", items, written, depth, write);
+            }
+            Self::Object(members) => {
+                let write = |member: &Member, written: &mut Vec<u8>| {
+                    write_text(&member.name, written, spelling);
+                    written.extend_from_slice(b" : ");
+                    member.value.write_indented(written, spelling, depth + 1);
+                };
+                write_lines(*b"{}", members, written, depth, write);
+            }
+            Self::Real(number) => {
+                written.extend_from_slice(General::exact(*number).to_string().as_bytes());
+            }
+            Self::Null | Self::Boolean(_) | Self::Integer(_) | Self::Text(_) => {
+                self.write(written, spelling);
+            }
+        }
+    }
+
     pub fn read(contents: &[u8], spelling: Spelling) -> Result<Self, Malformed> {
         let mut reader = Reader {
             rest: contents,
@@ -192,6 +225,27 @@ impl Json {
             }
         }
     }
+}
+
+fn write_lines<T>(
+    [open, close]: [u8; 2],
+    items: &[T],
+    written: &mut Vec<u8>,
+    depth: usize,
+    write: impl Fn(&T, &mut Vec<u8>),
+) {
+    let indent = |depth: usize| INDENT.repeat(depth);
+    written.extend_from_slice(&[open, b'\n']);
+    items.iter().enumerate().for_each(|(index, item)| {
+        written.extend_from_slice(&indent(depth + 1));
+        write(item, written);
+        written.extend_from_slice(match index + 1 == items.len() {
+            true => b"\n",
+            false => b",\n",
+        });
+    });
+    written.extend_from_slice(&indent(depth));
+    written.push(close);
 }
 
 fn separate(index: usize, written: &mut Vec<u8>) {

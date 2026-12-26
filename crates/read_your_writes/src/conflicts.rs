@@ -114,6 +114,17 @@ impl Bounds<'_> {
     }
 }
 
+impl FromIterator<KeyRange> for Conflicts {
+    fn from_iter<I: IntoIterator<Item = KeyRange>>(ranges: I) -> Self {
+        ranges
+            .into_iter()
+            .fold(Self::default(), |mut conflicts, range| {
+                conflicts.insert(&range);
+                conflicts
+            })
+    }
+}
+
 impl Conflicts {
     fn insert(&mut self, range: &KeyRange) {
         self.0 = self.0.assign(range, Reading::Read);
@@ -189,4 +200,40 @@ pub fn claimed_by(mut at: Cursor, end: &Edge) -> Result<Vec<KeyRange>, Fault> {
         at.advance()?;
     }
     Ok(claimed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn range(begin: &'static [u8], end: &'static [u8]) -> KeyRange {
+        KeyRange::new(begin.into(), end.into()).unwrap()
+    }
+
+    #[test]
+    fn touching_ranges_are_listed_as_one_stretch() {
+        let ranges = [
+            range(b"c", b"d"),
+            range(b"a", b"b"),
+            range(b"b", b"c"),
+            range(b"x", b"x"),
+        ];
+        let conflicts: Conflicts = ranges.into_iter().collect();
+        let listed = conflicts.stretches(&range(b"", b"\xff\xff"));
+        let stretch = |begin: &'static [u8], claim| Stretch {
+            begin: begin.into(),
+            claim,
+        };
+        assert_eq!(
+            listed,
+            [
+                stretch(b"a", Claim::Conflicting),
+                stretch(b"d", Claim::Free)
+            ]
+        );
+        assert_eq!(
+            conflicts.stretches(&range(b"b", b"z")),
+            [stretch(b"d", Claim::Free)]
+        );
+    }
 }

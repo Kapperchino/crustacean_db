@@ -12,5 +12,6 @@ crustacean-management.workspace = true
 crustacean-options.workspace = true
 crustacean-ratekeeper.workspace = true
 crustacean-runtime.workspace = true
+crustacean-shard-movement.workspace = true
 crustacean-status.workspace = true
 futures.workspace = true

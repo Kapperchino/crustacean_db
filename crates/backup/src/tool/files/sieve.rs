@@ -20,12 +20,6 @@ pub struct Sieve {
     caution: Caution,
 }
 
-fn agreed(is_agreed: bool, expectation: &str, answer: bool) -> Result<bool, Fault> {
-    is_agreed
-        .then_some(answer)
-        .ok_or_else(|| Fault::violated(expectation))
-}
-
 impl Sieve {
     pub fn new(prefixes: &[Bytes], caution: Caution) -> Result<Self, Fault> {
         let is_bounded = |prefix: &Bytes| prefix.iter().any(|byte| *byte != 0xff);
@@ -53,9 +47,9 @@ impl Sieve {
         let is_met = || self.ranges.iter().any(|range| range.intersects(keys));
         match self.caution {
             Caution::Quick => Ok(is_admitted),
-            Caution::Doubled if is_met() => {
-                agreed(is_admitted, "the filter admits a matching file", true)
-            }
+            Caution::Doubled if is_met() => is_admitted
+                .then_some(true)
+                .ok_or_else(|| Fault::violated("the filter admits a matching file")),
             Caution::Doubled => Ok(false),
         }
     }
@@ -65,9 +59,9 @@ impl Sieve {
         let is_met = || self.has_prefix_of(key);
         match (self.is_open(), self.caution) {
             (true, _) => Ok(true),
-            (false, Caution::Doubled) if is_met() => {
-                agreed(is_admitted(), "the filter admits a matching key", true)
-            }
+            (false, Caution::Doubled) if is_met() => is_admitted()
+                .then_some(true)
+                .ok_or_else(|| Fault::violated("the filter admits a matching key")),
             (false, _) => Ok(is_admitted()),
         }
     }
@@ -96,11 +90,9 @@ impl Sieve {
         let is_admitted = self.filter.admits(&keys);
         match self.caution {
             Caution::Quick => Ok(is_admitted),
-            Caution::Doubled => agreed(
-                is_admitted == is_met,
-                "both ways of filtering agree",
-                is_admitted,
-            ),
+            Caution::Doubled => (is_admitted == is_met)
+                .then_some(is_admitted)
+                .ok_or_else(|| Fault::violated("both ways of filtering agree")),
         }
     }
 

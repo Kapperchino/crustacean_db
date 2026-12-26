@@ -66,6 +66,7 @@ enum Step {
 }
 
 struct Clerk<M: Mover> {
+    latest: Option<TransactionOf<M>>,
     mover: M,
     record: Rc<RefCell<MoveRecord>>,
     order: Booking,
@@ -419,6 +420,7 @@ impl<M: Mover> Clerk<M> {
             ),
         };
         let transaction = mover.database().begin(Dialect::Native);
+        self.latest = Some(transaction.clone());
         let outcome = narrated(&mover, failure, self.attempt(&transaction)).await;
         match outcome {
             Ok(step) => Ok(step),
@@ -448,6 +450,7 @@ pub async fn book<M: Mover>(mover: M, order: Booking) -> Result<(), Fault> {
     let _warning = warn_when_slow(&mover, c"StartMoveShardsTooLong", &order.shipment.team);
     let _permit = mover.permit(Stage::Starting).await?;
     let mut clerk = Clerk {
+        latest: None,
         course: Course::Booking,
         audits: mover.rules().audits_before,
         twins: Twins::Unknown,

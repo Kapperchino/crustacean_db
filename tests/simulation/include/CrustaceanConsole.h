@@ -33,6 +33,7 @@ enum class CrustaceanConsoleExamination : int32_t { Skipped, Thorough };
 enum class CrustaceanConsolePlace : int32_t { Cluster, Configuration, Tenant };
 
 struct CrustaceanConsole;
+struct CrustaceanConsoleFeed;
 struct CrustaceanConsoleSettings;
 struct CrustaceanConsoleAlarm;
 struct CrustaceanConsoleOutfit;
@@ -49,12 +50,50 @@ struct CrustaceanConsoleErrand {
 	CrustaceanReignItems<CrustaceanKey> words;
 	CrustaceanBackupTransaction* transaction;
 	CrustaceanConsoleAlarm* alarm;
-	int64_t version;
 	int32_t isOpen;
 };
 struct CrustaceanConsoleScan {
 	int64_t ceiling, interval;
 	int32_t enabled, restart;
+};
+struct CrustaceanConsoleHeat {
+	CrustaceanKey listing, begin, end;
+	int32_t measure, count;
+};
+struct CrustaceanConsoleAudit {
+	CrustaceanKey begin, end;
+	uint64_t cancelled[2];
+	int32_t type, engine;
+};
+struct CrustaceanConsoleSetting {
+	CrustaceanKey name, value;
+	int32_t isSet;
+};
+struct CrustaceanConsoleTenancy {
+	CrustaceanKey name, replacement;
+	CrustaceanReignItems<CrustaceanConsoleSetting> settings;
+	uint64_t lock[2];
+	int64_t tenant;
+	int32_t deed, detail;
+};
+struct CrustaceanConsoleListing {
+	CrustaceanKey begin, end;
+	CrustaceanReignItems<int32_t> stages;
+	int32_t count, skipped;
+};
+struct CrustaceanConsoleTenant {
+	CrustaceanKey name;
+	int64_t id;
+	int32_t cluster, isNamed;
+};
+struct CrustaceanConsoleBlobs {
+	CrustaceanKey begin, end;
+	const int64_t* version;
+	int32_t deed;
+};
+struct CrustaceanConsoleHeld {
+	CrustaceanKey listing, begin, end;
+	int64_t version;
 };
 struct CrustaceanConsoleDesk {
 	CrustaceanConsole* console;
@@ -82,6 +121,46 @@ struct CrustaceanConsoleDesk {
 	CrustaceanOutcome (*partner)(CrustaceanKey listing);
 	CrustaceanOutcome (*canonical)(CrustaceanKey place);
 	CrustaceanOutcome (*schema)();
+	CrustaceanOutcome (*storeAddress)(CrustaceanKey listing);
+	CrustaceanOutcome (*stableAddress)(CrustaceanKey listing);
+	CrustaceanOperation* (*hotRanges)(CrustaceanConsole*, CrustaceanConsoleHeat);
+	CrustaceanOutcome (*clusterKind)(CrustaceanKey registration, int32_t* kind);
+	CrustaceanOperation* (*orderTenant)(CrustaceanConsole*, CrustaceanConsoleTenancy);
+	CrustaceanOperation* (*listTenants)(CrustaceanConsole*, CrustaceanConsoleListing);
+	CrustaceanOperation* (*tenant)(CrustaceanBackupTransaction*, CrustaceanConsoleTenant);
+	CrustaceanOperation* (*lockTenant)(CrustaceanBackupTransaction*, CrustaceanConsoleTenancy);
+	CrustaceanOperation* (*tenantGroups)(CrustaceanBackupTransaction*, int32_t cluster, CrustaceanConsoleListing);
+	CrustaceanOperation* (*tenantGroup)(CrustaceanBackupTransaction*, int32_t cluster, CrustaceanKey name);
+	CrustaceanOutcome (*tenantPrefix)(CrustaceanConsole*);
+	CrustaceanOperation* (*newestVersion)(CrustaceanConsole*);
+	CrustaceanOperation* (*orderBlobs)(CrustaceanConsole*, CrustaceanConsoleBlobs);
+	CrustaceanOperation* (*purge)(CrustaceanConsole*, CrustaceanConsoleBlobs);
+	CrustaceanOperation* (*purged)(CrustaceanConsole*, CrustaceanKey purge);
+	CrustaceanOperation* (*verifyBlobs)(CrustaceanConsole*, CrustaceanConsoleBlobs);
+	CrustaceanOperation* (*granules)(CrustaceanBackupTransaction*,
+	                                 CrustaceanKey begin,
+	                                 CrustaceanKey end,
+	                                 int32_t count);
+	CrustaceanOutcome (*granuleKey)(CrustaceanKey begin, CrustaceanKey end, int64_t version);
+	CrustaceanOutcome (*granule)(CrustaceanKey key, CrustaceanKey value);
+	CrustaceanOutcome (*feedRange)(CrustaceanKey stored);
+	CrustaceanOperation* (*changeFeed)(CrustaceanConsole*,
+	                                   CrustaceanKey id,
+	                                   int32_t change,
+	                                   CrustaceanKey begin,
+	                                   CrustaceanKey end);
+	CrustaceanOperation* (*popFeed)(CrustaceanConsole*, CrustaceanKey id, int64_t version);
+	CrustaceanConsoleFeed* (*followFeed)(CrustaceanConsole*, CrustaceanKey id, int64_t begin, int64_t end);
+	CrustaceanOperation* (*feedChanges)(CrustaceanConsoleFeed*);
+	CrustaceanOperation* (*feedReaches)(CrustaceanConsoleFeed*, int64_t version);
+	void (*leaveFeed)(CrustaceanConsoleFeed*);
+	CrustaceanOutcome (*storeId)(CrustaceanKey listing);
+	CrustaceanOperation* (*audit)(CrustaceanConsole*, CrustaceanConsoleAudit);
+	CrustaceanOutcome (*auditRecord)(CrustaceanKey stored);
+	CrustaceanOperation* (*shards)(CrustaceanConsole*, CrustaceanKey begin, CrustaceanKey end);
+	CrustaceanOperation* (*holders)(CrustaceanConsole*, CrustaceanKey key, int64_t version);
+	CrustaceanOperation* (*held)(CrustaceanConsoleHeld);
+	CrustaceanOperation* (*heldRows)(CrustaceanConsoleHeld);
 	CrustaceanOutcome (*scan)(CrustaceanKey stored, CrustaceanConsoleScan* scan);
 	CrustaceanOutcome (*scanRecord)(CrustaceanKey stored, CrustaceanConsoleScan scan);
 	CrustaceanOperation* (*perform)(CrustaceanConsole*, CrustaceanConsoleErrand);

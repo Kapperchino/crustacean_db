@@ -2,7 +2,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
-use crustacean_core::{error::ErrorCode, key::KeyRange, version::Version};
+use crustacean_core::{error::ErrorCode, key::KeyRange, number::General, version::Version};
 use crustacean_runtime::{event::Severity, fault::Fault, host::Host, permits::Permits};
 use futures::future::try_join_all;
 
@@ -24,7 +24,7 @@ use crate::{
         },
     },
     task_bucket::{task::Task, workshop::TransactionOf},
-    trace::{General, unsigned},
+    trace::unsigned,
 };
 
 pub const TRADE: Trade = Trade {
@@ -334,7 +334,10 @@ pub async fn execute<M: Mirror>(
     if aborted.is_some() {
         shop.host().report(
             unsigned(Severity::Info, c"CopyLogRangeTaskFuncAborted")
-                .detail(c"DurationNanos", General(knobs.copy_seconds).to_string())
+                .detail(
+                    c"DurationNanos",
+                    General::brief(knobs.copy_seconds).to_string(),
+                )
                 .detail(c"RangeN", current as i64)
                 .detail(c"BytesWritten", WRITTEN.find(&task)?.unwrap_or(0)),
         );

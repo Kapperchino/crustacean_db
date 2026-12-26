@@ -80,10 +80,6 @@ struct CrustaceanKnownVersion {
 	double confirmed;
 };
 
-struct CrustaceanClientContact {
-	double confirmed, contacted, delay;
-};
-
 struct CrustaceanWatched {
 	int32_t present;
 	CrustaceanKey value;
@@ -91,7 +87,6 @@ struct CrustaceanWatched {
 };
 
 enum class CrustaceanMeeting : int32_t { Start, Join, JoinAsNewest, Replace, Compare, AlreadyChanged };
-enum class CrustaceanWatchTrouble : int32_t { Moved, Overloaded, TimedOut, Fatal };
 enum class CrustaceanWatchOutcome : int32_t { Deliver, Discard, AskAgain };
 
 struct CrustaceanClears {
@@ -162,15 +157,11 @@ void crustacean_clears_sampled(CrustaceanTariff,
                                CrustaceanCollector<CrustaceanClear>);
 
 CrustaceanMeeting crustacean_watch_meet(const CrustaceanWatched* asked, const CrustaceanWatched* held);
-CrustaceanWatchTrouble crustacean_watch_trouble(int32_t code);
 CrustaceanWatchOutcome crustacean_watch_replied(int64_t replied, int64_t held, int32_t watchers);
 CrustaceanWatchOutcome crustacean_watch_failed(int32_t code, int32_t watchers);
-int32_t crustacean_batch_is_full(size_t requests, size_t mostRequests);
-double crustacean_batch_wait(double wait, double latency, double longest);
 int32_t crustacean_strain_has_cooled_down(int32_t priority, double last, double cooldown, double now);
 void crustacean_known_version_learn(CrustaceanKnownVersion*, int64_t version, double asked);
 int32_t crustacean_known_version_is_fresh(CrustaceanKnownVersion, double longestLag, double now);
-double crustacean_version_upkeep(CrustaceanClientContact, double longestLag, double longestSilence, double now);
 void crustacean_selector_pursue(CrustaceanKey question, int32_t replied, CrustaceanCollector<CrustaceanKey>);
 
 CrustaceanTravel* crustacean_journey_open(CrustaceanKey question, int32_t* atStart);

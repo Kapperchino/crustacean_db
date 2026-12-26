@@ -571,8 +571,9 @@ impl<H: Host, W: World> Ratekeeper<H, W> {
 
     async fn supervise_servers(self: &Rc<Self>, failure: Promise<()>) -> Result<(), Fault> {
         let mut followers = Table::<Uid, Option<Worker>>::default();
+        let mut latest = None;
         loop {
-            let change = self.changes.receive().await;
+            let change = latest.insert(self.changes.receive().await);
             self.host.pause(0.0, Priority::DEFAULT_DELAY).await?;
             match change {
                 Change::Joined(server) => match server.role() {
@@ -586,13 +587,13 @@ impl<H: Host, W: World> Ratekeeper<H, W> {
                             async move { keeper.follow_server(followed).await },
                             move |ending| failure.settle(ending),
                         ));
-                        self.remember(&mut self.servers.borrow_mut(), server);
+                        self.remember(&mut self.servers.borrow_mut(), server.clone());
                     }
                     Role::Testing => {}
                 },
                 Change::Left(id) => {
-                    followers.remove(&id);
-                    self.servers.borrow_mut().remove(&id);
+                    followers.remove(id);
+                    self.servers.borrow_mut().remove(id);
                 }
             }
         }

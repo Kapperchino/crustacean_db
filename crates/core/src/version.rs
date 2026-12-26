@@ -1,3 +1,4 @@
+use crate::error::ErrorCode;
 use serde::{Deserialize, Serialize};
 
 #[repr(transparent)]
@@ -35,5 +36,22 @@ impl Versionstamp {
             0..8 => version[index],
             _ => batch[index - 8],
         })
+    }
+}
+
+impl TryFrom<&[u8]> for Versionstamp {
+    type Error = ErrorCode;
+
+    fn try_from(bytes: &[u8]) -> Result<Self, ErrorCode> {
+        bytes
+            .split_first_chunk::<8>()
+            .and_then(|(version, batch)| {
+                let batch = <[u8; 2]>::try_from(batch).ok()?;
+                Some(Self {
+                    version: Version(i64::from_be_bytes(*version)),
+                    batch: u16::from_be_bytes(batch),
+                })
+            })
+            .ok_or(ErrorCode::INTERNAL_ERROR)
     }
 }

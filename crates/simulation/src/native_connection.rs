@@ -8,7 +8,10 @@ use crustacean_core::error::ErrorCode;
 use crustacean_exported::exported;
 use crustacean_native_client::{
     connection::{ClusterKey, Connection},
-    multi_version::{Library, Origin, Protocol, Transition, option_values},
+    multi_version::{
+        BuiltIn, Initialization, Library, Origin, Protocol, Route as NetworkRoute, Shortcut,
+        Transition, Verdict, option_values, transport_id,
+    },
 };
 
 use crate::memory::{Collector, Items, flagged};
@@ -120,6 +123,31 @@ pub extern "C-unwind" fn crustacean_library_replaces(
 pub extern "C-unwind" fn crustacean_protocol_switches(known: i32, current: u64, next: u64) -> i32 {
     let current = (known != 0).then_some(Protocol(current));
     i32::from(Transition::between(current, Protocol(next)) == Transition::Switch)
+}
+
+#[exported]
+pub extern "C-unwind" fn crustacean_network_route(
+    libraries: usize,
+    is_disabled: i32,
+    is_forbidden: i32,
+    route: &mut NetworkRoute,
+) -> i32 {
+    let built_in = flagged(is_disabled, BuiltIn::Disabled, BuiltIn::Enabled);
+    let shortcut = flagged(is_forbidden, Shortcut::Forbidden, Shortcut::Allowed);
+    code_of(NetworkRoute::choose(libraries, built_in, shortcut).map(|chosen| *route = chosen))
+}
+
+#[exported]
+pub extern "C-unwind" fn crustacean_transport_id(high: u32, low: u32) -> u64 {
+    transport_id(high, low)
+}
+
+#[exported]
+pub extern "C-unwind" fn crustacean_failed_query(
+    initialization: Initialization,
+    code: i32,
+) -> Verdict {
+    Verdict::on_failed_query(initialization, ErrorCode(code))
 }
 
 #[exported]

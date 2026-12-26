@@ -213,3 +213,18 @@ fn an_unencrypted_cluster_refuses_key_requests() {
         Some("EKPTerminated")
     );
 }
+
+#[test]
+fn every_open_lookup_complains_when_the_proxy_leaves() {
+    let bench = Bench::new(Duty::KeysAndMetadata);
+    bench.kms.behave(Behaviour::Owing);
+    let _asked = [1, 2, 3].map(|key| known(&bench, &[address(7, key)]));
+    let requester = UniqueId([8, 9]);
+    bench.ask(|reply| ProxyRequest::Halt(Halt { requester, reply }));
+    let kinds = bench.clock.kinds();
+    let complaint = "GetCipherKeysByKeyIds";
+    assert_eq!(
+        kinds[kinds.len() - 4..],
+        ["EKPHalted", complaint, complaint, complaint]
+    );
+}
