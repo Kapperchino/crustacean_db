@@ -1,6 +1,6 @@
 use bytes::Bytes;
 use crustacean_backup::{
-    database::{Database, Dialect, Privilege, Transaction},
+    database::{Attempt, Database, Dialect, Privilege, Transaction},
     wire::{Reader, Writer},
 };
 use crustacean_core::key::KeyRange;
@@ -103,7 +103,8 @@ pub async fn await_replication(
     let mut watches = Vec::new();
     let mut progress = Progress::Replicating;
     while progress == Progress::Replicating {
-        progress = match look(&surveyor, &transaction, &mut watches).await {
+        let looked = look(&surveyor, &transaction, &mut watches);
+        progress = match Attempt::on(&transaction).settle(looked).await {
             Ok(progress) => progress,
             Err(fault) => {
                 transaction.recover(fault).await?;

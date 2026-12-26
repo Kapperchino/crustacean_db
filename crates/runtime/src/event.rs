@@ -1,4 +1,4 @@
-use std::{borrow::Cow, ffi::CStr};
+use std::{borrow::Cow, ffi::CStr, time::Duration};
 
 use bytes::Bytes;
 use crustacean_core::key::KeyRange;
@@ -40,6 +40,7 @@ pub enum Repetition {
     OncePerTenSeconds,
     OncePerThirtySeconds,
     OncePerMinute,
+    OncePer(Duration),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

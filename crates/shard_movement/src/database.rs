@@ -71,14 +71,51 @@ pub trait Transaction: Clone + 'static {
     fn watch(&self, key: &Bytes) -> Operation<()>;
 }
 
+enum Stage {
+    Running,
+    Settled,
+}
+
+pub struct Retrying<'a, X: Transaction> {
+    transaction: &'a X,
+    stage: Stage,
+}
+
+impl<'a, X: Transaction> Retrying<'a, X> {
+    pub fn on(transaction: &'a X) -> Self {
+        Self {
+            transaction,
+            stage: Stage::Running,
+        }
+    }
+
+    pub async fn settle<T>(
+        mut self,
+        work: impl Future<Output = Result<T, Fault>>,
+    ) -> Result<T, Fault> {
+        let outcome = work.await;
+        self.stage = Stage::Settled;
+        outcome
+    }
+}
+
+impl<X: Transaction> Drop for Retrying<'_, X> {
+    fn drop(&mut self) {
+        match self.stage {
+            Stage::Running => drop(self.transaction.recover(Fault::CANCELLED)),
+            Stage::Settled => {}
+        }
+    }
+}
+
 pub async fn persist<T: Transaction, R>(
     transaction: &T,
     mut attempt: impl AsyncFnMut(&T) -> Result<R, Fault>,
 ) -> Result<R, Fault> {
-    let mut outcome = attempt(transaction).await;
+    let mut outcome = Retrying::on(transaction).settle(attempt(transaction)).await;
     while let Err(fault) = outcome {
         transaction.recover(fault).await?;
-        outcome = attempt(transaction).await;
+        outcome = Retrying::on(transaction).settle(attempt(transaction)).await;
     }
     outcome
 }

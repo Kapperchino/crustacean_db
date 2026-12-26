@@ -6,6 +6,9 @@ edition = "2024"
 [dependencies]
 anyhow.workspace = true
 bytes.workspace = true
+crustacean-backup.workspace = true
 crustacean-core.workspace = true
+crustacean-management.workspace = true
 crustacean-runtime.workspace = true
+crustacean-shard-movement.workspace = true
 futures.workspace = true

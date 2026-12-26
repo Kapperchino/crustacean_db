@@ -1,5 +1,6 @@
 #include "CrustaceanStatusDocument.h"
 #include "fdbserver/Knobs.h"
+#include <regex>
 
 extern "C" {
 void crustacean_status_data(CrustaceanKey question, int32_t loud, CrustaceanCollector<CrustaceanKey>);
@@ -185,7 +186,14 @@ JsonBuilderObject crustaceanPerfLimit(const TraceEventFields& ratekeeper, double
 	    }));
 }
 
-void crustaceanCompare(const CrustaceanStatement& upstream, const CrustaceanStatement& ported) {
+static CrustaceanStatement withoutPaddedMantissas(CrustaceanStatement statement) {
+	static const std::regex padded("(\\.[0-9]*[1-9])0+(e[+-])|\\.0+(e[+-])");
+	statement.text = std::regex_replace(statement.text, padded, "$1$2$3");
+	return statement;
+}
+
+void crustaceanCompare(const CrustaceanStatement& written, const CrustaceanStatement& ported) {
+	const CrustaceanStatement upstream = withoutPaddedMantissas(written);
 	if (upstream != ported) {
 		TraceEvent(SevError, "CrustaceanStatusDiffers")
 		    .setMaxFieldLength(-1)

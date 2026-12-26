@@ -13,7 +13,7 @@ use crate::{
     arrivals::Arrivals,
     audit::Auditor,
     booking::Booking,
-    database::{Blank, Database, Dialect, Transaction},
+    database::{Blank, Database, Dialect, Retrying, Transaction},
     identity::{Id, describe},
     keyspace::{DATA_MOVES, owned_by},
     lease::Intent,
@@ -372,7 +372,8 @@ impl<M: Mover> Courier<M> {
         let transaction = self.mover.database().begin(Dialect::ReadsItsWrites);
         let mut rest = self.order.shipment.keys.clone();
         while !rest.is_empty() {
-            match self.look_at(&transaction, &rest).await {
+            let seen = self.look_at(&transaction, &rest);
+            match Retrying::on(&transaction).settle(seen).await {
                 Ok(seen) => rest = rest.since(seen.end()),
                 Err(fault) => transaction.recover(fault).await?,
             }

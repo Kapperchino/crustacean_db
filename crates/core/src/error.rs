@@ -45,6 +45,7 @@ impl ErrorCode {
     pub const DISK_ADAPTER_RESET: Self = Self(1050);
     pub const BATCH_TRANSACTION_THROTTLED: Self = Self(1051);
     pub const DD_NOT_FOUND: Self = Self(1053);
+    pub const MOVE_KEYS_CONFLICT: Self = Self(1010);
     pub const WRONG_CONNECTION_FILE: Self = Self(1054);
     pub const VERSION_ALREADY_COMPACTED: Self = Self(1055);
     pub const LOCAL_CONFIG_CHANGED: Self = Self(1056);

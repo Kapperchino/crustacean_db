@@ -28,6 +28,12 @@ pub struct ServerId {
     pub low: u64,
 }
 
+impl ServerId {
+    pub fn short(self) -> String {
+        format!("{:016x}", self.high)
+    }
+}
+
 impl Display for ServerId {
     fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
         write!(formatter, "{:016x}{:016x}", self.high, self.low)

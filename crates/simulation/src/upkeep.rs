@@ -1,7 +1,7 @@
 use crustacean_exported::exported;
 use crustacean_shard_teams::{
-    roster::{Pause, ServerId},
-    upkeep::{Balance, BuildPlan, Caution, Loads, Room, Strain, Tolerance, Upkeep},
+    roster::ServerId,
+    upkeep::{Balance, BuildPlan, Loads, Room, Upkeep},
 };
 
 use crate::{
@@ -109,14 +109,4 @@ pub extern "C-unwind" fn crustacean_upkeep_room(owner: Owner, ratio: f64) -> Raw
             server: NOBODY,
         },
     }
-}
-
-#[exported]
-pub extern "C-unwind" fn crustacean_caution_judge(
-    caution: &mut Caution,
-    strain: Strain,
-    tolerance: Tolerance,
-    current: Pause,
-) -> Pause {
-    caution.judge(strain, tolerance, current)
 }

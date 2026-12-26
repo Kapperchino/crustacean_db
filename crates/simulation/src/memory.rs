@@ -84,6 +84,21 @@ impl Items<u8> {
     }
 }
 
+pub struct Copied(pub Bytes);
+
+impl From<Items<u8>> for Copied {
+    fn from(items: Items<u8>) -> Self {
+        Self(unsafe { items.to_bytes() })
+    }
+}
+
+pub fn written(write: impl FnOnce(Collector<Items<u8>>)) -> String {
+    collected::<Items<u8>, Copied>(write)
+        .iter()
+        .map(|part| String::from_utf8_lossy(&part.0))
+        .collect()
+}
+
 impl From<Option<&[u8]>> for Items<u8> {
     fn from(label: Option<&[u8]>) -> Self {
         label.map_or(

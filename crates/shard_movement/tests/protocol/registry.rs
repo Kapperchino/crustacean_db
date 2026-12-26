@@ -366,9 +366,14 @@ pub struct FakeTransaction {
     mover: FakeMover,
     dialect: Dialect,
     draft: Rc<RefCell<Draft>>,
+    recoveries: Rc<RefCell<Vec<Fault>>>,
 }
 
 impl FakeTransaction {
+    pub fn recoveries(&self) -> Vec<Fault> {
+        self.recoveries.borrow().clone()
+    }
+
     fn view(&self) -> Rc<Table> {
         let mut draft = self.draft.borrow_mut();
         let shelf = self.mover.0.shelf.borrow();
@@ -560,6 +565,7 @@ impl Transaction for FakeTransaction {
     }
 
     fn recover(&self, fault: Fault) -> Operation<()> {
+        self.recoveries.borrow_mut().push(fault);
         match fault.code {
             ErrorCode::NOT_COMMITTED
             | ErrorCode::COMMIT_UNKNOWN_RESULT
@@ -588,6 +594,7 @@ impl Database for FakeMover {
             mover: self.clone(),
             dialect,
             draft: Rc::default(),
+            recoveries: Rc::default(),
         }
     }
 

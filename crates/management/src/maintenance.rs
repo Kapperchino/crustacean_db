@@ -2,7 +2,7 @@ use std::cell::Cell;
 
 use bytes::Bytes;
 use crustacean_backup::{
-    database::{Database, Dialect, Privilege, Transaction, persevere},
+    database::{Attempt, Database, Dialect, Privilege, Transaction, persevere},
     uid::Uid,
     wire::{Reader, Writer},
 };
@@ -17,7 +17,7 @@ use futures::{FutureExt, future::pending};
 use crate::office::{Office, announce_version};
 
 pub const HEALTHY_ZONE: &[u8] = b"\xff\x02/healthyZone";
-const EVERY_FAILURE: &[u8] = b"IgnoreSSFailures";
+pub const EVERY_FAILURE: &[u8] = b"IgnoreSSFailures";
 const ZONE_PROTOCOL: u64 = 0x0FDB_00B0_6201_0001;
 pub const DISTRIBUTION_MODE: &[u8] = b"\xff/dataDistributionMode";
 const DISTRIBUTION_LOCK: Uid = Uid([6345, 3425]);
@@ -70,7 +70,11 @@ impl Maintenance {
     }
 
     pub fn covers_every_failure(&self) -> bool {
-        self.zone == EVERY_FAILURE
+        Self::covers_every_failure_of(&self.zone)
+    }
+
+    pub fn covers_every_failure_of(zone: &[u8]) -> bool {
+        zone == EVERY_FAILURE
     }
 }
 
@@ -341,7 +345,8 @@ pub async fn reach_primary(database: impl Database, id: Bytes) -> Result<(), Fau
     let mut primary = Primary::Elsewhere;
     let mut changed = pending().boxed_local();
     while primary == Primary::Elsewhere {
-        primary = match await_primary(&transaction, &id, &mut changed).await {
+        let awaited = await_primary(&transaction, &id, &mut changed);
+        primary = match Attempt::on(&transaction).settle(awaited).await {
             Ok(primary) => primary,
             Err(fault) => {
                 transaction.recover(fault).await?;

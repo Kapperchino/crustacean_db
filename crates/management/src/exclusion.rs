@@ -6,7 +6,7 @@ use std::{
 };
 
 use bytes::Bytes;
-use crustacean_backup::database::{Database, Dialect, Privilege, Transaction, persevere};
+use crustacean_backup::database::{Attempt, Database, Dialect, Privilege, Transaction, persevere};
 use crustacean_core::{
     address::{Address, Ip, Origin},
     key::KeyRange,
@@ -693,7 +693,8 @@ pub async fn await_exclusion(
     let mut serving = None;
     while serving.is_none() {
         let transaction = database.begin(Dialect::ReadsItsWrites);
-        serving = match follow_up(&office, &transaction, &exclusions, patience).await {
+        let followed = follow_up(&office, &transaction, &exclusions, patience);
+        serving = match Attempt::on(&transaction).settle(followed).await {
             Ok(serving) => serving,
             Err(fault) => {
                 note_failure(

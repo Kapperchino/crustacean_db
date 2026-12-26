@@ -1,6 +1,7 @@
 #pragma once
 #include "CrustaceanBytes.h"
 #include "flow/flow.h"
+#include <bit>
 
 struct CrustaceanWaker;
 
@@ -45,6 +46,9 @@ inline uint64_t encode(const int64_t& number) {
 }
 inline uint64_t encode(const uint32_t& number) {
 	return number;
+}
+inline uint64_t encode(const double& number) {
+	return std::bit_cast<uint64_t>(number);
 }
 inline uint64_t encode(const Standalone<StringRef>& text) {
 	return reinterpret_cast<uint64_t>(new Standalone<StringRef>(text));

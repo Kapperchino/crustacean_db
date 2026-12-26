@@ -16,7 +16,7 @@ use crustacean_runtime::{
 use futures::{future::try_join_all, try_join};
 
 use crate::{
-    database::{Database, Dialect, Isolation, Privilege, Transaction},
+    database::{Database, Dialect, Isolation, Privilege, Retrying, Transaction},
     identity::Id,
     jobs::Job,
     keyspace::{
@@ -116,7 +116,15 @@ pub async fn enroll<M: Mover>(mover: M, recruit: Recruit) -> Result<Enrolled, Fa
     let transaction = mover.database().begin(Dialect::ReadsItsWrites);
     let mut skips = 1;
     let mut enrollment = Enrollment::default();
-    let mut outcome = enroll_once(&mover, &transaction, &mut enrollment, &recruit, skips).await;
+    let mut outcome = Retrying::on(&transaction)
+        .settle(enroll_once(
+            &mover,
+            &transaction,
+            &mut enrollment,
+            &recruit,
+            skips,
+        ))
+        .await;
     while let Err(fault) = outcome {
         match fault.code {
             ErrorCode::COMMIT_UNKNOWN_RESULT => Err(REFUSED)?,
@@ -124,7 +132,15 @@ pub async fn enroll<M: Mover>(mover: M, recruit: Recruit) -> Result<Enrolled, Fa
             _ => {}
         }
         transaction.recover(fault).await?;
-        outcome = enroll_once(&mover, &transaction, &mut enrollment, &recruit, skips).await;
+        outcome = Retrying::on(&transaction)
+            .settle(enroll_once(
+                &mover,
+                &transaction,
+                &mut enrollment,
+                &recruit,
+                skips,
+            ))
+            .await;
     }
     outcome
 }
@@ -436,7 +452,10 @@ impl<M: Mover> Registrar<M> {
     }
 
     async fn advance(&mut self, transaction: &impl Transaction) -> Result<Step, Fault> {
-        match self.dismiss_once(transaction).await {
+        match Retrying::on(transaction)
+            .settle(self.dismiss_once(transaction))
+            .await
+        {
             Ok(step) => Ok(step),
             Err(fault) => {
                 transaction.recover(fault).await?;

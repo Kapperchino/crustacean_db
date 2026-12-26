@@ -17,7 +17,7 @@ use futures::{
 };
 
 use crate::{
-    database::{Blank, Database, Dialect, Privilege, Transaction},
+    database::{Blank, Database, Dialect, Privilege, Retrying, Transaction},
     identity::Id,
     jobs::Job,
     lease::Intent,
@@ -258,7 +258,9 @@ impl<M: Mover> Launch<M> {
         let transaction = self.mover.database().begin(Dialect::ReadsItsWrites);
         self.transaction.replace(Some(transaction.clone()));
         let mut tries = 1;
-        let mut outcome = self.batch(&transaction, begin, twins).await;
+        let mut outcome = Retrying::on(&transaction)
+            .settle(self.batch(&transaction, begin, twins))
+            .await;
         while let Err(fault) = outcome {
             match fault.code {
                 SERVER_REMOVED => Err(fault)?,
@@ -266,7 +268,9 @@ impl<M: Mover> Launch<M> {
             }
             self.complain(fault, begin, tries);
             tries += 1;
-            outcome = self.batch(&transaction, begin, twins).await;
+            outcome = Retrying::on(&transaction)
+                .settle(self.batch(&transaction, begin, twins))
+                .await;
         }
         outcome.map(|batch| (batch, tries))
     }

@@ -1,8 +1,15 @@
-use std::collections::BTreeSet;
+use std::{
+    collections::BTreeSet,
+    future::{pending, ready},
+    pin::pin,
+    task::{Context, Poll, Waker},
+};
 
 use bytes::Bytes;
 use crustacean_core::key::KeyRange;
+use crustacean_runtime::fault::Fault;
 use crustacean_shard_movement::{
+    database::{Database, Dialect, Retrying},
     enquiries::{
         Activity, Replication, await_print_signal, claim_replicas, current_activity, poll_lease,
         sources, update_replicas, wait_until_enabled,
@@ -155,4 +162,25 @@ fn a_print_request_is_noticed_in_calm_weather() {
         trial.mover.write(PRINT_TEAMS, b"1");
         assert_eq!(finish(&trial.clock, &waiting), Ok(()));
     });
+}
+
+#[test]
+fn an_abandoned_attempt_recovers_and_a_finished_one_does_not() {
+    let trial = Trial::begin(1);
+    let mut context = Context::from_waker(Waker::noop());
+    let abandoned = trial.mover.begin(Dialect::ReadsItsWrites);
+    {
+        let mut attempt = pin!(Retrying::on(&abandoned).settle(pending::<Result<(), Fault>>()));
+        assert!(attempt.as_mut().poll(&mut context).is_pending());
+        assert_eq!(abandoned.recoveries(), []);
+    }
+    assert_eq!(abandoned.recoveries(), [Fault::CANCELLED]);
+    [Ok(()), Err(Fault::genuine(MOVE_KEYS_CONFLICT))]
+        .into_iter()
+        .for_each(|outcome| {
+            let finished = trial.mover.begin(Dialect::ReadsItsWrites);
+            let mut attempt = pin!(Retrying::on(&finished).settle(ready(outcome)));
+            assert_eq!(attempt.as_mut().poll(&mut context), Poll::Ready(outcome));
+            assert_eq!(finished.recoveries(), []);
+        });
 }

@@ -444,6 +444,7 @@ impl Host for FlowHost {
                 Repetition::OncePerTenSeconds => 10.0,
                 Repetition::OncePerThirtySeconds => 30.0,
                 Repetition::OncePerMinute => 60.0,
+                Repetition::OncePer(duration) => duration.as_secs_f64(),
             },
             fault: event.fault.map_or(Outcome::NONE, Outcome::from),
             preceding: event.preceding,

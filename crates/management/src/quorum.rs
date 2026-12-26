@@ -4,7 +4,7 @@ use std::{
 };
 
 use bytes::Bytes;
-use crustacean_backup::database::{Database, Dialect, Privilege, Transaction, persevere};
+use crustacean_backup::database::{Attempt, Database, Dialect, Privilege, Transaction, persevere};
 use crustacean_core::{address::Address, key::KeyRange, system::COORDINATORS};
 use crustacean_runtime::{
     event::{Event, Reporter, Severity},
@@ -513,8 +513,8 @@ where
                 self.council.report(
                     Event::info(c"AttemptingQuorumChange")
                         .by(Reporter::Nobody)
-                        .detail(c"FromCS", &connection.text())
-                        .detail(c"ToCS", &next.text()),
+                        .detail(c"FromCS", connection.text())
+                        .detail(c"ToCS", next.text()),
                 );
                 self.council.unique_id();
                 let allowed = match wanted.is_empty() {
@@ -591,7 +591,7 @@ where
     council.report(
         Event::info(c"ChangeQuorumCheckerStart")
             .by(Reporter::Nobody)
-            .detail(c"NewConnectionString", &proposed.text()),
+            .detail(c"NewConnectionString", proposed.text()),
     );
     match stored_connection(council, transaction).await? {
         None => Ok((proposed, Some(Outcome::BadState))),
@@ -655,7 +655,7 @@ where
                     .by(Reporter::Nobody)
                     .detail(c"NumReliable", reliable)
                     .detail(c"MinimumRequired", needed)
-                    .detail(c"ConnectionString", &next.text()),
+                    .detail(c"ConnectionString", next.text()),
             );
             false
         }
@@ -670,8 +670,8 @@ where
             council.report(
                 Event::info(c"ChangeQuorumCheckerSetCoordinatorsKey")
                     .by(Reporter::Nobody)
-                    .detail(c"CurrentCoordinators", &current.text())
-                    .detail(c"NewCoordinators", &next.text()),
+                    .detail(c"CurrentCoordinators", current.text())
+                    .detail(c"NewCoordinators", next.text()),
             );
             transaction.set(COORDINATORS, &next.text())?;
             Ok((next, None))
@@ -705,7 +705,10 @@ fn begin_anew<D: Database>(database: &D) -> D::Transaction {
 
 pub async fn forget_previous(database: &impl Database) -> Result<(), Fault> {
     let mut transaction = begin_anew(database);
-    while let Err(fault) = drop_previous(&transaction).await {
+    while let Err(fault) = Attempt::on(&transaction)
+        .settle(drop_previous(&transaction))
+        .await
+    {
         transaction.recover(fault).await?;
         transaction = begin_anew(database);
     }

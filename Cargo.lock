@@ -578,8 +578,11 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bytes",
+ "crustacean-backup",
  "crustacean-core",
+ "crustacean-management",
  "crustacean-runtime",
+ "crustacean-shard-movement",
  "futures",
 ]
 

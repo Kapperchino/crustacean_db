@@ -13,6 +13,14 @@ use crustacean_runtime::{
 };
 use futures::{FutureExt, future::LocalBoxFuture};
 
+const MOST_RECORDS: usize = 10_000;
+
+fn record<T>(records: &RefCell<Vec<T>>, record: T) {
+    let mut records = records.borrow_mut();
+    assert!(records.len() < MOST_RECORDS, "the tested loop never ends");
+    records.push(record);
+}
+
 #[derive(Clone)]
 pub struct Bench {
     dice: Rc<Cell<u64>>,
@@ -59,7 +67,7 @@ impl Host for Bench {
     fn set_priority(&self, _priority: Priority) {}
 
     fn pause(&self, seconds: f64, _priority: Priority) -> Operation<()> {
-        self.pauses.borrow_mut().push(seconds);
+        record(&self.pauses, seconds);
         Promised::settled(Ok(())).boxed_local()
     }
 
@@ -96,6 +104,6 @@ impl Host for Bench {
     }
 
     fn report(&self, event: Event) {
-        self.events.borrow_mut().push(event);
+        record(&self.events, event);
     }
 }

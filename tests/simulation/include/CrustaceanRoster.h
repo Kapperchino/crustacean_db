@@ -149,14 +149,8 @@ struct CrustaceanRoom {
 	CrustaceanFound found;
 	CrustaceanServer server;
 };
-struct CrustaceanStrain {
-	int32_t relocations, healthyTeams, stuck, teams;
-};
 struct CrustaceanTolerance {
 	int32_t relocations, stuck;
-};
-struct CrustaceanCaution {
-	int32_t reserve, penalty;
 };
 enum class CrustaceanPause : int32_t { Running, Paused };
 struct CrustaceanLargeTeam {
@@ -217,79 +211,25 @@ struct CrustaceanTeamGround {
 	void (*finished)(void* collection, CrustaceanKind, CrustaceanClosing);
 };
 enum class CrustaceanBan : int32_t { None, Wiggling, Excluded, Failed };
-struct CrustaceanBans {
-	const CrustaceanBan* first;
-	size_t count;
-};
-struct CrustaceanTeamVerdict {
-	CrustaceanBan ban;
-	size_t address;
-};
 enum class CrustaceanCalling : int32_t { Storage, Twin };
-enum class CrustaceanRivalry : int32_t { Harmless, Prevailing, Yielding };
-enum class CrustaceanFate : int32_t { Stays, Wiggles, Expelled };
-struct CrustaceanCase {
-	CrustaceanTeamAnswer lagging, outranked, misplaced, misconfigured;
-	CrustaceanBan ban;
-	CrustaceanCalling calling;
-};
-struct CrustaceanFitness {
-	CrustaceanTeamAnswer undesired, misconfigured;
-	CrustaceanFate fate;
-};
-struct CrustaceanTeamRecovery {
-	CrustaceanTeamAnswer wasUnhealthy, unhealthy;
-	CrustaceanCalling calling;
-	size_t teams, desiredTeams;
-	CrustaceanTeamAnswer lastBuildFailed;
-};
 struct CrustaceanTeamAddress {
 	uint64_t family, high, low;
 	int64_t port;
-};
-struct CrustaceanAddresses {
-	const CrustaceanTeamAddress* first;
-	size_t count;
 };
 enum class CrustaceanOccupation : int32_t { Blocking, Ignored };
 struct CrustaceanTeamResident {
 	CrustaceanTeamAddress address;
 	CrustaceanOccupation occupation;
 };
-struct CrustaceanResidents {
-	const CrustaceanTeamResident* first;
-	size_t count;
-};
-struct CrustaceanTeamRegister {
-	void* list;
-	void (*crowded)(void* list, CrustaceanTeamAddress, size_t ignored);
-	void (*exclude)(void* list, CrustaceanTeamAddress);
-};
 struct CrustaceanTwins {
 	int64_t missing;
 	size_t existing;
 	CrustaceanTeamAnswer recruiting, noneHealthy;
 };
-enum class CrustaceanTeamHeld : int32_t { Nothing, Elsewhere, Here };
-enum class CrustaceanTeamAssignment : int32_t { Alone, Hold, Pair };
-enum class CrustaceanResponse : int32_t { Cancel, Kill, Recheck, Rest };
-struct CrustaceanAudit {
-	CrustaceanResponse response;
-	size_t kills;
-};
 extern "C" {
 uint64_t crustacean_thinning_calm(CrustaceanTeamGround, double extra, CrustaceanWiggles, CrustaceanCompletion);
 uint64_t crustacean_thinning_clear_discarded(CrustaceanTeamGround, CrustaceanCompletion);
 uint64_t crustacean_thinning_run(CrustaceanTeamGround, CrustaceanKind, CrustaceanCompletion);
-CrustaceanTeamVerdict crustacean_fitness_worst_ban(CrustaceanBans);
-CrustaceanRivalry crustacean_fitness_rivalry(CrustaceanTeamAnswer healthy, size_t itsShards, size_t ownShards);
-CrustaceanFitness crustacean_fitness_judge(CrustaceanCase);
-CrustaceanTeamAnswer crustacean_fitness_needs_teams(CrustaceanTeamRecovery);
-void crustacean_recruiting_exclusions(CrustaceanResidents, CrustaceanAddresses barred, CrustaceanTeamRegister);
-CrustaceanTeamAnswer crustacean_twins_need_audit(CrustaceanTwins);
-CrustaceanTeamAnswer crustacean_twins_need_audit_when_unhealthy(CrustaceanTwins);
-CrustaceanTeamAssignment crustacean_twins_assign(CrustaceanTwins, CrustaceanTeamAnswer teamExists, CrustaceanTeamHeld);
-CrustaceanAudit crustacean_twins_audit(CrustaceanTwins);
 CrustaceanGathering crustacean_roster_gather(const void* owner,
                                              CrustaceanGoals,
                                              CrustaceanTeamLimits,
@@ -316,7 +256,6 @@ CrustaceanBuildPlan crustacean_upkeep_plan(const void* owner, CrustaceanGoals, i
 int64_t crustacean_upkeep_first_exposed(const void* owner, CrustaceanTeamServers excluded, size_t replicas);
 CrustaceanTeamBalance crustacean_upkeep_balance(const void* owner, int64_t small, double lightest);
 CrustaceanRoom crustacean_upkeep_room(const void* owner, double ratio);
-CrustaceanPause crustacean_caution_judge(CrustaceanCaution*, CrustaceanStrain, CrustaceanTolerance, CrustaceanPause);
 void crustacean_roster_measure(const void* owner, CrustaceanServer, CrustaceanFigures);
 TCTeamInfo* crustacean_roster_team_within(const void* owner, CrustaceanTeamServers, int32_t healthy);
 TCTeamInfo* crustacean_roster_team_of(const void* owner, CrustaceanTeamServers);
