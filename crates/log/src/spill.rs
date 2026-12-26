@@ -11,7 +11,6 @@ use crustacean_runtime::{
 use crustacean_storage::location::Location;
 
 use crate::{
-    edition::{DeadlineUse, Retention},
     generation::{Generation, SpillType},
     keys::{Field, Method, RECOVERY_LOCATION},
     spilled::{Batch, Spilled},
@@ -39,17 +38,14 @@ impl<H: Host> Spill<H> {
         self.generation.reach(Milestone::Spilled, self.until);
         self.generation
             .shared
-            .commit(DeadlineUse::WhenSpilling, self.longest_commit())
+            .commit_within(self.longest_commit())
             .await?;
         self.generation.host.pause(0.0, PRIORITY).await?;
         self.generation.reach(Milestone::DurablySpilled, self.until);
         self.erase_messages().await?;
         self.release_blocks().await?;
         self.check_balances();
-        match self.retention() {
-            Retention::Referenced => self.forget_entries(),
-            Retention::Spilled => self.pop_queue(),
-        }
+        self.forget_entries();
         Ok(())
     }
 
@@ -57,14 +53,12 @@ impl<H: Host> Spill<H> {
         let generation = &self.generation;
         let mut cursor = Cursor::default();
         while let Some(log) = generation.messages.next_tag(&mut cursor) {
-            if self.retention() == Retention::Referenced {
-                generation
-                    .erase_before(&log, log.popped.get(), PRIORITY)
-                    .await?;
-            }
+            generation
+                .erase_before(&log, log.popped.get(), PRIORITY)
+                .await?;
             generation.persist_pop(&log);
             match generation.method(log.tag) {
-                Method::ByValue => self.copy_values(&log).await?,
+                Method::ByValue => self.copy_values(&log),
                 Method::ByReference => self.copy_references(&log).await?,
             }
             generation.shared.step_aside(PRIORITY).await?;
@@ -78,21 +72,13 @@ impl<H: Host> Spill<H> {
             .inspect(|_| log.persistence.set(Persistence::Possible))
     }
 
-    fn retention(&self) -> Retention {
-        self.generation.shared.edition.records.retention()
-    }
-
-    async fn copy_values(&self, log: &TagLog) -> Result<(), Fault> {
+    fn copy_values(&self, log: &TagLog) {
         let mut copied = Version::NONE;
         while let Some(group) = self.next_group(log, copied) {
             copied = group.version;
             let frames = self.generation.messages.frames(log, &group);
             self.write(log, Method::ByValue, copied, &frames.concat());
-            if self.retention() == Retention::Spilled {
-                self.generation.shared.step_aside(PRIORITY).await?;
-            }
         }
-        Ok(())
     }
 
     async fn copy_references(&self, log: &TagLog) -> Result<(), Fault> {
@@ -145,10 +131,7 @@ impl<H: Host> Spill<H> {
     fn write_marks(&self) {
         let generation = &self.generation;
         let storage = &generation.shared.storage;
-        let place = generation
-            .entry_since(self.until)
-            .filter(|_| self.retention() == Retention::Referenced);
-        if let Some((_, place)) = place {
+        if let Some((_, place)) = generation.entry_since(self.until) {
             let location = [0, place.start.0].map(i64::to_le_bytes).concat();
             storage.set(RECOVERY_LOCATION, &location);
         }
@@ -209,16 +192,6 @@ impl<H: Host> Spill<H> {
             );
         }
         assert!(!local.is_overdrawn() && !shared.is_overdrawn());
-    }
-
-    fn pop_queue(&self) {
-        let generation = &self.generation;
-        if generation.shared.commits.get() > Version(0)
-            && let Some(last) = generation.last_entry_before(self.until.next())
-        {
-            generation.shared.queue.pop(last.end);
-            generation.forget_entries_before(self.until.next());
-        }
     }
 
     fn forget_entries(&self) {

@@ -34,7 +34,6 @@ void crustacean_worker_log_queue(CrustaceanWorkerLogOptions,
                                  void* name,
                                  CrustaceanWorkerNames);
 uint32_t crustacean_worker_queue_version(CrustaceanWorkerLogOptions);
-CrustaceanWorkerLogServer crustacean_worker_log_server(CrustaceanWorkerLogOptions);
 }
 
 namespace {
@@ -110,8 +109,4 @@ std::string crustaceanWorkerLogQueue(CrustaceanWorkerLogOptions options, UID id)
 
 DiskQueueVersion crustaceanWorkerQueueVersion(CrustaceanWorkerLogOptions options) {
 	return DiskQueueVersion(crustacean_worker_queue_version(options));
-}
-
-CrustaceanWorkerLogServer crustaceanWorkerLogServer(CrustaceanWorkerLogOptions options) {
-	return crustacean_worker_log_server(options);
 }

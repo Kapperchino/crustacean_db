@@ -30,6 +30,7 @@ use crate::{
     queue::whole,
     reasons::{SERVER_REMOVED, TIMED_OUT},
     region_map::{Region, RegionMap, Rewrite, covered, uniform},
+    twins::Twins,
 };
 
 const SLOW_FETCH: Site = Site {
@@ -206,7 +207,7 @@ impl<M: Mover> Launch<M> {
         let (mover, order) = (&self.mover, &self.order);
         start_attempt(transaction);
         order.lease.hold(mover, transaction, Intent::Change).await?;
-        twins.load(mover, transaction).await?;
+        twins.load(mover, transaction, Dialect::Native).await?;
         let listed = listings(transaction, order.team.iter().copied()).await?;
         listed
             .iter()
@@ -306,26 +307,6 @@ impl<M: Mover> Launch<M> {
             begin = batch.reached;
         }
         Ok(launched)
-    }
-}
-
-pub enum Twins {
-    Unknown,
-    Loaded,
-}
-
-impl Twins {
-    pub async fn load<M: Mover>(
-        &mut self,
-        mover: &M,
-        transaction: &<M::Database as Database>::Transaction,
-    ) -> Result<(), Fault> {
-        match self {
-            Self::Loaded => {}
-            Self::Unknown => mover.load_twins(transaction).await?,
-        }
-        *self = Self::Loaded;
-        Ok(())
     }
 }
 

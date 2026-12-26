@@ -1,5 +1,6 @@
 pub mod cabinet;
 pub mod cleaning;
+pub mod copying;
 pub mod database_info;
 pub mod disk_store;
 pub mod engine;
@@ -15,6 +16,8 @@ pub mod relay;
 pub mod role;
 pub mod snapshots;
 pub mod software;
+pub mod spawning;
 pub mod stamped;
+pub mod storage_versions;
 pub mod supervision;
 pub mod tenancy;

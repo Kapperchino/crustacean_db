@@ -65,8 +65,7 @@ static int run(int argc, char* argv[], const std::string& commandLine) {
 	crustacean_tool_equip(errand, &desk, equip);
 	chooseTraces(desk);
 
-	BackupTLSConfig tls = toSecurity(desk);
-	if (!tls.setupTLS()) {
+	if (!crustacean_tool_secure(errand)) {
 		return FDB_EXIT_ERROR;
 	}
 
@@ -97,7 +96,7 @@ static int run(int argc, char* argv[], const std::string& commandLine) {
 	    .detail("Proxy", desk.proxy)
 	    .trackLatest("ProgramStart");
 	TraceEvent::setNetworkThread();
-	tls.setupBlobCredentials();
+	provideCredentials(desk);
 
 	const CrustaceanOutcome prepared = crustacean_tool_prepare(errand, &desk);
 	if (prepared.state == CrustaceanState::Failed) {

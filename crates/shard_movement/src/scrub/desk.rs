@@ -29,11 +29,14 @@ use crate::{
     scrub::{
         errand::{Errand, PAUSE, is_cancelled},
         locations::LocationSurvey,
-        office::{Coverage, Office},
+        office::{Coverage, Office, archive},
         record::{Engine, Kind, Phase, Record},
+        registry::Registry,
         replicas::ReplicaSurvey,
         servers::ServerSurvey,
+        subject::{Sphere, Subject},
         undertaking::{Audit, Fact, Finding, History, Occasion},
+        workforce::Workforce,
     },
 };
 
@@ -124,6 +127,7 @@ struct Room<O: Office> {
     office: O,
     ongoing: RefCell<BTreeMap<Kind, BTreeMap<Id, Rc<Audit>>>>,
     turns: BTreeMap<Kind, Rc<Permits<O>>>,
+    pruning: Workforce,
     resumed: Promise<()>,
     opening: Cell<Opening>,
 }
@@ -143,6 +147,7 @@ impl<O: Office> Desk<O> {
             office,
             ongoing: RefCell::default(),
             turns: BTreeMap::from(turns),
+            pruning: Workforce::default(),
             resumed: Promise::default(),
             opening: Cell::new(Opening::Closed),
         }))
@@ -158,7 +163,7 @@ impl<O: Office> Desk<O> {
 
     pub async fn resume(self) -> Result<(), Fault> {
         let office = &self.0.office;
-        let records = office.resume(office.lease()).await?;
+        let records = Registry::held(office, office.lease()).resume().await?;
         let running = records
             .iter()
             .take_while(|record| record.phase == Phase::Running);
@@ -266,7 +271,9 @@ impl<O: Office> Desk<O> {
             let phase = self.conclusion(&audit).await?;
             let concluded = audit.conclude(phase);
             mention(c"DDAuditStorageCoreCompleteAudit");
-            office.save(&concluded, lease, c"AuditStorageCore").await
+            Registry::held(office, lease)
+                .save(&concluded, c"AuditStorageCore")
+                .await
         };
         match asserting(concluded).await {
             Ok(()) => {
@@ -289,7 +296,9 @@ impl<O: Office> Desk<O> {
                     code if retries_left && code != NOT_IMPLEMENTED => self.retry(&audit).await,
                     _ => {
                         let failed = audit.conclude(Phase::Failed);
-                        let saved = office.save(&failed, lease, c"AuditStorageCoreError").await;
+                        let saved = Registry::held(office, lease)
+                            .save(&failed, c"AuditStorageCoreError")
+                            .await;
                         let warning =
                             |kind| audit.recounted(Event::new(Severity::Warning, kind), FAILED);
                         office.report(match saved {
@@ -346,15 +355,16 @@ impl<O: Office> Desk<O> {
             Finding::Mismatch => Ok(Phase::Mismatched),
             Finding::Mishap => again("AuditStorageAnyChildFailed"),
             Finding::Sound => {
+                let archive = archive(office);
+                let covered = |keys| {
+                    let subject = audit.record.subject();
+                    archive.coverage(subject, Sphere::Everywhere, keys)
+                };
                 let (coverage, reason) = match audit.record.kind {
-                    Kind::Regions | Kind::Replicas => (
-                        office.coverage(&audit.record, &audit.record.keys).await?,
-                        "AuditReplicaNotFinish",
-                    ),
-                    Kind::Locations => (
-                        office.coverage(&audit.record, &whole()).await?,
-                        "AuditLocationMetadataNotFinish",
-                    ),
+                    Kind::Regions | Kind::Replicas => {
+                        (covered(&audit.record.keys).await?, "AuditReplicaNotFinish")
+                    }
+                    Kind::Locations => (covered(&whole()).await?, "AuditLocationMetadataNotFinish"),
                     Kind::Servers => {
                         let survey = ServerSurvey(Errand {
                             office: office.clone(),
@@ -408,7 +418,7 @@ impl<O: Office> Desk<O> {
         let event = |event: Event| event.detail(c"AuditType", kind).detail(c"AuditID", id);
         let started = Event::new(Severity::Debug, c"DDCancelAuditStorageStart");
         office.report(event(started));
-        match office.withdraw(kind, id).await {
+        match archive(office).withdraw(Subject { kind, id }).await {
             Ok(()) => {
                 if self.find(kind, id).is_some() {
                     self.remove(kind, id);
@@ -545,6 +555,15 @@ impl<O: Office> Desk<O> {
             .ok_or(Fault::genuine(AUDIT_LIMIT_EXCEEDED))
     }
 
+    fn prune(&self, kind: Kind, latest: Id) {
+        let office = self.0.office.clone();
+        self.0.pruning.add(async move {
+            let kept = office.rules().kept;
+            archive(&office).prune(kind, latest, kept).await;
+            Ok(())
+        });
+    }
+
     async fn begin(&self, order: &Order, lease: Lease) -> Result<Id, Fault> {
         let office = &self.0.office;
         let draft = Record {
@@ -559,8 +578,8 @@ impl<O: Office> Desk<O> {
         office.mention(Event::new(Severity::Verbose, kind), |event| {
             order.detailed(event)
         });
-        let id = office.begin(&draft, lease).await?;
-        office.prune(order.kind, id);
+        let id = Registry::held(office, lease).begin(&draft).await?;
+        self.prune(order.kind, id);
         let event = |event: Event| order.detailed(event.detail(c"AuditID", id));
         let sabotaged = office.setting() == Setting::Simulated && office.uniform() < COIN;
         match sabotaged {

@@ -1,0 +1,69 @@
+--- x/fdbclient/GlobalConfig.actor.cpp
++++ x/fdbclient/GlobalConfig.actor.cpp
+@@ -37,7 +37,10 @@
+ const KeyRef samplingFrequency = "visibility/sampling/frequency"_sr;
+ const KeyRef samplingWindow = "visibility/sampling/window"_sr;
+ 
++#ifndef CRUSTACEAN
+ GlobalConfig::GlobalConfig(DatabaseContext* cx) : cx(cx), lastUpdate(0) {}
++GlobalConfig::~GlobalConfig() {}
++#endif
+ 
+ void GlobalConfig::applyChanges(Transaction& tr,
+                                 const VectorRef<KeyValueRef>& insertions,
+@@ -70,6 +73,7 @@
+ 	return key.withPrefix(SpecialKeySpace::getModuleRange(SpecialKeySpace::MODULE::GLOBALCONFIG).begin);
+ }
+ 
++#ifndef CRUSTACEAN
+ const Reference<ConfigValue> GlobalConfig::get(KeyRef name) {
+ 	auto it = data.find(name);
+ 	if (it == data.end()) {
+@@ -87,6 +91,7 @@
+ 	}
+ 	return results;
+ }
++#endif
+ 
+ Future<Void> GlobalConfig::onInitialized() {
+ 	return initialized.getFuture();
+@@ -100,6 +105,7 @@
+ 	callbacks.emplace(key, std::move(fn));
+ }
+ 
++#ifndef CRUSTACEAN
+ void GlobalConfig::insert(KeyRef key, ValueRef value) {
+ 	// TraceEvent(SevInfo, "GlobalConfigInsert").detail("Key", key).detail("Value", value);
+ 	data.erase(key);
+@@ -255,3 +261,4 @@
+ 		}
+ 	}
+ }
++#endif
+--- x/fdbclient/include/fdbclient/GlobalConfig.actor.h
++++ x/fdbclient/include/fdbclient/GlobalConfig.actor.h
+@@ -69,6 +69,7 @@
+ 	// Requires a database pointer to allow global configuration to run
+ 	// transactions on the database.
+ 	explicit GlobalConfig(DatabaseContext* cx);
++	~GlobalConfig();
+ 
+ 	// Requires an AsyncVar object to watch for changes on. The ClientDBInfo pointer
+ 	// should point to a ClientDBInfo object which will contain the updated
+@@ -148,6 +149,8 @@
+ 	void trigger(KeyRef key, std::function<void(std::optional<std::any>)> fn);
+ 
+ private:
++	friend struct CrustaceanSettingsDoor;
++
+ 	// The functions below only affect the local copy of the global
+ 	// configuration keyspace! To insert or remove values across all nodes you
+ 	// must use a transaction (see the note above).
+@@ -179,6 +182,7 @@
+ 	Version lastUpdate;
+ 	// The key should be a global config string literal key (see the top of this class).
+ 	std::unordered_map<KeyRef, std::function<void(std::optional<std::any>)>> callbacks;
++	struct CrustaceanSettings* settings = nullptr;
+ };
+ 
+ #include "flow/unactorcompiler.h"

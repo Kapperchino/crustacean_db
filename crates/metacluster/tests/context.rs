@@ -6,11 +6,15 @@ use crustacean_core::error::ErrorCode;
 use crustacean_metacluster::{
     cluster::ClusterState,
     context::{Context, Reception, Welcome},
-    metadata::{REGISTRATION, cluster_entry},
-    office::{Candour, Link, Membership, Office, Standing},
-    registration::{ClusterKind, Registration},
+    metadata::cluster_entry,
+    office::{Link, Membership, Office, Standing},
 };
 use crustacean_runtime::fault::Fault;
+use crustacean_tenancy::{
+    deed::Candour,
+    kind::REGISTRATION,
+    registration::{ClusterKind, Registration},
+};
 use futures::executor::block_on;
 use land::{EAST, Land, METACLUSTER, id, text};
 

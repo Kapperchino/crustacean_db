@@ -16,18 +16,14 @@ use crustacean_storage::{
     location::Location,
     table::{Limits, Row},
 };
-use futures::{
-    FutureExt,
-    future::{ready, try_join_all, try_join3},
-};
+use futures::future::{try_join_all, try_join3};
 
 use crate::{
-    edition::{Recognition, Records, Retention, Wording},
     generation::{Generation, SpillType},
     identity::LogId,
-    keys::{ENCRYPTION_MODE, FORMAT, Field, RECOVERY_LOCATION},
+    keys::{CURRENT_FORMAT, ENCRYPTION_MODE, FORMAT, Field, NEXT_FORMAT, RECOVERY_LOCATION},
     replay::Replay,
-    shared::Shared,
+    shared::{COMPONENT, Shared},
     station::Milestone,
 };
 
@@ -56,7 +52,6 @@ pub struct Remnant {
 pub trait Heir {
     fn adopt_encryption(&self, mode: &[u8]);
     fn quit_simulation(&self);
-    fn pass_on(&self) -> Operation<()>;
     fn revive(&self, remnant: &Remnant);
     fn rejoin(&self, id: LogId);
     fn abandoned(&self) -> Operation<()>;
@@ -91,7 +86,7 @@ impl Column {
 struct Table([Vec<Row>; 8]);
 
 impl Table {
-    fn remnants(self, records: Records) -> Option<Vec<Remnant>> {
+    fn remnants(self) -> Option<Vec<Remnant>> {
         let [versions, others @ ..] = self.0;
         let [
             known_committed,
@@ -108,12 +103,7 @@ impl Table {
             .map(|row| {
                 let id = LogId::from(*row.key.last_chunk()?);
                 let version = Version(i64::from_le_bytes(*row.value.first_chunk()?));
-                let spill_type = match records {
-                    Records::Assumed(spill_type) => spill_type,
-                    Records::Described => {
-                        SpillType::try_from(u32::from_le_bytes(spill_types.get(id)?)).ok()?
-                    }
-                };
+                let spill_type = u32::from_le_bytes(spill_types.get(id)?);
                 (version >= Version(0)).then_some(Remnant {
                     id,
                     version,
@@ -122,11 +112,8 @@ impl Table {
                     router_tags: i32::from_le_bytes(router_tags.get_or_zero(id)?),
                     state_tags: i32::from_le_bytes(state_tags.get_or_zero(id)?),
                     recovery_count: u64::from_le_bytes(recovery_counts.get(id)?),
-                    protocol: match records.include(Field::Protocol) {
-                        true => u64::from_le_bytes(protocols.get(id)?),
-                        false => 0,
-                    },
-                    spill_type,
+                    protocol: u64::from_le_bytes(protocols.get(id)?),
+                    spill_type: SpillType::try_from(spill_type).ok()?,
                 })
             })
             .collect()
@@ -166,7 +153,7 @@ impl<H: Host> Restoration<H> {
         let recover_at = location(findings.recover_at)?;
         let remnants = findings
             .table
-            .remnants(self.shared.edition.records)
+            .remnants()
             .ok_or_else(|| Fault::violated("every persisted log has all of its fields"))?;
         for remnant in &remnants {
             self.revive(remnant).await?;
@@ -189,10 +176,11 @@ impl<H: Host> Restoration<H> {
         let storage = &self.shared.storage;
         let single = try_join3(
             storage.read(FORMAT),
-            self.read_recovery_location(),
-            self.read_encryption_mode(),
+            storage.read(RECOVERY_LOCATION),
+            storage.read(ENCRYPTION_MODE),
         );
-        let columns = try_join_all(Field::ALL.map(|field| self.scan_field(field)));
+        let columns =
+            try_join_all(Field::ALL.map(|field| storage.scan(&field.everywhere(), EVERYTHING)));
         let (format, recover_at, encryption_mode) = single.await?;
         let columns: [Vec<Row>; 8] = columns
             .await?
@@ -206,41 +194,14 @@ impl<H: Host> Restoration<H> {
         })
     }
 
-    fn read_recovery_location(&self) -> Operation<Option<Bytes>> {
-        match self.shared.edition.records.retention() {
-            Retention::Referenced => self.shared.storage.read(RECOVERY_LOCATION),
-            Retention::Spilled => ready(Ok(None)).boxed_local(),
-        }
-    }
-
-    fn read_encryption_mode(&self) -> Operation<Option<Bytes>> {
-        match self.shared.edition.records {
-            Records::Described => self.shared.storage.read(ENCRYPTION_MODE),
-            Records::Assumed(_) => ready(Ok(None)).boxed_local(),
-        }
-    }
-
-    fn scan_field(&self, field: Field) -> Operation<Vec<Row>> {
-        match self.shared.edition.records.include(field) {
-            true => self.shared.storage.scan(&field.everywhere(), EVERYTHING),
-            false => ready(Ok(Vec::new())).boxed_local(),
-        }
-    }
-
     async fn check_format(&self, format: Option<Bytes>) -> Result<(), Fault> {
         match format {
             None => Err(self.explain_missing_format().await?),
-            Some(format) => match self.shared.edition.records.recognize(&format) {
-                Recognition::Readable => Ok(()),
-                Recognition::Unexpected => {
-                    Err(Fault::violated("the persisted format is the current one"))
-                }
-                Recognition::Foreign => Err(self.refuse_format(&format)),
-                Recognition::Succeeded => {
-                    self.heir.pass_on().await?;
-                    Err(Fault::violated("the earlier log server never returns"))
-                }
-            },
+            Some(format) if format == CURRENT_FORMAT => Ok(()),
+            Some(format) if (CURRENT_FORMAT..NEXT_FORMAT).contains(&format.as_ref()) => {
+                Err(Fault::violated("the persisted format is the current one"))
+            }
+            Some(format) => Err(self.refuse_format(&format)),
         }
     }
 
@@ -251,10 +212,7 @@ impl<H: Host> Restoration<H> {
         self.shared.host.report(
             Event::new(Severity::Error, c"UnsupportedDBFormat")
                 .detail(c"Format", format)
-                .detail(
-                    c"Expected",
-                    Bytes::from_static(self.shared.edition.records.format()),
-                ),
+                .detail(c"Expected", Bytes::from_static(CURRENT_FORMAT)),
         );
         UNREADABLE
     }
@@ -298,17 +256,12 @@ impl<H: Host> Restoration<H> {
         .for_each(|milestone| generation.reach(milestone, remnant.version));
         marks.recovery_count.set(remnant.recovery_count);
         self.heir.rejoin(remnant.id);
-        match self.shared.edition.wording {
-            Wording::Brief => generation.host.report(
-                Event::info(c"TLogRestorePersistentStateVer").detail(c"Ver", remnant.version.0),
-            ),
-            Wording::Full => self.shared.host.report(
-                Event::info(c"TLogPersistentStateRestore")
-                    .detail(c"LogId", remnant.id)
-                    .detail(c"Ver", remnant.version.0)
-                    .detail(c"RecoveryCount", remnant.recovery_count as i64),
-            ),
-        }
+        self.shared.host.report(
+            Event::info(c"TLogPersistentStateRestore")
+                .detail(c"LogId", remnant.id)
+                .detail(c"Ver", remnant.version.0)
+                .detail(c"RecoveryCount", remnant.recovery_count as i64),
+        );
         self.restore_pops(&generation).await
     }
 
@@ -334,7 +287,7 @@ impl<H: Host> Restoration<H> {
             true => Ok(Vec::new()),
             false => {
                 let site = Site {
-                    component: self.shared.edition.component,
+                    component: COMPONENT,
                     number: SMALL_PAGES,
                 };
                 let rows = match self.shared.host.misbehaves(site, Odds::Usual) {
@@ -370,12 +323,10 @@ impl<H: Host> Restoration<H> {
     }
 
     fn order_pops(&self, mut remnants: Vec<Remnant>) {
-        if self.shared.edition.records.retention() == Retention::Referenced {
-            remnants.sort_by_key(|remnant| (remnant.version, remnant.id));
-            remnants
-                .into_iter()
-                .for_each(|remnant| self.shared.registry.append_to_pop(remnant.id));
-        }
+        remnants.sort_by_key(|remnant| (remnant.version, remnant.id));
+        remnants
+            .into_iter()
+            .for_each(|remnant| self.shared.registry.append_to_pop(remnant.id));
     }
 
     fn resume(&self) {

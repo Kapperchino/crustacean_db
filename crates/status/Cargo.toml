@@ -6,5 +6,9 @@ edition = "2024"
 [dependencies]
 bytes.workspace = true
 crustacean-core.workspace = true
+crustacean-encryption.workspace = true
 crustacean-runtime.workspace = true
 futures.workspace = true
+
+[dev-dependencies]
+crustacean-bench.workspace = true

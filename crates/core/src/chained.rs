@@ -1,5 +1,9 @@
 use std::iter::successors;
 
+use bytes::Bytes;
+
+use crate::city::scattered;
+
 pub trait Scatter: PartialEq {
     fn scatter(&self) -> u64;
 }
@@ -7,6 +11,12 @@ pub trait Scatter: PartialEq {
 impl Scatter for i64 {
     fn scatter(&self) -> u64 {
         *self as u64
+    }
+}
+
+impl Scatter for Bytes {
+    fn scatter(&self) -> u64 {
+        scattered(self)
     }
 }
 

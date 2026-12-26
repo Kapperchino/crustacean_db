@@ -1,7 +1,6 @@
 #include "CrustaceanMoveTransaction.h"
 #include "CrustaceanShards.h"
 #include "fdbclient/DatabaseContext.h"
-#include "fdbserver/TSSMappingUtil.actor.h"
 #include "flow/actorcompiler.h"
 
 struct CrustaceanMoveSelector {
@@ -15,11 +14,10 @@ struct CrustaceanMoveSelection {
 	int32_t bytes;
 	int32_t leastRows;
 	int32_t snapshot;
+	int32_t backward;
 };
 
 namespace {
-
-using Twins = std::map<UID, StorageServerInterface>;
 
 Transaction& nativeOf(Transaction& transaction) {
 	return transaction;
@@ -33,11 +31,10 @@ Future<Void> watchKey(Transaction& transaction, const Key& key) {
 Future<Void> watchKey(ReadYourWritesTransaction& transaction, const Key& key) {
 	return transaction.watch(key);
 }
-Future<Void> twinsOf(Transaction& transaction, Twins* twins) {
-	return readTSSMapping(&transaction, twins);
-}
-Future<Void> twinsOf(ReadYourWritesTransaction& transaction, Twins* twins) {
-	return readTSSMappingRYW(Reference<ReadYourWritesTransaction>::addRef(&transaction), twins);
+Future<RangeResult> keptRows(Future<RangeResult> stored) {
+	return holdWhile(stored, map(safeThreadFutureToFuture(stored), [](const RangeResult& rows) {
+		                 return RangeResult(static_cast<const RangeResultRef&>(rows));
+	                 }));
 }
 
 template <class Owner>
@@ -53,8 +50,16 @@ public:
 	Future<RangeResult> getRange(const KeySelector& begin,
 	                             const KeySelector& end,
 	                             GetRangeLimits limits,
-	                             Snapshot snapshot) override {
-		return transaction->getRange(begin, end, limits, snapshot);
+	                             Snapshot snapshot,
+	                             Reverse reverse) override {
+		return transaction->getRange(begin, end, limits, snapshot, reverse);
+	}
+	Future<RangeResult> properties(const KeySelector& begin,
+	                               const KeySelector& end,
+	                               GetRangeLimits limits,
+	                               Snapshot snapshot,
+	                               Reverse reverse) override {
+		return keptRows(getRange(begin, end, limits, snapshot, reverse));
 	}
 	Future<Version> getReadVersion() override { return transaction->getReadVersion(); }
 	void set(KeyRef key, ValueRef value) override { transaction->set(key, value); }
@@ -67,7 +72,6 @@ public:
 	Future<Void> onError(const Error& error) override { return transaction->onError(error); }
 	void reset() override { transaction->reset(); }
 	Future<Void> watch(const Key& key) override { return watchKey(*transaction, key); }
-	Future<Void> readTwins(Twins* twins) override { return twinsOf(*transaction, twins); }
 
 private:
 	Owner transaction;
@@ -120,12 +124,23 @@ CrustaceanOperation* crustacean_move_transaction_get(CrustaceanMoveTransaction* 
 	return toOperation(guarded([&] { return transaction->get(Key(toRef(key))); }));
 }
 CrustaceanOperation* crustacean_move_transaction_select(CrustaceanMoveTransaction* transaction,
-                                                   const CrustaceanMoveSelection* selection) {
+                                                        const CrustaceanMoveSelection* selection) {
 	return toOperation(guarded([&] {
 		return transaction->getRange(toSelector(selection->begin),
 		                             toSelector(selection->end),
 		                             toLimits(*selection),
-		                             Snapshot(selection->snapshot != 0));
+		                             Snapshot(selection->snapshot != 0),
+		                             Reverse(selection->backward != 0));
+	}));
+}
+CrustaceanOperation* crustacean_move_transaction_properties(CrustaceanMoveTransaction* transaction,
+                                                            const CrustaceanMoveSelection* selection) {
+	return toOperation(guarded([&] {
+		return transaction->properties(toSelector(selection->begin),
+		                               toSelector(selection->end),
+		                               toLimits(*selection),
+		                               Snapshot(selection->snapshot != 0),
+		                               Reverse(selection->backward != 0));
 	}));
 }
 CrustaceanOperation* crustacean_move_transaction_read_version(CrustaceanMoveTransaction* transaction) {
@@ -152,7 +167,8 @@ CrustaceanOperation* crustacean_move_transaction_commit(CrustaceanMoveTransactio
 int64_t crustacean_move_transaction_committed(CrustaceanMoveTransaction* transaction) {
 	return transaction->getCommittedVersion();
 }
-CrustaceanOperation* crustacean_move_transaction_recover(CrustaceanMoveTransaction* transaction, CrustaceanOutcome outcome) {
+CrustaceanOperation* crustacean_move_transaction_recover(CrustaceanMoveTransaction* transaction,
+                                                         CrustaceanOutcome outcome) {
 	return toOperation(guarded([&] { return transaction->onError(toError(outcome)); }));
 }
 void crustacean_move_transaction_reset(CrustaceanMoveTransaction* transaction) {

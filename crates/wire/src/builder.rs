@@ -22,9 +22,9 @@ struct Link {
     target: Position,
 }
 
-struct Shared {
+struct Described {
+    table: Position,
     layout: &'static Layout,
-    position: Position,
 }
 
 pub struct Builder {
@@ -32,7 +32,8 @@ pub struct Builder {
     head: usize,
     inline: Vec<u8>,
     links: Vec<Link>,
-    vtables: Vec<Shared>,
+    tables: Vec<Described>,
+    nothing: Option<Position>,
 }
 
 impl Builder {
@@ -42,7 +43,8 @@ impl Builder {
             head: capacity,
             inline: Vec::new(),
             links: Vec::new(),
-            vtables: Vec::new(),
+            tables: Vec::new(),
+            nothing: None,
         }
     }
 
@@ -64,7 +66,23 @@ impl Builder {
         position
     }
 
+    fn sequence(&mut self, len: usize, write: impl FnOnce(&mut Self) -> Position) -> Position {
+        match (len, self.nothing) {
+            (0, Some(nothing)) => nothing,
+            (0, None) => {
+                let nothing = write(self);
+                self.nothing = Some(nothing);
+                nothing
+            }
+            _ => write(self),
+        }
+    }
+
     pub fn blob(&mut self, len: usize, fill: impl FnOnce(&mut [u8])) -> Position {
+        self.sequence(len, |builder| builder.write_blob(len, fill))
+    }
+
+    fn write_blob(&mut self, len: usize, fill: impl FnOnce(&mut [u8])) -> Position {
         let position = self.reserve(Extent {
             size: LEAD + len,
             lead: LEAD,
@@ -85,6 +103,15 @@ impl Builder {
     }
 
     pub fn vector(
+        &mut self,
+        count: usize,
+        shape: Shape,
+        fill: impl FnMut(&mut Self, usize, usize),
+    ) -> Position {
+        self.sequence(count, |builder| builder.write_vector(count, shape, fill))
+    }
+
+    fn write_vector(
         &mut self,
         count: usize,
         shape: Shape,
@@ -114,12 +141,12 @@ impl Builder {
                 next: 0,
             });
         });
-        let distance = table.relative_to(self.vtable(layout));
-        self.overwrite(table, &distance);
+        self.tables.push(Described { table, layout });
         table
     }
 
     pub fn root(&mut self, identifier: u32, target: Position) {
+        self.describe_tables();
         let position = self.reserve(Extent {
             size: 2 * LEAD,
             lead: 0,
@@ -129,26 +156,24 @@ impl Builder {
         self.overwrite(position, &[offset, identifier].concat());
     }
 
-    fn vtable(&mut self, layout: &'static Layout) -> Position {
-        let known = self
-            .vtables
-            .iter()
-            .find(|shared| shared.layout == layout)
-            .map(|shared| shared.position);
-        known.unwrap_or_else(|| {
-            let position = self.reserve(Extent {
-                size: layout.encoded_size(),
-                lead: 0,
-                align: 2,
-            });
-            let begin = self.head;
-            layout.entries().enumerate().for_each(|(index, entry)| {
-                let at = begin + 2 * index;
-                self.bytes[at..at + 2].copy_from_slice(&entry.to_le_bytes());
-            });
-            self.vtables.push(Shared { layout, position });
-            position
-        })
+    fn describe_tables(&mut self) {
+        let tables = std::mem::take(&mut self.tables);
+        let layouts = tables.iter().rev().fold(Vec::new(), |mut known, table| {
+            if !known.contains(&table.layout) {
+                known.push(table.layout);
+            }
+            known
+        });
+        layouts.into_iter().rev().for_each(|layout| {
+            let vtable = self.push(&layout.encoded());
+            tables
+                .iter()
+                .filter(|described| described.layout == layout)
+                .for_each(|described| {
+                    let distance = described.table.relative_to(vtable);
+                    self.overwrite(described.table, &distance);
+                });
+        });
     }
 
     fn frame(

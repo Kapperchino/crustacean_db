@@ -10,11 +10,10 @@ use crustacean_storage::{excerpt::Extent, location::Location, queue::Recovery};
 use futures::future::{Either, select};
 
 use crate::{
-    edition::{Retention, Wording},
     entry::Entry,
     generation::Generation,
     packet::Packet,
-    shared::Shared,
+    shared::{COMPONENT, Shared},
     station::Milestone,
     upkeep::Upkeep,
 };
@@ -96,13 +95,9 @@ impl<H: Host> EmptyCheck<H> {
         let Shared { host, queue, .. } = self.0.as_ref();
         host.report(Event::info(c"TLogCheckEmptyQueueBegin"));
         let recovery = queue.clone().initialize(Location::START).await?;
-        match (recovery, self.0.edition.wording) {
-            (Recovery::Complete, Wording::Full) => Ok(()),
-            (Recovery::Complete, Wording::Brief) => {
-                host.report(Event::info(c"TLogCheckEmptyQueueEnd"));
-                Ok(())
-            }
-            (Recovery::Underway, _) => match Reader(self.0.clone()).next().await? {
+        match recovery {
+            Recovery::Complete => Ok(()),
+            Recovery::Underway => match Reader(self.0.clone()).next().await? {
                 Some(_) => Err(Fault::violated("the queue of a new log is empty")),
                 None => {
                     host.report(Event::info(c"TLogCheckEmptyQueueEnd"));
@@ -124,13 +119,7 @@ impl<H: Host> Replay<H> {
         let memory_limit = self.memory_limit();
         let reader = Reader(self.shared.clone());
         let queue = self.shared.queue.clone();
-        let start = self.recover_at;
-        let initialized = async move { queue.initialize(start).await };
-        let recovery = match self.shared.edition.records.retention() {
-            Retention::Referenced => initialized.await?,
-            Retention::Spilled => self.unless_abandoned(initialized).await?,
-        };
-        let mut placed = match recovery {
+        let mut placed = match queue.initialize(self.recover_at).await? {
             Recovery::Complete => None,
             Recovery::Underway => self.next(&reader).await?,
         };
@@ -144,7 +133,7 @@ impl<H: Host> Replay<H> {
     fn memory_limit(&self) -> f64 {
         let (host, tuning) = (&self.shared.host, &self.shared.tuning);
         let site = Site {
-            component: self.shared.edition.component,
+            component: COMPONENT,
             number: SMALL_MEMORY,
         };
         match host.misbehaves(site, Odds::Usual) {
@@ -172,24 +161,20 @@ impl<H: Host> Replay<H> {
     async fn restore(&mut self, placed: Placed, memory_limit: f64) -> Result<(), Fault> {
         let Placed { entry, place } = placed;
         let registry = &self.shared.registry;
-        let retention = self.shared.edition.records.retention();
-        let owner = registry.get(entry.id);
-        if owner.is_some() || retention == Retention::Spilled {
-            registry.append_to_spill(entry.id);
-        }
-        match owner {
+        match registry.get(entry.id) {
             None => Ok(()),
             Some(generation) => {
+                registry.append_to_spill(entry.id);
                 generation.note_entry(entry.version, place);
                 let known = &generation.marks.known_committed;
                 known.set(known.get().max(entry.known_committed));
                 let order = entry.version.cmp(&generation.version.get());
-                match (order, retention, self.shared.host.setting()) {
-                    (Ordering::Greater, ..) => self.apply(&generation, entry, memory_limit).await,
-                    (Ordering::Less, Retention::Referenced, Setting::Simulated) => {
+                match (order, self.shared.host.setting()) {
+                    (Ordering::Greater, _) => self.apply(&generation, entry, memory_limit).await,
+                    (Ordering::Less, Setting::Simulated) => {
                         Err(Fault::violated("replayed versions never go back"))
                     }
-                    (Ordering::Equal | Ordering::Less, ..) => Ok(()),
+                    (Ordering::Equal | Ordering::Less, _) => Ok(()),
                 }
             }
         }
@@ -213,13 +198,9 @@ impl<H: Host> Replay<H> {
 
     fn report_flush(&self, generation: &Generation<H>) {
         let bytes = &self.shared.bytes;
-        let flushing = Event::info(c"FlushLargeQueueDuringRecovery");
-        let flushing = match self.shared.edition.wording {
-            Wording::Brief => flushing,
-            Wording::Full => flushing.detail(c"LogId", generation.settings.id),
-        };
         self.shared.host.report(
-            flushing
+            Event::info(c"FlushLargeQueueDuringRecovery")
+                .detail(c"LogId", generation.settings.id)
                 .detail(c"BytesInput", bytes.input.get())
                 .detail(c"BytesDurable", bytes.durable.get())
                 .detail(c"Version", generation.version.get().0)

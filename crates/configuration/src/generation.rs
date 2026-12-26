@@ -5,7 +5,7 @@ use crustacean_coordination::codec::Coded;
 use crustacean_core::version::Version;
 use crustacean_runtime::fault::Fault;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Generation {
     pub committed: Version,
     pub live: Version,

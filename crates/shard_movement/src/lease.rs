@@ -32,6 +32,14 @@ pub enum Intent {
     Change,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Standing {
+    Untouched,
+    Held,
+    Disturbed { writer: Id },
+    Lost { owner: Id },
+}
+
 fn stored(value: Option<Bytes>) -> Id {
     value.map_or(Id::NONE, |value| Reader::new(&value).id())
 }
@@ -134,54 +142,41 @@ impl Lease {
         }
     }
 
+    pub async fn standing(&self, transaction: &impl Transaction) -> Result<Standing, Fault> {
+        match read_id(transaction, LEASE_OWNER).await? {
+            owner if owner == self.previous_owner => {
+                let writer = read_id(transaction, LEASE_WRITE).await?;
+                Ok(match writer == self.previous_write {
+                    true => Standing::Untouched,
+                    false => Standing::Disturbed { writer },
+                })
+            }
+            owner if owner == self.owner => Ok(Standing::Held),
+            owner => Ok(Standing::Lost { owner }),
+        }
+    }
+
+    pub fn seize(&self, transaction: &impl Transaction, writer: Id) {
+        write_id(transaction, LEASE_OWNER, self.owner);
+        write_id(transaction, LEASE_WRITE, writer);
+    }
+
+    pub fn renew(&self, transaction: &impl Transaction, writer: Id) {
+        write_id(transaction, LEASE_WRITE, writer);
+        transaction.conflict_with_itself();
+    }
+
     async fn held<M: Mover>(
         &self,
         mover: &M,
         transaction: &impl Transaction,
         intent: Intent,
     ) -> Result<(), Fault> {
-        let owner = read_id(transaction, LEASE_OWNER).await?;
-        match owner {
-            owner if owner == self.previous_owner => {
-                let writer = read_id(transaction, LEASE_WRITE).await?;
-                match writer == self.previous_write {
-                    true => {
-                        self.seize(mover, transaction, intent);
-                        Ok(())
-                    }
-                    false => {
-                        mover.report(
-                            self.conflict(c"CheckPersistentMoveKeysWritterConflict", owner)
-                                .detail(c"Writer", writer.to_string()),
-                        );
-                        Err(CONFLICT)
-                    }
-                }
-            }
-            owner if owner == self.owner => {
-                match intent {
-                    Intent::Observe => {}
-                    Intent::Change => {
-                        write_id(transaction, LEASE_WRITE, mover.random_id());
-                        transaction.conflict_with_itself();
-                    }
-                }
-                Ok(())
-            }
-            owner => {
-                mover.report(self.conflict(c"CheckPersistentMoveKeysLockOwnerConflict", owner));
-                Err(CONFLICT)
-            }
-        }
-    }
-
-    fn seize<M: Mover>(&self, mover: &M, transaction: &impl Transaction, intent: Intent) {
-        match intent {
-            Intent::Observe => {}
-            Intent::Change => {
-                write_id(transaction, LEASE_OWNER, self.owner);
+        match (self.standing(transaction).await?, intent) {
+            (Standing::Untouched | Standing::Held, Intent::Observe) => Ok(()),
+            (Standing::Untouched, Intent::Change) => {
                 let writer = mover.random_id();
-                write_id(transaction, LEASE_WRITE, writer);
+                self.seize(transaction, writer);
                 mover.report(
                     Event::info(c"CheckMoveKeysLock")
                         .unnamed()
@@ -190,6 +185,21 @@ impl Lease {
                         .detail(c"MyOwner", self.owner.to_string())
                         .detail(c"Writer", writer.to_string()),
                 );
+                Ok(())
+            }
+            (Standing::Held, Intent::Change) => {
+                self.renew(transaction, mover.random_id());
+                Ok(())
+            }
+            (Standing::Disturbed { writer }, _) => {
+                let kind = c"CheckPersistentMoveKeysWritterConflict";
+                let conflict = self.conflict(kind, self.previous_owner);
+                mover.report(conflict.detail(c"Writer", writer.to_string()));
+                Err(CONFLICT)
+            }
+            (Standing::Lost { owner }, _) => {
+                mover.report(self.conflict(c"CheckPersistentMoveKeysLockOwnerConflict", owner));
+                Err(CONFLICT)
             }
         }
     }

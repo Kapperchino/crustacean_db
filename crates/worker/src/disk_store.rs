@@ -7,12 +7,11 @@ use crustacean_wire::uid::Uid;
 
 use crate::{
     engine::{Engine, Footprint},
-    log_options::LogOptions,
+    log_options::{LogLabel, LogOptions, RETIRED},
 };
 
 const STORAGE: &str = "storage-";
 pub(crate) const TESTING_STORAGE: &str = "testingstorage-";
-const UNVERSIONED_LOG: &str = "log-";
 const VERSIONED_LOG: &str = "log2-";
 const LOG_QUEUE: &str = "logqueue-";
 const BLOB_WORKER: &str = "bw-";
@@ -37,10 +36,7 @@ impl Component {
             Self::Storage => STORAGE.to_owned(),
             Self::TestingStorage => TESTING_STORAGE.to_owned(),
             Self::BlobWorker => BLOB_WORKER.to_owned(),
-            Self::Log(options) => match options.prefix() {
-                nothing if nothing.is_empty() => UNVERSIONED_LOG.to_owned(),
-                label => format!("{VERSIONED_LOG}{label}"),
-            },
+            Self::Log(options) => format!("{VERSIONED_LOG}{}", options.prefix()),
         }
     }
 
@@ -48,7 +44,7 @@ impl Component {
         format!("{}{id}{}", self.prefix(), engine.ending())
     }
 
-    fn named<'a>(host: &impl Host, name: &'a str) -> Option<Prefixed<'a>> {
+    fn named<'a>(host: &impl Host, name: &'a str) -> Result<Option<Prefixed<'a>>, Fault> {
         let labelled = |event: Event| {
             event
                 .by(Reporter::Nobody)
@@ -61,46 +57,65 @@ impl Component {
                 prefix: prefix.to_owned(),
             })
         };
-        let versioned = || {
-            let (label, rest) = name.strip_prefix(VERSIONED_LOG)?.split_once('-')?;
-            Some(Prefixed {
-                component: Self::Log(LogOptions::parse(label)?),
-                rest,
-                prefix: format!("{VERSIONED_LOG}{label}-"),
-            })
+        let retired = || {
+            host.report(labelled(Event::error(c"DiskStoreRetired")));
+            Err(RETIRED)
+        };
+        let malformed = || {
+            let event = Event::new(Severity::Warning, c"DiskStoreMalformedFilename");
+            host.report(labelled(event));
+            Ok(None)
         };
         match LogNaming::of(name) {
-            LogNaming::Other => marked(STORAGE, Self::Storage)
+            LogNaming::Other => Ok(marked(STORAGE, Self::Storage)
                 .or_else(|| marked(TESTING_STORAGE, Self::TestingStorage))
-                .or_else(|| marked(BLOB_WORKER, Self::BlobWorker)),
+                .or_else(|| marked(BLOB_WORKER, Self::BlobWorker))),
             LogNaming::Unversioned => {
                 host.report(labelled(Event::info(c"DiskStoreUnversioned")));
-                marked(UNVERSIONED_LOG, Self::Log(LogOptions::UNVERSIONED))
+                retired()
             }
-            LogNaming::Versioned => {
+            LogNaming::Versioned { label, rest } => {
                 host.report(labelled(Event::info(c"DiskStoreVersioned")));
-                let found = versioned();
-                host.report(labelled(match found {
-                    Some(_) => Event::info(c"DiskStoreVersionedSuccess"),
-                    None => Event::new(Severity::Warning, c"DiskStoreMalformedFilename"),
-                }));
-                found
+                match (LogLabel::from(label), rest) {
+                    (LogLabel::Readable(options), Some(rest)) => {
+                        host.report(labelled(Event::info(c"DiskStoreVersionedSuccess")));
+                        Ok(Some(Prefixed {
+                            component: Self::Log(options),
+                            rest,
+                            prefix: format!("{VERSIONED_LOG}{label}-"),
+                        }))
+                    }
+                    (LogLabel::Retired, Some(_)) => retired(),
+                    _ => malformed(),
+                }
             }
         }
     }
 }
 
-enum LogNaming {
+enum LogNaming<'a> {
     Unversioned,
-    Versioned,
+    Versioned {
+        label: &'a str,
+        rest: Option<&'a str>,
+    },
     Other,
 }
 
-impl LogNaming {
-    fn of(name: &str) -> Self {
+impl<'a> LogNaming<'a> {
+    fn of(name: &'a str) -> Self {
         match name.split_once('-') {
             Some(("log", _)) => Self::Unversioned,
-            Some(("log2", _)) => Self::Versioned,
+            Some(("log2", rest)) => match rest.split_once('-') {
+                Some((label, rest)) => Self::Versioned {
+                    label,
+                    rest: Some(rest),
+                },
+                None => Self::Versioned {
+                    label: rest,
+                    rest: None,
+                },
+            },
             _ => Self::Other,
         }
     }
@@ -134,7 +149,7 @@ impl DiskStore {
     }
 
     fn named(host: &impl Host, engine: Engine, name: &str) -> Result<Option<Self>, Fault> {
-        Component::named(host, name)
+        Component::named(host, name)?
             .map(|found| {
                 Ok(Self {
                     component: found.component,

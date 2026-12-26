@@ -1,6 +1,12 @@
 pub mod cluster;
+pub mod configuration;
 pub mod context;
+pub mod creation;
+pub mod groups;
+pub mod ledger;
 pub mod metadata;
 pub mod office;
-pub mod registration;
+pub mod removal;
+pub mod renaming;
 pub mod search;
+pub mod tenant;

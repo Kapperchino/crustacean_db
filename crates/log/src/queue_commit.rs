@@ -10,7 +10,10 @@ use crustacean_runtime::{
 use futures::future::{Either, select};
 
 use crate::{
-    backlog::Load, edition::CommitLoop, facility::Pace, generation::Generation, shared::Shared,
+    backlog::Load,
+    facility::Pace,
+    generation::Generation,
+    shared::{COMPONENT, Shared},
     station::Milestone,
 };
 
@@ -25,19 +28,12 @@ struct QueueCommit<H: Host> {
 
 impl<H: Host> QueueCommit<H> {
     async fn stall(&self) -> Result<(), Fault> {
-        let Shared {
-            host,
-            edition,
-            facility,
-            ..
-        } = self.generation.shared.as_ref();
+        let Shared { host, facility, .. } = self.generation.shared.as_ref();
         let stuck = Site {
-            component: edition.component,
+            component: COMPONENT,
             number: STUCK_COMMIT,
         };
-        let stalls = edition.commit_loop == CommitLoop::Prioritized
-            && facility.pace() == Pace::Unhurried
-            && host.misbehaves(stuck, RARELY);
+        let stalls = facility.pace() == Pace::Unhurried && host.misbehaves(stuck, RARELY);
         match stalls {
             true => host.pause(6.0, Priority::DEFAULT_DELAY).await,
             false => Ok(()),
@@ -53,9 +49,7 @@ impl<H: Host> QueueCommit<H> {
         let known_committed = marks.known_committed.get();
         shared.commits_begun.set(number);
         marks.queue_committing.set(version);
-        if shared.edition.commit_loop == CommitLoop::Prioritized {
-            host.set_priority(Priority::TLOG_COMMIT_REPLY);
-        }
+        host.set_priority(Priority::TLOG_COMMIT_REPLY);
         let committed = shared.facility.commit_queue();
         shared.backlog.clear();
         committed.await?;
@@ -168,14 +162,13 @@ impl<H: Host> Committing<H> {
     }
 
     async fn linger(&self) -> Result<(), Fault> {
-        let Shared { host, edition, .. } = self.shared.as_ref();
+        let Shared { host, .. } = self.shared.as_ref();
         let late = Site {
-            component: edition.component,
+            component: COMPONENT,
             number: LATE_COMMIT,
         };
-        let lingers = edition.commit_loop == CommitLoop::Prioritized
-            && host.misbehaves(late, RARELY)
-            && self.shared.facility.pace() == Pace::Unhurried;
+        let lingers =
+            host.misbehaves(late, RARELY) && self.shared.facility.pace() == Pace::Unhurried;
         match lingers {
             true => host.pause(1.0, Priority::DEFAULT_DELAY).await,
             false => Ok(()),

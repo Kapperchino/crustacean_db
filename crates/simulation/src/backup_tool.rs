@@ -20,6 +20,7 @@ use crustacean_backup::{
         manual::{Manual, Release},
         office::{Office, OfficeKnobs, Requests},
         program::Action,
+        security::{Secret, credentials, secure},
         settings::Settings,
     },
     uid::Uid,
@@ -47,6 +48,7 @@ use crate::{
 };
 
 const MOST_BYTES: u64 = 64 * 1024 * 1024;
+const CREDENTIALS_VARIABLE: &str = "FDB_BLOB_CREDENTIALS";
 const PLATFORM: Fault = Fault::genuine(ErrorCode(1500));
 
 #[repr(C)]
@@ -93,11 +95,6 @@ enum Gear {
     Credentials,
     AgentProxy,
     Proxy,
-    Certificates,
-    Key,
-    Peers,
-    Password,
-    Authorities,
 }
 
 #[repr(C)]
@@ -122,6 +119,7 @@ unsafe extern "C-unwind" {
         path: Items<u8>,
         reason: *mut *mut c_void,
     ) -> *mut RawDatabase;
+    fn crustacean_tool_protect(secret: Secret, value: Items<u8>) -> Outcome;
     fn crustacean_tool_files() -> RawBucket;
     fn crustacean_tool_mirror(source: *mut RawDatabase) -> RawBucket;
     fn crustacean_tool_open(place: RawPlace) -> Outcome;
@@ -359,6 +357,13 @@ impl RawRelease {
     }
 }
 
+fn secured(settings: &Settings) -> i32 {
+    let apply = |secret, value: &str| {
+        unsafe { crustacean_tool_protect(secret, value.as_bytes().into()) }.finished()
+    };
+    i32::from(secure(settings, &FlowTerminal, apply).is_ok())
+}
+
 struct Outfit {
     desk: *mut RawDesk,
     equip: Equip,
@@ -384,11 +389,6 @@ impl Outfit {
             (Choice::TraceDirectory, Gear::TraceDirectory),
             (Choice::TraceFormat, Gear::TraceFormat),
             (Choice::TraceGroup, Gear::TraceGroup),
-            (Choice::TlsCertificates, Gear::Certificates),
-            (Choice::TlsKey, Gear::Key),
-            (Choice::TlsPeers, Gear::Peers),
-            (Choice::TlsPassword, Gear::Password),
-            (Choice::TlsAuthorities, Gear::Authorities),
         ]
         .into_iter()
         .filter_map(|(choice, gear)| settings.text(choice).map(|text| (gear, text)))
@@ -405,8 +405,8 @@ impl Outfit {
         knobs
             .chain(localities.map(|locality| (Gear::Locality, locality)))
             .for_each(|(gear, named)| self.give(gear, &named.name, &named.value, 0));
-        settings
-            .credentials
+        let environment = std::env::var_os(CREDENTIALS_VARIABLE).unwrap_or_default();
+        credentials(settings, &environment.to_string_lossy())
             .iter()
             .for_each(|path| self.give(Gear::Credentials, "", path, 0));
         settings
@@ -454,6 +454,11 @@ pub unsafe extern "C-unwind" fn crustacean_tool_equip(
         _ => Gear::Proxy,
     };
     Outfit { desk, equip }.give_everything(&errand.settings, proxy);
+}
+
+#[exported]
+pub unsafe extern "C-unwind" fn crustacean_tool_secure(errand: *const c_void) -> i32 {
+    secured(&unsafe { &*errand.cast::<Errand>() }.settings)
 }
 
 #[exported]
@@ -583,6 +588,11 @@ pub unsafe extern "C-unwind" fn crustacean_files_equip(
 ) {
     let errand = unsafe { &*errand.cast::<FileErrand>() };
     Outfit { desk, equip }.give_everything(errand.settings(), Gear::Proxy);
+}
+
+#[exported]
+pub unsafe extern "C-unwind" fn crustacean_files_secure(errand: *const c_void) -> i32 {
+    secured(unsafe { &*errand.cast::<FileErrand>() }.settings())
 }
 
 #[exported]

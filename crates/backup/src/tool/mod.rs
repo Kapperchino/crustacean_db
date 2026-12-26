@@ -16,5 +16,6 @@ pub mod reach;
 pub mod refusing;
 pub mod replicating;
 pub mod restoring;
+pub mod security;
 pub mod settings;
 pub mod tags;

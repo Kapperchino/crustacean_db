@@ -26,6 +26,7 @@ pub struct Bench {
     pub dice: Dice,
     clock: Rc<Cell<f64>>,
     alarms: Rc<RefCell<Vec<Alarm>>>,
+    events: Rc<RefCell<Vec<Event>>>,
 }
 
 impl Bench {
@@ -34,7 +35,12 @@ impl Bench {
             dice,
             clock: Rc::default(),
             alarms: Rc::default(),
+            events: Rc::default(),
         }
+    }
+
+    pub fn events(&self) -> Vec<Event> {
+        self.events.take()
     }
 
     pub fn run_for(&self, seconds: f64) {
@@ -124,5 +130,7 @@ impl Host for Bench {
         self.between(range)
     }
 
-    fn report(&self, _event: Event) {}
+    fn report(&self, event: Event) {
+        self.events.borrow_mut().push(event);
+    }
 }

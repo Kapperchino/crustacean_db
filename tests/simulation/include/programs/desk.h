@@ -1,6 +1,6 @@
 #pragma once
 #include "CrustaceanBackupTool.h"
-#include "fdbbackup/BackupTLSConfig.h"
+#include "flow/network.h"
 
 extern Optional<std::string> fileBackupAgentProxy;
 extern bool g_crashOnError;
@@ -21,15 +21,11 @@ inline std::string toLine(int argc, char* argv[]) {
 	return line;
 }
 
-inline BackupTLSConfig toSecurity(const CrustaceanToolDesk& desk) {
-	BackupTLSConfig security;
-	security.tlsCertPath = desk.certificates;
-	security.tlsKeyPath = desk.key;
-	security.tlsCAPath = desk.authorities;
-	security.tlsPassword = desk.password;
-	security.tlsVerifyPeers = desk.peers;
-	security.blobCredentials = desk.credentials;
-	return security;
+inline void provideCredentials(const CrustaceanToolDesk& desk) {
+	auto files = static_cast<std::vector<std::string>*>((void*)g_network->global(INetwork::enBlobCredentialFiles));
+	if (files) {
+		files->insert(files->end(), desk.credentials.begin(), desk.credentials.end());
+	}
 }
 
 inline void equip(CrustaceanToolDesk* desk, CrustaceanToolGear gear) {
@@ -71,21 +67,6 @@ inline void equip(CrustaceanToolDesk* desk, CrustaceanToolGear gear) {
 		break;
 	case CrustaceanGear::Proxy:
 		desk->proxy = text;
-		break;
-	case CrustaceanGear::Certificates:
-		desk->certificates = text;
-		break;
-	case CrustaceanGear::Key:
-		desk->key = text;
-		break;
-	case CrustaceanGear::Peers:
-		desk->peers = text;
-		break;
-	case CrustaceanGear::Password:
-		desk->password = text;
-		break;
-	case CrustaceanGear::Authorities:
-		desk->authorities = text;
 		break;
 	}
 }

@@ -17,8 +17,10 @@ use crate::{
     },
     scrub::{
         errand::{Errand, count, is_cancelled},
-        office::{Exam, Examinee, Office, Place, Role},
+        office::{Exam, Examinee, Office, Place, Role, archive},
         record::{Engine, Kind, Phase, Record},
+        stored::Stored,
+        subject::Sphere,
     },
 };
 
@@ -98,7 +100,9 @@ impl<O: Office> ReplicaSurvey<O> {
         let mut ratio = Ratio::default();
         let mut rest = whole.clone();
         while !rest.is_empty() {
-            let stretches = office.progress(&audit.record, &rest).await?;
+            let stretches = archive(office)
+                .progress(audit.record.subject(), Sphere::Everywhere, &rest)
+                .await?;
             let covered = stretches.last().expect("progress covers some keys");
             let next = rest.since(covered.keys.end());
             let event = Event::info(c"DDDispatchAuditStorageDispatch");
@@ -225,7 +229,9 @@ impl<O: Office> ReplicaSurvey<O> {
         let (office, audit) = (&errand.office, &errand.audit);
         let mut rest = place.keys.clone();
         while !rest.is_empty() {
-            let stretches = office.progress(&audit.record, &rest).await?;
+            let stretches = archive(office)
+                .progress(audit.record.subject(), Sphere::Everywhere, &rest)
+                .await?;
             let covered = stretches.last().expect("progress covers some keys");
             self.detail(|| {
                 errand
@@ -393,7 +399,10 @@ impl<O: Office> ReplicaSurvey<O> {
             phase: Phase::Complete,
             ..audit.record.clone()
         };
-        match office.note(&skipped).await {
+        match archive(office)
+            .note(&Stored::from(&skipped), Sphere::Everywhere)
+            .await
+        {
             Ok(()) => {
                 count(&audit.skipped);
                 office.report(event(c"DDSkipAuditOnRangeComplete"));

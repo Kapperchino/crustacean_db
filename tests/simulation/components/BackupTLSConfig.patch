@@ -1,0 +1,18 @@
+--- x/fdbbackup/BackupTLSConfig.cpp
++++ x/fdbbackup/BackupTLSConfig.cpp
+@@ -27,6 +27,7 @@
+ 
+ #include "fdbbackup/BackupTLSConfig.h"
+ 
++#ifndef CRUSTACEAN
+ void BackupTLSConfig::setupBlobCredentials() {
+ 	// Add blob credentials files from the environment to the list collected from the command line.
+ 	const char* blobCredsFromENV = getenv("FDB_BLOB_CREDENTIALS");
+@@ -86,4 +87,5 @@
+ 		}
+ 	}
+ 	return true;
+-}
+\ No newline at end of file
++}
++#endif

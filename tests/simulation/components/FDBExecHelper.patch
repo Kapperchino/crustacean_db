@@ -1,0 +1,15 @@
+--- x/fdbserver/FDBExecHelper.actor.cpp
++++ x/fdbserver/FDBExecHelper.actor.cpp
+@@ -233,6 +233,7 @@
+ 	return result;
+ }
+ 
++#ifndef CRUSTACEAN
+ #if defined(_WIN32) || defined(__INTEL_COMPILER)
+ ACTOR Future<int> spawnProcess(std::string binPath,
+                                std::vector<std::string> paramList,
+@@ -487,3 +488,4 @@
+ 		    .detail("DurableVersion", itr->second.durableVersion);
+ 	}
+ }
++#endif

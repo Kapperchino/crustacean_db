@@ -6,7 +6,6 @@
 #include <vector>
 
 enum class CrustaceanWorkerComponent : int32_t { Storage, TestingStorage, Log, BlobWorker };
-enum class CrustaceanWorkerLogServer : int32_t { Before61, Before63, Current };
 enum class CrustaceanWorkerSelection : int32_t { Complete, All };
 
 struct CrustaceanWorkerLogOptions {
@@ -28,4 +27,3 @@ std::string crustaceanWorkerStoreFile(CrustaceanWorkerComponent, KeyValueStoreTy
 std::string crustaceanWorkerLogFile(CrustaceanWorkerLogOptions, KeyValueStoreType, UID id);
 std::string crustaceanWorkerLogQueue(CrustaceanWorkerLogOptions, UID id);
 DiskQueueVersion crustaceanWorkerQueueVersion(CrustaceanWorkerLogOptions);
-CrustaceanWorkerLogServer crustaceanWorkerLogServer(CrustaceanWorkerLogOptions);

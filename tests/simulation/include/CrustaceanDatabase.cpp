@@ -22,6 +22,11 @@ public:
 	virtual Future<Optional<Value>> glance(const Key&) = 0;
 	virtual Future<Optional<Value>> property(const Key&) = 0;
 	virtual Future<RangeResult> properties(const KeyRange&, int limit) = 0;
+	virtual Future<RangeResult> properties(const KeySelector& begin,
+	                                       const KeySelector& end,
+	                                       GetRangeLimits,
+	                                       Snapshot,
+	                                       Reverse) = 0;
 	virtual CrustaceanDeferred* defer(const Key&) = 0;
 	virtual Future<RangeResult> getRange(const KeyRange&, int limit) = 0;
 	virtual Future<RangeResult> getRange(const KeySelector& begin,
@@ -36,6 +41,7 @@ public:
 	virtual void set(KeyRef, ValueRef) = 0;
 	virtual void add(KeyRef, ValueRef) = 0;
 	virtual void stamp(KeyRef, ValueRef) = 0;
+	virtual void append(KeyRef, ValueRef) = 0;
 	virtual void clear(KeyRangeRef) = 0;
 	virtual void erase(KeyRef) = 0;
 	virtual void addReadConflictRange(KeyRangeRef) = 0;
@@ -129,6 +135,13 @@ public:
 	Future<RangeResult> properties(const KeyRange& range, int limit) override {
 		return kept<RangeResult>(transaction->getRange(range, limit), &copiedRows);
 	}
+	Future<RangeResult> properties(const KeySelector& begin,
+	                               const KeySelector& end,
+	                               GetRangeLimits limits,
+	                               Snapshot snapshot,
+	                               Reverse reverse) override {
+		return kept<RangeResult>(transaction->getRange(begin, end, limits, snapshot, reverse), &copiedRows);
+	}
 	CrustaceanDeferred* defer(const Key& key) override {
 		return new Deferred<Future<Optional<Value>>>(transaction->get(key));
 	}
@@ -155,6 +168,9 @@ public:
 	void add(KeyRef key, ValueRef amount) override { transaction->atomicOp(key, amount, MutationRef::AddValue); }
 	void stamp(KeyRef key, ValueRef value) override {
 		transaction->atomicOp(key, value, MutationRef::SetVersionstampedValue);
+	}
+	void append(KeyRef key, ValueRef value) override {
+		transaction->atomicOp(key, value, MutationRef::AppendIfFits);
 	}
 	void clear(KeyRangeRef range) override { transaction->clear(range); }
 	void erase(KeyRef key) override { transaction->clear(key); }
@@ -187,6 +203,13 @@ public:
 	Future<Optional<Value>> glance(const Key& key) override { return kept<Optional<Value>>(transaction->get(key, true), &copied); }
 	Future<Optional<Value>> property(const Key& key) override { return get(key); }
 	Future<RangeResult> properties(const KeyRange& range, int limit) override { return getRange(range, limit); }
+	Future<RangeResult> properties(const KeySelector& begin,
+	                               const KeySelector& end,
+	                               GetRangeLimits limits,
+	                               Snapshot snapshot,
+	                               Reverse reverse) override {
+		return getRange(begin, end, limits, snapshot, reverse);
+	}
 	CrustaceanDeferred* defer(const Key& key) override {
 		return new Deferred<ThreadFuture<Optional<Value>>>(transaction->get(key, false));
 	}
@@ -212,6 +235,9 @@ public:
 	void add(KeyRef key, ValueRef amount) override { transaction->atomicOp(key, amount, MutationRef::AddValue); }
 	void stamp(KeyRef key, ValueRef value) override {
 		transaction->atomicOp(key, value, MutationRef::SetVersionstampedValue);
+	}
+	void append(KeyRef key, ValueRef value) override {
+		transaction->atomicOp(key, value, MutationRef::AppendIfFits);
 	}
 	void clear(KeyRangeRef range) override { transaction->clear(range); }
 	void erase(KeyRef key) override { transaction->clear(key); }
@@ -271,6 +297,12 @@ CrustaceanBackupTransaction* toBackupTransaction(const Reference<ReadYourWritesT
 }
 CrustaceanBackupTransaction* toBackupTransaction(const Reference<ITransaction>& transaction) {
 	return new Threaded(transaction);
+}
+CrustaceanBackupTransaction* toBackupTransaction(ReadYourWritesTransaction* transaction) {
+	return new Begun<ReadYourWritesTransaction*>(transaction);
+}
+CrustaceanBackupTransaction* toBackupTransaction(ITransaction* transaction) {
+	return toBackupTransaction(Reference<ITransaction>::addRef(transaction));
 }
 Reference<ITransaction> toThreaded(CrustaceanBackupTransaction* transaction) {
 	return Reference<ITransaction>::addRef(transaction->threaded());
@@ -400,12 +432,11 @@ CrustaceanOperation* crustacean_transaction_select_properties(CrustaceanBackupTr
 	return toOperation(guarded([&] {
 		GetRangeLimits limits(selection->rows, selection->bytes);
 		limits.minRows = selection->leastRows;
-		Future<RangeResult> stored = transaction->getRange(toSelector(selection->begin),
-		                             toSelector(selection->end),
-		                             limits,
-		                             Snapshot(selection->snapshot != 0),
-		                             Reverse(selection->reverse != 0));
-		return holdWhile(stored, map(safeThreadFutureToFuture(stored), &copiedRows));
+		return transaction->properties(toSelector(selection->begin),
+		                               toSelector(selection->end),
+		                               limits,
+		                               Snapshot(selection->snapshot != 0),
+		                               Reverse(selection->reverse != 0));
 	}));
 }
 CrustaceanOperation* crustacean_transaction_resolve(CrustaceanBackupTransaction* transaction,
@@ -432,6 +463,11 @@ CrustaceanOutcome crustacean_transaction_stamp(CrustaceanBackupTransaction* tran
                                                CrustaceanKey key,
                                                CrustaceanKey value) {
 	return attempted([&] { transaction->stamp(toRef(key), toRef(value)); });
+}
+CrustaceanOutcome crustacean_transaction_append(CrustaceanBackupTransaction* transaction,
+                                                CrustaceanKey key,
+                                                CrustaceanKey value) {
+	return attempted([&] { transaction->append(toRef(key), toRef(value)); });
 }
 CrustaceanOutcome crustacean_transaction_clear(CrustaceanBackupTransaction* transaction, CrustaceanSpan span) {
 	return attempted([&] { transaction->clear(toRange(span)); });

@@ -17,8 +17,7 @@ static int run(int argc, char* argv[]) {
 	CrustaceanToolDesk desk;
 	crustacean_files_equip(errand, &desk, equip);
 	chooseTraces(desk, "json");
-	BackupTLSConfig security = toSecurity(desk);
-	if (!security.setupTLS()) {
+	if (!crustacean_files_secure(errand)) {
 		TraceEvent(SevError, "TLSError").log();
 		throw tls_error();
 	}
@@ -39,7 +38,7 @@ static int run(int argc, char* argv[]) {
 	    .trackLatest("ProgramStart");
 	TraceEvent::setNetworkThread();
 	openTraceFile({}, 10 << 20, 500 << 20, desk.traceDirectory, "decode", desk.traceGroup);
-	security.setupBlobCredentials();
+	provideCredentials(desk);
 	Future<Optional<Void>> performed = stopAfter(perform(errand, &desk));
 	runNetwork();
 	flushTraceFileVoid();

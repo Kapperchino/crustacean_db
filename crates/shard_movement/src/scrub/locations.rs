@@ -19,8 +19,10 @@ use crate::{
     scrub::{
         comparison::{Mismatch, coalesced, overlap},
         errand::{Errand, is_cancelled},
-        office::{Census, Holding, Office, Property, TransactionOf},
+        office::{Census, Holding, Office, Property, TransactionOf, archive, deeds},
         record::{Engine, Phase, Record},
+        stored::Stored,
+        subject::Sphere,
         throttle::Throttle,
     },
 };
@@ -158,7 +160,9 @@ impl<O: Office> LocationSurvey<O> {
         let (office, audit) = (&errand.office, &errand.audit);
         let (mut issued, mut rest) = (0, keys.clone());
         while !rest.is_empty() {
-            let stretches = office.progress(&audit.record, &rest).await?;
+            let stretches = archive(office)
+                .progress(audit.record.subject(), Sphere::Everywhere, &rest)
+                .await?;
             let covered = stretches.last().expect("progress covers some keys");
             let next = rest.since(covered.keys.end());
             let event = Event::info(c"DDdispatchAuditLocationMetadataDispatch");
@@ -296,11 +300,12 @@ impl<O: Office> LocationSurvey<O> {
         read_bytes: &mut i64,
     ) -> Result<View, Fault> {
         let office = &self.0.office;
-        let Census { extent, holdings } = office.key_servers(transaction, keys).await?;
+        let deeds = deeds(office, transaction);
+        let Census { extent, holdings } = deeds.census(office.id(), keys).await?;
         *read_bytes += extent.bytes;
         let readings = holdings
             .iter()
-            .map(|holding| office.server_keys(transaction, holding.server, keys));
+            .map(|holding| deeds.property(holding.server, keys));
         let properties = try_join_all(readings.collect::<Vec<_>>()).await?;
         let mut claimed = extent.keys.clone();
         for Property {
@@ -411,15 +416,17 @@ impl<O: Office> LocationSurvey<O> {
         );
     }
 
-    fn progress(&self, keys: KeyRange, phase: Phase) -> Record {
+    async fn note(&self, keys: KeyRange, phase: Phase) -> Result<(), Fault> {
         let Errand { office, audit } = &self.0;
-        Record {
+        let progress = Record {
             keys,
             phase,
             owner: office.id(),
             engine: Engine::ANY,
             ..audit.record.clone()
-        }
+        };
+        let progress = Stored::from(&progress);
+        archive(office).note(&progress, Sphere::Everywhere).await
     }
 
     async fn object(
@@ -435,8 +442,7 @@ impl<O: Office> LocationSurvey<O> {
                 .detail(c"Version", view.version.0)
                 .detail(c"ClaimRange", &view.claimed),
         );
-        let flawed = self.progress(view.claimed.clone(), Phase::Mismatched);
-        office.note(&flawed).await?;
+        self.note(view.claimed.clone(), Phase::Mismatched).await?;
         Err(Fault::genuine(AUDIT_MISMATCH))
     }
 
@@ -444,9 +450,7 @@ impl<O: Office> LocationSurvey<O> {
         let office = &self.0.office;
         let keys = &inspection.keys;
         let seen = span(keys.begin(), view.claimed.end());
-        office
-            .note(&self.progress(seen.clone(), Phase::Complete))
-            .await?;
+        self.note(seen.clone(), Phase::Complete).await?;
         let statistics = &inspection.statistics;
         let event = match seen.end() < keys.end() {
             true => {

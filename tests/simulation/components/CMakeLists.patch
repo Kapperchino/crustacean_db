@@ -98,10 +98,10 @@
  
 +if(CRUSTACEAN_LIBRARY)
 +  set(CRUSTACEAN_CLIENT_BRIDGE)
-+  foreach(name Admission Automatic BackupTool BlobRanges Cipher ClientFeed Commit Connection Container Council
++  foreach(name Admission Assignments Automatic BackupTool BlobRanges Cipher ClientFeed Commit ConfigTransaction Connection Container Council
 +               Database Departures Entrance FeedStreams FileBackup Flow Folder GranuleReads Layers Lifetime Management
 +               Measuring Metacluster Monitoring NativeClient Profiling RangeStream ReadVersions ReadYourWrites Replica Rounds
-+               Schema SpecialKeys SpecialRegistry Splits StatusClient Submission Succession TaskBucket Twins Upheaval Upkeep
++               Schema Settings SpecialKeys SpecialRegistry Splits StatusClient Submission Succession TaskBucket TenantBook Twins Upheaval Upkeep
 +               ValueReads Watching Wishes)
 +    list(APPEND CRUSTACEAN_CLIENT_BRIDGE ${CRUSTACEAN_INCLUDE}/Crustacean${name}.cpp)
 +  endforeach()
@@ -123,7 +123,15 @@
 +endif()
 --- x/fdbserver/CMakeLists.txt
 +++ x/fdbserver/CMakeLists.txt
-@@ -47,6 +47,23 @@
+@@ -1,4 +1,7 @@
+ fdb_find_sources(FDBSERVER_SRCS)
++if(CRUSTACEAN_LIBRARY)
++  list(FILTER FDBSERVER_SRCS EXCLUDE REGEX "OldTLogServer")
++endif()
+ 
+ if(${COROUTINE_IMPL} STREQUAL libcoro)
+   list(APPEND FDBSERVER_SRCS coroimpl/CoroFlowCoro.actor.cpp)
+@@ -47,6 +50,23 @@
  endif()
  
  target_link_libraries(fdbserver PRIVATE toml11_target rapidjson)
@@ -132,7 +140,7 @@
 +  list(REMOVE_ITEM CRUSTACEAN_SRCS ${CRUSTACEAN_CLIENT_BRIDGE})
 +  set(CRUSTACEAN_PORTED ${CRUSTACEAN_SRCS})
 +  foreach(source ${FDBSERVER_SRCS})
-+    file(STRINGS ${source} markers REGEX "CRUSTACEAN|metacluster/" LIMIT_COUNT 1)
++    file(STRINGS ${source} markers REGEX "CRUSTACEAN|metacluster/|TenantManagement" LIMIT_COUNT 1)
 +    if(markers)
 +      string(REGEX REPLACE "^(.*)\\.actor\\.cpp$" "${CMAKE_CURRENT_BINARY_DIR}/\\1.actor.g.cpp" compiled ${source})
 +      list(APPEND CRUSTACEAN_PORTED ${compiled})

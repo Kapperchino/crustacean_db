@@ -1,0 +1,18 @@
+--- x/fdbserver/MetricClient.actor.cpp
++++ x/fdbserver/MetricClient.actor.cpp
+@@ -36,6 +36,7 @@
+ #include "flow/IConnection.h"
+ #include "flow/actorcompiler.h"
+ 
++#ifndef CRUSTACEAN
+ UDPMetricClient::UDPMetricClient()
+   : socket_fd(-1), model(knobToMetricModel(FLOW_KNOBS->METRICS_DATA_MODEL)),
+     buf{ MsgpackBuffer{ .buffer = std::make_unique<uint8_t[]>(1024), .data_size = 0, .buffer_size = 1024 } },
+@@ -146,4 +147,5 @@
+ 		}
+ 		metrics->statsd_message.clear();
+ 	}
+-}
+\ No newline at end of file
++}
++#endif

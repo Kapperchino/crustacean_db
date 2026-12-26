@@ -1,0 +1,36 @@
+--- x/metacluster/include/metacluster/DeleteTenant.actor.h
++++ x/metacluster/include/metacluster/DeleteTenant.actor.h
+@@ -34,10 +34,14 @@
+ #include "metacluster/MetaclusterTypes.h"
+ #include "metacluster/UpdateTenantGroups.actor.h"
+ 
++#ifdef CRUSTACEAN
++#include "CrustaceanMetaclusterLand.h"
++#endif
+ #include "flow/actorcompiler.h" // has to be last include
+ 
+ namespace metacluster {
+ 
++#ifndef CRUSTACEAN
+ namespace internal {
+ template <class DB>
+ struct DeleteTenantImpl {
+@@ -203,6 +207,18 @@
+ 	return Void();
+ }
+ 
++#else
++template <class DB>
++Future<Void> deleteTenant(Reference<DB> db, TenantName name) {
++	return crustaceanDeleteAssigned(new CrustaceanMetaclusterLand<DB>(db), name);
++}
++
++template <class DB>
++Future<Void> deleteTenant(Reference<DB> db, int64_t id) {
++	return crustaceanDeleteAssigned(new CrustaceanMetaclusterLand<DB>(db), id);
++}
++#endif
++
+ } // namespace metacluster
+ 
+ #include "flow/unactorcompiler.h"

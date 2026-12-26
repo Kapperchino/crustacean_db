@@ -152,8 +152,8 @@ impl<H: Host> Conversation<H> {
         let ended = Event::new(Severity::Debug, c"TLogPeekStreamEnd").because(fault);
         generation.host.mention(ended, |ended| {
             let peer = receiver.peer();
-            let ends = generation.shared.edition.stream_ends;
-            ends.describe(ended, *tag)
+            ended
+                .detail(c"Tag", tag.to_string())
                 .detail(c"PeerAddr", &peer)
                 .detail(c"PeerAddress", &peer)
         });

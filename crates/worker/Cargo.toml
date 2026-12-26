@@ -12,3 +12,4 @@ crustacean-runtime.workspace = true
 crustacean-storage.workspace = true
 crustacean-wire.workspace = true
 futures.workspace = true
+libc = "0.2"

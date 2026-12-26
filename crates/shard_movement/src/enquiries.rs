@@ -14,7 +14,9 @@ use crustacean_runtime::{
 };
 
 use crate::{
-    database::{Blank, Database, Dialect, Isolation, Privilege, Selection, Transaction, persist},
+    database::{
+        Blank, Database, Dialect, Direction, Isolation, Privilege, Selection, Transaction, persist,
+    },
     identity::Id,
     inventory::{distribution_mode, start_reading},
     keyspace::{
@@ -77,6 +79,7 @@ async fn sources_once<M: Mover>(
             rows: Some(most),
             bytes: None,
             isolation: Isolation::Serializable,
+            direction: Direction::Forward,
         })
         .await?;
     let found = rows.boundaries();

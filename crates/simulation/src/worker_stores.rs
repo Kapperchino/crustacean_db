@@ -148,8 +148,3 @@ pub extern "C-unwind" fn crustacean_worker_log_queue(
 pub extern "C-unwind" fn crustacean_worker_queue_version(options: RawLogOptions) -> u32 {
     u32::from(required::<LogOptions>(options.try_into()).checksum().code())
 }
-
-#[exported]
-pub extern "C-unwind" fn crustacean_worker_log_server(options: RawLogOptions) -> i32 {
-    required(required::<LogOptions>(options.try_into()).server()) as i32
-}

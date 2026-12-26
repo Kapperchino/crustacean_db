@@ -17,7 +17,8 @@ use crate::{
     scrub::{
         budget::Budget,
         errand::{Errand, count, is_cancelled},
-        office::{Coverage, Exam, Examinee, Office, Review, Role},
+        office::{Coverage, Exam, Examinee, Office, Role, archive},
+        subject::Sphere,
     },
 };
 
@@ -102,7 +103,7 @@ impl<O: Office> ServerSurvey<O> {
     async fn fate(&self, server: &O::Server, fault: Fault) -> Result<Fate, Fault> {
         match fault.code {
             AUDIT_FAILED => Ok(Fate::Present),
-            _ => match self.0.office.is_removed(server.id()).await {
+            _ => match archive(&self.0.office).is_removed(server.id()).await {
                 Ok(true) => Ok(Fate::Removed),
                 Err(fault) if is_cancelled(fault) => Err(fault),
                 Ok(false) | Err(_) => Ok(Fate::Present),
@@ -115,9 +116,9 @@ impl<O: Office> ServerSurvey<O> {
         let (office, audit) = (&errand.office, &errand.audit);
         let mut rest = whole();
         while !rest.is_empty() {
-            let stretches = office
-                .progress_on(server.id(), &audit.record, &rest)
-                .await?;
+            let sphere = Sphere::On(server.id());
+            let subject = audit.record.subject();
+            let stretches = archive(office).progress(subject, sphere, &rest).await?;
             let covered = stretches.last().expect("progress covers some keys");
             let next = rest.since(covered.keys.end());
             let event = Event::info(c"DDScheduleAuditStorageShardOnServerDispatch")
@@ -178,17 +179,18 @@ impl<O: Office> ServerSurvey<O> {
                             .detail(c"RemainingBudget", i64::from(budget.left()))
                             .detail(c"ServerId", id),
                     );
-                    let Review { released, coverage } =
-                        office.coverage_on(id, &audit.record, &whole());
-                    let budget = budget.clone();
+                    let (office, budget) = (office.clone(), budget.clone());
+                    let subject = audit.record.subject();
                     checks.push(Check {
                         server: id,
-                        _release: Job::start(async move {
-                            released.await?;
+                        coverage: Job::start(async move {
+                            let keys = whole();
+                            let coverage = archive(&office)
+                                .coverage(subject, Sphere::On(id), &keys)
+                                .await;
                             budget.give_back();
-                            Ok(())
+                            coverage
                         }),
-                        coverage: Job::start(coverage),
                     });
                 }
             }
@@ -216,7 +218,6 @@ impl<O: Office> ServerSurvey<O> {
 
 struct Check {
     server: Id,
-    _release: Job,
     coverage: Job<Coverage>,
 }
 

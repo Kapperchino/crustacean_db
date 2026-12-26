@@ -1,25 +1,21 @@
 use std::{ffi::c_void, ptr::NonNull, rc::Rc};
 
+use bytes::Bytes;
 use crustacean_exported::exported;
 use crustacean_runtime::{fault::Fault, host::Operation};
 use crustacean_worker::snapshots::{Caller, Copier, Folders, Reception, Snapshot, Snapshots};
 use futures::{FutureExt, TryFutureExt};
 
 use crate::{
-    flow::{Outcome, RawCompletion, RawOperation, started},
+    flow::{Outcome, RawCompletion},
     host::FlowHost,
-    worker::{RawText, RawUid, owned, raw, required},
+    spawning::copied,
+    worker::{RawText, RawUid, owned, required},
 };
 
 const HOST: FlowHost = FlowHost { id: [0; 2] };
 
 unsafe extern "C-unwind" {
-    fn crustacean_worker_snapshot_copy(
-        id: RawUid,
-        role: RawText,
-        payload: RawText,
-        folder: RawText,
-    ) -> *mut RawOperation;
     fn crustacean_worker_snapshot_print_versions();
     fn crustacean_worker_snapshot_reply(caller: *mut c_void, outcome: Outcome);
     fn crustacean_worker_snapshot_forget(caller: *mut c_void);
@@ -43,15 +39,13 @@ struct FlowCopier;
 
 impl Copier for FlowCopier {
     fn copy(&self, snapshot: &Snapshot, payload: &str, folder: &str) -> Operation<i64> {
-        started(unsafe {
-            crustacean_worker_snapshot_copy(
-                snapshot.id.into(),
-                raw(&snapshot.role),
-                raw(payload),
-                raw(folder),
-            )
-        })
-        .map_ok(|status| i64::from(status as i32))
+        copied(
+            Bytes::copy_from_slice(payload.as_bytes()),
+            snapshot.id.to_string(),
+            folder.to_owned(),
+            snapshot.role.clone(),
+        )
+        .map_ok(i64::from)
         .boxed_local()
     }
 

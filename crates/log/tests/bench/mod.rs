@@ -12,7 +12,6 @@ use bytes::Bytes;
 use crustacean_core::{error::ErrorCode, key::KeyRange, tag::Tag, version::Version};
 use crustacean_log::{
     commit::{Committer, Moment, Novelty},
-    edition::Edition,
     facility::{Facility, Pace},
     generation::{Generation, Settings, SpillType},
     identity::LogId,
@@ -440,7 +439,6 @@ pub struct Setup {
     pub setting: Setting,
     pub empty_peek_interval: f64,
     pub versioning: Versioning,
-    pub edition: Edition<Bench>,
 }
 
 impl Default for Setup {
@@ -454,7 +452,6 @@ impl Default for Setup {
             setting: Setting::Simulated,
             empty_peek_interval: -1.0,
             versioning: Versioning::Scalar,
-            edition: Edition::default(),
         }
     }
 }
@@ -514,16 +511,13 @@ impl Rig {
             pop_tracing: Tracing::On,
             versioning: setup.versioning,
         };
-        let shared = Rc::new(Shared {
-            edition: setup.edition,
-            ..Shared::new(
-                host.clone(),
-                tuning,
-                shelf.clone(),
-                tape.clone(),
-                dock.clone(),
-            )
-        });
+        let shared = Rc::new(Shared::new(
+            host.clone(),
+            tuning,
+            shelf.clone(),
+            tape.clone(),
+            dock.clone(),
+        ));
         let settings = Settings {
             id: ID,
             router_tags: 2,

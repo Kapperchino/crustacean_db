@@ -18,7 +18,6 @@ class CrustaceanLogHeir {
 public:
 	virtual ~CrustaceanLogHeir() {}
 	virtual void adoptEncryption(Value mode) = 0;
-	virtual Future<Void> passOn() { UNREACHABLE(); }
 	virtual void revive(UID id, const CrustaceanRemnant&) = 0;
 	virtual void rejoin(UID id) = 0;
 	virtual Future<Void> abandoned() const = 0;

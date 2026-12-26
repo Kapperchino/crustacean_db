@@ -1,0 +1,39 @@
+--- x/metacluster/include/metacluster/GetTenantGroup.actor.h
++++ x/metacluster/include/metacluster/GetTenantGroup.actor.h
+@@ -31,10 +31,14 @@
+ 
+ #include "metacluster/MetaclusterTypes.h"
+ 
++#ifdef CRUSTACEAN
++#include "CrustaceanMetaclusterLand.h"
++#endif
+ #include "flow/actorcompiler.h" // has to be last include
+ 
+ namespace metacluster {
+ 
++#ifndef CRUSTACEAN
+ template <class Transaction>
+ Future<Optional<MetaclusterTenantGroupEntry>> tryGetTenantGroupTransaction(Transaction tr, TenantGroupName name) {
+ 	tr->setOption(FDBTransactionOptions::RAW_ACCESS);
+@@ -57,6 +61,21 @@
+ 	}
+ }
+ 
++#else
++template <class Transaction>
++Future<Optional<MetaclusterTenantGroupEntry>> tryGetTenantGroupTransaction(Transaction tr, TenantGroupName name) {
++	return map(crustaceanAssignedGroup(toBackupTransaction(tr), name, CrustaceanTenancyManner::Within),
++	           &crustaceanStored<MetaclusterTenantGroupEntry>);
++}
++
++template <class DB>
++Future<Optional<MetaclusterTenantGroupEntry>> tryGetTenantGroup(Reference<DB> db, TenantGroupName name) {
++	return map(crustaceanAssignedGroup(
++	               toBackupTransaction(db->createTransaction()), name, CrustaceanTenancyManner::Persistent),
++	           &crustaceanStored<MetaclusterTenantGroupEntry>);
++}
++#endif
++
+ } // namespace metacluster
+ 
+ #include "flow/unactorcompiler.h"

@@ -1,0 +1,39 @@
+--- x/metacluster/include/metacluster/CreateTenant.actor.h
++++ x/metacluster/include/metacluster/CreateTenant.actor.h
+@@ -35,12 +35,16 @@
+ #include "metacluster/MetaclusterUtil.actor.h"
+ #include "metacluster/UpdateTenantGroups.actor.h"
+ 
++#ifdef CRUSTACEAN
++#include "CrustaceanMetaclusterLand.h"
++#endif
+ #include "flow/actorcompiler.h" // has to be last include
+ 
+ namespace metacluster {
+ 
+ FDB_BOOLEAN_PARAM(AssignClusterAutomatically);
+ 
++#ifndef CRUSTACEAN
+ namespace internal {
+ template <class DB>
+ struct CreateTenantImpl {
+@@ -356,7 +360,19 @@
+ 	state internal::CreateTenantImpl<DB> impl(db, tenantEntry, assignClusterAutomatically);
+ 	wait(impl.run());
+ 	return Void();
++}
++
++#else
++template <class DB>
++Future<Void> createTenant(Reference<DB> db,
++                          MetaclusterTenantMapEntry tenantEntry,
++                          AssignClusterAutomatically assignClusterAutomatically) {
++	return crustaceanAssignTenant(new CrustaceanMetaclusterLand<DB>(db),
++	                              tenantEntry.encode(),
++	                              assignClusterAutomatically ? CrustaceanTenantPlacement::Automatic
++	                                                         : CrustaceanTenantPlacement::Requested);
+ }
++#endif
+ 
+ } // namespace metacluster
+ 

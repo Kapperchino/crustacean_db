@@ -11,7 +11,7 @@ use crustacean_wire::uid::Uid;
 use crustacean_worker::{
     disk_store::{Component, DiskStore, Folder, log_queue},
     engine::{Engine, Footprint},
-    log_options::{LogOptions, LogServer, LogVersion},
+    log_options::{LogLabel, LogOptions, LogVersion, RETIRED},
 };
 
 const ID: &str = "0123456789abcdeffedcba9876543210";
@@ -124,142 +124,78 @@ fn rocks_stores_are_directories_and_the_others_are_files() {
 
 #[test]
 fn log_labels_mean_what_they_mean_upstream() {
-    let options = |version, spill| Some(LogOptions { version, spill });
+    let readable = |version, spill| LogLabel::Readable(LogOptions { version, spill });
     let value = Some(SpillType::Value);
     let reference = Some(SpillType::Reference);
     let rows = [
-        ("", options(LogVersion::V6, None)),
-        ("V_2", options(LogVersion::V2, None)),
-        ("V_3_LS_1", options(LogVersion::V3, value)),
-        ("V_4_LS_2", options(LogVersion::V4, reference)),
-        ("LS_2_V_4", options(LogVersion::V4, reference)),
-        ("V_7", options(LogVersion::V7, None)),
-        ("V_7_", options(LogVersion::V7, None)),
-        ("_5", options(LogVersion::V6, None)),
-        ("V_7__9", options(LogVersion::V7, None)),
-        ("V", None),
-        ("V_", None),
-        ("V_1", None),
-        ("V_8", None),
-        ("V_06", None),
-        ("LS_0", None),
-        ("LS_3", None),
-        ("X_1", None),
-        ("__V_7", None),
-        ("V_6_X", None),
+        ("", readable(LogVersion::V6, None)),
+        ("V_5", readable(LogVersion::V5, None)),
+        ("V_5_LS_1", readable(LogVersion::V5, value)),
+        ("LS_2_V_6", readable(LogVersion::V6, reference)),
+        ("V_7", readable(LogVersion::V7, None)),
+        ("V_7_", readable(LogVersion::V7, None)),
+        ("_5", readable(LogVersion::V6, None)),
+        ("V_7__9", readable(LogVersion::V7, None)),
+        ("V_2", LogLabel::Retired),
+        ("V_3_LS_1", LogLabel::Retired),
+        ("V_4_LS_2", LogLabel::Retired),
+        ("LS_2_V_4", LogLabel::Retired),
+        ("V", LogLabel::Malformed),
+        ("V_", LogLabel::Malformed),
+        ("V_1", LogLabel::Malformed),
+        ("V_8", LogLabel::Malformed),
+        ("V_06", LogLabel::Malformed),
+        ("LS_0", LogLabel::Malformed),
+        ("LS_3", LogLabel::Malformed),
+        ("X_1", LogLabel::Malformed),
+        ("__V_7", LogLabel::Malformed),
+        ("V_6_X", LogLabel::Malformed),
     ];
+    let spill = |label: LogLabel| match label {
+        LogLabel::Readable(options) => options.spill,
+        LogLabel::Retired | LogLabel::Malformed => None,
+    };
     rows.into_iter().for_each(|(label, expected)| {
-        let parsed = LogOptions::parse(label);
+        let parsed = LogLabel::from(label);
         assert_eq!(parsed, expected, "{label}");
-        let spill = |options: Option<LogOptions>| options.map(|options| options.spill);
         assert_eq!(spill(parsed), spill(expected), "{label}");
     });
 }
 
 #[test]
-fn each_log_version_has_its_name_checksum_and_server() {
-    let value = Some(SpillType::Value);
-    let reference = Some(SpillType::Reference);
+fn each_log_version_has_its_name_and_checksum() {
     let rows = [
-        (
-            LogVersion::V2,
-            value,
-            "",
-            Checksum::Lookup3,
-            LogServer::Before61,
-        ),
-        (
-            LogVersion::V3,
-            value,
-            "V_3_LS_1-",
-            Checksum::Crc32c,
-            LogServer::Before61,
-        ),
-        (
-            LogVersion::V3,
-            reference,
-            "V_3_LS_2-",
-            Checksum::Crc32c,
-            LogServer::Before63,
-        ),
-        (
-            LogVersion::V4,
-            value,
-            "V_4_LS_1-",
-            Checksum::Crc32c,
-            LogServer::Before61,
-        ),
-        (
-            LogVersion::V4,
-            None,
-            "V_4_LS_0-",
-            Checksum::Crc32c,
-            LogServer::Before63,
-        ),
-        (
-            LogVersion::V5,
-            value,
-            "V_5-",
-            Checksum::Crc32c,
-            LogServer::Current,
-        ),
-        (
-            LogVersion::V6,
-            reference,
-            "V_6-",
-            Checksum::Crc32c,
-            LogServer::Current,
-        ),
-        (
-            LogVersion::V7,
-            reference,
-            "V_7-",
-            Checksum::Xxh3,
-            LogServer::Current,
-        ),
+        (LogVersion::V5, "V_5-", Checksum::Crc32c),
+        (LogVersion::V6, "V_6-", Checksum::Crc32c),
+        (LogVersion::V7, "V_7-", Checksum::Xxh3),
     ];
-    rows.into_iter()
-        .for_each(|(version, spill, prefix, checksum, server)| {
-            let options = LogOptions { version, spill };
-            assert_eq!(options.prefix(), prefix);
-            assert_eq!(options.checksum(), checksum);
-            assert_eq!(options.server(), Ok(server));
-        });
-    let impossible = LogOptions {
-        version: LogVersion::V2,
-        spill: reference,
-    };
-    assert_eq!(
-        impossible.server().unwrap_err().code,
-        ErrorCode::INTERNAL_ERROR
-    );
-}
-
-#[test]
-fn spilling_stops_mattering_with_version_five() {
-    let same = |version| {
-        [SpillType::Value, SpillType::Reference].map(|spill| LogOptions {
+    rows.into_iter().for_each(|(version, prefix, checksum)| {
+        let [value, reference] = [SpillType::Value, SpillType::Reference].map(|spill| LogOptions {
             version,
             spill: Some(spill),
-        })
-    };
-    let [value, reference] = same(LogVersion::V4);
-    assert_ne!(value, reference);
-    let [value, reference] = same(LogVersion::V5);
-    assert_eq!(value, reference);
+        });
+        assert_eq!(value, reference);
+        assert_eq!(value.prefix(), prefix);
+        assert_eq!(value.checksum(), checksum);
+    });
 }
 
 #[test]
-fn logs_before_versioned_names_keep_their_plain_names() {
-    let name = format!("log-{ID}.sqlite");
-    let stores = found(&[&name]);
-    assert_eq!(stores[0].component, Component::Log(LogOptions::UNVERSIONED));
-    assert_eq!(stores[0].file, name);
-    assert_eq!(stores[0].log_queue(), format!("logqueue-{ID}-"));
-    assert_eq!(
-        stores[0].component.file(stores[0].engine, stores[0].id),
-        name
-    );
+fn logs_from_before_63_stop_the_worker() {
+    let names = [
+        format!("log-{ID}.sqlite"),
+        format!("log2-V_2-{ID}.sqlite"),
+        format!("log2-V_3_LS_1-{ID}.sqlite"),
+        format!("log2-V_4_LS_2-{ID}.sqlite"),
+    ];
+    names.iter().for_each(|name| {
+        let bench = Bench::new(Setting::Simulated);
+        let listing: Listing = [name.as_str()].into_iter().collect();
+        assert_eq!(DiskStore::discovered(&bench, &listing), Err(RETIRED));
+        assert_eq!(bench.kinds()[1], "DiskStoreRetired");
+        assert_eq!(bench.severities()[1], Severity::Error);
+        assert_eq!(bench.details(1), [format!("Filename={name}")]);
+    });
 }
 
 #[test]
@@ -273,25 +209,23 @@ fn a_restored_queue_keeps_the_label_from_the_disk() {
 fn log_files_are_announced_like_upstream() {
     let bench = Bench::new(Setting::Simulated);
     let names = [
-        format!("log-{ID}.sqlite"),
         format!("log2-V_6-{ID}.sqlite"),
         format!("log2-V_9-{ID}.sqlite"),
         format!("other-{ID}.sqlite"),
     ];
     let listing: Listing = names.iter().map(String::as_str).collect();
     let stores = DiskStore::discovered(&bench, &listing).unwrap();
-    assert_eq!(stores.len(), 2);
+    assert_eq!(stores.len(), 1);
     assert_eq!(
         bench.kinds(),
         [
-            "DiskStoreUnversioned",
             "DiskStoreVersioned",
             "DiskStoreVersionedSuccess",
             "DiskStoreVersioned",
             "DiskStoreMalformedFilename",
         ]
     );
-    assert_eq!(bench.severities()[4], Severity::Warning);
+    assert_eq!(bench.severities()[3], Severity::Warning);
     assert_eq!(bench.details(0), [format!("Filename={}", names[0])]);
 }
 

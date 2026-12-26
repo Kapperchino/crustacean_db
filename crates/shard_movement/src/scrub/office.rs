@@ -1,16 +1,20 @@
-use std::ffi::CStr;
-
 use crustacean_core::{key::KeyRange, version::Version};
 use crustacean_runtime::{
     fault::Fault,
     host::{Hosted, Operation},
 };
+use crustacean_wire::greeting::ProtocolVersion;
 
 use crate::{
     database::Database,
     identity::Id,
     lease::Lease,
-    scrub::record::{Engine, Kind, Record, Stretch},
+    region_map::Portion,
+    scrub::{
+        archive::Archive,
+        deeds::Deeds,
+        record::{Engine, Kind},
+    },
     tuning::Switch,
 };
 
@@ -21,6 +25,23 @@ pub struct ScrubRules {
     pub retries: i32,
     pub bytes_per_second: i32,
     pub verbose: Switch,
+    pub kept: i32,
+    pub region_rows: i32,
+    pub region_bytes: i32,
+    pub release: u64,
+}
+
+impl ScrubRules {
+    pub fn portion(&self) -> Portion {
+        Portion {
+            rows: self.region_rows,
+            bytes: self.region_bytes,
+        }
+    }
+
+    pub fn release(&self) -> ProtocolVersion {
+        ProtocolVersion(self.release)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,11 +76,6 @@ pub struct Place<S> {
 pub enum Coverage {
     Partial,
     Complete,
-}
-
-pub struct Review {
-    pub released: Operation<()>,
-    pub coverage: Operation<Coverage>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -98,29 +114,31 @@ pub trait Office: Hosted {
     fn rules(&self) -> &ScrubRules;
     fn database(&self) -> &Self::Database;
 
-    fn resume(&self, lease: Lease) -> Operation<Vec<Record>>;
-    fn begin(&self, record: &Record, lease: Lease) -> Operation<Id>;
-    fn save(&self, record: &Record, lease: Lease, occasion: &'static CStr) -> Operation<()>;
-    fn withdraw(&self, kind: Kind, id: Id) -> Operation<()>;
-    fn prune(&self, kind: Kind, latest: Id);
-
-    fn note(&self, record: &Record) -> Operation<()>;
-    fn progress(&self, record: &Record, keys: &KeyRange) -> Operation<Vec<Stretch>>;
-    fn progress_on(&self, server: Id, record: &Record, keys: &KeyRange) -> Operation<Vec<Stretch>>;
-    fn coverage(&self, record: &Record, keys: &KeyRange) -> Operation<Coverage>;
-    fn coverage_on(&self, server: Id, record: &Record, keys: &KeyRange) -> Review;
+    fn is_enabled(&self) -> bool;
+    fn random_id(&self) -> Id;
 
     fn servers(&self) -> Operation<Vec<Self::Server>>;
     fn places(&self, keys: &KeyRange) -> Operation<Vec<Place<Self::Server>>>;
     fn engine(&self, server: &Self::Server) -> Operation<Result<Engine, Fault>>;
     fn examine(&self, server: &Self::Server, exam: &Exam) -> Operation<()>;
-    fn is_removed(&self, server: Id) -> Operation<bool>;
+}
 
-    fn key_servers(&self, transaction: &TransactionOf<Self>, keys: &KeyRange) -> Operation<Census>;
-    fn server_keys(
-        &self,
-        transaction: &TransactionOf<Self>,
-        server: Id,
-        keys: &KeyRange,
-    ) -> Operation<Property>;
+pub fn archive<O: Office>(office: &O) -> Archive<'_, O, O::Database> {
+    Archive {
+        host: office,
+        database: office.database(),
+        portion: office.rules().portion(),
+        release: office.rules().release(),
+    }
+}
+
+pub fn deeds<'a, O: Office>(
+    office: &'a O,
+    transaction: &'a TransactionOf<O>,
+) -> Deeds<'a, O, TransactionOf<O>> {
+    Deeds {
+        host: office,
+        transaction,
+        portion: office.rules().portion(),
+    }
 }

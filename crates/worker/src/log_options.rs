@@ -1,3 +1,4 @@
+use crustacean_core::error::ErrorCode;
 use crustacean_log::generation::SpillType;
 use crustacean_runtime::fault::Fault;
 use crustacean_storage::checksum::Checksum;
@@ -5,16 +6,13 @@ use crustacean_storage::checksum::Checksum;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(u32)]
 pub enum LogVersion {
-    V2 = 2,
-    V3 = 3,
-    V4 = 4,
     V5 = 5,
     V6 = 6,
     V7 = 7,
 }
 
 impl LogVersion {
-    const ALL: [Self; 6] = [Self::V2, Self::V3, Self::V4, Self::V5, Self::V6, Self::V7];
+    const ALL: [Self; 3] = [Self::V5, Self::V6, Self::V7];
 
     fn named(digit: &str) -> Option<Self> {
         Self::ALL
@@ -34,12 +32,14 @@ impl TryFrom<u32> for LogVersion {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u32)]
-pub enum LogServer {
-    Before61,
-    Before63,
-    Current,
+pub const RETIRED: Fault = Fault::genuine(ErrorCode::UNSUPPORTED_FORMAT_VERSION);
+const RETIRED_VERSIONS: [&str; 3] = ["2", "3", "4"];
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LogLabel {
+    Readable(LogOptions),
+    Retired,
+    Malformed,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -51,7 +51,6 @@ pub struct LogOptions {
 impl PartialEq for LogOptions {
     fn eq(&self, other: &Self) -> bool {
         self.version == other.version
-            && (self.spill == other.spill || self.version >= LogVersion::V5)
     }
 }
 
@@ -61,65 +60,42 @@ impl LogOptions {
         spill: None,
     };
 
-    pub const UNVERSIONED: Self = Self {
-        version: LogVersion::V2,
-        spill: Some(SpillType::Value),
-    };
-
-    pub fn parse(label: &str) -> Option<Self> {
-        Self::USUAL.amended(label)
-    }
-
-    fn amended(self, label: &str) -> Option<Self> {
+    fn amended(self, label: &str) -> LogLabel {
         let (key, rest) = eaten(label);
         let (value, rest) = eaten(rest);
         match (key, rest) {
-            ("", "") => Some(self),
-            ("V", _) => {
-                LogVersion::named(value).and_then(|version| Self { version, ..self }.amended(rest))
-            }
-            ("LS", _) => spill_named(value).and_then(|spill| {
+            ("", "") => LogLabel::Readable(self),
+            ("V", _) => match LogVersion::named(value) {
+                Some(version) => Self { version, ..self }.amended(rest),
+                None if RETIRED_VERSIONS.contains(&value) => LogLabel::Retired,
+                None => LogLabel::Malformed,
+            },
+            ("LS", _) => spill_named(value).map_or(LogLabel::Malformed, |spill| {
                 Self {
                     spill: Some(spill),
                     ..self
                 }
                 .amended(rest)
             }),
-            _ => None,
+            _ => LogLabel::Malformed,
         }
     }
 
     pub fn prefix(self) -> String {
-        let version = self.version as u32;
-        match self.version {
-            LogVersion::V2 => String::new(),
-            LogVersion::V3 | LogVersion::V4 => {
-                let spill = self.spill.map_or(0, |spill| spill as u32);
-                format!("V_{version}_LS_{spill}-")
-            }
-            LogVersion::V5 | LogVersion::V6 | LogVersion::V7 => format!("V_{version}-"),
-        }
+        format!("V_{}-", self.version as u32)
     }
 
     pub fn checksum(self) -> Checksum {
         match self.version {
-            LogVersion::V2 => Checksum::Lookup3,
-            LogVersion::V3 | LogVersion::V4 | LogVersion::V5 | LogVersion::V6 => Checksum::Crc32c,
+            LogVersion::V5 | LogVersion::V6 => Checksum::Crc32c,
             LogVersion::V7 => Checksum::Xxh3,
         }
     }
+}
 
-    pub fn server(self) -> Result<LogServer, Fault> {
-        match (self.version, self.spill) {
-            (LogVersion::V2, Some(SpillType::Reference)) => Err(Fault::violated(
-                "a log server of version 2 does not spill by reference",
-            )),
-            (LogVersion::V2, _) | (LogVersion::V3 | LogVersion::V4, Some(SpillType::Value)) => {
-                Ok(LogServer::Before61)
-            }
-            (LogVersion::V3 | LogVersion::V4, _) => Ok(LogServer::Before63),
-            (LogVersion::V5 | LogVersion::V6 | LogVersion::V7, _) => Ok(LogServer::Current),
-        }
+impl From<&str> for LogLabel {
+    fn from(label: &str) -> Self {
+        LogOptions::USUAL.amended(label)
     }
 }
 

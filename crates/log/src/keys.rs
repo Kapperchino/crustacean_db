@@ -1,13 +1,12 @@
 use bytes::Bytes;
 use crustacean_core::{error::ErrorCode, key::KeyRange, tag::Tag, version::Version};
 
-use crate::{
-    edition::{Records, Retention},
-    identity::LogId,
-};
+use crate::identity::LogId;
 
 pub const RECOVERY_LOCATION: &[u8] = b"recoveryLocation";
 pub const FORMAT: &[u8] = b"Format";
+pub const CURRENT_FORMAT: &[u8] = b"FoundationDB/LogServer/3/0";
+pub const NEXT_FORMAT: &[u8] = b"FoundationDB/LogServer/4/0";
 pub const ENCRYPTION_MODE: &[u8] = b"encryptionAtRestMode";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -113,19 +112,16 @@ impl Keys {
         Version(i64::from_be_bytes(encoded))
     }
 
-    pub fn everything(self, records: Records) -> impl Iterator<Item = KeyRange> {
+    pub fn everything(self) -> impl Iterator<Item = KeyRange> {
         let fields = Field::ALL
             .into_iter()
-            .filter(move |field| records.include(*field))
             .map(move |field| KeyRange::single(self.field(field)));
-        let location = (records.retention() == Retention::Referenced)
-            .then(|| KeyRange::single(self.join(RECOVERY_LOCATION, &[])));
-        let rows = records
-            .methods()
-            .iter()
+        let location = KeyRange::single(self.join(RECOVERY_LOCATION, &[]));
+        let rows = [Method::ByValue, Method::ByReference]
+            .into_iter()
             .map(move |method| KeyRange::starting_with(self.join(method.prefix(), &[])));
         fields
-            .chain(location)
+            .chain([location])
             .chain(rows)
             .chain([self.all_popped()])
     }

@@ -1,9 +1,10 @@
 use std::fmt;
 
+use bytes::Bytes;
 use crustacean_core::{error::ErrorCode, key::KeyRange};
 use crustacean_runtime::event::Value;
 
-use crate::{identity::Id, reasons::NOT_IMPLEMENTED, reports::printable};
+use crate::{identity::Id, reasons::NOT_IMPLEMENTED, reports::printable, scrub::subject::Subject};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(i32)]
@@ -111,6 +112,15 @@ pub struct Record {
     pub phase: Phase,
 }
 
+impl Record {
+    pub fn subject(&self) -> Subject {
+        Subject {
+            kind: self.kind,
+            id: self.id,
+        }
+    }
+}
+
 impl fmt::Display for Record {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
@@ -129,4 +139,5 @@ impl fmt::Display for Record {
 pub struct Stretch {
     pub keys: KeyRange,
     pub phase: Phase,
+    pub error: Bytes,
 }

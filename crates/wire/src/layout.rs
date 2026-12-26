@@ -77,14 +77,12 @@ impl Layout {
         usize::from(self.offsets[..self.slots][slot])
     }
 
-    pub fn entries(&self) -> impl Iterator<Item = u16> + '_ {
+    pub fn encoded(&self) -> Vec<u8> {
         [2 * (self.slots as u16 + 2), self.size as u16]
-            .into_iter()
-            .chain(self.offsets[..self.slots].iter().copied())
-    }
-
-    pub fn encoded_size(&self) -> usize {
-        2 * (self.slots + 2)
+            .iter()
+            .chain(&self.offsets[..self.slots])
+            .flat_map(|entry| entry.to_le_bytes())
+            .collect()
     }
 }
 

@@ -2,8 +2,6 @@
 #include "CrustaceanDatabase.h"
 #include "fdbclient/ReadYourWrites.h"
 
-struct StorageServerInterface;
-
 class CrustaceanMoveTransaction {
 public:
 	virtual ~CrustaceanMoveTransaction() {}
@@ -15,7 +13,13 @@ public:
 	virtual Future<RangeResult> getRange(const KeySelector& begin,
 	                                     const KeySelector& end,
 	                                     GetRangeLimits,
-	                                     Snapshot) = 0;
+	                                     Snapshot,
+	                                     Reverse) = 0;
+	virtual Future<RangeResult> properties(const KeySelector& begin,
+	                                       const KeySelector& end,
+	                                       GetRangeLimits,
+	                                       Snapshot,
+	                                       Reverse) = 0;
 	virtual Future<Version> getReadVersion() = 0;
 	virtual void set(KeyRef, ValueRef) = 0;
 	virtual void clear(KeyRangeRef) = 0;
@@ -27,7 +31,6 @@ public:
 	virtual Future<Void> onError(const Error&) = 0;
 	virtual void reset() = 0;
 	virtual Future<Void> watch(const Key&) = 0;
-	virtual Future<Void> readTwins(std::map<UID, StorageServerInterface>*) = 0;
 };
 
 CrustaceanMoveTransaction* toCrustacean(Transaction*);

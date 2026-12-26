@@ -24,23 +24,7 @@ uint64_t crustacean_worker_snapshots_take(const CrustaceanWorkerAlbum&,
                                           CrustaceanCompletion);
 }
 
-namespace {
-
-Future<int> copied(CrustaceanKey payload, UID id, CrustaceanKey folder, CrustaceanKey role) {
-	auto command = std::make_shared<ExecCmdValueString>(toRef(payload));
-	return holdWhile(command, execHelper(command.get(), id, crustaceanWorkerText(folder), crustaceanWorkerText(role)));
-}
-
-} // namespace
-
 extern "C" {
-CrustaceanOperation* crustacean_worker_snapshot_copy(uint64_t first,
-                                                     uint64_t second,
-                                                     CrustaceanKey role,
-                                                     CrustaceanKey payload,
-                                                     CrustaceanKey folder) {
-	return toOperation(guarded([&] { return copied(payload, UID(first, second), folder, role); }));
-}
 void crustacean_worker_snapshot_print_versions() {
 	printStorageVersionInfo();
 }

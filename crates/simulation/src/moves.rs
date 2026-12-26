@@ -86,10 +86,8 @@ unsafe extern "C-unwind" {
     fn crustacean_mover_enabled(mover: *mut RawMover) -> i32;
     fn crustacean_mover_take(mover: *mut RawMover, stage: Stage) -> *mut RawOperation;
     fn crustacean_mover_release(mover: *mut RawMover, stage: Stage);
-    fn crustacean_mover_load_twins(
-        mover: *mut RawMover,
-        transaction: *mut RawTransaction,
-    ) -> *mut RawOperation;
+    fn crustacean_mover_adopt_twin(mover: *mut RawMover, server: Id, listing: Items<u8>)
+    -> Outcome;
     fn crustacean_mover_twin(mover: *mut RawMover, server: Id) -> *mut RawServer;
     fn crustacean_mover_announce(mover: *mut RawMover);
     fn crustacean_mover_halt(mover: *mut RawMover) -> *mut RawOperation;
@@ -114,7 +112,6 @@ unsafe extern "C-unwind" {
         value: Items<u8>,
         retired: *mut MaybeUninit<RawRetired>,
     ) -> Outcome;
-    fn crustacean_twin_entry(server: Id, twin: Id) -> RawEntry;
     fn crustacean_metadata_entry(server: Id) -> RawEntry;
     fn crustacean_metadata_key(server: Id) -> *mut c_void;
     fn crustacean_hashed_order(
@@ -278,8 +275,9 @@ impl Mover for FlowMover {
         unsafe { crustacean_server_id(server.raw()) }
     }
 
-    fn load_twins(&self, transaction: &FlowTransaction) -> Operation<()> {
-        finished(unsafe { crustacean_mover_load_twins(self.raw(), transaction.raw()) })
+    fn adopt_twin(&self, server: Id, listing: &Bytes) -> Result<(), Fault> {
+        let listing = Items::from(listing.as_ref());
+        unsafe { crustacean_mover_adopt_twin(self.raw(), server, listing) }.finished()
     }
 
     fn twin(&self, server: Id) -> Option<FlowServer> {
@@ -360,10 +358,6 @@ impl Mover for FlowMover {
 
     fn halt_distribution(&self) -> Operation<()> {
         finished(unsafe { crustacean_mover_halt(self.raw()) })
-    }
-
-    fn twin_entry(&self, server: Id, twin: Id) -> Boundary {
-        entry(unsafe { crustacean_twin_entry(server, twin) })
     }
 
     fn metadata_entry(&self, server: Id) -> Boundary {

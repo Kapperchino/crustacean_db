@@ -22,7 +22,6 @@ use crustacean_storage::excerpt::Extent;
 
 use crate::{
     arrivals::Arrivals,
-    edition::Stops,
     entry::Entry,
     harvest::Harvest,
     identity::LogId,
@@ -187,7 +186,7 @@ impl<H: Host> Drop for Generation<H> {
         if !self.shared.terminated.get() {
             self.erase();
         }
-        self.sessions.abandon(self.shared.edition.abandonment);
+        self.sessions.abandon(ErrorCode::TIMED_OUT);
     }
 }
 
@@ -245,11 +244,9 @@ impl<H: Host> Generation<H> {
 
     pub fn stop(&self) {
         if !self.stopped.is_settled() {
-            if self.shared.edition.stops == Stops::Reported {
-                self.shared.host.report(
-                    Event::new(Severity::Debug, c"StoppingTLog").detail(c"LogId", self.settings.id),
-                );
-            }
+            self.shared.host.report(
+                Event::new(Severity::Debug, c"StoppingTLog").detail(c"LogId", self.settings.id),
+            );
             self.stopped.settle(Ok(()));
         }
     }
@@ -266,7 +263,7 @@ impl<H: Host> Generation<H> {
         );
         assert!(!shared.bytes.is_overdrawn());
         self.keys()
-            .everything(shared.edition.records)
+            .everything()
             .for_each(|range| shared.storage.clear(&range));
     }
 

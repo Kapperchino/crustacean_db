@@ -1,12 +1,17 @@
+pub mod archive;
 pub mod budget;
 pub mod comparison;
+pub mod deeds;
 pub mod desk;
 pub mod errand;
 pub mod locations;
 pub mod office;
 pub mod record;
+pub mod registry;
 pub mod replicas;
 pub mod servers;
+pub mod stored;
+pub mod subject;
 pub mod throttle;
 pub mod undertaking;
 pub mod workforce;

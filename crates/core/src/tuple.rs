@@ -5,6 +5,7 @@ use crate::error::ErrorCode;
 const BYTES: u8 = 0x01;
 const STRING: u8 = 0x02;
 const ZERO: u8 = 0x14;
+const SINGLE: u8 = 0x20;
 const REAL: u8 = 0x21;
 
 fn string_len(packed: &[u8], from: usize) -> Option<usize> {
@@ -32,7 +33,7 @@ fn element_len(packed: &[u8]) -> Option<usize> {
         0x0b => packed.get(1).map(|len| 2 + usize::from(!len)),
         0x0c..=0x1c => Some(1 + usize::from(code.abs_diff(0x14))),
         0x1d => packed.get(1).map(|len| 2 + usize::from(*len)),
-        0x20 => Some(5),
+        SINGLE => Some(5),
         REAL => Some(9),
         0x30 => Some(17),
         0x32 => Some(11),
@@ -159,6 +160,20 @@ fn ordered<const SIZE: usize>(digits: &[u8]) -> Option<[u8; SIZE]> {
     Some(digits)
 }
 
+pub fn single(element: &[u8]) -> Option<f32> {
+    match element {
+        [SINGLE, digits @ ..] => ordered(digits).map(f32::from_be_bytes),
+        _ => None,
+    }
+}
+
+pub fn real(element: &[u8]) -> Option<f64> {
+    match element {
+        [REAL, digits @ ..] => ordered(digits).map(f64::from_be_bytes),
+        _ => None,
+    }
+}
+
 fn stamp(digits: &[u8]) -> Option<String> {
     let version = i64::from_be_bytes(digits.get(..8)?.try_into().ok()?);
     let batch = i16::from_be_bytes(digits.get(8..10)?.try_into().ok()?);
@@ -175,8 +190,8 @@ fn described_element(element: &Bytes) -> Option<String> {
         BYTES => text(element).map(|text| format!("'{}'", printable(&text))),
         STRING => text(element).map(|text| format!("u'{}'", printable(&text))),
         0x0c..=0x1c => integer(element).map(|number| number.to_string()),
-        0x20 => ordered(digits).map(|digits| format!("{:.6}", f32::from_be_bytes(digits))),
-        REAL => ordered(digits).map(|digits| format!("{:.6}", f64::from_be_bytes(digits))),
+        SINGLE => single(element).map(|number| format!("{number:.6}")),
+        REAL => real(element).map(|number| format!("{number:.6}")),
         0x26 => Some("false".into()),
         0x27 => Some("true".into()),
         0x33 => stamp(digits),

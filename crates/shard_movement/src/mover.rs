@@ -12,7 +12,7 @@ use crustacean_runtime::{
 use futures::future::try_join_all;
 
 use crate::{
-    database::{Database, Isolation, Privilege, Selection, Transaction},
+    database::{Database, Direction, Isolation, Privilege, Selection, Transaction},
     identity::{Id, describe},
     jobs::Job,
     keyspace::{SERVER_LIST, SERVER_TAGS, all_under, owned_by},
@@ -95,7 +95,7 @@ pub trait Mover: Hosted {
     fn permit(&self, stage: Stage) -> Operation<Self::Permit>;
     fn server(&self, listing: &Bytes) -> Result<Self::Server, Fault>;
     fn server_id(&self, server: &Self::Server) -> Id;
-    fn load_twins(&self, transaction: &<Self::Database as Database>::Transaction) -> Operation<()>;
+    fn adopt_twin(&self, server: Id, listing: &Bytes) -> Result<(), Fault>;
     fn twin(&self, server: Id) -> Option<Self::Server>;
     fn shard_version(
         &self,
@@ -110,7 +110,6 @@ pub trait Mover: Hosted {
     fn encode_checkpoint(&self, checkpoint: &Checkpoint) -> Bytes;
     fn retire_checkpoint(&self, value: &Bytes) -> Result<Retired, Fault>;
     fn halt_distribution(&self) -> Operation<()>;
-    fn twin_entry(&self, server: Id, twin: Id) -> Boundary;
     fn metadata_entry(&self, server: Id) -> Boundary;
     fn metadata_key(&self, server: Id) -> Bytes;
     fn hashed_order(&self, servers: &[Id]) -> Vec<Id>;
@@ -167,6 +166,7 @@ pub fn everything(prefix: &'static [u8], isolation: Isolation) -> Selection {
         rows: None,
         bytes: None,
         isolation,
+        direction: Direction::Forward,
     }
 }
 

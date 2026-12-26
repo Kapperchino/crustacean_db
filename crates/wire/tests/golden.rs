@@ -55,9 +55,11 @@ impl Golden {
 
     fn message<M: Identified + Member + PartialEq + Debug>(&mut self, name: &str, expected: M) {
         let recorded = self.recorded.remove(name).unwrap();
+        let recorded_len = recorded.len();
         assert_eq!(decode::<M>(recorded).unwrap(), expected, "{name} from C++");
         let encoded = encode(&expected).finish();
         assert_eq!(encoded.len() % 8, 0, "{name}");
+        assert!(encoded.len() <= recorded_len, "{name}");
         let hex: String = encoded.iter().map(|byte| format!("{byte:02x}")).collect();
         self.encoded.push(format!("{name} {hex}\n"));
         assert_eq!(decode::<M>(encoded).unwrap(), expected, "{name} from Rust");

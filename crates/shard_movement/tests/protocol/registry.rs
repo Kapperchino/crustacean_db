@@ -17,10 +17,10 @@ use crustacean_runtime::{
     priority::Priority,
 };
 use crustacean_shard_movement::{
-    database::{Blank, Database, Dialect, Isolation, Privilege, Selection, Transaction},
+    database::{Blank, Database, Dialect, Direction, Isolation, Privilege, Selection, Transaction},
     identity::Id,
     jobs::Crew,
-    keyspace::SERVER_KEYS,
+    keyspace::{AUDIT_RANGES, AUDIT_SERVERS, SERVER_KEYS},
     mover::{MoveRules, Mover, Readiness, Stage},
     partition::span,
     placement::{Holding, Naming, Placement, TagBook},
@@ -29,7 +29,10 @@ use crustacean_shard_movement::{
     salvage::Janitor,
     tuning::Switch,
 };
-use futures::{FutureExt, future::LocalBoxFuture};
+use futures::{
+    FutureExt,
+    future::{LocalBoxFuture, ready},
+};
 
 use crate::{clock::Clock, dice::Dice};
 
@@ -44,6 +47,7 @@ struct Commit {
 
 struct Shelf {
     rows: Rc<Table>,
+    progress: Rc<Table>,
     version: Version,
     commits: Vec<Commit>,
     records: BTreeMap<u64, MoveRecord>,
@@ -59,6 +63,8 @@ struct Registry {
     shelf: RefCell<Shelf>,
     crew: Crew,
     enabled: Cell<bool>,
+    tampered: Cell<bool>,
+    twins: RefCell<BTreeMap<Id, Bytes>>,
     pace: u64,
 }
 
@@ -66,6 +72,11 @@ struct Registry {
 pub struct FakeMover(Rc<Registry>);
 
 pub struct FakePermit(FakeMover);
+
+fn holds_progress(rows: &Table) -> bool {
+    let is_progress = |key: &Bytes| key.starts_with(AUDIT_RANGES) || key.starts_with(AUDIT_SERVERS);
+    rows.keys().any(is_progress)
+}
 
 impl Drop for FakePermit {
     fn drop(&mut self) {
@@ -118,6 +129,7 @@ impl FakeMover {
             rules,
             shelf: RefCell::new(Shelf {
                 rows: Rc::new(rows),
+                progress: Rc::default(),
                 version: Version(1),
                 commits: Vec::new(),
                 records: BTreeMap::new(),
@@ -127,6 +139,8 @@ impl FakeMover {
             }),
             crew: Crew::default(),
             enabled: Cell::new(true),
+            tampered: Cell::new(false),
+            twins: RefCell::default(),
         }));
         mover.note_holdings(f64::NEG_INFINITY);
         mover
@@ -147,6 +161,32 @@ impl FakeMover {
         };
         let written = self.apply(&[Write::Set(row)]);
         written.expect("the registry takes the row");
+    }
+
+    pub fn erase(&self, key: Bytes) {
+        let erased = self.apply(&[Write::Clear(KeyRange::single(key))]);
+        erased.expect("the registry gives up the row");
+    }
+
+    pub fn tamper(&self, place: usize, stranger: Id) {
+        self.0.tampered.set(true);
+        let placement = self.placement(place);
+        let sources = placement.sources.into_iter().chain([stranger]);
+        let sources: Vec<Id> = sources.collect();
+        let book = TagBook::new(Naming::Servers, &[]);
+        let tampered = book.encode(&sources, &placement.destinations);
+        let map = RegionMap::key_servers();
+        let next = self.0.cells.get(place + 1).map(|key| {
+            let value = Self::value_at(&self.rows(), &map, key);
+            (map.place(key), value)
+        });
+        next.iter().for_each(|(key, value)| self.write(key, value));
+        let tampered = tampered.expect("plain placements need no tags");
+        self.write(&map.place(&self.0.cells[place]), &tampered);
+    }
+
+    pub fn adopted(&self) -> BTreeMap<Id, Bytes> {
+        self.0.twins.borrow().clone()
     }
 
     pub fn kill(&self, server: Id) {
@@ -186,6 +226,14 @@ impl FakeMover {
         let (first, place) = (map.place(&Bytes::new()), map.place(key));
         let found = rows.range(first..=place).next_back();
         found.map(|(_, value)| value.clone()).unwrap_or_default()
+    }
+
+    pub fn erased_progress(&self, map: &RegionMap, keys: &KeyRange) -> Vec<Bytes> {
+        let progress = self.0.shelf.borrow().progress.clone();
+        let cells = self.0.cells.iter().filter(|key| keys.contains(key));
+        cells
+            .map(|key| Self::value_at(&progress, map, key))
+            .collect()
     }
 
     fn book(&self, rows: &Table) -> TagBook {
@@ -245,7 +293,10 @@ impl FakeMover {
                 .copied()
                 .filter(|server| self.held(&rows, *server, place).is_assigned())
                 .collect();
-            assert_eq!(placed, holding, "both maps agree at place {place}");
+            assert!(
+                self.0.tampered.get() || placed == holding,
+                "both maps agree at place {place}"
+            );
         });
     }
 
@@ -297,6 +348,9 @@ impl FakeMover {
         let version = {
             let mut shelf = self.0.shelf.borrow_mut();
             shelf.version = Version(shelf.version.0 + 1);
+            if holds_progress(&before) && !holds_progress(&rows) {
+                shelf.progress = before.clone();
+            }
             shelf.rows = Rc::new(rows);
             let version = shelf.version;
             shelf.commits.push(Commit {
@@ -315,7 +369,10 @@ impl FakeMover {
                     .iter()
                     .filter(|id| !old.sources.contains(id))
                     .for_each(|id| {
-                        assert!(self.has_fetched(*id, place), "a new owner has the data");
+                        assert!(
+                            self.0.tampered.get() || self.has_fetched(*id, place),
+                            "a new owner has the data"
+                        );
                     });
             }
         });
@@ -480,23 +537,28 @@ impl Transaction for FakeTransaction {
             place_of(&keys, &selection.end),
         );
         let limit = selection.rows.map_or(usize::MAX, |rows| rows as usize);
-        let found: Vec<Boundary> = keys[begin.min(end)..end]
+        let held = &keys[begin.min(end)..end];
+        let taken: Vec<&Bytes> = match selection.direction {
+            Direction::Forward => held.iter().take(limit).collect(),
+            Direction::Backward => held.iter().rev().take(limit).collect(),
+        };
+        let found: Vec<Boundary> = taken
             .iter()
-            .take(limit)
             .map(|key| Boundary {
-                key: key.clone(),
-                value: view[key].clone(),
+                key: Bytes::clone(key),
+                value: view[*key].clone(),
             })
             .collect();
         if selection.isolation == Isolation::Serializable {
-            let first = found.first().map(|row| &row.key);
-            let least = first.unwrap_or(&selection.begin.key);
-            let last = found.last().map(|row| &row.key);
-            let most = last.unwrap_or(&selection.end.key);
-            let least = least.min(&selection.begin.key);
-            let most = match found.len() == limit {
-                true => most,
-                false => most.max(&selection.end.key),
+            let least = taken.iter().min().copied().unwrap_or(&selection.begin.key);
+            let most = taken.iter().max().copied().unwrap_or(&selection.end.key);
+            let (least, most) = match (found.len() == limit, selection.direction) {
+                (true, Direction::Forward) => (least.min(&selection.begin.key), most),
+                (true, Direction::Backward) => (least, most.max(&selection.end.key)),
+                (false, _) => (
+                    least.min(&selection.begin.key),
+                    most.max(&selection.end.key),
+                ),
             };
             self.guard(span(least, &successor(most)));
         }
@@ -507,13 +569,15 @@ impl Transaction for FakeTransaction {
     }
 
     fn read_version(&self) -> Operation<Version> {
+        let is_known = self.draft.borrow().snapshot.is_some();
         self.view();
         let draft = self.draft.borrow();
         let version = draft.snapshot.as_ref().map(|snapshot| snapshot.version);
-        self.mover
-            .0
-            .clock
-            .soon(version.expect("the view was taken"))
+        let version = version.expect("the view was taken");
+        match is_known {
+            true => ready(Ok(version)).boxed_local(),
+            false => self.mover.0.clock.soon(version),
+        }
     }
 
     fn set(&self, key: &Bytes, value: &Bytes) {
@@ -661,8 +725,9 @@ impl Mover for FakeMover {
         *server
     }
 
-    fn load_twins(&self, _transaction: &FakeTransaction) -> Operation<()> {
-        self.0.clock.soon(())
+    fn adopt_twin(&self, server: Id, listing: &Bytes) -> Result<(), Fault> {
+        self.0.twins.borrow_mut().insert(server, listing.clone());
+        Ok(())
     }
 
     fn twin(&self, _server: Id) -> Option<Id> {
@@ -718,13 +783,6 @@ impl Mover for FakeMover {
 
     fn halt_distribution(&self) -> Operation<()> {
         self.0.clock.soon(())
-    }
-
-    fn twin_entry(&self, server: Id, twin: Id) -> Boundary {
-        Boundary {
-            key: [b"\xff/tss/".as_slice(), &server.encoded()].concat().into(),
-            value: Bytes::copy_from_slice(&twin.encoded()),
-        }
     }
 
     fn metadata_entry(&self, server: Id) -> Boundary {

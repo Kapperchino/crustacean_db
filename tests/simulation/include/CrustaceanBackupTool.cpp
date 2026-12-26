@@ -30,6 +30,24 @@ static Optional<std::string> keyFileOf(const CrustaceanBackupPlace& place) {
 	                           : Optional<std::string>();
 }
 
+enum class CrustaceanToolSecret : int32_t { Certificates, Authorities, Password, Key, Peers };
+
+static FDBNetworkOptions::Option toNetworkOption(CrustaceanToolSecret secret) {
+	switch (secret) {
+	case CrustaceanToolSecret::Certificates:
+		return FDBNetworkOptions::TLS_CERT_PATH;
+	case CrustaceanToolSecret::Authorities:
+		return FDBNetworkOptions::TLS_CA_PATH;
+	case CrustaceanToolSecret::Password:
+		return FDBNetworkOptions::TLS_PASSWORD;
+	case CrustaceanToolSecret::Key:
+		return FDBNetworkOptions::TLS_KEY_PATH;
+	case CrustaceanToolSecret::Peers:
+		return FDBNetworkOptions::TLS_VERIFY_PEERS;
+	}
+	UNREACHABLE();
+}
+
 extern "C" {
 CrustaceanProxyUid crustacean_tool_agent_id() {
 	return toCrustacean(nondeterministicRandom()->randomUniqueID());
@@ -53,12 +71,8 @@ Standalone<StringRef>* crustacean_tool_time_format() {
 }
 void crustacean_tool_trace(CrustaceanToolDesk* desk) {
 	if (desk->traces) {
-		openTraceFile({},
-		              TRACE_DEFAULT_ROLL_SIZE,
-		              TRACE_DEFAULT_MAX_LOGS_SIZE,
-		              desk->traceDirectory,
-		              "trace",
-		              desk->traceGroup);
+		openTraceFile(
+		    {}, TRACE_DEFAULT_ROLL_SIZE, TRACE_DEFAULT_MAX_LOGS_SIZE, desk->traceDirectory, "trace", desk->traceGroup);
 	}
 }
 CrustaceanOutcome crustacean_tool_connect(CrustaceanKey path) {
@@ -80,11 +94,13 @@ DatabaseContext* crustacean_tool_join(CrustaceanToolDesk* desk, CrustaceanKey pa
 		    .getReference()
 		    .extractPtr();
 	} catch (Error& error) {
-		*reason = told(format("ERROR: %s\nERROR: Unable to connect to cluster from `%s'\n",
-		                      error.what(),
-		                      file->getLocation().c_str()));
+		*reason = told(format(
+		    "ERROR: %s\nERROR: Unable to connect to cluster from `%s'\n", error.what(), file->getLocation().c_str()));
 		return nullptr;
 	}
+}
+CrustaceanOutcome crustacean_tool_protect(CrustaceanToolSecret secret, CrustaceanKey value) {
+	return attempted([&] { setNetworkOption(toNetworkOption(secret), toRef(value)); });
 }
 CrustaceanTaskBucket crustacean_tool_files() {
 	return describeAgent(FileBackupAgent());
@@ -137,8 +153,8 @@ Standalone<StringRef>* crustacean_tool_version() {
 	return told(FDB_VT_VERSION);
 }
 Standalone<StringRef>* crustacean_tool_locality(DatabaseContext* database) {
-	return told(json_spirit::write_string(
-	    json_spirit::mValue(database->clientLocality.toJSON<json_spirit::mObject>())));
+	return told(
+	    json_spirit::write_string(json_spirit::mValue(database->clientLocality.toJSON<json_spirit::mObject>())));
 }
 CrustaceanToolRequests crustacean_tool_requests() {
 	const S3BlobStoreEndpoint::Stats& stats = S3BlobStoreEndpoint::s_stats;

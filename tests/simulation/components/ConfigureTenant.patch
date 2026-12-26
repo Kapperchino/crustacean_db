@@ -1,0 +1,48 @@
+--- x/metacluster/include/metacluster/ConfigureTenant.actor.h
++++ x/metacluster/include/metacluster/ConfigureTenant.actor.h
+@@ -35,10 +35,14 @@
+ #include "metacluster/MetaclusterTypes.h"
+ #include "metacluster/UpdateTenantGroups.actor.h"
+ 
++#ifdef CRUSTACEAN
++#include "CrustaceanMetaclusterLand.h"
++#endif
+ #include "flow/actorcompiler.h" // has to be last include
+ 
+ namespace metacluster {
+ 
++#ifndef CRUSTACEAN
+ namespace internal {
+ template <class DB>
+ struct ConfigureTenantImpl {
+@@ -271,8 +275,30 @@
+ 	state internal::ConfigureTenantImpl<DB> impl(db, name, lockState, lockId);
+ 	wait(impl.run());
+ 	return Void();
++}
++
++#else
++template <class DB>
++Future<Void> configureTenant(Reference<DB> db,
++                             TenantName name,
++                             std::map<Standalone<StringRef>, Optional<Value>> configurationParameters,
++                             IgnoreCapacityLimit ignoreCapacityLimit) {
++	return crustaceanConfigureAssigned(new CrustaceanMetaclusterLand<DB>(db),
++	                                   name,
++	                                   configurationParameters,
++	                                   ignoreCapacityLimit ? CrustaceanCapacityRule::Waived
++	                                                       : CrustaceanCapacityRule::Binding);
+ }
+ 
++template <class DB>
++Future<Void> changeTenantLockState(Reference<DB> db,
++                                   TenantName name,
++                                   TenantAPI::TenantLockState lockState,
++                                   UID lockId) {
++	return crustaceanLockAssigned(new CrustaceanMetaclusterLand<DB>(db), name, lockState, lockId);
++}
++#endif
++
+ } // namespace metacluster
+ 
+ #include "flow/unactorcompiler.h"

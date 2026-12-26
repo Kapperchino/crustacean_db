@@ -50,7 +50,6 @@ static_assert(sizeof(CrustaceanLease) == sizeof(MoveKeysLock));
 namespace {
 
 using Text = Standalone<StringRef>;
-using TwinMap = KeyBackedMap<UID, UID>;
 using MetadataMap = KeyBackedObjectMap<UID, StorageMetadataType, decltype(IncludeVersion())>;
 
 std::set<UID> toIdSet(const CrustaceanMoveIds& ids) {
@@ -218,8 +217,8 @@ CrustaceanOperation* crustacean_mover_take(CrustaceanMover* mover, int32_t stage
 void crustacean_mover_release(CrustaceanMover* mover, int32_t stage) {
 	mover->locks[stage]->release();
 }
-CrustaceanOperation* crustacean_mover_load_twins(CrustaceanMover* mover, CrustaceanMoveTransaction* transaction) {
-	return toOperation(transaction->readTwins(mover->twins));
+CrustaceanOutcome crustacean_mover_adopt_twin(CrustaceanMover* mover, CrustaceanId server, CrustaceanKey listing) {
+	return attempted([&] { (*mover->twins)[toId(server)] = decodeServerListValue(toRef(listing)); });
 }
 StorageServerInterface* crustacean_mover_twin(CrustaceanMover* mover, CrustaceanId server) {
 	auto twin = mover->twins->find(toId(server));
@@ -316,9 +315,6 @@ CrustaceanOutcome crustacean_checkpoint_retire(CrustaceanKey value, CrustaceanRe
 			         new Text(checkpointValue(checkpoint)),
 			         new Text(StringRef(checkpoint.toString())) };
 	});
-}
-CrustaceanEntry crustacean_twin_entry(CrustaceanId server, CrustaceanId twin) {
-	return toEntry(TwinMap(tssMappingKeys.begin).packKey(toId(server)), TupleCodec<UID>::pack(toId(twin)));
 }
 CrustaceanEntry crustacean_metadata_entry(CrustaceanId server) {
 	StorageMetadataType metadata(StorageMetadataType::currentTime());

@@ -17,6 +17,10 @@ struct CrustaceanScrubRules {
 	int32_t retries;
 	int32_t bytesPerSecond;
 	int32_t verbose;
+	int32_t kept;
+	int32_t regionRows;
+	int32_t regionBytes;
+	uint64_t release;
 };
 struct CrustaceanScrubOrder {
 	int32_t kind;

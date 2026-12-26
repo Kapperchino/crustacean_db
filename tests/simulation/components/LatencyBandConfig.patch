@@ -1,0 +1,54 @@
+--- x/fdbserver/LatencyBandConfig.cpp
++++ x/fdbserver/LatencyBandConfig.cpp
+@@ -35,6 +35,11 @@
+ 	return bands == r.bands;
+ };
+ 
++#ifdef CRUSTACEAN
++void LatencyBandConfig::RequestConfig::fromJson(JSONDoc) {}
++void LatencyBandConfig::ReadConfig::fromJson(JSONDoc) {}
++void LatencyBandConfig::CommitConfig::fromJson(JSONDoc) {}
++#else
+ void LatencyBandConfig::RequestConfig::fromJson(JSONDoc json) {
+ 	json_spirit::mArray bandsArray;
+ 	if (json.get("bands", bandsArray)) {
+@@ -56,12 +61,15 @@
+ 	}
+ }
+ 
++#endif
++
+ bool LatencyBandConfig::ReadConfig::isEqual(RequestConfig const& r) const {
+ 	ReadConfig const& other = static_cast<ReadConfig const&>(r);
+ 	return RequestConfig::isEqual(r) && maxReadBytes == other.maxReadBytes &&
+ 	       maxKeySelectorOffset == other.maxKeySelectorOffset;
+ }
+ 
++#ifndef CRUSTACEAN
+ void LatencyBandConfig::CommitConfig::fromJson(JSONDoc json) {
+ 	RequestConfig::fromJson(json);
+ 
+@@ -71,11 +79,14 @@
+ 	}
+ }
+ 
++#endif
++
+ bool LatencyBandConfig::CommitConfig::isEqual(RequestConfig const& r) const {
+ 	CommitConfig const& other = static_cast<CommitConfig const&>(r);
+ 	return RequestConfig::isEqual(r) && maxCommitBytes == other.maxCommitBytes;
+ }
+ 
++#ifndef CRUSTACEAN
+ Optional<LatencyBandConfig> LatencyBandConfig::parse(ValueRef configurationString) {
+ 	Optional<LatencyBandConfig> config;
+ 	if (configurationString.size() == 0) {
+@@ -117,6 +128,8 @@
+ 	return config;
+ }
+ 
++#endif
++
+ bool LatencyBandConfig::operator==(LatencyBandConfig const& r) const {
+ 	return grvConfig == r.grvConfig && readConfig == r.readConfig && commitConfig == r.commitConfig;
+ }

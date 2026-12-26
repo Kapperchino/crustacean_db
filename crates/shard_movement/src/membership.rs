@@ -31,6 +31,7 @@ use crate::{
     reasons::RECRUITMENT_FAILED,
     region_map::{Boundary, Portion, RegionMap, Rows},
     tuning::Switch,
+    twins::twin_entry,
     wire::{Reader, SERVER_TAG, Writer},
 };
 
@@ -207,7 +208,7 @@ async fn enroll_once<M: Mover>(
             let badges: Vec<Badge> = badges.collect::<Result<_, _>>()?;
             let mut badges = badges.into_iter();
             let badge = badges.find(|badge| badge.server == pair).ok_or(REFUSED)?;
-            write(transaction, &mover.twin_entry(pair, id));
+            write(transaction, &twin_entry(pair, id));
             badge.tag
         }
         None => {
@@ -234,7 +235,7 @@ async fn enroll_once<M: Mover>(
             transaction.guard_writes(&claimed);
             if mover.rules().mirrored_twins.is_on() {
                 warn_of_mirrors(mover);
-                write(transaction, &mover.twin_entry(id, id));
+                write(transaction, &twin_entry(id, id));
             }
             tag
         }
@@ -418,10 +419,10 @@ impl<M: Mover> Registrar<M> {
         match (mover.rules().mirrored_twins, self.order.pair) {
             (Switch::On, _) => {
                 warn_of_mirrors(mover);
-                erase(transaction, mover.twin_entry(server, server).key);
+                erase(transaction, twin_entry(server, server).key);
             }
             (Switch::Off, Some(pair)) => {
-                erase(transaction, mover.twin_entry(pair, server).key);
+                erase(transaction, twin_entry(pair, server).key);
                 let quarantine = owned_by(TWIN_QUARANTINE, server);
                 let quarantined = transaction.get(&quarantine).await?;
                 quarantined

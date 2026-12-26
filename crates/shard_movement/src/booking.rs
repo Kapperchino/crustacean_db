@@ -26,8 +26,9 @@ use crate::{
     region_map::{Region, RegionMap, covered},
     reports::{spell_range, spell_ranges},
     salvage::{Salvage, Shard, clean_up, clear_shard, shards},
-    transfer::{Twins, all_succeed, holding},
+    transfer::{all_succeed, holding},
     tuning::Switch,
+    twins::Twins,
 };
 
 const PAUSE: f64 = 1.0;
@@ -187,7 +188,9 @@ impl<M: Mover> Clerk<M> {
     async fn book(&mut self, transaction: &TransactionOf<M>) -> Result<Step, Fault> {
         let mover = self.mover.clone();
         let whole_range = self.keys().clone();
-        self.twins.load(&mover, transaction).await?;
+        self.twins
+            .load(&mover, transaction, Dialect::ReadsItsWrites)
+            .await?;
         let team = self.order.shipment.team.clone();
         let listed = listings(transaction, team.iter().copied()).await?;
         listed

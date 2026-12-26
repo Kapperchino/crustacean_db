@@ -2,54 +2,14 @@ use bytes::Bytes;
 use crustacean_backup::database::Privilege;
 use crustacean_core::error::ErrorCode;
 use crustacean_runtime::{crew::Crew, fault::Fault};
+use crustacean_tenancy::{
+    deed::Deed, kind::confirm_kind, registration::ClusterKind, stored::stored,
+};
 
 use crate::{
     cluster::DataCluster,
-    metadata::{REGISTRATION, TENANT_MODE, cluster_connection, cluster_entry, stored},
-    office::Deed,
-    registration::{ClusterKind, Registration, RegistrationEntry},
+    metadata::{cluster_connection, cluster_entry},
 };
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Tenancy {
-    Disabled,
-    Enabled,
-}
-
-impl Tenancy {
-    const MODES: i32 = 3;
-
-    fn stored(value: Option<&Bytes>) -> Self {
-        let number = value
-            .and_then(|value| std::str::from_utf8(value).ok())
-            .and_then(|text| text.trim_ascii_start().parse::<i32>().ok());
-        match number {
-            Some(mode) if (1..Self::MODES).contains(&mode) => Self::Enabled,
-            _ => Self::Disabled,
-        }
-    }
-}
-
-pub async fn registered<X: Deed>(transaction: &X) -> Result<Option<Registration>, Fault> {
-    transaction
-        .property(REGISTRATION)
-        .await?
-        .map(|value| stored::<RegistrationEntry>(&value)?.try_into())
-        .transpose()
-}
-
-pub async fn confirm_kind<X: Deed>(transaction: X, expected: ClusterKind) -> Result<(), Fault> {
-    let mode = transaction.defer(TENANT_MODE);
-    let registration = registered(&transaction).await?;
-    let kind = registration.map_or(ClusterKind::Standalone, |registration| registration.kind);
-    let tenancy = Tenancy::stored(mode().await?.as_ref());
-    match (kind == expected, kind, tenancy) {
-        (false, ..) => Err(ErrorCode::INVALID_METACLUSTER_OPERATION),
-        (true, ClusterKind::Standalone, Tenancy::Disabled) => Err(ErrorCode::TENANTS_DISABLED),
-        (true, ..) => Ok(()),
-    }
-    .map_err(Fault::genuine)
-}
 
 pub async fn perhaps_cluster<X: Deed>(
     transaction: X,

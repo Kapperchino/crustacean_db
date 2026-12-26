@@ -48,6 +48,12 @@ table!(ClusterEntry = 929511 => {
     state: i32,
 });
 
+impl ClusterEntry {
+    pub fn has_capacity(&self) -> bool {
+        self.allocated.tenant_groups < self.capacity.tenant_groups
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct DataCluster {
     pub entry: ClusterEntry,

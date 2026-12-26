@@ -17,11 +17,6 @@ enum class CrustaceanGear : int32_t {
 	Credentials,
 	AgentProxy,
 	Proxy,
-	Certificates,
-	Key,
-	Peers,
-	Password,
-	Authorities,
 };
 struct CrustaceanToolGear {
 	CrustaceanGear gear;
@@ -35,7 +30,7 @@ struct CrustaceanToolDesk {
 	int64_t memory = 8LL << 30, virtualMemory = 0;
 	std::vector<std::pair<std::string, std::string>> knobs;
 	std::vector<std::string> credentials;
-	std::string proxy, certificates, key, peers, password, authorities;
+	std::string proxy;
 };
 struct CrustaceanToolRelease {
 	CrustaceanKey package, version, source, build, clusterFile, timeFormat;
@@ -74,6 +69,7 @@ CrustaceanToolErrand* crustacean_tool_receive(CrustaceanReignItems<CrustaceanKey
 void crustacean_tool_equip(const CrustaceanToolErrand*,
                            CrustaceanToolDesk*,
                            void (*equip)(CrustaceanToolDesk*, CrustaceanToolGear));
+int32_t crustacean_tool_secure(const CrustaceanToolErrand*);
 CrustaceanOutcome crustacean_tool_prepare(CrustaceanToolErrand*, CrustaceanToolDesk*);
 uint64_t crustacean_tool_perform(CrustaceanToolAssignment*, CrustaceanCompletion);
 CrustaceanFileErrand* crustacean_converter_receive(CrustaceanReignItems<CrustaceanKey> words,
@@ -85,6 +81,7 @@ CrustaceanFileErrand* crustacean_decoder_receive(CrustaceanReignItems<Crustacean
 void crustacean_files_equip(const CrustaceanFileErrand*,
                             CrustaceanToolDesk*,
                             void (*equip)(CrustaceanToolDesk*, CrustaceanToolGear));
+int32_t crustacean_files_secure(const CrustaceanFileErrand*);
 CrustaceanOutcome crustacean_files_prepare(CrustaceanFileErrand*, CrustaceanToolDesk*);
 uint64_t crustacean_files_perform(CrustaceanFileAssignment*, CrustaceanConvertKnobs, CrustaceanCompletion);
 }

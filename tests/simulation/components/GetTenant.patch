@@ -1,0 +1,49 @@
+--- x/metacluster/include/metacluster/GetTenant.actor.h
++++ x/metacluster/include/metacluster/GetTenant.actor.h
+@@ -31,10 +31,14 @@
+ 
+ #include "metacluster/MetaclusterTypes.h"
+ 
++#ifdef CRUSTACEAN
++#include "CrustaceanMetaclusterLand.h"
++#endif
+ #include "flow/actorcompiler.h" // has to be last include
+ 
+ namespace metacluster {
+ 
++#ifndef CRUSTACEAN
+ template <class Transaction>
+ Future<Optional<MetaclusterTenantMapEntry>> tryGetTenantTransaction(Transaction tr, int64_t tenantId) {
+ 	tr->setOption(FDBTransactionOptions::RAW_ACCESS);
+@@ -90,6 +94,31 @@
+ 	return entry.get();
+ }
+ 
++#else
++template <class Transaction, class Tenant>
++Future<Optional<MetaclusterTenantMapEntry>> tryGetTenantTransaction(Transaction tr, Tenant tenant) {
++	return map(crustaceanAssignedTenant(toBackupTransaction(tr), tenant, CrustaceanTenancyManner::Within),
++	           &crustaceanStored<MetaclusterTenantMapEntry>);
++}
++
++template <class DB, class Tenant>
++Future<Optional<MetaclusterTenantMapEntry>> tryGetTenant(Reference<DB> db, Tenant tenant) {
++	return map(crustaceanAssignedTenant(
++	               toBackupTransaction(db->createTransaction()), tenant, CrustaceanTenancyManner::Persistent),
++	           &crustaceanStored<MetaclusterTenantMapEntry>);
++}
++
++template <class Transaction, class Tenant>
++Future<MetaclusterTenantMapEntry> getTenantTransaction(Transaction tr, Tenant tenant) {
++	return crustaceanObliged(tryGetTenantTransaction(tr, tenant));
++}
++
++template <class DB, class Tenant>
++Future<MetaclusterTenantMapEntry> getTenant(Reference<DB> db, Tenant tenant) {
++	return crustaceanObliged(tryGetTenant(db, tenant));
++}
++#endif
++
+ } // namespace metacluster
+ 
+ #include "flow/unactorcompiler.h"

@@ -1,28 +1,11 @@
 use bytes::Bytes;
-use crustacean_backup::database::Transaction;
 use crustacean_runtime::{
     fault::Fault,
     host::{Hosted, Operation},
 };
+use crustacean_tenancy::{deed::Deed, registration::Registration};
 
-use crate::{
-    cluster::{ClusterState, DataCluster},
-    registration::Registration,
-};
-
-pub type Deferred<T> = Box<dyn FnOnce() -> Operation<T>>;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(i32)]
-pub enum Candour {
-    Honest,
-    Deceptive,
-}
-
-pub trait Deed: Transaction {
-    fn defer(&self, key: &[u8]) -> Deferred<Option<Bytes>>;
-    fn commit_with(&self, candour: Candour) -> Operation<()>;
-}
+use crate::cluster::{ClusterState, DataCluster};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(i32)]
@@ -74,6 +57,13 @@ impl Standing {
     }
 }
 
+pub trait Neighbor: Clone + 'static {
+    type Transaction: Deed;
+
+    fn open(&self) -> Operation<()>;
+    fn begin(&self) -> Self::Transaction;
+}
+
 pub trait Office: Hosted {
     type Transaction: Deed;
 
@@ -81,4 +71,10 @@ pub trait Office: Hosted {
     fn standing(&self) -> Result<Standing, Fault>;
     fn keep(&self, standing: &Standing);
     fn open(&self) -> Operation<()>;
+}
+
+pub trait Territory: Office {
+    type Neighbor: Neighbor<Transaction = Self::Transaction>;
+
+    fn neighbor(&self, connection: &Bytes) -> Self::Neighbor;
 }

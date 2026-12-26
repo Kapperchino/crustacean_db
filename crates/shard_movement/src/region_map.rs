@@ -7,7 +7,7 @@ use crustacean_runtime::{event::Value, fault::Fault};
 use futures::try_join;
 
 use crate::{
-    database::{Isolation, Selection, Transaction},
+    database::{Direction, Isolation, Selection, Transaction},
     identity::Id,
     keyspace::{KEY_SERVERS, SERVER_KEYS},
     partition::span,
@@ -128,6 +128,10 @@ pub struct RegionMap {
 }
 
 impl RegionMap {
+    pub fn under(prefix: Bytes) -> Self {
+        Self { prefix }
+    }
+
     pub fn key_servers() -> Self {
         Self {
             prefix: Bytes::from_static(KEY_SERVERS),
@@ -216,6 +220,7 @@ impl RegionMap {
             rows: Some(portion.rows),
             bytes: Some(portion.bytes),
             isolation: Isolation::Serializable,
+            direction: Direction::Forward,
         });
         Ok(self.regions(keys, &rows.await?))
     }
@@ -247,6 +252,7 @@ impl RegionMap {
                 rows: Some(rows),
                 bytes: None,
                 isolation: Isolation::Snapshot,
+                direction: Direction::Forward,
             })
         };
         let before = around(
@@ -262,6 +268,32 @@ impl RegionMap {
         let (before, after) = try_join!(before, after)?;
         let around = self.surroundings(keys, &before, &after);
         Ok(self.rewrite(keys, whole, pieces, &around))
+    }
+
+    pub async fn overwrite(
+        &self,
+        transaction: &impl Transaction,
+        keys: &KeyRange,
+        value: &Bytes,
+    ) -> Result<(), Fault> {
+        let located = self.locate(keys);
+        let rows = transaction.select(&Selection {
+            begin: beside(located.end(), Anchor::AfterKey, 0),
+            end: beside(located.end(), Anchor::AfterKey, 1),
+            rows: Some(1),
+            bytes: None,
+            isolation: Isolation::Snapshot,
+            direction: Direction::Forward,
+        });
+        let rows = rows.await?;
+        let old = rows.boundaries().first().filter(|row| self.holds(&row.key));
+        let guarded = old.map_or(&self.prefix, |old| &old.key);
+        transaction.guard_reads(&span(guarded, &successor(located.end())));
+        transaction.clear(&located);
+        transaction.set(located.begin(), value);
+        let after = old.map(|old| old.value.clone()).unwrap_or_default();
+        transaction.set(located.end(), &after);
+        Ok(())
     }
 
     pub fn replace(&self, transaction: &impl Transaction, region: &Region, value: &Bytes) {

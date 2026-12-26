@@ -15,6 +15,8 @@ CrustaceanBackupTransaction* crustacean_transaction_begin(DatabaseContext*, int3
 CrustaceanBackupTransaction* toBackupTransaction(Transaction*);
 CrustaceanBackupTransaction* toBackupTransaction(const Reference<ReadYourWritesTransaction>&);
 CrustaceanBackupTransaction* toBackupTransaction(const Reference<ITransaction>&);
+CrustaceanBackupTransaction* toBackupTransaction(ReadYourWritesTransaction*);
+CrustaceanBackupTransaction* toBackupTransaction(ITransaction*);
 Reference<ITransaction> toThreaded(CrustaceanBackupTransaction*);
 FDBTransactionOptions::Option crustaceanOption(int32_t privilege);
 Transaction& nativeTransaction(CrustaceanBackupTransaction*);

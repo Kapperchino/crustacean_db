@@ -1,0 +1,24 @@
+--- x/fdbclient/PaxosConfigTransaction.actor.cpp
++++ x/fdbclient/PaxosConfigTransaction.actor.cpp
+@@ -21,8 +21,12 @@
+ #include "fdbclient/DatabaseContext.h"
+ #include "fdbclient/MonitorLeader.h"
+ #include "fdbclient/PaxosConfigTransaction.h"
++#ifdef CRUSTACEAN
++#include "CrustaceanConfigTransaction.h"
++#endif
+ #include "flow/actorcompiler.h" // must be last include
+ 
++#ifndef CRUSTACEAN
+ using ConfigTransactionInfo = ModelInterface<ConfigTransactionInterface>;
+ 
+ class CommitQuorum {
+@@ -524,6 +528,8 @@
+ 	  : ctis(ctis), getGenerationQuorum(0, ctis, Future<Void>()), commitQuorum(ctis) {}
+ };
+ 
++#endif
++
+ Future<Version> PaxosConfigTransaction::getReadVersion() {
+ 	return impl->getReadVersion();
+ }

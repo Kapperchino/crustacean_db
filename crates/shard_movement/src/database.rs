@@ -35,6 +35,13 @@ pub enum Isolation {
     Snapshot,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(i32)]
+pub enum Direction {
+    Forward,
+    Backward,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Selection {
     pub begin: KeySelector,
@@ -42,6 +49,7 @@ pub struct Selection {
     pub rows: Option<i32>,
     pub bytes: Option<i32>,
     pub isolation: Isolation,
+    pub direction: Direction,
 }
 
 pub trait Database: Clone + 'static {
@@ -58,6 +66,9 @@ pub trait Transaction: Clone + 'static {
     fn trace(&self, id: Id);
     fn get(&self, key: &Bytes) -> Operation<Option<Bytes>>;
     fn select(&self, selection: &Selection) -> Operation<Rows>;
+    fn properties(&self, selection: &Selection) -> Operation<Rows> {
+        self.select(selection)
+    }
     fn read_version(&self) -> Operation<Version>;
     fn set(&self, key: &Bytes, value: &Bytes);
     fn clear(&self, range: &KeyRange);

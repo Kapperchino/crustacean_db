@@ -31,7 +31,6 @@ crustacean-log-system = { path = "crates/log_system" }
 crustacean-management = { path = "crates/management" }
 crustacean-monitor = { path = "crates/monitor" }
 crustacean-metacluster = { path = "crates/metacluster" }
-crustacean-old-log = { path = "crates/old_log" }
 crustacean-ratekeeper = { path = "crates/ratekeeper" }
 crustacean-native-client = { path = "crates/native_client" }
 crustacean-read-your-writes = { path = "crates/read_your_writes" }
@@ -47,6 +46,8 @@ crustacean-status = { path = "crates/status" }
 crustacean-storage = { path = "crates/storage" }
 crustacean-special-keys = { path = "crates/special_keys" }
 crustacean-storage-server = { path = "crates/storage_server" }
+crustacean-telemetry = { path = "crates/telemetry" }
+crustacean-tenancy = { path = "crates/tenancy" }
 crustacean-wire = { path = "crates/wire" }
 crustacean-worker = { path = "crates/worker" }
 futures = "0.3"

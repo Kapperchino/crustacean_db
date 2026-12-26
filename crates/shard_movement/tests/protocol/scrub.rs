@@ -1,44 +1,44 @@
 use std::{
     cell::{Cell, RefCell},
-    collections::BTreeMap,
-    ffi::CStr,
     rc::Rc,
 };
 
-use crustacean_core::{error::ErrorCode, key::KeyRange, version::Version};
+use crustacean_core::{error::ErrorCode, key::KeyRange};
 use crustacean_runtime::{
     fault::Fault,
     host::{Host, Hosted, Operation},
 };
 use crustacean_shard_movement::{
-    database::Transaction,
+    database::Direction,
     identity::Id,
     jobs::Job,
+    keyspace::{AUDIT_RANGES, AUDIT_SERVERS, AUDITS, SERVER_LIST, owned_by},
     lease::Lease,
-    mover::{Mover, tag_book},
-    partition::{Partition, covers},
+    mover::Mover,
+    partition::covers,
     queue::whole,
     reasons::{
-        AUDIT_CANCELLED, AUDIT_FAILED, AUDIT_LIMIT_EXCEEDED, AUDIT_MISMATCH, AUDIT_NOT_CANCELLED,
-        NOT_IMPLEMENTED, TIMED_OUT,
+        AUDIT_CANCELLED, AUDIT_FAILED, AUDIT_LIMIT_EXCEEDED, AUDIT_MISMATCH, AUDIT_NOT_RECORDED,
+        AUDIT_OUTDATED, MOVE_KEYS_CONFLICT, NOT_IMPLEMENTED, TIMED_OUT,
     },
-    region_map::{RegionMap, covered},
     scrub::{
+        archive::Listing,
         comparison::{Mismatch, coalesced},
         desk::{Desk, Opening, Order},
-        office::{
-            Census, Coverage, Exam, Examinee, Extent, Holding, Office, Place, Property, Review,
-            Role, ScrubRules,
-        },
-        record::{Engine, Kind, Phase, Record, Stretch},
+        office::{Coverage, Exam, Examinee, Office, Place, Role, ScrubRules, archive},
+        record::{Engine, Kind, Phase, Record},
+        registry::Registry,
+        stored::Stored,
+        subject::Sphere,
     },
     tuning::Switch,
 };
+use crustacean_wire::greeting::ProtocolVersion;
 use futures::FutureExt;
 
 use crate::{
     clock::Clock,
-    registry::{FakeMover, FakeTransaction, cell},
+    registry::{FakeMover, cell},
     trial::{CELLS, Trial, finish, server},
 };
 
@@ -46,6 +46,7 @@ const MEMBERS: u64 = 5;
 const REMOVED: u64 = 6;
 const TWIN: u64 = 7;
 const STRANGER: u64 = 50;
+const KEPT: i32 = 3;
 const WANTED: Engine = Engine(2);
 const OTHER: Engine = Engine(1);
 
@@ -62,7 +63,6 @@ enum Ruin {
 }
 
 type Answers = Rc<RefCell<Vec<Result<Id, Fault>>>>;
-type Progress = BTreeMap<(Id, Option<Id>), Partition<Phase>>;
 
 struct Bureau {
     mover: FakeMover,
@@ -71,11 +71,8 @@ struct Bureau {
     rules: ScrubRules,
     flaw: Flaw,
     ruin: Ruin,
-    records: RefCell<BTreeMap<Id, Record>>,
-    progress: RefCell<Progress>,
     examining: Cell<i32>,
     examined: Cell<u64>,
-    begun: Cell<u64>,
 }
 
 #[derive(Clone)]
@@ -119,6 +116,10 @@ impl Examinee for FakeServer {
 
 impl FakeOffice {
     fn new(trial: &Trial, flaw: Flaw, ruin: Ruin) -> Self {
+        match flaw {
+            Flaw::Absent => {}
+            Flaw::At(place) => trial.mover.tamper(place, server(STRANGER)),
+        }
         Self(Rc::new(Bureau {
             mover: trial.mover.clone(),
             clock: trial.clock.clone(),
@@ -131,19 +132,33 @@ impl FakeOffice {
                 },
                 bytes_per_second: 1000,
                 verbose: Switch::On,
+                kept: KEPT,
+                region_rows: 2 + trial.dice.below(5) as i32,
+                region_bytes: 10_000,
+                release: ProtocolVersion::PLAIN.0,
             },
             flaw,
             ruin,
-            records: RefCell::default(),
-            progress: RefCell::default(),
             examining: Cell::new(0),
             examined: Cell::new(0),
-            begun: Cell::new(0),
         }))
     }
 
+    fn records(&self) -> Vec<Stored> {
+        let rows = self.0.mover.rows_under(AUDITS);
+        rows.iter()
+            .map(|row| Stored::decoded(&row.value).expect("the record is readable"))
+            .collect()
+    }
+
+    fn record(&self, id: Id) -> Record {
+        let records = self.records();
+        let found = records.iter().find(|stored| stored.id() == id);
+        Record::try_from(found.expect("the audit is recorded")).expect("its kind is known")
+    }
+
     fn phase(&self, id: Id) -> Phase {
-        self.0.records.borrow()[&id].phase
+        self.record(id).phase
     }
 
     fn spoils(&self, keys: &KeyRange) -> bool {
@@ -151,38 +166,6 @@ impl FakeOffice {
             Flaw::Absent => false,
             Flaw::At(place) => keys.contains(&cell(place)),
         }
-    }
-
-    fn mark(&self, audit: Id, on: Option<Id>, keys: &KeyRange, phase: Phase) {
-        let mut progress = self.0.progress.borrow_mut();
-        let entry = progress.entry((audit, on));
-        let map = entry.or_insert_with(|| Partition::new(&whole(), Phase::Unexamined));
-        map.assign(keys, phase);
-    }
-
-    fn stretches(&self, audit: Id, on: Option<Id>, keys: &KeyRange, most: usize) -> Vec<Stretch> {
-        assert!(covers(&whole(), keys), "the audit stays in range");
-        let progress = self.0.progress.borrow();
-        progress.get(&(audit, on)).map_or_else(
-            || {
-                vec![Stretch {
-                    keys: keys.clone(),
-                    phase: Phase::Unexamined,
-                }]
-            },
-            |map| {
-                map.intersecting(keys)
-                    .take(most)
-                    .map(|segment| Stretch {
-                        keys: segment
-                            .range()
-                            .since(keys.begin().max(segment.range().begin()))
-                            .until(keys.end().min(segment.range().end())),
-                        phase: *segment.value,
-                    })
-                    .collect()
-            },
-        )
     }
 
     fn answer<T: Clone + 'static>(&self, value: T) -> Operation<T> {
@@ -193,12 +176,16 @@ impl FakeOffice {
         }
     }
 
-    fn check_covered(&self, record: &Record, on: Option<Id>, keys: &KeyRange) {
-        let stretches = self.stretches(record.id, on, keys, usize::MAX);
-        let unexamined = stretches
-            .iter()
-            .filter(|stretch| stretch.phase == Phase::Unexamined);
-        assert_eq!(unexamined.count(), 0, "a sound audit examines every key");
+    fn check_covered(&self, record: &Record, sphere: Sphere, keys: &KeyRange) {
+        let map = record.subject().progress(sphere);
+        let progress = self.0.mover.erased_progress(&map, keys);
+        assert!(!progress.is_empty(), "the audit covers some cells");
+        progress.iter().for_each(|value| {
+            let noted = Stored::decoded(value).expect("every cell was examined");
+            assert_eq!((noted.id(), noted.phase()), (record.id, Phase::Complete));
+        });
+        assert_eq!(self.0.mover.rows_under(AUDIT_RANGES), []);
+        assert_eq!(self.0.mover.rows_under(AUDIT_SERVERS), []);
     }
 }
 
@@ -230,85 +217,22 @@ impl Office for FakeOffice {
         &self.0.mover
     }
 
-    fn resume(&self, _lease: Lease) -> Operation<Vec<Record>> {
-        let records = self.0.records.borrow();
-        let running = records
-            .values()
-            .filter(|record| record.phase == Phase::Running);
-        self.0.clock.soon(running.cloned().collect())
+    fn is_enabled(&self) -> bool {
+        self.0.mover.is_enabled()
     }
 
-    fn begin(&self, record: &Record, _lease: Lease) -> Operation<Id> {
-        let (office, record) = (self.clone(), record.clone());
-        self.0.clock.after(0.05, move || {
-            let begun = &office.0.begun;
-            begun.set(begun.get() + 1);
-            let id = Id([begun.get(), 5]);
-            let record = Record { id, ..record };
-            office.0.records.borrow_mut().insert(id, record);
-            Ok(id)
-        })
-    }
-
-    fn save(&self, record: &Record, _lease: Lease, _occasion: &'static CStr) -> Operation<()> {
-        let (office, record) = (self.clone(), record.clone());
-        let lost = self.0.clock.storms(10);
-        self.0.clock.after(0.05, move || match lost {
-            true => Err(Fault::genuine(TIMED_OUT)),
-            false => {
-                let mut records = office.0.records.borrow_mut();
-                let kept = records.get_mut(&record.id);
-                *kept.ok_or(Fault::genuine(AUDIT_CANCELLED))? = record;
-                Ok(())
-            }
-        })
-    }
-
-    fn withdraw(&self, _kind: Kind, id: Id) -> Operation<()> {
-        let removed = self.0.records.borrow_mut().remove(&id);
-        let outcome = removed
-            .map(|_| ())
-            .ok_or(Fault::genuine(ErrorCode::KEY_TOO_LARGE));
-        self.0.clock.after(0.05, move || outcome)
-    }
-
-    fn prune(&self, _kind: Kind, _latest: Id) {}
-
-    fn note(&self, record: &Record) -> Operation<()> {
-        let (office, record) = (self.clone(), record.clone());
-        let lost = self.0.clock.storms(20);
-        self.0.clock.after(0.05, move || match lost {
-            true => Err(Fault::genuine(TIMED_OUT)),
-            false => {
-                office.mark(record.id, None, &record.keys, record.phase);
-                Ok(())
-            }
-        })
-    }
-
-    fn progress(&self, record: &Record, keys: &KeyRange) -> Operation<Vec<Stretch>> {
-        self.answer(self.stretches(record.id, None, keys, 3))
-    }
-
-    fn progress_on(&self, server: Id, record: &Record, keys: &KeyRange) -> Operation<Vec<Stretch>> {
-        self.answer(self.stretches(record.id, Some(server), keys, 3))
-    }
-
-    fn coverage(&self, record: &Record, keys: &KeyRange) -> Operation<Coverage> {
-        let stretches = self.stretches(record.id, None, keys, usize::MAX);
-        self.answer(coverage(&stretches))
-    }
-
-    fn coverage_on(&self, server: Id, record: &Record, keys: &KeyRange) -> Review {
-        let stretches = self.stretches(record.id, Some(server), keys, usize::MAX);
-        Review {
-            released: self.0.clock.soon(()),
-            coverage: self.answer(coverage(&stretches)),
-        }
+    fn random_id(&self) -> Id {
+        self.0.mover.random_id()
     }
 
     fn servers(&self) -> Operation<Vec<FakeServer>> {
-        self.answer((1..=TWIN).map(FakeServer).collect())
+        let listed = self.0.mover.rows_under(SERVER_LIST);
+        let is_listed = |id: Id| {
+            let key = owned_by(SERVER_LIST, id);
+            id != server(REMOVED) || listed.iter().any(|row| row.key == key)
+        };
+        let servers = (1..=TWIN).filter(|number| is_listed(server(*number)));
+        self.answer(servers.map(FakeServer).collect())
     }
 
     fn places(&self, keys: &KeyRange) -> Operation<Vec<Place<FakeServer>>> {
@@ -341,112 +265,45 @@ impl Office for FakeOffice {
     }
 
     fn examine(&self, server: &FakeServer, exam: &Exam) -> Operation<()> {
-        let on = (exam.kind == Kind::Servers).then_some(server.id());
         assert!(!exam.targets.contains(&server.id()));
         assert!(covers(&whole(), &exam.keys), "the audit stays in range");
+        let sphere = match exam.kind {
+            Kind::Servers => Sphere::On(server.id()),
+            _ => Sphere::Everywhere,
+        };
         let (office, exam) = (self.clone(), exam.clone());
         let examining = Examining::enter(self);
         self.0.examined.set(self.0.examined.get() + 1);
+        if server.0 == REMOVED {
+            self.0.mover.erase(owned_by(SERVER_LIST, server.id()));
+        }
         let clock = &self.0.clock;
         let ruined = self.0.ruin == Ruin::Total || server.0 == REMOVED;
         let lost = ruined || clock.storms(6);
         let after = clock.uniform() * 3.0;
-        let answer = clock.after(after, move || match (lost, office.spoils(&exam.keys)) {
-            (true, _) => Err(Fault::genuine(TIMED_OUT)),
-            (false, true) => {
-                office.mark(exam.audit, on, &exam.keys, Phase::Mismatched);
-                Err(Fault::genuine(AUDIT_MISMATCH))
-            }
-            (false, false) => {
-                office.mark(exam.audit, on, &exam.keys, Phase::Complete);
-                Ok(())
-            }
+        let answer = clock.after(after, move || match lost {
+            true => Err(Fault::genuine(TIMED_OUT)),
+            false => Ok(()),
         });
         async move {
             let _examining = examining;
-            answer.await
-        }
-        .boxed_local()
-    }
-
-    fn is_removed(&self, id: Id) -> Operation<bool> {
-        if id == server(REMOVED) {
-            self.mark(Id([1, 5]), Some(id), &whole(), Phase::Complete);
-        }
-        self.0.clock.soon(id == server(REMOVED))
-    }
-
-    fn key_servers(&self, transaction: &FakeTransaction, keys: &KeyRange) -> Operation<Census> {
-        let (office, transaction, keys) = (self.clone(), transaction.clone(), keys.clone());
-        async move {
-            let mover = &office.0.mover;
-            let regions = RegionMap::key_servers()
-                .read(&transaction, &keys, mover.rules().portion())
-                .await?;
-            let book = tag_book(mover, &transaction).await?;
-            let version = transaction.read_version().await?;
-            let mut held: BTreeMap<Id, Vec<KeyRange>> = BTreeMap::new();
-            for region in &regions {
-                let servers = book.decode(&region.value)?.servers();
-                servers
-                    .into_iter()
-                    .for_each(|server| held.entry(server).or_default().push(region.keys.clone()));
-            }
-            if office.spoils(&covered(&regions)) {
-                held.insert(server(STRANGER), vec![covered(&regions)]);
-            }
-            Ok(Census {
-                extent: extent(covered(&regions), version, regions.len()),
-                holdings: held
-                    .into_iter()
-                    .map(|(server, keys)| Holding { server, keys })
-                    .collect(),
-            })
-        }
-        .boxed_local()
-    }
-
-    fn server_keys(
-        &self,
-        transaction: &FakeTransaction,
-        server: Id,
-        keys: &KeyRange,
-    ) -> Operation<Property> {
-        let (office, transaction, keys) = (self.clone(), transaction.clone(), keys.clone());
-        async move {
-            let portion = office.0.mover.rules().portion();
-            let map = RegionMap::server_keys(server);
-            let regions = map.read(&transaction, &keys, portion).await?;
-            let version = transaction.read_version().await?;
-            let owned = regions.iter().filter(|region| {
-                crustacean_shard_movement::placement::Holding::decode(&region.value)
-                    .is_ok_and(|holding| holding.is_assigned())
+            answer.await?;
+            let (phase, verdict) = match office.spoils(&exam.keys) {
+                true => (Phase::Mismatched, Err(Fault::genuine(AUDIT_MISMATCH))),
+                false => (Phase::Complete, Ok(())),
+            };
+            let progress = Stored::from(&Record {
+                id: exam.audit,
+                owner: exam.owner,
+                keys: exam.keys,
+                kind: exam.kind,
+                engine: Engine::ANY,
+                phase,
             });
-            Ok(Property {
-                holding: Holding {
-                    server,
-                    keys: owned.map(|region| region.keys.clone()).collect(),
-                },
-                extent: extent(covered(&regions), version, regions.len()),
-            })
+            archive(&office).note(&progress, sphere).await?;
+            verdict
         }
         .boxed_local()
-    }
-}
-
-fn extent(keys: KeyRange, version: Version, regions: usize) -> Extent {
-    Extent {
-        keys,
-        version,
-        bytes: 40 * regions as i64,
-    }
-}
-
-fn coverage(stretches: &[Stretch]) -> Coverage {
-    let unexamined = |stretch: &Stretch| stretch.phase == Phase::Unexamined;
-    match stretches.iter().any(unexamined) {
-        true => Coverage::Partial,
-        false => Coverage::Complete,
     }
 }
 
@@ -489,7 +346,7 @@ fn launched(clock: &Clock, office: &FakeOffice, order: &Order) -> (Desk<FakeOffi
         Ok(answer) => (desk, answer.expect("an audit starts")),
         Err(fault) => {
             assert_eq!(fault.code, AUDIT_FAILED);
-            (opened(clock, office), Id([1, 5]))
+            (opened(clock, office), Id([1, 0]))
         }
     }
 }
@@ -500,7 +357,7 @@ fn check_audit(seed: u64, kind: Kind, flaw: Flaw) {
     let order = order(&trial, kind);
     let (_desk, id) = launched(&trial.clock, &office, &order);
     trial.clock.run_for(4000.0);
-    let record = office.0.records.borrow()[&id].clone();
+    let record = office.record(id);
     let relevant = match (kind, order.engine, flaw) {
         (_, _, Flaw::Absent) => false,
         (Kind::Locations | Kind::Servers, _, _) => true,
@@ -522,9 +379,11 @@ fn check_audit(seed: u64, kind: Kind, flaw: Flaw) {
     let whole = whole();
     match (expected, kind) {
         (Phase::Complete, Kind::Servers) => (1..=MEMBERS)
-            .for_each(|number| office.check_covered(&record, Some(server(number)), &whole)),
-        (Phase::Complete, Kind::Locations) => office.check_covered(&record, None, &whole),
-        (Phase::Complete, _) => office.check_covered(&record, None, &order.keys),
+            .for_each(|number| office.check_covered(&record, Sphere::On(server(number)), &whole)),
+        (Phase::Complete, Kind::Locations) => {
+            office.check_covered(&record, Sphere::Everywhere, &whole)
+        }
+        (Phase::Complete, _) => office.check_covered(&record, Sphere::Everywhere, &order.keys),
         _ => {}
     }
     assert_eq!(office.0.examining.get(), 0);
@@ -642,8 +501,10 @@ fn a_cancelled_audit_stops_asking() {
             let examined = office.0.examined.get();
             trial.clock.run_for(1000.0);
             assert_eq!(office.0.examined.get(), examined);
-            assert!(!office.0.records.borrow().contains_key(&id));
-            assert_eq!(cancel(id), Err(Fault::genuine(AUDIT_NOT_CANCELLED)));
+            assert_eq!(office.phase(id), Phase::Failed);
+            assert_eq!(office.0.mover.rows_under(AUDIT_RANGES), []);
+            assert_eq!(office.0.mover.rows_under(AUDIT_SERVERS), []);
+            assert_eq!(cancel(id), Ok(id));
         });
     });
 }
@@ -694,4 +555,174 @@ fn a_mismatch_is_found_exactly_when_the_keys_differ() {
         assert_eq!(cells_of(&merged), both);
     });
     assert!(equal > 50, "equal key sets were compared {equal} times");
+}
+
+fn draft(office: &FakeOffice, kind: Kind) -> Record {
+    Record {
+        id: Id::NONE,
+        owner: office.id(),
+        keys: whole(),
+        kind,
+        engine: Engine::ANY,
+        phase: Phase::Running,
+    }
+}
+
+fn worked<T: Clone + 'static>(
+    office: &FakeOffice,
+    work: impl AsyncFnOnce(&FakeOffice) -> Result<T, Fault> + 'static,
+) -> Result<T, Fault> {
+    let clerk = office.clone();
+    let job = Job::start(async move { work(&clerk).await });
+    finish(&office.0.clock, &job)
+}
+
+fn begun(office: &FakeOffice, kind: Kind) -> Id {
+    let begun = worked(office, async move |office| {
+        let draft = draft(office, kind);
+        Registry::held(office, office.lease()).begin(&draft).await
+    });
+    begun.expect("the audit is recorded")
+}
+
+fn ended(office: &FakeOffice, id: Id, phase: Phase) {
+    let record = Record {
+        phase,
+        ..office.record(id)
+    };
+    let saved = worked(office, async move |office| {
+        let registry = Registry::held(office, office.lease());
+        registry.save(&record, c"test").await
+    });
+    let repeated = Err(Fault::genuine(AUDIT_CANCELLED));
+    assert!(saved == Ok(()) || (phase == Phase::Failed && saved == repeated));
+    assert_eq!(office.phase(id), phase);
+}
+
+#[test]
+fn audits_are_numbered_and_only_the_newest_ended_ones_are_kept() {
+    (0..100).for_each(|seed| {
+        let trial = Trial::begin(seed);
+        let office = FakeOffice::new(&trial, Flaw::Absent, Ruin::Absent);
+        let ends = [
+            Phase::Failed,
+            Phase::Complete,
+            Phase::Running,
+            Phase::Mismatched,
+            Phase::Complete,
+            Phase::Failed,
+            Phase::Complete,
+        ];
+        let ids = ends.map(|end| {
+            let id = begun(&office, Kind::Replicas);
+            if end != Phase::Running {
+                ended(&office, id, end);
+            }
+            id.first()
+        });
+        assert_eq!(ids, [1, 2, 3, 4, 5, 6, 7]);
+        let resumed = worked(&office, async |office| {
+            Registry::held(office, office.lease()).resume().await
+        });
+        let resumed: Vec<u64> = resumed
+            .expect("the audits are read")
+            .iter()
+            .map(|record| record.id.first())
+            .collect();
+        assert_eq!(resumed, [3]);
+        let kept: Vec<u64> = office
+            .records()
+            .iter()
+            .map(|stored| stored.id().first())
+            .collect();
+        assert_eq!(kept, [3, 4, 5, 6, 7]);
+        let latest = Id([6, 0]);
+        let pruned = worked(&office, async move |office| {
+            archive(office).prune(Kind::Replicas, latest, 1).await;
+            Ok(())
+        });
+        assert_eq!(pruned, Ok(()));
+        let listed = |listing| {
+            let listed = worked(&office, async move |office| {
+                archive(office).records(Kind::Replicas, listing).await
+            });
+            let listed = listed.expect("the audits are listed");
+            listed
+                .iter()
+                .map(|stored| stored.id().first())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(listed(Listing::EVERY), [3, 4, 6, 7]);
+        let newest = Listing {
+            direction: Direction::Backward,
+            most: Some(2),
+            phase: None,
+        };
+        assert_eq!(listed(newest), [7, 6]);
+        let failed = Listing {
+            most: None,
+            phase: Some(Phase::Failed),
+            ..newest
+        };
+        assert_eq!(listed(failed), [6]);
+    });
+}
+
+#[test]
+fn progress_is_refused_once_the_audit_has_changed_hands() {
+    (0..100).for_each(|seed| {
+        let trial = Trial::begin(seed);
+        let office = FakeOffice::new(&trial, Flaw::Absent, Ruin::Absent);
+        let id = begun(&office, Kind::Locations);
+        let noted = |owner: Id, phase: Phase, keys: KeyRange| {
+            let progress = Record {
+                owner,
+                phase,
+                keys,
+                ..office.record(id)
+            };
+            worked(&office, async move |office| {
+                let progress = Stored::from(&progress);
+                archive(office).note(&progress, Sphere::Everywhere).await
+            })
+        };
+        let covered = || {
+            let subject = office.record(id).subject();
+            worked(&office, async move |office| {
+                let archive = archive(office);
+                archive
+                    .coverage(subject, Sphere::Everywhere, &whole())
+                    .await
+            })
+        };
+        let owner = office.id();
+        let (first, rest) = (whole().until(&cell(5)), whole().since(&cell(5)));
+        assert_eq!(noted(owner, Phase::Complete, first), Ok(()));
+        assert_eq!(covered(), Ok(Coverage::Partial));
+        let outdated = noted(Id([3, 3]), Phase::Complete, rest.clone());
+        assert_eq!(outdated, Err(Fault::genuine(AUDIT_OUTDATED)));
+        assert_eq!(noted(owner, Phase::Mismatched, rest), Ok(()));
+        assert_eq!(covered(), Ok(Coverage::Complete));
+        ended(&office, id, Phase::Failed);
+        let refused = Err(Fault::genuine(AUDIT_CANCELLED));
+        assert_eq!(noted(owner, Phase::Complete, whole()), refused);
+    });
+}
+
+#[test]
+fn a_distributor_without_the_lease_records_nothing() {
+    let trial = Trial::begin(5);
+    let office = FakeOffice::new(&trial, Flaw::Absent, Ruin::Absent);
+    let taken = finish(&trial.clock, &Job::start(Lease::take(trial.mover.clone())));
+    assert!(taken.is_ok());
+    let begun = worked(&office, async |office| {
+        let draft = draft(office, Kind::Servers);
+        Registry::held(office, office.lease()).begin(&draft).await
+    });
+    assert_eq!(begun, Err(Fault::genuine(AUDIT_NOT_RECORDED)));
+    let resumed = worked(&office, async |office| {
+        Registry::held(office, office.lease()).resume().await
+    });
+    assert_eq!(resumed, Err(Fault::genuine(MOVE_KEYS_CONFLICT)));
+    assert_eq!(office.records(), []);
 }

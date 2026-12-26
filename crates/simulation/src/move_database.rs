@@ -8,7 +8,7 @@ use crustacean_core::{
 };
 use crustacean_runtime::{fault::Fault, host::Operation, priority::Priority};
 use crustacean_shard_movement::{
-    database::{Blank, Database, Dialect, Isolation, Privilege, Selection, Transaction},
+    database::{Blank, Database, Dialect, Direction, Isolation, Privilege, Selection, Transaction},
     identity::Id,
     region_map::{Boundary, Rows},
 };
@@ -48,6 +48,7 @@ struct RawSelection {
     bytes: i32,
     least_rows: i32,
     isolation: Isolation,
+    direction: Direction,
 }
 
 unsafe extern "C-unwind" {
@@ -68,6 +69,10 @@ unsafe extern "C-unwind" {
         key: Items<u8>,
     ) -> *mut RawOperation;
     fn crustacean_move_transaction_select(
+        transaction: *mut RawTransaction,
+        selection: *const RawSelection,
+    ) -> *mut RawOperation;
+    fn crustacean_move_transaction_properties(
         transaction: *mut RawTransaction,
         selection: *const RawSelection,
     ) -> *mut RawOperation;
@@ -209,6 +214,7 @@ impl From<&Selection> for RawSelection {
             bytes: selection.bytes.unwrap_or(-1),
             least_rows: selection.bytes.map_or(1, |_| 2),
             isolation: selection.isolation,
+            direction: selection.direction,
         }
     }
 }
@@ -246,6 +252,13 @@ impl Transaction for FlowTransaction {
     fn select(&self, selection: &Selection) -> Operation<Rows> {
         let selection = RawSelection::from(selection);
         started(unsafe { crustacean_move_transaction_select(self.raw(), &selection) })
+            .map_ok(|rows| Rows::from(Fetched(rows as *mut RawRows)))
+            .boxed_local()
+    }
+
+    fn properties(&self, selection: &Selection) -> Operation<Rows> {
+        let selection = RawSelection::from(selection);
+        started(unsafe { crustacean_move_transaction_properties(self.raw(), &selection) })
             .map_ok(|rows| Rows::from(Fetched(rows as *mut RawRows)))
             .boxed_local()
     }

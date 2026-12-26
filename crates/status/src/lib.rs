@@ -4,6 +4,7 @@ pub mod counter;
 pub mod data;
 pub mod granules;
 pub mod json;
+pub mod latency_bands;
 pub mod layers;
 pub mod limit;
 pub mod logs;

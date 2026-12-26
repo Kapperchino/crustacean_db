@@ -1,12 +1,7 @@
 use crustacean_exported::exported;
-use std::{
-    cell::Cell,
-    ffi::{CStr, c_char, c_void},
-    ptr::NonNull,
-    rc::Rc,
-};
+use std::{cell::Cell, ffi::c_void, ptr::NonNull, rc::Rc};
 
-use crustacean_core::{key::KeyRange, version::Version};
+use crustacean_core::key::KeyRange;
 use crustacean_runtime::{
     fault::Fault,
     host::{Hosted, Operation},
@@ -16,11 +11,8 @@ use crustacean_shard_movement::{
     lease::Lease,
     scrub::{
         desk::{Answer, Desk, Opening, Order},
-        office::{
-            Census, Coverage, Exam, Examinee, Extent, Holding, Office, Place, Property, Review,
-            Role, ScrubRules,
-        },
-        record::{Engine, Kind, Phase, Record, Stretch},
+        office::{Exam, Examinee, Office, Place, Role, ScrubRules},
+        record::{Engine, Kind},
     },
 };
 use futures::{FutureExt, TryFutureExt};
@@ -29,7 +21,7 @@ use crate::{
     flow::{Outcome, RawCompletion, RawOperation, finished, started},
     host::FlowHost,
     memory::{Items, Span},
-    move_database::{FlowDatabase, FlowTransaction, RawDatabase, RawTransaction},
+    move_database::{FlowDatabase, RawDatabase},
     tracking::{RawRequest, Request},
 };
 
@@ -44,16 +36,6 @@ struct RawServer {
 }
 
 #[repr(C)]
-struct RawRecord {
-    id: Id,
-    owner: Id,
-    keys: Span,
-    kind: i32,
-    engine: Engine,
-    phase: i32,
-}
-
-#[repr(C)]
 struct RawExam {
     audit: Id,
     owner: Id,
@@ -63,95 +45,22 @@ struct RawExam {
 }
 
 #[repr(C)]
-struct RawReview {
-    released: *mut RawOperation,
-    coverage: *mut RawOperation,
-}
-
-#[repr(C)]
 pub struct RawOrder {
     kind: i32,
     engine: Engine,
     keys: Span,
 }
 
-#[repr(C)]
-struct RawExtent {
-    keys: Span,
-    version: i64,
-    bytes: i64,
-}
-
-#[repr(C)]
-struct RawHolding {
-    server: Id,
-    keys: Items<Span>,
-}
-
 type Groups = Items<Items<*mut RawServer>>;
-type KeepHoldings = extern "C-unwind" fn(*mut c_void, RawExtent, Items<RawHolding>);
 
 unsafe extern "C-unwind" {
     fn crustacean_office_close(office: *mut RawOffice);
     fn crustacean_office_id(office: *mut RawOffice) -> Id;
     fn crustacean_office_database(office: *mut RawOffice) -> NonNull<RawDatabase>;
-    fn crustacean_office_resume(office: *mut RawOffice, lease: Lease) -> *mut RawOperation;
-    fn crustacean_office_begin(
-        office: *mut RawOffice,
-        record: *const RawRecord,
-        lease: Lease,
-    ) -> *mut RawOperation;
-    fn crustacean_office_save(
-        office: *mut RawOffice,
-        record: *const RawRecord,
-        lease: Lease,
-        occasion: *const c_char,
-    ) -> *mut RawOperation;
-    fn crustacean_office_withdraw(office: *mut RawOffice, kind: Kind, id: Id) -> *mut RawOperation;
-    fn crustacean_office_prune(office: *mut RawOffice, kind: Kind, latest: Id);
-    fn crustacean_office_note(
-        office: *mut RawOffice,
-        record: *const RawRecord,
-    ) -> *mut RawOperation;
-    fn crustacean_office_progress(
-        office: *mut RawOffice,
-        kind: Kind,
-        audit: Id,
-        keys: Span,
-    ) -> *mut RawOperation;
-    fn crustacean_office_progress_on(
-        office: *mut RawOffice,
-        server: Id,
-        kind: Kind,
-        audit: Id,
-        keys: Span,
-    ) -> *mut RawOperation;
-    fn crustacean_office_coverage(
-        office: *mut RawOffice,
-        kind: Kind,
-        audit: Id,
-        keys: Span,
-    ) -> *mut RawOperation;
-    fn crustacean_office_coverage_on(
-        office: *mut RawOffice,
-        server: Id,
-        kind: Kind,
-        audit: Id,
-        keys: Span,
-    ) -> RawReview;
+    fn crustacean_office_is_enabled(office: *mut RawOffice) -> i32;
+    fn crustacean_random_id() -> Id;
     fn crustacean_office_servers(office: *mut RawOffice) -> *mut RawOperation;
     fn crustacean_office_places(office: *mut RawOffice, keys: Span) -> *mut RawOperation;
-    fn crustacean_office_is_removed(office: *mut RawOffice, server: Id) -> *mut RawOperation;
-    fn crustacean_office_key_servers(
-        office: *mut RawOffice,
-        transaction: *mut RawTransaction,
-        keys: Span,
-    ) -> *mut RawOperation;
-    fn crustacean_office_server_keys(
-        transaction: *mut RawTransaction,
-        server: Id,
-        keys: Span,
-    ) -> *mut RawOperation;
     fn crustacean_examinee_close(server: *mut RawServer);
     fn crustacean_examinee_id(server: *mut RawServer) -> Id;
     fn crustacean_examinee_role(server: *mut RawServer) -> Role;
@@ -160,12 +69,6 @@ unsafe extern "C-unwind" {
         server: *mut RawServer,
         exam: *const RawExam,
     ) -> *mut RawOperation;
-    fn crustacean_id_take(id: u64) -> Id;
-    fn crustacean_records_take(
-        records: u64,
-        context: *mut c_void,
-        visit: extern "C-unwind" fn(*mut c_void, RawRecord),
-    );
     fn crustacean_servers_take(
         servers: u64,
         context: *mut c_void,
@@ -176,22 +79,7 @@ unsafe extern "C-unwind" {
         context: *mut c_void,
         visit: extern "C-unwind" fn(*mut c_void, Span, Groups),
     );
-    fn crustacean_census_take(census: u64, context: *mut c_void, visit: KeepHoldings);
-    fn crustacean_property_take(property: u64, context: *mut c_void, visit: KeepHoldings);
     fn crustacean_audit_answer(request: *mut RawRequest, audit: Id, outcome: Outcome);
-}
-
-impl From<&Record> for RawRecord {
-    fn from(record: &Record) -> Self {
-        Self {
-            id: record.id,
-            owner: record.owner,
-            keys: Span::from(&record.keys),
-            kind: record.kind as i32,
-            engine: record.engine,
-            phase: i32::from(record.phase),
-        }
-    }
 }
 
 struct Interface(*mut RawServer);
@@ -225,11 +113,6 @@ impl Examinee for FlowServer {
     }
 }
 
-struct Holdings {
-    extent: Extent,
-    holdings: Vec<Holding>,
-}
-
 unsafe fn keep<T>(context: *mut c_void, item: T) {
     unsafe { &mut *context.cast::<Vec<T>>() }.push(item);
 }
@@ -238,19 +121,6 @@ fn kept<T>(take: impl FnOnce(*mut c_void)) -> Vec<T> {
     let mut items: Vec<T> = Vec::new();
     take((&raw mut items).cast());
     items
-}
-
-extern "C-unwind" fn keep_record(context: *mut c_void, record: RawRecord) {
-    let keys = unsafe { record.keys.to_range() };
-    let kept = Kind::try_from(record.kind).map(|kind| Record {
-        id: record.id,
-        owner: record.owner,
-        keys,
-        kind,
-        engine: record.engine,
-        phase: Phase::from(record.phase),
-    });
-    unsafe { keep(context, kept.map_err(Fault::genuine)) };
 }
 
 extern "C-unwind" fn keep_server(context: *mut c_void, server: *mut RawServer) {
@@ -267,59 +137,6 @@ extern "C-unwind" fn keep_place(context: *mut c_void, keys: Span, groups: Groups
         groups: groups.collect(),
     };
     unsafe { keep(context, place) };
-}
-
-extern "C-unwind" fn keep_holdings(
-    context: *mut c_void,
-    extent: RawExtent,
-    holdings: Items<RawHolding>,
-) {
-    let holdings = unsafe { holdings.as_slice() }.iter().map(|holding| {
-        let keys = unsafe { holding.keys.as_slice() }.iter();
-        Holding {
-            server: holding.server,
-            keys: keys.map(|keys| unsafe { keys.to_range() }).collect(),
-        }
-    });
-    let found = Holdings {
-        extent: Extent {
-            keys: unsafe { extent.keys.to_range() },
-            version: Version(extent.version),
-            bytes: extent.bytes,
-        },
-        holdings: holdings.collect(),
-    };
-    unsafe { keep(context, found) };
-}
-
-fn records(operation: *mut RawOperation) -> Operation<Vec<Record>> {
-    started(operation)
-        .and_then(async |records| {
-            let kept: Vec<Result<Record, Fault>> =
-                kept(|context| unsafe { crustacean_records_take(records, context, keep_record) });
-            kept.into_iter().collect()
-        })
-        .boxed_local()
-}
-
-fn stretches(operation: *mut RawOperation) -> Operation<Vec<Stretch>> {
-    records(operation)
-        .map_ok(|records| {
-            let records = records.into_iter();
-            records
-                .map(|Record { keys, phase, .. }| Stretch { keys, phase })
-                .collect()
-        })
-        .boxed_local()
-}
-
-fn coverage(operation: *mut RawOperation) -> Operation<Coverage> {
-    started(operation)
-        .map_ok(|complete| match complete {
-            0 => Coverage::Partial,
-            _ => Coverage::Complete,
-        })
-        .boxed_local()
 }
 
 struct Premises {
@@ -373,56 +190,12 @@ impl Office for FlowOffice {
         &self.0.database
     }
 
-    fn resume(&self, lease: Lease) -> Operation<Vec<Record>> {
-        records(unsafe { crustacean_office_resume(self.raw(), lease) })
+    fn is_enabled(&self) -> bool {
+        unsafe { crustacean_office_is_enabled(self.raw()) != 0 }
     }
 
-    fn begin(&self, record: &Record, lease: Lease) -> Operation<Id> {
-        started(unsafe { crustacean_office_begin(self.raw(), &RawRecord::from(record), lease) })
-            .map_ok(|id| unsafe { crustacean_id_take(id) })
-            .boxed_local()
-    }
-
-    fn save(&self, record: &Record, lease: Lease, occasion: &'static CStr) -> Operation<()> {
-        let record = RawRecord::from(record);
-        finished(unsafe { crustacean_office_save(self.raw(), &record, lease, occasion.as_ptr()) })
-    }
-
-    fn withdraw(&self, kind: Kind, id: Id) -> Operation<()> {
-        finished(unsafe { crustacean_office_withdraw(self.raw(), kind, id) })
-    }
-
-    fn prune(&self, kind: Kind, latest: Id) {
-        unsafe { crustacean_office_prune(self.raw(), kind, latest) };
-    }
-
-    fn note(&self, record: &Record) -> Operation<()> {
-        finished(unsafe { crustacean_office_note(self.raw(), &RawRecord::from(record)) })
-    }
-
-    fn progress(&self, record: &Record, keys: &KeyRange) -> Operation<Vec<Stretch>> {
-        let (kind, audit, keys) = (record.kind, record.id, Span::from(keys));
-        stretches(unsafe { crustacean_office_progress(self.raw(), kind, audit, keys) })
-    }
-
-    fn progress_on(&self, server: Id, record: &Record, keys: &KeyRange) -> Operation<Vec<Stretch>> {
-        let (kind, audit, keys) = (record.kind, record.id, Span::from(keys));
-        stretches(unsafe { crustacean_office_progress_on(self.raw(), server, kind, audit, keys) })
-    }
-
-    fn coverage(&self, record: &Record, keys: &KeyRange) -> Operation<Coverage> {
-        let (kind, audit, keys) = (record.kind, record.id, Span::from(keys));
-        coverage(unsafe { crustacean_office_coverage(self.raw(), kind, audit, keys) })
-    }
-
-    fn coverage_on(&self, server: Id, record: &Record, keys: &KeyRange) -> Review {
-        let (kind, audit, keys) = (record.kind, record.id, Span::from(keys));
-        let review =
-            unsafe { crustacean_office_coverage_on(self.raw(), server, kind, audit, keys) };
-        Review {
-            released: finished(review.released),
-            coverage: coverage(review.coverage),
-        }
+    fn random_id(&self) -> Id {
+        unsafe { crustacean_random_id() }
     }
 
     fn servers(&self) -> Operation<Vec<FlowServer>> {
@@ -456,47 +229,6 @@ impl Office for FlowOffice {
             kind: exam.kind,
         };
         finished(unsafe { crustacean_examinee_examine(server.raw(), &exam) })
-    }
-
-    fn is_removed(&self, server: Id) -> Operation<bool> {
-        started(unsafe { crustacean_office_is_removed(self.raw(), server) })
-            .map_ok(|removed| removed != 0)
-            .boxed_local()
-    }
-
-    fn key_servers(&self, transaction: &FlowTransaction, keys: &KeyRange) -> Operation<Census> {
-        let (transaction, keys) = (transaction.raw(), Span::from(keys));
-        started(unsafe { crustacean_office_key_servers(self.raw(), transaction, keys) })
-            .map_ok(|census| {
-                let take = |context| unsafe {
-                    crustacean_census_take(census, context, keep_holdings);
-                };
-                let Holdings { extent, holdings } =
-                    kept(take).pop().expect("a census has an extent");
-                Census { extent, holdings }
-            })
-            .boxed_local()
-    }
-
-    fn server_keys(
-        &self,
-        transaction: &FlowTransaction,
-        server: Id,
-        keys: &KeyRange,
-    ) -> Operation<Property> {
-        let (transaction, keys) = (transaction.raw(), Span::from(keys));
-        started(unsafe { crustacean_office_server_keys(transaction, server, keys) })
-            .map_ok(|property| {
-                let take = |context| unsafe {
-                    crustacean_property_take(property, context, keep_holdings);
-                };
-                let mut found: Holdings = kept(take).pop().expect("a property has an extent");
-                Property {
-                    extent: found.extent,
-                    holding: found.holdings.pop().expect("a property has an owner"),
-                }
-            })
-            .boxed_local()
     }
 }
 

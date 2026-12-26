@@ -26,6 +26,25 @@ struct CrustaceanEnlistedCollector {
 	void (*collect)(void* collected, CrustaceanEnlisted);
 };
 
+struct CrustaceanLatencyBands {
+	CrustaceanItems<double> grv, read, commit;
+	const int32_t* mostReadBytes;
+	const int32_t* mostSelectorOffset;
+	const int32_t* mostCommitBytes;
+};
+
+static LatencyBandConfig toLatencyBands(const CrustaceanLatencyBands& bands) {
+	const auto limit = [](const int32_t* limit) { return limit ? Optional<int>(*limit) : Optional<int>(); };
+	LatencyBandConfig config;
+	config.grvConfig.bands.insert(bands.grv.first, bands.grv.first + bands.grv.count);
+	config.readConfig.bands.insert(bands.read.first, bands.read.first + bands.read.count);
+	config.commitConfig.bands.insert(bands.commit.first, bands.commit.first + bands.commit.count);
+	config.readConfig.maxReadBytes = limit(bands.mostReadBytes);
+	config.readConfig.maxKeySelectorOffset = limit(bands.mostSelectorOffset);
+	config.commitConfig.maxCommitBytes = limit(bands.mostCommitBytes);
+	return config;
+}
+
 struct CrustaceanStoredRow {
 	CrustaceanKey key, value;
 };
@@ -107,12 +126,11 @@ public:
 	  : cluster(cluster), interf(interf) {}
 
 	CrustaceanOperation* next() {
-		return new CrustaceanIncoming<GetEncryptionAtRestModeRequest>(interf.getEncryptionAtRestMode.getFuture(), request);
+		return new CrustaceanIncoming<GetEncryptionAtRestModeRequest>(interf.getEncryptionAtRestMode.getFuture(),
+		                                                              request);
 	}
 
-	void acknowledge() const {
-		TraceEvent("HandleGetEncryptionAtRestModeStart").detail("TlogId", request->tlogId);
-	}
+	void acknowledge() const { TraceEvent("HandleGetEncryptionAtRestModeStart").detail("TlogId", request->tlogId); }
 
 	CrustaceanOperation* mode() const { return toOperation(success(cluster.encryptionAtRestMode.getFuture())); }
 
@@ -173,11 +191,10 @@ CrustaceanOutcome crustacean_cluster_reconsider(ClusterControllerData* cluster) 
 	return attempted([&] { checkOutstandingRequests(cluster); });
 }
 
-CrustaceanOutcome crustacean_cluster_adopt_bands(ClusterControllerData* cluster, CrustaceanKey stored) {
+CrustaceanOutcome crustacean_cluster_adopt_bands(ClusterControllerData* cluster, const CrustaceanLatencyBands* bands) {
 	return attempted([&] {
 		auto& db = cluster->db;
-		const Optional<LatencyBandConfig> config =
-		    stored.first ? LatencyBandConfig::parse(toRef(stored)) : Optional<LatencyBandConfig>();
+		const Optional<LatencyBandConfig> config = bands ? toLatencyBands(*bands) : Optional<LatencyBandConfig>();
 		ServerDBInfo info = db.serverInfo->get();
 		if (config != info.latencyBandConfig) {
 			TraceEvent("LatencyBandConfigChanged").detail("Present", config.present());

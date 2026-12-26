@@ -1,0 +1,36 @@
+--- x/fdbserver/MetricLogger.actor.cpp
++++ x/fdbserver/MetricLogger.actor.cpp
+@@ -44,6 +44,7 @@
+ #include "flow/IConnection.h"
+ #include "flow/actorcompiler.h" // This must be the last #include.
+ 
++#ifndef CRUSTACEAN
+ struct MetricsRule {
+ 	MetricsRule(bool enabled = false, int minLevel = 0, StringRef const& name = StringRef())
+ 	  : namePattern(name), enabled(enabled), minLevel(minLevel) {}
+@@ -419,6 +420,8 @@
+ 	return Void();
+ }
+ 
++#endif
++
+ ACTOR Future<Void> startMetricsSimulationServer(MetricsDataModel model) {
+ 	if (model == MetricsDataModel::NONE) {
+ 		return Void{};
+@@ -458,6 +461,7 @@
+ 	}
+ }
+ 
++#ifndef CRUSTACEAN
+ ACTOR Future<Void> runMetrics() {
+ 	state MetricCollection* metrics = nullptr;
+ 	MetricsDataModel model = knobToMetricModel(FLOW_KNOBS->METRICS_DATA_MODEL);
+@@ -478,6 +482,8 @@
+ 		wait(delay(FLOW_KNOBS->METRICS_EMISSION_INTERVAL));
+ 	}
+ }
++
++#endif
+ 
+ TEST_CASE("/fdbserver/metrics/TraceEvents") {
+ 	auto getenv2 = [](const char* s) -> const char* {

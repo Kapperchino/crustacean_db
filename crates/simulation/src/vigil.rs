@@ -19,6 +19,7 @@ use crustacean_cluster_controller::{
 };
 use crustacean_exported::exported;
 use crustacean_runtime::{fault::Fault, host::Operation};
+use crustacean_status::latency_bands::LatencyBands;
 
 use crate::{
     database::{FlowDatabase, FlowTransaction},
@@ -101,7 +102,10 @@ unsafe extern "C-unwind" {
         source: i16,
     );
     fn crustacean_cluster_reconsider(cluster: *mut RawController) -> Outcome;
-    fn crustacean_cluster_adopt_bands(cluster: *mut RawController, stored: Items<u8>) -> Outcome;
+    fn crustacean_cluster_adopt_bands(
+        cluster: *mut RawController,
+        bands: Option<&RawBands<'_>>,
+    ) -> Outcome;
     fn crustacean_cluster_take_stock(servers: *const RawRow, count: usize) -> Outcome;
     fn crustacean_cluster_label_stock(
         cluster: *mut RawController,
@@ -247,10 +251,35 @@ impl Roll for FlowCluster {
     }
 }
 
+#[repr(C)]
+struct RawBands<'a> {
+    grv: Items<f64>,
+    read: Items<f64>,
+    commit: Items<f64>,
+    most_read_bytes: Option<&'a i32>,
+    most_selector_offset: Option<&'a i32>,
+    most_commit_bytes: Option<&'a i32>,
+}
+
+impl<'a> From<&'a LatencyBands> for RawBands<'a> {
+    fn from(bands: &'a LatencyBands) -> Self {
+        Self {
+            grv: bands.grv.as_slice().into(),
+            read: bands.read.as_slice().into(),
+            commit: bands.commit.as_slice().into(),
+            most_read_bytes: bands.most_read_bytes.as_ref(),
+            most_selector_offset: bands.most_selector_offset.as_ref(),
+            most_commit_bytes: bands.most_commit_bytes.as_ref(),
+        }
+    }
+}
+
 impl LatencyDesk for FlowCluster {
     fn adopt_bands(&self, configuration: Option<&Bytes>) -> Result<(), Fault> {
-        let stored = Items::from(configuration.map(Bytes::as_ref));
-        unsafe { crustacean_cluster_adopt_bands(self.controller, stored) }.finished()
+        let configuration = configuration.map(Bytes::as_ref).unwrap_or_default();
+        let bands = LatencyBands::parsed(&FlowHost { id: [0; 2] }, configuration)?;
+        let raw = bands.as_ref().map(RawBands::from);
+        unsafe { crustacean_cluster_adopt_bands(self.controller, raw.as_ref()) }.finished()
     }
 }
 

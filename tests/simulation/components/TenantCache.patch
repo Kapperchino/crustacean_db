@@ -1,0 +1,39 @@
+--- x/fdbserver/TenantCache.actor.cpp
++++ x/fdbserver/TenantCache.actor.cpp
+@@ -33,6 +33,7 @@
+ #include "flow/WipedString.h"
+ #include "flow/actorcompiler.h" // This must be the last #include.
+ 
++#ifndef CRUSTACEAN
+ class TenantCacheImpl {
+ 
+ 	ACTOR static Future<std::vector<std::pair<int64_t, TenantMapEntry>>> getTenantList(TenantCache* tenantCache,
+@@ -343,6 +344,8 @@
+ 	return TenantCacheImpl::monitorStorageQuota(this);
+ }
+ 
++#endif
++
+ class TenantCacheUnitTest {
+ public:
+ 	ACTOR static Future<Void> InsertAndTestPresence() {
+--- x/fdbserver/include/fdbserver/TenantCache.h
++++ x/fdbserver/include/fdbserver/TenantCache.h
+@@ -30,6 +30,9 @@
+ #include <limits>
+ #include <string>
+ 
++#ifdef CRUSTACEAN
++#include "CrustaceanTenantCache.h"
++#else
+ typedef Map<KeyRef, Reference<TCTenantInfo>> TenantMapByPrefix;
+ 
+ struct Storage {
+@@ -103,4 +106,5 @@
+ 
+ 	// Get the list of tenants where the storage bytes currently used is greater than the quota allocated
+ 	std::unordered_set<int64_t> getTenantsOverQuota() const;
+-};
+\ No newline at end of file
++};
++#endif

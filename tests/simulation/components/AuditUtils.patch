@@ -1,0 +1,32 @@
+--- x/fdbclient/AuditUtils.actor.cpp
++++ x/fdbclient/AuditUtils.actor.cpp
+@@ -29,6 +29,7 @@
+ 
+ #include "flow/actorcompiler.h" // has to be last include
+ 
++#ifndef CRUSTACEAN
+ void clearAuditProgressMetadata(Transaction* tr, AuditType auditType, UID auditId) {
+ 	// There are two possible places to store AuditProgressMetadata:
+ 	// (1) auditServerBasedProgressRangeFor or (2) auditRangeBasedProgressRangeFor
+@@ -114,6 +115,8 @@
+ 	return Void();
+ }
+ 
++#endif
++
+ AuditPhase stringToAuditPhase(std::string auditPhaseStr) {
+ 	// Convert chars of auditPhaseStr to lower case
+ 	std::transform(auditPhaseStr.begin(), auditPhaseStr.end(), auditPhaseStr.begin(), [](unsigned char c) {
+@@ -132,6 +135,7 @@
+ 	}
+ }
+ 
++#ifndef CRUSTACEAN
+ // This is not transactional
+ ACTOR Future<std::vector<AuditStorageState>> getAuditStates(Database cx,
+                                                             AuditType auditType,
+@@ -1139,3 +1143,4 @@
+ 
+ 	return res;
+ }
++#endif

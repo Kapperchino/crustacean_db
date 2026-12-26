@@ -9,5 +9,6 @@ bytes.workspace = true
 crustacean-backup.workspace = true
 crustacean-core.workspace = true
 crustacean-runtime.workspace = true
+crustacean-tenancy.workspace = true
 crustacean-wire.workspace = true
 futures.workspace = true

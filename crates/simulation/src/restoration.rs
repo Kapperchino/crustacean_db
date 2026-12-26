@@ -42,7 +42,6 @@ impl From<&Remnant> for RawRemnant {
 unsafe extern "C-unwind" {
     fn crustacean_heir_adopt_encryption(heir: *mut c_void, mode: Items<u8>);
     fn crustacean_heir_quit_simulation(heir: *mut c_void);
-    fn crustacean_heir_pass_on(heir: *mut c_void) -> *mut RawOperation;
     fn crustacean_heir_revive(heir: *mut c_void, remnant: RawRemnant);
     fn crustacean_heir_rejoin(heir: *mut c_void, id: RawLogId);
     fn crustacean_heir_abandoned(heir: *mut c_void) -> *mut RawOperation;
@@ -66,10 +65,6 @@ impl Heir for FlowHeir {
 
     fn quit_simulation(&self) {
         unsafe { crustacean_heir_quit_simulation(self.0.as_ptr()) };
-    }
-
-    fn pass_on(&self) -> Operation<()> {
-        finished(unsafe { crustacean_heir_pass_on(self.0.as_ptr()) })
     }
 
     fn revive(&self, remnant: &Remnant) {

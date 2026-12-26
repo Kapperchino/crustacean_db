@@ -14,7 +14,7 @@ use futures::{
     poll,
 };
 
-use crate::{edition::Wording, generation::Generation, packet::Packet, station::Milestone};
+use crate::{generation::Generation, packet::Packet, station::Milestone};
 
 pub struct Arrival {
     pub version: Version,
@@ -82,10 +82,7 @@ impl<H: Host> Pull<H> {
 
     fn announce(&self) {
         let generation = &self.generation;
-        let end = self
-            .end
-            .filter(|_| generation.shared.edition.wording == Wording::Full);
-        if let Some(end) = end {
+        if let Some(end) = self.end {
             generation.shared.host.report(
                 Event::info(c"TLogRestoreReplicationFactor")
                     .detail(c"LogId", generation.settings.id)

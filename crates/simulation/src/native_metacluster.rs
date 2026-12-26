@@ -3,13 +3,15 @@ use crustacean_exported::exported;
 use crustacean_metacluster::{
     cluster::{ClusterState, DataCluster},
     context::{Context, Reception, Welcome},
-    metadata::{storable, stored},
     office::{Link, Membership, Office, Side, Standing},
-    registration::{Registration, RegistrationEntry},
 };
 use crustacean_runtime::{
     fault::Fault,
     host::{Hosted, Operation},
+};
+use crustacean_tenancy::{
+    registration::{Registration, RegistrationEntry},
+    stored::{storable, stored},
 };
 
 use crate::{

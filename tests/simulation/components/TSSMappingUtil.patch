@@ -1,0 +1,31 @@
+--- x/fdbserver/TSSMappingUtil.actor.cpp
++++ x/fdbserver/TSSMappingUtil.actor.cpp
+@@ -23,6 +23,7 @@
+ #include "fdbserver/TSSMappingUtil.actor.h"
+ #include "flow/actorcompiler.h" // This must be the last #include.
+ 
++#ifndef CRUSTACEAN
+ ACTOR Future<Void> readTSSMappingRYW(Reference<ReadYourWritesTransaction> tr,
+                                      std::map<UID, StorageServerInterface>* tssMapping) {
+ 	KeyBackedMap<UID, UID> tssMapDB = KeyBackedMap<UID, UID>(tssMappingKeys.begin);
+@@ -39,6 +40,7 @@
+ 	}
+ 	return Void();
+ }
++#endif
+ 
+ ACTOR Future<Void> readTSSMapping(Transaction* tr, std::map<UID, StorageServerInterface>* tssMapping) {
+ 	state RangeResult mappingList = wait(tr->getRange(tssMappingKeys, CLIENT_KNOBS->TOO_MANY));
+@@ -53,6 +55,7 @@
+ 	return Void();
+ }
+ 
++#ifndef CRUSTACEAN
+ ACTOR Future<Void> removeTSSPairsFromCluster(Database cx, std::vector<std::pair<UID, UID>> pairsToRemove) {
+ 	state Reference<ReadYourWritesTransaction> tr = makeReference<ReadYourWritesTransaction>(cx);
+ 	state KeyBackedMap<UID, UID> tssMapDB = KeyBackedMap<UID, UID>(tssMappingKeys.begin);
+@@ -74,3 +77,4 @@
+ 	}
+ 	return Void();
+ }
++#endif

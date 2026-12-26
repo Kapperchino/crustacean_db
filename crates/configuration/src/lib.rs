@@ -1,6 +1,7 @@
 pub mod archive;
 pub mod broadcaster;
 pub mod census;
+pub mod client;
 pub mod dialect;
 pub mod enrolment;
 pub mod follower;

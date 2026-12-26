@@ -13,8 +13,9 @@ use crustacean_core::{
     version::Version,
 };
 use crustacean_management::idempotency::Estimating;
-use crustacean_metacluster::office::{Candour, Deed, Deferred};
 use crustacean_runtime::{fault::Fault, host::Operation};
+use crustacean_telemetry::logbook::Appending;
+use crustacean_tenancy::deed::{Candour, Deed, Deferred};
 use futures::{FutureExt, TryFutureExt};
 
 use crate::{
@@ -192,6 +193,11 @@ unsafe extern "C-unwind" {
         key: Items<u8>,
         value: Items<u8>,
     ) -> Outcome;
+    fn crustacean_transaction_append(
+        transaction: *mut RawTransaction,
+        key: Items<u8>,
+        value: Items<u8>,
+    ) -> Outcome;
     fn crustacean_transaction_clear(transaction: *mut RawTransaction, span: Span) -> Outcome;
     fn crustacean_transaction_guard_reads(transaction: *mut RawTransaction, span: Span) -> Outcome;
     fn crustacean_transaction_guard_writes(transaction: *mut RawTransaction, span: Span)
@@ -218,6 +224,10 @@ unsafe extern "C-unwind" {
     fn crustacean_rows_more(rows: *const RawRows) -> i32;
     fn crustacean_rows_at(rows: *const RawRows, index: usize) -> RawRow;
     fn crustacean_rows_drop(rows: *mut RawRows);
+}
+
+pub fn discard_unbound(dialect: Dialect) {
+    unsafe { crustacean_transaction_discard_unbound(dialect) };
 }
 
 struct Retained(NonNull<RawDatabase>);
@@ -255,7 +265,7 @@ impl Database for FlowDatabase {
     }
 
     fn discard_unbound(&self, dialect: Dialect) {
-        unsafe { crustacean_transaction_discard_unbound(dialect) };
+        discard_unbound(dialect);
     }
 }
 
@@ -281,6 +291,12 @@ impl FlowTransaction {
 
     pub fn trace(&self, id: Uid) -> Result<(), Fault> {
         unsafe { crustacean_transaction_trace(self.raw(), id) }.finished()
+    }
+}
+
+impl Appending for FlowTransaction {
+    fn append_if_fits(&self, key: &[u8], value: &[u8]) -> Result<(), Fault> {
+        unsafe { crustacean_transaction_append(self.raw(), key.into(), value.into()) }.finished()
     }
 }
 
@@ -315,6 +331,10 @@ impl Deed for FlowTransaction {
         Box::new(move || unclaimed.claim())
     }
 
+    fn erase(&self, key: &[u8]) -> Result<(), Fault> {
+        unsafe { crustacean_transaction_erase(self.raw(), key.into()) }.finished()
+    }
+
     fn commit_with(&self, candour: Candour) -> Operation<()> {
         finished(unsafe { crustacean_transaction_commit_with(self.raw(), candour) })
     }
@@ -328,7 +348,7 @@ impl Draft for FlowTransaction {
     }
 
     fn erase(&self, key: &[u8]) -> Result<(), Fault> {
-        unsafe { crustacean_transaction_erase(self.raw(), key.into()) }.finished()
+        Deed::erase(self, key)
     }
 }
 

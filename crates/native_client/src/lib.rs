@@ -33,6 +33,7 @@ pub mod read_version;
 pub mod retreat;
 pub mod rounds;
 pub mod selector;
+pub mod settings;
 pub mod splits;
 pub mod streaming;
 pub mod submission;

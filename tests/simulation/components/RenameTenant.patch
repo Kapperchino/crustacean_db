@@ -1,0 +1,31 @@
+--- x/metacluster/include/metacluster/RenameTenant.actor.h
++++ x/metacluster/include/metacluster/RenameTenant.actor.h
+@@ -32,10 +32,14 @@
+ #include "metacluster/MetaclusterOperationContext.actor.h"
+ #include "metacluster/MetaclusterTypes.h"
+ 
++#ifdef CRUSTACEAN
++#include "CrustaceanMetaclusterLand.h"
++#endif
+ #include "flow/actorcompiler.h" // has to be last include
+ 
+ namespace metacluster {
+ 
++#ifndef CRUSTACEAN
+ namespace internal {
+ template <class DB>
+ struct RenameTenantImpl {
+@@ -217,6 +221,13 @@
+ 	return Void();
+ }
+ 
++#else
++template <class DB>
++Future<Void> renameTenant(Reference<DB> db, TenantName oldName, TenantName newName) {
++	return crustaceanRenameAssigned(new CrustaceanMetaclusterLand<DB>(db), oldName, newName);
++}
++#endif
++
+ } // namespace metacluster
+ 
+ #include "flow/unactorcompiler.h"

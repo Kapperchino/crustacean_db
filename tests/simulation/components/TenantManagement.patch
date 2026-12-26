@@ -1,0 +1,231 @@
+--- x/fdbclient/include/fdbclient/TenantManagement.actor.h
++++ x/fdbclient/include/fdbclient/TenantManagement.actor.h
+@@ -36,6 +36,9 @@
+ #include "fdbclient/Tenant.h"
+ #include "flow/IRandom.h"
+ #include "flow/ThreadHelper.actor.h"
++#ifdef CRUSTACEAN
++#include "CrustaceanTenantBook.h"
++#endif
+ #include "flow/actorcompiler.h" // has to be last include
+ 
+ namespace TenantAPI {
+@@ -43,6 +46,7 @@
+ static const int TENANT_ID_PREFIX_MIN_VALUE = 0;
+ static const int TENANT_ID_PREFIX_MAX_VALUE = 32767;
+ 
++#ifndef CRUSTACEAN
+ template <class Transaction>
+ Future<Optional<TenantMapEntry>> tryGetTenantTransaction(Transaction tr, int64_t tenantId) {
+ 	tr->setOption(FDBTransactionOptions::RAW_ACCESS);
+@@ -123,6 +127,8 @@
+ 	return Void();
+ }
+ 
++#endif
++
+ TenantMode tenantModeForClusterType(ClusterType clusterType, TenantMode tenantMode);
+ int64_t extractTenantIdFromMutation(MutationRef m);
+ int64_t extractTenantIdFromKeyRef(StringRef s);
+@@ -131,6 +137,7 @@
+ int64_t getMaxAllowableTenantId(int64_t curTenantId);
+ int64_t getTenantIdPrefix(int64_t tenantId);
+ 
++#ifndef CRUSTACEAN
+ // Returns true if the specified ID has already been deleted and false if not. If the ID is old enough
+ // that we no longer keep tombstones for it, an error is thrown.
+ ACTOR template <class Transaction>
+@@ -492,6 +499,8 @@
+ 	return Void();
+ }
+ 
++#endif
++
+ template <class TenantMapEntryT>
+ bool checkLockState(TenantMapEntryT entry, TenantLockState desiredLockState, UID lockId) {
+ 	if (entry.tenantLockId == lockId && entry.tenantLockState == desiredLockState) {
+@@ -505,6 +514,7 @@
+ 	return false;
+ }
+ 
++#ifndef CRUSTACEAN
+ ACTOR template <class Transaction>
+ Future<Void> changeLockState(Transaction tr, int64_t tenant, TenantLockState desiredLockState, UID lockId) {
+ 	state Future<Void> tenantModeCheck = TenantAPI::checkTenantMode(tr, ClusterType::STANDALONE);
+@@ -736,8 +746,176 @@
+ 			wait(safeThreadFutureToFuture(tr->onError(e)));
+ 		}
+ 	}
++}
++#endif
++
++#ifdef CRUSTACEAN
++template <class Transaction, class Tenant>
++Future<Optional<TenantMapEntry>> tryGetTenantTransaction(Transaction tr, Tenant tenant) {
++	return crustaceanTenant(toBackupTransaction(tr), tenant, CrustaceanTenancyManner::Within);
++}
++
++template <class DB, class Tenant>
++Future<Optional<TenantMapEntry>> tryGetTenant(Reference<DB> db, Tenant tenant) {
++	return crustaceanTenant(
++	    toBackupTransaction(db->createTransaction()), tenant, CrustaceanTenancyManner::Persistent);
++}
++
++template <class Transaction, class Tenant>
++Future<TenantMapEntry> getTenantTransaction(Transaction tr, Tenant tenant) {
++	return crustaceanObliged(tryGetTenantTransaction(tr, tenant));
++}
++
++template <class DB, class Tenant>
++Future<TenantMapEntry> getTenant(Reference<DB> db, Tenant tenant) {
++	return crustaceanObliged(tryGetTenant(db, tenant));
++}
++
++template <class Transaction>
++Future<ClusterType> getClusterType(Transaction tr) {
++	return crustaceanClusterType(toBackupTransaction(tr));
++}
++
++template <class Transaction>
++Future<Void> checkTenantMode(Transaction tr, ClusterType expectedClusterType) {
++	return crustaceanConfirmCluster(toBackupTransaction(tr), expectedClusterType);
++}
++
++template <class Transaction>
++Future<std::pair<Optional<TenantMapEntry>, bool>> createTenantTransaction(
++    Transaction tr,
++    TenantMapEntry tenantEntry,
++    ClusterType clusterType = ClusterType::STANDALONE) {
++	return map(crustaceanCreate(toBackupTransaction(tr), tenantEntry, clusterType),
++	           [](const CrustaceanTenantCreation& creation) { return std::make_pair(creation.entry, creation.isNew); });
++}
++
++template <class Transaction>
++Future<int64_t> getNextTenantId(Transaction tr) {
++	return crustaceanNextTenantId(toBackupTransaction(tr));
++}
++
++template <class DB>
++Future<Optional<TenantMapEntry>> createTenant(Reference<DB> db,
++                                              TenantName name,
++                                              TenantMapEntry tenantEntry = TenantMapEntry(),
++                                              ClusterType clusterType = ClusterType::STANDALONE) {
++	tenantEntry.tenantName = name;
++	return crustaceanCreateTenant(toBackupTransaction(db->createTransaction()), tenantEntry, clusterType);
++}
++
++template <class Transaction>
++Future<Void> deleteTenantTransaction(Transaction tr,
++                                     int64_t tenantId,
++                                     ClusterType clusterType = ClusterType::STANDALONE) {
++	return crustaceanDelete(toBackupTransaction(tr), tenantId, clusterType);
++}
++
++template <class DB>
++Future<Void> deleteTenant(Reference<DB> db,
++                          TenantName name,
++                          Optional<int64_t> tenantId = Optional<int64_t>(),
++                          ClusterType clusterType = ClusterType::STANDALONE) {
++	return crustaceanDeleteTenant(toBackupTransaction(db->createTransaction()), name, tenantId, clusterType);
++}
++
++template <class Transaction>
++Future<Void> configureTenantTransaction(Transaction tr,
++                                        TenantMapEntry originalEntry,
++                                        TenantMapEntry updatedTenantEntry) {
++	return crustaceanConfigure(toBackupTransaction(tr), originalEntry, updatedTenantEntry);
++}
++
++template <class Transaction>
++Future<Void> changeLockState(Transaction tr, int64_t tenant, TenantLockState desiredLockState, UID lockId) {
++	return crustaceanChangeLock(toBackupTransaction(tr), tenant, desiredLockState, lockId);
+ }
+ 
++template <class Transaction>
++Future<std::vector<std::pair<TenantName, int64_t>>> listTenantsTransaction(Transaction tr,
++                                                                           TenantName begin,
++                                                                           TenantName end,
++                                                                           int limit) {
++	return crustaceanTenantNames(toBackupTransaction(tr), begin, end, limit, CrustaceanTenancyManner::Within);
++}
++
++template <class DB>
++Future<std::vector<std::pair<TenantName, int64_t>>> listTenants(Reference<DB> db,
++                                                                TenantName begin,
++                                                                TenantName end,
++                                                                int limit) {
++	return crustaceanTenantNames(
++	    toBackupTransaction(db->createTransaction()), begin, end, limit, CrustaceanTenancyManner::Persistent);
++}
++
++template <class Transaction>
++Future<std::vector<std::pair<TenantName, TenantMapEntry>>> listTenantMetadataTransaction(Transaction tr,
++                                                                                         TenantName begin,
++                                                                                         TenantName end,
++                                                                                         int limit) {
++	return crustaceanTenantEntries(toBackupTransaction(tr), begin, end, limit, CrustaceanTenancyManner::Within);
++}
++
++template <class DB>
++Future<std::vector<std::pair<TenantName, TenantMapEntry>>> listTenantMetadata(Reference<DB> db,
++                                                                              TenantName begin,
++                                                                              TenantName end,
++                                                                              int limit) {
++	return crustaceanTenantEntries(
++	    toBackupTransaction(db->createTransaction()), begin, end, limit, CrustaceanTenancyManner::Persistent);
++}
++
++template <class Transaction>
++Future<Void> renameTenantTransaction(Transaction tr,
++                                     TenantName oldName,
++                                     TenantName newName,
++                                     Optional<int64_t> tenantId = Optional<int64_t>(),
++                                     ClusterType clusterType = ClusterType::STANDALONE,
++                                     Optional<int64_t> configureSequenceNum = Optional<int64_t>()) {
++	ASSERT(clusterType != ClusterType::METACLUSTER_MANAGEMENT);
++	ASSERT((clusterType == ClusterType::METACLUSTER_DATA) == (tenantId.present() && configureSequenceNum.present()));
++	return crustaceanRename(toBackupTransaction(tr), oldName, newName, tenantId, configureSequenceNum);
++}
++
++template <class DB>
++Future<Void> renameTenant(Reference<DB> db,
++                          TenantName oldName,
++                          TenantName newName,
++                          Optional<int64_t> tenantId = Optional<int64_t>(),
++                          ClusterType clusterType = ClusterType::STANDALONE) {
++	ASSERT(clusterType == ClusterType::STANDALONE);
++	return crustaceanRenameTenant(toBackupTransaction(db->createTransaction()), oldName, newName, tenantId);
++}
++
++template <class Transaction>
++Future<Optional<TenantGroupEntry>> tryGetTenantGroupTransaction(Transaction tr, TenantGroupName name) {
++	return crustaceanTenantGroup(toBackupTransaction(tr), name, CrustaceanTenancyManner::Within);
++}
++
++template <class DB>
++Future<Optional<TenantGroupEntry>> tryGetTenantGroup(Reference<DB> db, TenantGroupName name) {
++	return crustaceanTenantGroup(
++	    toBackupTransaction(db->createTransaction()), name, CrustaceanTenancyManner::Persistent);
++}
++
++template <class Transaction>
++Future<std::vector<std::pair<TenantGroupName, TenantGroupEntry>>> listTenantGroupsTransaction(Transaction tr,
++                                                                                              TenantGroupName begin,
++                                                                                              TenantGroupName end,
++                                                                                              int limit) {
++	return crustaceanTenantGroups(toBackupTransaction(tr), begin, end, limit, CrustaceanTenancyManner::Within);
++}
++
++template <class DB>
++Future<std::vector<std::pair<TenantGroupName, TenantGroupEntry>>> listTenantGroups(Reference<DB> db,
++                                                                                   TenantGroupName begin,
++                                                                                   TenantGroupName end,
++                                                                                   int limit) {
++	return crustaceanTenantGroups(
++	    toBackupTransaction(db->createTransaction()), begin, end, limit, CrustaceanTenancyManner::Persistent);
++}
++#endif
++
+ } // namespace TenantAPI
+ 
+ #include "flow/unactorcompiler.h"
