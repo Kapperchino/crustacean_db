@@ -6,7 +6,7 @@ use crustacean_backup::{
     wire::Reader,
 };
 use crustacean_consistency::text::printable;
-use crustacean_core::{error::ErrorCode, key::KeyRange};
+use crustacean_core::{error::ErrorCode, key::KeyRange, version::Version};
 use crustacean_management::lock::owner;
 use crustacean_runtime::{
     event::Event,
@@ -68,21 +68,23 @@ pub async fn version_epoch(
 ) -> Result<Object, Fault> {
     database.discard_unbound(Dialect::Native);
     let transaction = database.begin(Dialect::Native);
-    let epoch = persevere(&transaction, OVERSEER, async |transaction| {
+    let document = RefCell::new(Object::default());
+    let found = persevere(&transaction, OVERSEER, async |transaction| {
         let reading = perhaps_lost(&notebook, LOST_EPOCH, transaction, VERSION_EPOCH);
         let stored = within(&notebook, PATIENCE, reading).await?;
-        stored
-            .map(|stored| Reader::new(&stored).version())
+        document.borrow_mut().put("enabled", stored.is_some());
+        let epoch = stored.map(|stored| Reader::new(&stored).version());
+        epoch
             .transpose()
+            .map(|epoch| epoch.map(|Version(epoch)| epoch.to_string()))
     })
     .await;
-    match epoch {
-        Ok(epoch) => Ok(Object::default()
-            .with("enabled", epoch.is_some())
-            .with_some("epoch", epoch.map(|epoch| epoch.0.to_string()))),
+    let document = document.into_inner();
+    match found {
+        Ok(epoch) => Ok(document.with_some("epoch", epoch)),
         Err(fault) => notebook
             .gives_up_on("Unable to retrieve version epoch information", fault)
-            .map(|()| Object::default()),
+            .map(|()| document),
     }
 }
 

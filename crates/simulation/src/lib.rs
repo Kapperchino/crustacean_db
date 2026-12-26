@@ -21,6 +21,7 @@ mod conflict;
 mod container;
 mod coordination;
 mod coordinators;
+mod correspondence;
 mod council;
 mod cursor;
 mod database;

@@ -177,22 +177,26 @@ CrustaceanSection CrustaceanSection::read(BinaryReader& reader) {
 	return section;
 }
 
+std::vector<int32_t> crustaceanUrgencies() {
+	return { SERVER_KNOBS->PRIORITY_TEAM_0_LEFT,
+		     SERVER_KNOBS->PRIORITY_TEAM_1_LEFT,
+		     SERVER_KNOBS->PRIORITY_TEAM_2_LEFT,
+		     SERVER_KNOBS->PRIORITY_TEAM_UNHEALTHY,
+		     SERVER_KNOBS->PRIORITY_POPULATE_REGION,
+		     SERVER_KNOBS->PRIORITY_MERGE_SHARD,
+		     SERVER_KNOBS->PRIORITY_TEAM_REDUNDANT,
+		     SERVER_KNOBS->PRIORITY_TEAM_CONTAINS_UNDESIRED_SERVER,
+		     SERVER_KNOBS->PRIORITY_TEAM_HEALTHY,
+		     SERVER_KNOBS->PRIORITY_PERPETUAL_STORAGE_WIGGLE,
+		     SERVER_KNOBS->PRIORITY_RECOVER_MOVE };
+}
+
 JsonBuilderObject crustaceanDataState(const std::vector<TraceEventFields>& events, int teamSize, int* copiesRemaining) {
 	StatusQuestion question;
 	question.add(events[0]).add(events[1]).add(events[2]).add(int32_t(2)).add(events[3]).add(events[4]);
 	question.add(int32_t(teamSize));
-	for (int urgency : { SERVER_KNOBS->PRIORITY_TEAM_0_LEFT,
-	                     SERVER_KNOBS->PRIORITY_TEAM_1_LEFT,
-	                     SERVER_KNOBS->PRIORITY_TEAM_2_LEFT,
-	                     SERVER_KNOBS->PRIORITY_TEAM_UNHEALTHY,
-	                     SERVER_KNOBS->PRIORITY_POPULATE_REGION,
-	                     SERVER_KNOBS->PRIORITY_MERGE_SHARD,
-	                     SERVER_KNOBS->PRIORITY_TEAM_REDUNDANT,
-	                     SERVER_KNOBS->PRIORITY_TEAM_CONTAINS_UNDESIRED_SERVER,
-	                     SERVER_KNOBS->PRIORITY_TEAM_HEALTHY,
-	                     SERVER_KNOBS->PRIORITY_PERPETUAL_STORAGE_WIGGLE,
-	                     SERVER_KNOBS->PRIORITY_RECOVER_MOVE }) {
-		question.add(int32_t(urgency));
+	for (int32_t urgency : crustaceanUrgencies()) {
+		question.add(urgency);
 	}
 	CrustaceanSection section = question.add(int32_t(*copiesRemaining)).answer([](auto asked, auto receiver) {
 		crustacean_status_data(asked, STATUS_LOUD, receiver);

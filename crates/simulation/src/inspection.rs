@@ -56,7 +56,7 @@ struct RawSetting {
 }
 
 #[repr(C)]
-struct RawOptional {
+pub struct RawOptional {
     present: i32,
     value: Items<u8>,
 }
@@ -125,7 +125,7 @@ unsafe extern "C-unwind" {
 }
 
 #[derive(Clone)]
-struct FlowNotebook {
+pub struct FlowNotebook {
     host: FlowHost,
     raw: RawNotebook,
 }
@@ -189,7 +189,7 @@ impl Prober for FlowNotebook {
     }
 }
 
-pub struct FlowResult(*mut RawResult);
+pub struct FlowResult(pub *mut RawResult);
 
 impl Delivery for FlowResult {
     fn deliver(self, _completion: &RawCompletion) -> u64 {
@@ -235,7 +235,7 @@ impl Librarian for FlowNotebook {
     }
 }
 
-fn document(object: Object) -> FlowResult {
+pub fn document(object: Object) -> FlowResult {
     let section = Section::from(object.body()).encoded();
     FlowResult(unsafe { crustacean_inspection_document(section.as_slice().into()) })
 }

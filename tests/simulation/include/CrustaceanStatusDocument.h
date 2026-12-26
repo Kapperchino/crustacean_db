@@ -41,6 +41,7 @@ struct CrustaceanSurvivors {
 
 using CrustaceanSeats = std::unordered_map<NetworkAddress, WorkerInterface>;
 
+std::vector<int32_t> crustaceanUrgencies();
 JsonBuilderObject crustaceanDataState(const std::vector<TraceEventFields>& events, int teamSize, int* copiesRemaining);
 JsonBuilderArray crustaceanLogDocument(const LogSystemConfig&, const CrustaceanSeats&, int* tolerance);
 JsonBuilderObject crustaceanFaultTolerance(const DatabaseConfiguration&,

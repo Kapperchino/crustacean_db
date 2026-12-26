@@ -147,6 +147,17 @@ fn a_version_epoch_is_told_as_text() {
 }
 
 #[test]
+fn a_corrupt_version_epoch_is_still_told_as_enabled() {
+    let desk = Desk::in_town(&[(EPOCH, b"short")]);
+    let found = block_on(version_epoch(desk.clone(), desk.town.clone())).unwrap();
+    assert_eq!(found.to_text(), br#"{"enabled":true}"#);
+    assert_eq!(
+        desk.lacking.take(),
+        ["Unable to retrieve version epoch information (4100)."]
+    );
+}
+
+#[test]
 fn a_suspended_consistency_check_is_noted() {
     let desk = Desk::in_town(&[(SUSPENDED, &[1])]);
     block_on(consistency_check(desk.clone(), desk.town.clone())).unwrap();

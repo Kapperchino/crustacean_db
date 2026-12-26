@@ -1,7 +1,13 @@
+pub mod activity;
 pub mod blueprint;
+pub mod cluster;
+pub mod correspondence;
+pub mod granules;
+pub mod keeper;
 pub mod layers;
 pub mod notebook;
 pub mod patience;
 pub mod probes;
+pub mod rounds;
 pub mod settings;
 pub mod streams;
