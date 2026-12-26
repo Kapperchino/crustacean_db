@@ -75,13 +75,6 @@ struct CrustaceanMetadataBatch {
 struct CrustaceanApplied {
 	int32_t error, reconfigured;
 };
-template <class T>
-struct CrustaceanCollector {
-	void* collected;
-	void (*collect)(void* collected, T item);
-	void operator()(T item) const { collect(collected, item); }
-};
-
 extern "C" {
 CrustaceanApplied crustacean_metadata_apply_on_master(CrustaceanMetadataBatch);
 CrustaceanApplied crustacean_metadata_apply_on_resolver(CrustaceanMetadataBatch, CrustaceanPlacement*);

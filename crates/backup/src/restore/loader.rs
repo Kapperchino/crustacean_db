@@ -15,6 +15,7 @@ use crustacean_runtime::{
     priority::Priority,
     promise::{Promise, Promised},
     trigger::Watched,
+    witness::witnessed,
 };
 use futures::future::{select, try_join_all};
 
@@ -719,7 +720,7 @@ impl<L: Shipping> Loader<L> {
                 .collect()
         };
         let count = messages.len();
-        if let Err(fault) = try_join_all(messages).await {
+        let tell = |fault: Fault| {
             self.host()
                 .report(match UNSTABLE_NETWORK.contains(&fault.code) {
                     true => {
@@ -733,7 +734,8 @@ impl<L: Shipping> Loader<L> {
                         unsigned(Severity::Error, kind).because(fault)
                     }
                 });
-        }
+        };
+        witnessed(tell, try_join_all(messages)).await.ok();
     }
 
     async fn send(self, request: SendRequest) -> Result<(), Fault> {

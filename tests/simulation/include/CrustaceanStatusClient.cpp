@@ -7,9 +7,9 @@
 #include "fdbclient/StatusClient.h"
 #include "flow/genericactors.actor.h"
 
-class CrustaceanStatusSurvey : NonCopyable {
+class CrustaceanClientReport : NonCopyable {
 public:
-	explicit CrustaceanStatusSurvey(Reference<IClusterConnectionRecord> const& cluster) : coordinators(cluster) {
+	explicit CrustaceanClientReport(Reference<IClusterConnectionRecord> const& cluster) : coordinators(cluster) {
 		for (auto& coordinator : coordinators.clientLeaderServers) {
 			leaders.push_back(askLeader(coordinator));
 		}
@@ -62,7 +62,7 @@ struct CrustaceanStatusDesk {
 
 	Reference<IClusterConnectionRecord> cluster;
 	Reference<Leader> leader;
-	std::unique_ptr<CrustaceanStatusSurvey> survey;
+	std::unique_ptr<CrustaceanClientReport> survey;
 	std::list<std::string> texts;
 	ClusterInterface asked;
 	StatusRequest request;
@@ -125,7 +125,7 @@ void crustacean_status_desk_drop(CrustaceanStatusDesk* desk) {
 }
 CrustaceanOperation* crustacean_status_desk_survey(CrustaceanStatusDesk* desk) {
 	return toOperation(guarded([&] {
-		desk->survey = std::make_unique<CrustaceanStatusSurvey>(desk->cluster);
+		desk->survey = std::make_unique<CrustaceanClientReport>(desk->cluster);
 		return desk->survey->answered();
 	}));
 }

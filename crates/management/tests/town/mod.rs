@@ -50,8 +50,16 @@ struct State {
     claims: RefCell<Vec<Privilege>>,
     guarded: RefCell<Vec<KeyRange>>,
     unreliable: Cell<u32>,
+    commits: Cell<Commits>,
     recognition: Cell<Option<Recognition>>,
     proposed: RefCell<Vec<Bytes>>,
+}
+
+#[derive(Clone, Copy, Default)]
+pub enum Commits {
+    #[default]
+    Answered,
+    Silent,
 }
 
 #[derive(Clone, Default)]
@@ -88,6 +96,9 @@ impl Town {
     }
     pub fn messages(&self) -> Vec<String> {
         self.0.messages.take()
+    }
+    pub fn silence_commits(&self) {
+        self.0.commits.set(Commits::Silent);
     }
     pub fn events(&self) -> Vec<String> {
         let events = self.0.events.take();
@@ -363,7 +374,7 @@ impl Transaction for Draft {
         let refusals = self.town.0.refusals.get();
         self.town.0.refusals.set(refusals.saturating_sub(1));
         self.town.0.version.set(self.town.0.version.get() + 500_000);
-        done(match refusals {
+        let answer = done(match refusals {
             0 => {
                 let mut rows = self.town.0.rows.borrow_mut();
                 self.writes
@@ -378,7 +389,11 @@ impl Transaction for Draft {
                 Ok(())
             }
             _ => Err(Fault::genuine(ErrorCode::NOT_COMMITTED)),
-        })
+        });
+        match self.town.0.commits.get() {
+            Commits::Answered => answer,
+            Commits::Silent => std::future::pending().boxed_local(),
+        }
     }
     fn committed_version(&self) -> Version {
         Version(self.town.0.version.get())

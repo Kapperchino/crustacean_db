@@ -153,6 +153,15 @@ impl Written for Bytes {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Composed<'a>(pub &'a [u8]);
+
+impl Written for Composed<'_> {
+    fn write_to(&self, body: &mut Body) {
+        body.write(self.0);
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Verbatim<'a>(pub &'a [u8]);
 
 struct Rewriting<'a> {

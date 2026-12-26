@@ -86,7 +86,7 @@ fn a_missing_field_is_reported_with_its_event() {
         .expect_err("the field is missing");
     assert_eq!(failure.cause(), Cause::Missing("B"));
     assert_eq!(failure.code(), ErrorCode::ATTRIBUTE_NOT_FOUND);
-    let notice = failure.into_notice();
+    let notice = failure.into_notice().unwrap();
     assert_eq!(notice.kind, c"TraceEventFieldNotFound");
     assert_eq!(notice.repetition, Repetition::OncePerSecond);
     let details: Vec<Value> = notice.details.into_iter().map(|one| one.value).collect();
@@ -98,7 +98,7 @@ fn a_malformed_field_is_reported_with_its_value() {
     let failure = fields(&[("A", "many")])
         .number::<i64>("A")
         .expect_err("the field is no number");
-    let notice = failure.into_notice();
+    let notice = failure.into_notice().unwrap();
     assert_eq!(notice.kind, c"ErrorParsingNumericTraceEventField");
     assert_eq!(notice.repetition, Repetition::Every);
     assert!(notice.fault.is_some());

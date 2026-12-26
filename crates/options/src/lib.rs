@@ -1,3 +1,6 @@
+pub mod amount;
+pub mod line;
+
 use std::collections::VecDeque;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,6 +39,7 @@ pub enum Complaint {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Found<C> {
+    pub written: String,
     pub text: String,
     pub choice: Option<C>,
     pub given: Result<Option<String>, Complaint>,
@@ -76,8 +80,8 @@ impl Likeness {
     }
 }
 
-pub struct Options<C: 'static> {
-    table: &'static [Spelling<C>],
+pub struct Options<C> {
+    table: Vec<Spelling<C>>,
     matching: Matching,
     strangers: Strangers,
     waiting: VecDeque<String>,
@@ -86,13 +90,13 @@ pub struct Options<C: 'static> {
 
 impl<C: Copy> Options<C> {
     pub fn new(
-        table: &'static [Spelling<C>],
+        table: impl IntoIterator<Item = Spelling<C>>,
         matching: Matching,
         strangers: Strangers,
         words: impl IntoIterator<Item = String>,
     ) -> Self {
         Self {
-            table,
+            table: table.into_iter().collect(),
             matching,
             strangers,
             waiting: words.into_iter().collect(),
@@ -104,16 +108,16 @@ impl<C: Copy> Options<C> {
         self.waiting.into_iter().chain(self.kept).collect()
     }
 
-    fn look_up(&self, given: &str) -> Result<&'static Spelling<C>, Complaint> {
+    fn look_up(&self, given: &str) -> Result<Spelling<C>, Complaint> {
         let likeness = |spelling: &Spelling<C>| Likeness::between(spelling.text, given);
         let same = self
             .table
             .iter()
             .find(|spelling| likeness(spelling) == Likeness::Same);
-        same.map_or_else(|| self.find_shortened(given), Ok)
+        same.map_or_else(|| self.find_shortened(given), |known| Ok(*known))
     }
 
-    fn find_shortened(&self, given: &str) -> Result<&'static Spelling<C>, Complaint> {
+    fn find_shortened(&self, given: &str) -> Result<Spelling<C>, Complaint> {
         let likeness = |spelling: &&Spelling<C>| Likeness::between(spelling.text, given);
         let best = self.table.iter().map(|known| likeness(&known)).max();
         let best =
@@ -124,7 +128,7 @@ impl<C: Copy> Options<C> {
             .filter(|known| Some(likeness(known)) == best);
         match (matches.next(), matches.next()) {
             (None, _) => Err(Complaint::UnknownOption),
-            (Some(known), None) => Ok(known),
+            (Some(known), None) => Ok(*known),
             (Some(_), Some(_)) => Err(Complaint::AmbiguousOption),
         }
     }
@@ -152,11 +156,13 @@ impl<C: Copy> Options<C> {
                 None
             }
             (Err(complaint), Strangers::Refused) => Some(Found {
+                written: name.clone(),
                 text: name,
                 choice: None,
                 given: Err(complaint),
             }),
             (Ok(known), _) => Some(Found {
+                written: name,
                 text: known.text.into(),
                 choice: Some(known.choice),
                 given: match (known.argument, combined) {

@@ -23,3 +23,16 @@ inline StringRef toRef(const CrustaceanKey& bytes) {
 inline CrustaceanKey toCrustacean(const StringRef& bytes) {
 	return { bytes.begin(), size_t(bytes.size()) };
 }
+
+template <class T>
+struct CrustaceanCollector {
+	void* collected;
+	void (*collect)(void* collected, T item);
+	void operator()(T item) const { collect(collected, item); }
+};
+
+template <class T>
+struct CrustaceanItems {
+	const T* first;
+	size_t count;
+};

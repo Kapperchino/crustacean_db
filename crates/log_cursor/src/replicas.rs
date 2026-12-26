@@ -6,7 +6,7 @@ use futures::FutureExt;
 
 use crate::{
     cursor::{Cursor, Shared},
-    launched::{Launched, Underway, first},
+    launched::{First, Launched, Underway, first, first_of},
     message::{Message, Page},
     network::{Eagerness, Emptiness, Identity, LogNetwork, Settings},
     position::{LogVersion, Position},
@@ -353,14 +353,21 @@ impl<P: Page> Panel<P> {
         }
     }
 
-    async fn gather(self: Rc<Self>, start: LogVersion, priority: Priority) -> Result<(), Fault> {
+    async fn gather(
+        self: Rc<Self>,
+        start: LogVersion,
+        priority: Priority,
+    ) -> Result<((), Vigil), Fault> {
+        let mut vigil = Vigil::default();
         while !self.position().has_moved_past(start) {
-            self.gather_once(start, priority).await?;
+            drop(std::mem::take(&mut vigil));
+            vigil = self.gather_once(start, priority).await?;
         }
-        Ok(())
+        Ok(((), vigil))
     }
 
-    async fn gather_once(&self, start: LogVersion, priority: Priority) -> Result<(), Fault> {
+    async fn gather_once(&self, start: LogVersion, priority: Priority) -> Result<Vigil, Fault> {
+        let mut vigil = Vigil::default();
         match self.plan() {
             Plan::Favourite(favourite) => {
                 assert!(
@@ -374,7 +381,7 @@ impl<P: Page> Panel<P> {
             Plan::Home => {
                 self.return_home();
                 if !self.position().has_moved_past(start) {
-                    self.gather_home(priority).await?;
+                    vigil = self.gather_home(priority).await?;
                     self.settle();
                 }
             }
@@ -389,7 +396,7 @@ impl<P: Page> Panel<P> {
                 self.settle();
             }
         }
-        Ok(())
+        Ok(vigil)
     }
 
     fn plan(&self) -> Plan<'_, P> {
@@ -419,7 +426,7 @@ impl<P: Page> Panel<P> {
         first(vec![more.boxed_local(), failure.promised().boxed_local()]).await
     }
 
-    async fn gather_home(&self, priority: Priority) -> Result<(), Fault> {
+    async fn gather_home(&self, priority: Priority) -> Result<Vigil, Fault> {
         let mut failures = Vec::new();
         let mut waiting = Vec::new();
         self.groups[self.home]
@@ -434,7 +441,20 @@ impl<P: Page> Panel<P> {
                     failures.push(failure);
                 }
             });
-        first(waiting).await
+        let First { unfinished, .. } = first_of(waiting).await?;
+        Ok(match unfinished.is_empty() {
+            true => Vigil::default(),
+            false => Vigil(failures),
+        })
+    }
+}
+
+#[derive(Default)]
+struct Vigil(Vec<Launched<()>>);
+
+impl Drop for Vigil {
+    fn drop(&mut self) {
+        while self.0.pop().is_some() {}
     }
 }
 
@@ -562,7 +582,7 @@ impl<N: LogNetwork> Cursor<N::Page> for ReplicaCursor<N> {
                 true => Launched::settled(Ok(())),
                 false => {
                     let gathering = self.panel.clone().gather(start, priority);
-                    self.more.replace(Launched::start(gathering))
+                    self.more.replace(Launched::holding(gathering))
                 }
             }
         })

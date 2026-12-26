@@ -28,7 +28,7 @@ const TABLE: &[Spelling<Choice>] = &[
 
 fn parse(matching: Matching, strangers: Strangers, words: &[&str]) -> Options<Choice> {
     let words = words.iter().map(|word| word.to_string());
-    Options::new(TABLE, matching, strangers, words)
+    Options::new(TABLE.iter().copied(), matching, strangers, words)
 }
 
 fn exact(words: &[&str]) -> Vec<Found<Choice>> {
@@ -37,6 +37,7 @@ fn exact(words: &[&str]) -> Vec<Found<Choice>> {
 
 fn found(text: &str, choice: Choice, argument: Option<&str>) -> Found<Choice> {
     Found {
+        written: text.into(),
         text: text.into(),
         choice: Some(choice),
         given: Ok(argument.map(Into::into)),
@@ -47,7 +48,10 @@ fn found(text: &str, choice: Choice, argument: Option<&str>) -> Found<Choice> {
 fn takes_separate_and_combined_arguments() {
     let expected = [
         found("-C", Choice::Cluster, Some("one")),
-        found("--cluster-file", Choice::Cluster, Some("a=b")),
+        Found {
+            written: "--cluster_file".into(),
+            ..found("--cluster-file", Choice::Cluster, Some("a=b"))
+        },
         found("--deep", Choice::Deep, None),
     ];
     assert_eq!(
@@ -58,7 +62,10 @@ fn takes_separate_and_combined_arguments() {
 
 #[test]
 fn a_trailing_hyphen_matches_every_ending() {
-    let expected = [found("--knob-", Choice::Knob, Some("5"))];
+    let expected = [Found {
+        written: "--knob_log_bytes".into(),
+        ..found("--knob-", Choice::Knob, Some("5"))
+    }];
     assert_eq!(exact(&["--knob_log_bytes", "5"]), expected);
 }
 

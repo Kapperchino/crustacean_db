@@ -1,0 +1,76 @@
+--- x/fdbclient/MultiVersionTransaction.actor.cpp
++++ x/fdbclient/MultiVersionTransaction.actor.cpp
+@@ -52,6 +52,9 @@
+ #include <fcntl.h>
+ #endif // __unixish__
+ 
++#ifdef CRUSTACEAN
++#include "CrustaceanMultiVersion.h"
++#endif
+ #include "flow/actorcompiler.h" // This must be the last #include.
+ 
+ #ifdef FDBCLIENT_NATIVEAPI_ACTOR_H
+@@ -2377,6 +2380,15 @@
+ 
+ // Called when a change to the protocol version of the cluster has been detected.
+ // Must be called from the main thread
++static bool switchesClient(Optional<ProtocolVersion> current, ProtocolVersion next) {
++#ifdef CRUSTACEAN
++	return crustacean_protocol_switches(
++	    current.present(), current.orDefault(ProtocolVersion()).versionWithFlags(), next.versionWithFlags());
++#else
++	return !current.present() || next.normalizedVersion() != current.get().normalizedVersion();
++#endif
++}
++
+ void MultiVersionDatabase::DatabaseState::protocolVersionChanged(ProtocolVersion protocolVersion) {
+ 	if (initializationState == InitializationState::CLOSED) {
+ 		return;
+@@ -2384,8 +2396,7 @@
+ 
+ 	// If the protocol version changed but is still compatible, update our local version but keep the
+ 	// same connection
+-	if (dbProtocolVersion.present() &&
+-	    protocolVersion.normalizedVersion() == dbProtocolVersion.get().normalizedVersion()) {
++	if (!switchesClient(dbProtocolVersion, protocolVersion)) {
+ 		dbProtocolVersion = protocolVersion;
+ 
+ 		ASSERT(protocolVersionMonitor.isValid());
+@@ -3440,6 +3451,9 @@
+ }
+ 
+ std::vector<std::string> parseOptionValues(std::string valueStr) {
++#ifdef CRUSTACEAN
++	return crustaceanOptionValues(valueStr, ENV_VAR_PATH_SEPARATOR);
++#else
+ 	std::string specialCharacters = "\\";
+ 	specialCharacters += ENV_VAR_PATH_SEPARATOR;
+ 
+@@ -3476,6 +3490,7 @@
+ 	}
+ 
+ 	return values;
++#endif
+ }
+ 
+ // This function sets all environment variable options which have not been set previously by a call to this
+@@ -3566,6 +3581,11 @@
+ }
+ 
+ bool ClientInfo::canReplace(Reference<ClientInfo> other) const {
++#ifdef CRUSTACEAN
++	const CrustaceanClientLibrary candidate{ protocolVersion.versionWithFlags(), external };
++	const CrustaceanClientLibrary held{ other->protocolVersion.versionWithFlags(), other->external };
++	return crustacean_library_replaces(&candidate, &held);
++#else
+ 	if (protocolVersion > other->protocolVersion) {
+ 		return true;
+ 	}
+@@ -3575,6 +3595,7 @@
+ 	}
+ 
+ 	return !protocolVersion.isCompatible(other->protocolVersion);
++#endif
+ }
+ 
+ std::string ClientInfo::getTraceFileIdentifier(const std::string& baseIdentifier) {

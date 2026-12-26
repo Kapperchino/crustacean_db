@@ -8,6 +8,7 @@ bytes.workspace = true
 crc32c = "0.6"
 crustacean-core.workspace = true
 crustacean-encryption.workspace = true
+crustacean-options.workspace = true
 crustacean-runtime.workspace = true
 crustacean-status.workspace = true
 futures.workspace = true

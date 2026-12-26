@@ -47,6 +47,25 @@ impl<T: Clone + 'static> Launched<T> {
         }
     }
 
+    pub fn holding<H: 'static>(
+        work: impl Future<Output = Result<(T, H), Fault>> + 'static,
+    ) -> Self {
+        let promise = Promise::default();
+        let outcome = promise.promised();
+        let task = TaskId::spawn(work, move |finished| {
+            let (outcome, held) = match finished {
+                Ok((outcome, held)) => (Ok(outcome), Some(held)),
+                Err(fault) => (Err(fault), None),
+            };
+            promise.settle(outcome);
+            drop(held);
+        });
+        Self {
+            task: Some(Rc::new(Running(task))),
+            outcome,
+        }
+    }
+
     pub fn settled(outcome: Result<T, Fault>) -> Self {
         Self {
             task: None,

@@ -6,6 +6,7 @@ pub mod error;
 pub mod interval;
 pub mod key;
 pub mod mapper;
+pub mod metrics;
 pub mod mutation;
 pub mod protocol;
 pub mod range_map;

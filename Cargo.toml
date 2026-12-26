@@ -18,6 +18,7 @@ crustacean-configuration = { path = "crates/configuration" }
 crustacean-consistency = { path = "crates/consistency" }
 crustacean-coordination = { path = "crates/coordination" }
 crustacean-core = { path = "crates/core" }
+crustacean-options = { path = "crates/options" }
 crustacean-encryption = { path = "crates/encryption" }
 crustacean-exported = { path = "crates/exported" }
 crustacean-grv-proxy = { path = "crates/grv_proxy" }
@@ -27,6 +28,8 @@ crustacean-log-system = { path = "crates/log_system" }
 crustacean-management = { path = "crates/management" }
 crustacean-old-log = { path = "crates/old_log" }
 crustacean-ratekeeper = { path = "crates/ratekeeper" }
+crustacean-native-client = { path = "crates/native_client" }
+crustacean-read-your-writes = { path = "crates/read_your_writes" }
 crustacean-redwood-pager = { path = "crates/redwood_pager" }
 crustacean-redwood-tree = { path = "crates/redwood_tree" }
 crustacean-resolver = { path = "crates/resolver" }

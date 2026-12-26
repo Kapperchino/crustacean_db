@@ -1,4 +1,6 @@
 pub mod allowance;
+pub mod client_settings;
+pub mod distributor;
 pub mod lease;
 pub mod proxy;
 pub mod queues;
@@ -9,3 +11,4 @@ pub mod rhythm;
 pub mod start;
 pub mod station;
 pub mod strain;
+pub mod tenure;

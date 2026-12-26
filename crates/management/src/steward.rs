@@ -4,6 +4,7 @@ use crustacean_runtime::{
     event::{Event, Severity},
     fault::Fault,
     host::{Host, Operation},
+    witness::witnessed,
 };
 use futures::{future::Either, future::select};
 
@@ -76,16 +77,14 @@ impl Audit {
                 _ => Ok(audited),
             }
         };
-        audited
-            .await
-            .inspect(|id| {
-                let event = Event::new(Severity::Verbose, ended);
-                host.report(self.described(event, Some(*id)));
-            })
-            .inspect_err(|fault| {
-                let event = Event::info(failed).because(*fault);
-                host.report(self.described(event, Some(Uid::default())));
-            })
+        let tell = |fault| {
+            let event = Event::info(failed).because(fault);
+            host.report(self.described(event, Some(Uid::default())));
+        };
+        witnessed(tell, audited).await.inspect(|id| {
+            let event = Event::new(Severity::Verbose, ended);
+            host.report(self.described(event, Some(*id)));
+        })
     }
 
     fn stages(&self) -> Stages {

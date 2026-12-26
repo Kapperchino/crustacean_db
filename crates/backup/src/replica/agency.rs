@@ -7,6 +7,7 @@ use crustacean_runtime::{
     fault::Fault,
     host::{Host, Operation},
     priority::Priority,
+    witness::witnessed,
 };
 use futures::future::{Either, select, try_join_all};
 
@@ -40,7 +41,7 @@ use crate::{
         start::{Preparation, Start},
     },
     task_bucket::workshop::TransactionOf,
-    trace::{Printable, blame, unsigned},
+    trace::{Printable, expose, unsigned},
     uid::Uid,
     wire::Reader,
 };
@@ -551,14 +552,12 @@ async fn halt<M: Mirror>(
             .try_for_each(|privilege| transaction.claim(*privilege))?;
         halt_once(shop, transaction, abort, &known).await
     };
-    let attempt = || Attempt::on(transaction).settle(work());
+    let attempt = || {
+        let tell = expose(shop.host(), c"DBA_AbortError");
+        Attempt::on(transaction).settle(witnessed(tell, work()))
+    };
     let mut halted = attempt().await;
     while let Err(fault) = halted {
-        blame(
-            shop.host(),
-            unsigned(Severity::Info, c"DBA_AbortError"),
-            fault,
-        );
         transaction.recover(fault).await?;
         halted = attempt().await;
     }

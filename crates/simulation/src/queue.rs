@@ -24,8 +24,22 @@ pub struct RawPromise {
     opaque: [u8; 0],
 }
 
+#[repr(C)]
+pub struct RawFuture {
+    opaque: [u8; 0],
+}
+
 unsafe extern "C-unwind" {
     fn crustacean_promise_settle(promise: *mut RawPromise, outcome: Outcome);
+    fn crustacean_future_release(future: *mut RawFuture);
+}
+
+struct ErrorWatch(*mut RawFuture);
+
+impl Drop for ErrorWatch {
+    fn drop(&mut self) {
+        unsafe { crustacean_future_release(self.0) };
+    }
 }
 
 #[repr(C)]
@@ -101,6 +115,7 @@ pub unsafe extern "C-unwind" fn crustacean_queue_open(
     options: Options,
     failed: *mut RawPromise,
     stopped: *mut RawPromise,
+    watch: *mut RawFuture,
 ) -> *const Queue {
     let host = FlowHost { id: options.id };
     let checksum = Checksum::from_code(options.version).expect("the page format is known");
@@ -111,16 +126,20 @@ pub unsafe extern "C-unwind" fn crustacean_queue_open(
         options.tuning(),
     );
     let (health, closed) = (queue.health(), queue.stopped());
+    let watch = Rc::new(ErrorWatch(watch));
+    let watched = watch.clone();
     host.spawn(Box::pin(async move {
         let outcome = match health.await {
             Ok(Health::Failed(fault)) | Err(fault) => Outcome::from(fault),
             Ok(Health::Retired) => Outcome::NEVER,
         };
         unsafe { crustacean_promise_settle(failed, outcome) };
+        drop(watched);
     }));
     host.spawn(Box::pin(async move {
         let outcome = Outcome::from(closed.await.map(|()| 0));
         unsafe { crustacean_promise_settle(stopped, outcome) };
+        drop(watch);
     }));
     Rc::into_raw(queue)
 }

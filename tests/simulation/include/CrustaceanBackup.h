@@ -2,11 +2,6 @@
 #include "CrustaceanDatabase.h"
 #include "fdbclient/FDBTypes.h"
 
-template <class T>
-struct CrustaceanItems {
-	const T* first;
-	size_t count;
-};
 struct CrustaceanBackupUid {
 	uint64_t part[2];
 };

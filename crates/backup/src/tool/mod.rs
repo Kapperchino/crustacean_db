@@ -1,9 +1,15 @@
+pub mod choices;
 pub mod console;
 pub mod containing;
+pub mod front;
+pub mod manual;
 pub mod modifying;
 pub mod operating;
+pub mod program;
+pub mod proxy;
 pub mod querying;
 pub mod refusing;
 pub mod replicating;
 pub mod restoring;
+pub mod settings;
 pub mod tags;

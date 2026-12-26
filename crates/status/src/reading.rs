@@ -47,14 +47,26 @@ pub enum Cause {
 #[derive(Clone, Debug)]
 pub struct Unreadable {
     cause: Cause,
-    notice: Box<Event>,
+    notice: Option<Box<Event>>,
+}
+
+pub struct Lapse<T> {
+    pub partial: T,
+    pub lapse: Option<Unreadable>,
 }
 
 impl Unreadable {
     fn new(cause: Cause, notice: Event) -> Self {
         Self {
             cause,
-            notice: Box::new(notice),
+            notice: Some(Box::new(notice)),
+        }
+    }
+
+    pub fn silent(code: ErrorCode) -> Self {
+        Self {
+            cause: Cause::Malformed(code),
+            notice: None,
         }
     }
 
@@ -69,12 +81,16 @@ impl Unreadable {
         }
     }
 
-    pub fn into_notice(self) -> Event {
-        *self.notice
+    pub fn into_notice(self) -> Option<Event> {
+        self.notice.map(|notice| *notice)
     }
 }
 
 impl Fields {
+    pub fn iter(&self) -> std::slice::Iter<'_, Field> {
+        self.0.iter()
+    }
+
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }

@@ -1,6 +1,6 @@
 use bytes::Bytes;
 use crustacean_core::version::Version;
-use crustacean_runtime::{event::Severity, fault::Fault};
+use crustacean_runtime::{fault::Fault, witness::witnessed};
 
 use crate::{
     actor::Actor,
@@ -31,7 +31,7 @@ use crate::{
         task::{Priority, Task},
         workshop::TransactionOf,
     },
-    trace::{blame, unsigned},
+    trace::expose,
 };
 
 pub const TRADE: Trade = Trade {
@@ -189,17 +189,11 @@ impl<M: Mirror> Starting<M> {
         let mut agreement = Agreement::Pending;
         while agreement == Agreement::Pending {
             let transaction = held.insert(self.database.begin(Dialect::ReadsItsWrites));
-            agreement = match Attempt::on(transaction)
-                .settle(self.record_begin(transaction, &mut begin))
-                .await
-            {
+            let tell = expose(self.shop.host(), c"SetDestUidOrBeginVersionError");
+            let recorded = witnessed(tell, self.record_begin(transaction, &mut begin));
+            agreement = match Attempt::on(transaction).settle(recorded).await {
                 Ok(()) => Agreement::Reached,
                 Err(fault) => {
-                    blame(
-                        self.shop.host(),
-                        unsigned(Severity::Info, c"SetDestUidOrBeginVersionError"),
-                        fault,
-                    );
                     transaction.recover(fault).await?;
                     Agreement::Pending
                 }

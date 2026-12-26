@@ -1,0 +1,595 @@
+--- x/fdbclient/ReadYourWrites.actor.cpp
++++ x/fdbclient/ReadYourWrites.actor.cpp
+@@ -26,8 +26,31 @@
+ #include "fdbclient/StatusClient.h"
+ #include "fdbclient/MonitorLeader.h"
+ #include "flow/Util.h"
++#ifdef CRUSTACEAN
++#include "CrustaceanReadYourWrites.h"
++#endif
+ #include "flow/actorcompiler.h" // This must be the last #include.
++
++#ifdef CRUSTACEAN
++struct ReadYourWritesTransaction::OwnWrites : CrustaceanOwnWrites {
++	explicit OwnWrites(Arena*) {}
++	void moveTo(Arena*) {}
++};
++#else
++struct ReadYourWritesTransaction::OwnWrites {
++	explicit OwnWrites(Arena* arena) : cache(arena), writes(arena) {}
++	bool unused() const { return cache.empty() && writes.empty(); }
++	void moveTo(Arena* arena) {
++		cache.arena = arena;
++		writes.arena = arena;
++	}
+ 
++	SnapshotCache cache;
++	WriteMap writes;
++	CoalescedKeyRefRangeMap<bool> readConflicts;
++};
++#endif
++
+ class RYWImpl {
+ public:
+ 	template <class Iter>
+@@ -85,6 +108,7 @@
+ 		using Result = MappedRangeResult;
+ 	};
+ 
++#ifndef CRUSTACEAN
+ 	// read() Performs a read (get, getKey, getRange, etc), in the context of the given transaction.  Snapshot or RYW
+ 	// reads are distingushed by the type Iter being SnapshotCache::iterator or RYWIterator. Fills in the snapshot cache
+ 	// as a side effect but does not affect conflict ranges. Some (indicated) overloads of read are required to update
+@@ -114,12 +138,12 @@
+ 			KeyRef k(ryw->arena, read.key);
+ 
+ 			if (res.present()) {
+-				if (ryw->cache.insert(k, res.get()))
++				if (ryw->own->cache.insert(k, res.get()))
+ 					ryw->arena.dependsOn(res.get().arena());
+ 				if (!dependent)
+ 					return res;
+ 			} else {
+-				ryw->cache.insert(k, Optional<ValueRef>());
++				ryw->own->cache.insert(k, Optional<ValueRef>());
+ 				if (!dependent)
+ 					return Optional<Value>();
+ 			}
+@@ -168,6 +192,7 @@
+ 	static Future<RangeResult> read(ReadYourWritesTransaction* ryw, GetRangeReq<true> read, Iter* it) {
+ 		return getRangeValueBack(ryw, read.begin, read.end, read.limits, it);
+ 	};
++#endif
+ 
+ 	// readThrough() performs a read in the RYW disabled case, passing it on relatively directly to the underlying
+ 	// transaction. Responsible for clipping results to the non-system keyspace when appropriate, since NativeAPI
+@@ -214,6 +239,7 @@
+ 		return v;
+ 	}
+ 
++#ifndef CRUSTACEAN
+ 	// addConflictRange(ryw,read,result) is called after a serializable read and is responsible for adding the relevant
+ 	// conflict range
+ 
+@@ -327,7 +353,7 @@
+ 		}
+ 		if (it.is_unmodified_range() || (it.is_operation() && !it.is_independent())) {
+ 			ryw->approximateSize += 2 * key.expectedSize() + 1 + sizeof(KeyRangeRef);
+-			ryw->readConflicts.insert(singleKeyRange(key, ryw->arena), true);
++			ryw->own->readConflicts.insert(singleKeyRange(key, ryw->arena), true);
+ 		}
+ 	}
+ 
+@@ -344,11 +370,12 @@
+ 				                                       std::min(keys.end, it.endKey().toArenaOrRef(ryw->arena)));
+ 				if (!insert_range.empty()) {
+ 					ryw->approximateSize += keys.expectedSize() + sizeof(KeyRangeRef);
+-					ryw->readConflicts.insert(insert_range, true);
++					ryw->own->readConflicts.insert(insert_range, true);
+ 				}
+ 			}
+ 		}
+ 	}
++#endif
+ 
+ 	ACTOR template <class Req>
+ 	static Future<typename Req::Result> readWithConflictRangeThrough(ReadYourWritesTransaction* ryw,
+@@ -363,9 +390,10 @@
+ 			}
+ 		}
+ 	}
++#ifndef CRUSTACEAN
+ 	ACTOR template <class Req>
+ 	static Future<typename Req::Result> readWithConflictRangeSnapshot(ReadYourWritesTransaction* ryw, Req req) {
+-		state SnapshotCache::iterator it(&ryw->cache, &ryw->writes);
++		state SnapshotCache::iterator it(&ryw->own->cache, &ryw->own->writes);
+ 		choose {
+ 			when(typename Req::Result result = wait(read(ryw, req, &it))) {
+ 				return result;
+@@ -379,32 +407,99 @@
+ 	static Future<typename Req::Result> readWithConflictRangeRYW(ReadYourWritesTransaction* ryw,
+ 	                                                             Req req,
+ 	                                                             Snapshot snapshot) {
+-		state RYWIterator it(&ryw->cache, &ryw->writes);
++		state RYWIterator it(&ryw->own->cache, &ryw->own->writes);
+ 		choose {
+ 			when(typename Req::Result result = wait(read(ryw, req, &it))) {
+ 				// Some overloads of addConflictRange() require it to point to the "right" key and others don't.  The
+ 				// corresponding overloads of read() have to provide that guarantee!
+ 				if (!snapshot)
+ 					addConflictRange(ryw, req, it.extractWriteMapIterator(), result);
++				return result;
++			}
++			when(wait(ryw->resetPromise.getFuture())) {
++				throw internal_error();
++			}
++		}
++	}
++#endif
++
++#ifdef CRUSTACEAN
++	static CrustaceanOwnReading readingOf(ReadYourWritesTransaction* ryw, Snapshot snapshot, bool unguarded) {
++		return ryw->own->reading(ryw->tr,
++		                         ryw->getMaxReadKey(),
++		                         !snapshot || ryw->options.snapshotRywEnabled > 0,
++		                         !snapshot,
++		                         unguarded);
++	}
++
++	static Future<Optional<Value>> startRead(ReadYourWritesTransaction* ryw, GetValueReq const& req, Snapshot snapshot) {
++		return crustaceanRead(readingOf(ryw, snapshot, ryw->options.bypassUnreadable), req.key);
++	}
++
++	static Future<Key> startRead(ReadYourWritesTransaction* ryw, GetKeyReq const& req, Snapshot snapshot) {
++		return crustaceanRead(readingOf(ryw, snapshot, false), req.key);
++	}
++
++	template <bool reverse>
++	static Future<RangeResult> startRead(ReadYourWritesTransaction* ryw,
++	                                     GetRangeReq<reverse> const& req,
++	                                     Snapshot snapshot) {
++		return crustaceanRead(readingOf(ryw, snapshot, false), toCrustacean(req.begin, req.end, req.limits, reverse));
++	}
++
++	ACTOR template <class Result>
++	static Future<Result> heldUntilReset(ReadYourWritesTransaction* ryw, Future<Result> reading) {
++		choose {
++			when(Result result = wait(reading)) {
++				ryw->approximateSize += ryw->own->takeReadSize();
+ 				return result;
+ 			}
+ 			when(wait(ryw->resetPromise.getFuture())) {
++				throw internal_error();
++			}
++		}
++	}
++
++	template <bool backwards>
++	static void noteMappedReads(ReadYourWritesTransaction* ryw,
++	                            GetMappedRangeReq<backwards> const& read,
++	                            MappedRangeResult const& result) {
++		auto demanded = [&](CrustaceanOutcome const& outcome) {
++			ryw->approximateSize += ryw->own->takeReadSize();
++			demand(outcome);
++		};
++		demanded(ryw->own->noteMapped(read.begin, read.end, backwards, result, ryw->getMaxReadKey()));
++		for (const auto& row : result) {
++			if (auto value = std::get_if<GetValueReqAndResultRef>(&row.reqAndResult)) {
++				demanded(ryw->own->noteMapped(value->key));
++			} else if (auto range = std::get_if<GetRangeReqAndResultRef>(&row.reqAndResult)) {
++				demanded(
++				    ryw->own->noteMapped(range->begin, range->end, false, range->result, ryw->getMaxReadKey()));
++			} else {
+ 				throw internal_error();
+ 			}
+ 		}
+ 	}
++#endif
++
+ 	template <class Req>
+ 	static inline Future<typename Req::Result> readWithConflictRange(ReadYourWritesTransaction* ryw,
+ 	                                                                 Req const& req,
+ 	                                                                 Snapshot snapshot) {
+ 		if (ryw->options.readYourWritesDisabled) {
+ 			return readWithConflictRangeThrough(ryw, req, snapshot);
+-		} else if (snapshot && ryw->options.snapshotRywEnabled <= 0) {
++		}
++#ifdef CRUSTACEAN
++		return heldUntilReset<typename Req::Result>(ryw, startRead(ryw, req, snapshot));
++#else
++		if (snapshot && ryw->options.snapshotRywEnabled <= 0) {
+ 			return readWithConflictRangeSnapshot(ryw, req);
+ 		}
+ 		return readWithConflictRangeRYW(ryw, req, snapshot);
++#endif
+ 	}
+ 
++#ifndef CRUSTACEAN
+ 	template <class Iter>
+ 	static void resolveKeySelectorFromCache(KeySelector& key,
+ 	                                        Iter& it,
+@@ -761,7 +856,7 @@
+ 
+ 				//TraceEvent("RYWCacheInsert", randomID).detail("Range", range).detail("ExpectedSize", snapshot_read.expectedSize()).detail("Rows", snapshot_read.size()).detail("Results", snapshot_read).detail("More", snapshot_read.more).detail("ReadToBegin", snapshot_read.readToBegin).detail("ReadThroughEnd", snapshot_read.readThroughEnd).detail("ReadThrough", snapshot_read.readThrough);
+ 
+-				if (ryw->cache.insert(range, snapshot_read))
++				if (ryw->own->cache.insert(range, snapshot_read))
+ 					ryw->arena.dependsOn(snapshot_read.arena());
+ 
+ 				// TODO: Is there a more efficient way to deal with invalidation?
+@@ -1071,7 +1166,7 @@
+ 					reversed[snapshot_read.size() - i - 1] = snapshot_read[i];
+ 				}
+ 
+-				if (ryw->cache.insert(range, reversed))
++				if (ryw->own->cache.insert(range, reversed))
+ 					ryw->arena.dependsOn(snapshot_read.arena());
+ 
+ 				// TODO: Is there a more efficient way to deal with invalidation?
+@@ -1125,6 +1220,7 @@
+ 
+ 		return result;
+ 	}
++#endif
+ 
+ #ifndef __INTEL_COMPILER
+ #pragma region GetMappedRange
+@@ -1160,6 +1256,7 @@
+ 		return v;
+ 	}
+ 
++#ifndef CRUSTACEAN
+ 	template <bool backwards>
+ 	static void addConflictRangeAndMustUnmodified(ReadYourWritesTransaction* ryw,
+ 	                                              GetMappedRangeReq<backwards> read,
+@@ -1190,7 +1287,18 @@
+ 			}
+ 		}
+ 	}
++#endif
+ 
++#ifndef CRUSTACEAN
++	template <bool backwards>
++	static void noteMappedReads(ReadYourWritesTransaction* ryw,
++	                            GetMappedRangeReq<backwards> const& read,
++	                            MappedRangeResult const& result) {
++		WriteMap::iterator writes(&ryw->own->writes);
++		addConflictRangeAndMustUnmodified<backwards>(ryw, read, writes, result);
++	}
++#endif
++
+ 	// For Snapshot::True and NOT readYourWritesDisabled.
+ 	ACTOR template <bool backwards>
+ 	static Future<MappedRangeResult> readWithConflictRangeRYW(ReadYourWritesTransaction* ryw,
+@@ -1201,8 +1309,7 @@
+ 				// Insert read conflicts (so that it supported Snapshot::True) and check it is not modified (so it masks
+ 				// sure not break RYW semantic while not implementing RYW) for both the primary getRange and all
+ 				// underlying getValue/getRanges.
+-				WriteMap::iterator writes(&ryw->writes);
+-				addConflictRangeAndMustUnmodified<backwards>(ryw, req, writes, result);
++				noteMappedReads<backwards>(ryw, req, result);
+ 				return result;
+ 			}
+ 			when(wait(ryw->resetPromise.getFuture())) {
+@@ -1349,6 +1456,21 @@
+ 		wait(ryw->tr.commit());
+ 	}
+ 
++	static void passReadConflicts(ReadYourWritesTransaction* ryw) {
++#ifdef CRUSTACEAN
++		for (const auto& range : ryw->own->readRanges()) {
++			ryw->tr.addReadConflictRange(range);
++		}
++#else
++		auto conflictRanges = ryw->own->readConflicts.ranges();
++		for (auto iter = conflictRanges.begin(); iter != conflictRanges.end(); ++iter) {
++			if (iter->value()) {
++				ryw->tr.addReadConflictRange(iter->range());
++			}
++		}
++#endif
++	}
++
+ 	ACTOR static Future<Void> commit(ReadYourWritesTransaction* ryw) {
+ 		try {
+ 			ryw->commitStarted = true;
+@@ -1391,12 +1513,7 @@
+ 
+ 			ryw->writeRangeToNativeTransaction(KeyRangeRef(StringRef(), allKeys.end));
+ 
+-			auto conflictRanges = ryw->readConflicts.ranges();
+-			for (auto iter = conflictRanges.begin(); iter != conflictRanges.end(); ++iter) {
+-				if (iter->value()) {
+-					ryw->tr.addReadConflictRange(iter->range());
+-				}
+-			}
++			passReadConflicts(ryw);
+ 
+ 			if (CLIENT_BUGGIFY && ryw->options.timeoutInSeconds > 0) {
+ 				simulateTimeoutInFlightCommit(ryw);
+@@ -1547,8 +1664,10 @@
+ 	}
+ };
+ 
++ReadYourWritesTransaction::ReadYourWritesTransaction() : own(std::make_unique<OwnWrites>(&arena)) {}
++
+ ReadYourWritesTransaction::ReadYourWritesTransaction(Database const& cx, Optional<Reference<Tenant>> const& tenant)
+-  : ISingleThreadTransaction(cx->deferredError), tr(cx, tenant), cache(&arena), writes(&arena), retries(0),
++  : ISingleThreadTransaction(cx->deferredError), tr(cx, tenant), own(std::make_unique<OwnWrites>(&arena)), retries(0),
+     approximateSize(0), creationTime(now()), commitStarted(false), versionStampFuture(tr.getVersionstamp()),
+     specialKeySpaceWriteMap(std::make_pair(false, Optional<Value>()), specialKeys.end), options(tr) {
+ 	std::copy(
+@@ -1980,12 +2099,18 @@
+ 		return;
+ 	}
+ 
+-	WriteMap::iterator it(&writes);
++#ifdef CRUSTACEAN
++	own->noteRead(r);
++	approximateSize += own->takeReadSize();
++#else
++	WriteMap::iterator it(&own->writes);
+ 	KeyRangeRef readRange(arena, r);
+ 	it.skip(readRange.begin);
+ 	updateConflictMap(readRange, it);
++#endif
+ }
+ 
++#ifndef CRUSTACEAN
+ void ReadYourWritesTransaction::updateConflictMap(KeyRef const& key, WriteMap::iterator& it) {
+ 	RYWImpl::updateConflictMap(this, key, it);
+ }
+@@ -1993,9 +2118,13 @@
+ void ReadYourWritesTransaction::updateConflictMap(KeyRangeRef const& keys, WriteMap::iterator& it) {
+ 	RYWImpl::updateConflictMap(this, keys, it);
+ }
++#endif
+ 
+ void ReadYourWritesTransaction::writeRangeToNativeTransaction(KeyRangeRef const& keys) {
+-	WriteMap::iterator it(&writes);
++#ifdef CRUSTACEAN
++	own->replay(keys, tr);
++#else
++	WriteMap::iterator it(&own->writes);
+ 	it.skip(keys.begin);
+ 
+ 	bool inClearRange = false;
+@@ -2069,6 +2198,7 @@
+ 	if (inConflictRange) {
+ 		tr.addWriteConflictRange(KeyRangeRef(conflictBegin.toArenaOrRef(arena), keys.end));
+ 	}
++#endif
+ }
+ 
+ ReadYourWritesTransactionOptions::ReadYourWritesTransactionOptions(Transaction const& tr) {
+@@ -2089,7 +2219,12 @@
+ }
+ 
+ void ReadYourWritesTransaction::getWriteConflicts(KeyRangeMap<bool>* result) {
+-	WriteMap::iterator it(&writes);
++#ifdef CRUSTACEAN
++	for (const auto& range : own->claims(KeyRangeRef(allKeys.begin, getMaxWriteKey()))) {
++		result->insert(range, true);
++	}
++#else
++	WriteMap::iterator it(&own->writes);
+ 	it.skip(allKeys.begin);
+ 
+ 	bool inConflictRange = false;
+@@ -2108,6 +2243,7 @@
+ 	if (inConflictRange) {
+ 		result->insert(KeyRangeRef(conflictBegin.toArenaOrRef(arena), getMaxWriteKey()), true);
+ 	}
++#endif
+ }
+ 
+ void ReadYourWritesTransaction::setTransactionID(UID id) {
+@@ -2125,7 +2261,14 @@
+ 	RangeResult result;
+ 	if (!options.readYourWritesDisabled) {
+ 		kr = kr.removePrefix(readConflictRangeKeysRange.begin);
+-		auto iter = readConflicts.rangeContainingKeyBefore(kr.begin);
++#ifdef CRUSTACEAN
++		for (const auto& stretch : own->readStretches(kr)) {
++			result.push_back(result.arena(),
++			                 KeyValueRef(stretch.key.withPrefix(readConflictRangeKeysRange.begin, result.arena()),
++			                             ValueRef(result.arena(), stretch.value)));
++		}
++#else
++		auto iter = own->readConflicts.rangeContainingKeyBefore(kr.begin);
+ 		if (iter->begin() == allKeys.begin && !iter->value()) {
+ 			++iter; // Conventionally '' is missing from the result range if it's not part of a read conflict
+ 		}
+@@ -2136,6 +2279,7 @@
+ 				                             iter->value() ? "1"_sr : "0"_sr));
+ 			}
+ 		}
++#endif
+ 	} else {
+ 		CoalescedKeyRefRangeMap<ValueRef> readConflicts{ "0"_sr, specialKeys.end };
+ 		for (const auto& range : tr.readConflictRanges())
+@@ -2168,7 +2312,12 @@
+ 
+ 	if (!options.readYourWritesDisabled) {
+ 		KeyRangeRef strippedWriteRangePrefix = kr.removePrefix(writeConflictRangeKeysRange.begin);
+-		WriteMap::iterator it(&writes);
++#ifdef CRUSTACEAN
++		for (const auto& range : own->claimed(strippedWriteRangePrefix)) {
++			writeConflicts.insert(range.withPrefix(writeConflictRangeKeysRange.begin, result.arena()), "1"_sr);
++		}
++#else
++		WriteMap::iterator it(&own->writes);
+ 		it.skip(strippedWriteRangePrefix.begin);
+ 		if (it.beginKey() > allKeys.begin)
+ 			--it;
+@@ -2179,6 +2328,7 @@
+ 				        .withPrefix(writeConflictRangeKeysRange.begin, result.arena()),
+ 				    "1"_sr);
+ 		}
++#endif
+ 	} else {
+ 		for (const auto& range : tr.writeConflictRanges())
+ 			writeConflicts.insert(range.withPrefix(writeConflictRangeKeysRange.begin, result.arena()), "1"_sr);
+@@ -2268,7 +2418,11 @@
+ 		addWriteConflict = AddConflictRange::False;
+ 		if (!options.readYourWritesDisabled) {
+ 			writeRangeToNativeTransaction(range);
+-			writes.addUnmodifiedAndUnreadableRange(range);
++#ifdef CRUSTACEAN
++			own->obscure(range);
++#else
++			own->writes.addUnmodifiedAndUnreadableRange(range);
++#endif
+ 		}
+ 		// k is the unversionstamped key provided by the user.  If we've filled in a minimum bound
+ 		// for the versionstamp, we need to make sure that's reflected when we insert it into the
+@@ -2292,7 +2446,11 @@
+ 		return tr.atomicOp(k, v, (MutationRef::Type)operationType, addWriteConflict);
+ 	}
+ 
+-	writes.mutate(k, (MutationRef::Type)operationType, v, addWriteConflict);
++#ifdef CRUSTACEAN
++	own->mutate(k, (MutationRef::Type)operationType, v, addWriteConflict);
++#else
++	own->writes.mutate(k, (MutationRef::Type)operationType, v, addWriteConflict);
++#endif
+ 	RYWImpl::triggerWatches(this, k, Optional<ValueRef>(), false);
+ }
+ 
+@@ -2350,7 +2508,11 @@
+ 	KeyRef k = KeyRef(arena, key);
+ 	ValueRef v = ValueRef(arena, value);
+ 
+-	writes.mutate(k, MutationRef::SetValue, v, addWriteConflict);
++#ifdef CRUSTACEAN
++	own->mutate(k, MutationRef::SetValue, v, addWriteConflict);
++#else
++	own->writes.mutate(k, MutationRef::SetValue, v, addWriteConflict);
++#endif
+ 	RYWImpl::triggerWatches(this, key, value);
+ }
+ 
+@@ -2399,7 +2561,11 @@
+ 
+ 	r = KeyRangeRef(arena, r);
+ 
+-	writes.clear(r, addWriteConflict);
++#ifdef CRUSTACEAN
++	own->clear(r, addWriteConflict);
++#else
++	own->writes.clear(r, addWriteConflict);
++#endif
+ 	RYWImpl::triggerWatches(this, r, Optional<ValueRef>());
+ }
+ 
+@@ -2432,7 +2598,11 @@
+ 	    r.expectedSize() + sizeof(KeyRangeRef) + (addWriteConflict ? sizeof(KeyRangeRef) + r.expectedSize() : 0);
+ 
+ 	// SOMEDAY: add an optimized single key clear to write map
+-	writes.clear(r, addWriteConflict);
++#ifdef CRUSTACEAN
++	own->clear(r, addWriteConflict);
++#else
++	own->writes.clear(r, addWriteConflict);
++#endif
+ 
+ 	RYWImpl::triggerWatches(this, r, Optional<ValueRef>());
+ }
+@@ -2496,7 +2666,11 @@
+ 	}
+ 
+ 	r = KeyRangeRef(arena, r);
+-	writes.addConflictRange(r);
++#ifdef CRUSTACEAN
++	own->claim(r);
++#else
++	own->writes.addConflictRange(r);
++#endif
+ }
+ 
+ Future<Void> ReadYourWritesTransaction::commit() {
+@@ -2536,7 +2710,7 @@
+ 	case FDBTransactionOptions::READ_YOUR_WRITES_DISABLE:
+ 		validateOptionValueNotPresent(value);
+ 
+-		if (reading.getFutureCount() > 0 || !cache.empty() || !writes.empty())
++		if (reading.getFutureCount() > 0 || !own->unused())
+ 			throw client_invalid_operation();
+ 
+ 		options.readYourWritesDisabled = true;
+@@ -2620,11 +2794,9 @@
+ }
+ 
+ void ReadYourWritesTransaction::operator=(ReadYourWritesTransaction&& r) noexcept {
+-	cache = std::move(r.cache);
+-	writes = std::move(r.writes);
++	own = std::move(r.own);
+ 	arena = std::move(r.arena);
+ 	tr = std::move(r.tr);
+-	readConflicts = std::move(r.readConflicts);
+ 	watchMap = std::move(r.watchMap);
+ 	reading = std::move(r.reading);
+ 	resetPromise = std::move(r.resetPromise);
+@@ -2637,8 +2809,7 @@
+ 	commitStarted = r.commitStarted;
+ 	options = r.options;
+ 	transactionDebugInfo = r.transactionDebugInfo;
+-	cache.arena = &arena;
+-	writes.arena = &arena;
++	own->moveTo(&arena);
+ 	persistentOptions = std::move(r.persistentOptions);
+ 	sensitivePersistentOptions = std::move(r.sensitivePersistentOptions);
+ 	nativeReadRanges = std::move(r.nativeReadRanges);
+@@ -2650,15 +2821,13 @@
+ }
+ 
+ ReadYourWritesTransaction::ReadYourWritesTransaction(ReadYourWritesTransaction&& r) noexcept
+-  : ISingleThreadTransaction(std::move(r.deferredError)), arena(std::move(r.arena)), cache(std::move(r.cache)),
+-    writes(std::move(r.writes)), resetPromise(std::move(r.resetPromise)), reading(std::move(r.reading)),
++  : ISingleThreadTransaction(std::move(r.deferredError)), arena(std::move(r.arena)), own(std::move(r.own)),
++    resetPromise(std::move(r.resetPromise)), reading(std::move(r.reading)),
+     retries(r.retries), approximateSize(r.approximateSize), timeoutActor(std::move(r.timeoutActor)),
+     creationTime(r.creationTime), commitStarted(r.commitStarted), transactionDebugInfo(r.transactionDebugInfo),
+     options(r.options) {
+-	cache.arena = &arena;
+-	writes.arena = &arena;
++	own->moveTo(&arena);
+ 	tr = std::move(r.tr);
+-	readConflicts = std::move(r.readConflicts);
+ 	watchMap = std::move(r.watchMap);
+ 	r.resetPromise = Promise<Void>();
+ 	persistentOptions = std::move(r.persistentOptions);
+@@ -2702,9 +2871,7 @@
+ 
+ 	timeoutActor.cancel();
+ 	arena = Arena();
+-	cache = SnapshotCache(&arena);
+-	writes = WriteMap(&arena);
+-	readConflicts = CoalescedKeyRefRangeMap<bool>();
++	own = std::make_unique<OwnWrites>(&arena);
+ 	versionStampKeys = VectorRef<KeyRef>();
+ 	nativeReadRanges = Standalone<VectorRef<KeyRangeRef>>();
+ 	nativeWriteRanges = Standalone<VectorRef<KeyRangeRef>>();
+--- x/fdbclient/include/fdbclient/ReadYourWrites.h
++++ x/fdbclient/include/fdbclient/ReadYourWrites.h
+@@ -160,7 +160,7 @@
+ 	[[nodiscard]] Future<Void> onError(Error const& e) override;
+ 
+ 	// These are to permit use as state variables in actors:
+-	ReadYourWritesTransaction() : cache(&arena), writes(&arena) {}
++	ReadYourWritesTransaction();
+ 	void operator=(ReadYourWritesTransaction&& r) noexcept;
+ 	ReadYourWritesTransaction(ReadYourWritesTransaction&& r) noexcept;
+ 
+@@ -232,9 +232,8 @@
+ 
+ 	Arena arena;
+ 	Transaction tr;
+-	SnapshotCache cache;
+-	WriteMap writes;
+-	CoalescedKeyRefRangeMap<bool> readConflicts;
++	struct OwnWrites;
++	std::unique_ptr<OwnWrites> own;
+ 	Map<Key, std::vector<Reference<Watch>>> watchMap; // Keys that are being watched in this transaction
+ 	Promise<Void> resetPromise;
+ 	AndFuture reading;

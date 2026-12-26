@@ -288,6 +288,10 @@ std::vector<TraceEventFields> soundDataEvents() {
 	};
 }
 
+bool isCounter(const std::string& text) {
+	return std::count(text.begin(), text.end(), ' ') == 2;
+}
+
 TraceEventFields damage(const TraceEventFields& fields) {
 	TraceEventFields result;
 	if (rarely()) {
@@ -295,7 +299,7 @@ TraceEventFields damage(const TraceEventFields& fields) {
 	}
 	for (const auto& [name, value] : fields) {
 		if (!rarely()) {
-			result.addField(std::string(name), rarely() ? strangeNumber() : std::string(value));
+			result.addField(std::string(name), !isCounter(value) && rarely() ? strangeNumber() : std::string(value));
 		}
 	}
 	return result;
@@ -402,7 +406,352 @@ LogSystemConfig anyLogs() {
 	return logs;
 }
 
+using Names = std::vector<const char*>;
+
+std::string moderate() {
+	return format("%g", chance().random01() * anyOf<double>({ 1, 50, 1e9 }));
+}
+
+template <class Make>
+TraceEventFields eventWith(TraceEventFields event, const Names& names, Make make) {
+	for (const char* name : names) {
+		event.addField(std::string(name), make());
+	}
+	return event;
+}
+
+TraceEventFields damagedBeside(const TraceEventFields& event, const std::set<std::string>& spared) {
+	TraceEventFields result;
+	for (const auto& [name, value] : event) {
+		if (spared.count(name) || isCounter(value)) {
+			result.addField(std::string(name), std::string(value));
+		} else if (!rarely()) {
+			result.addField(std::string(name), rarely() ? strangeNumber() : std::string(value));
+		}
+	}
+	return result;
+}
+
+TraceEventFields processEvent(const WorkerDetails& worker) {
+	return eventWith(fieldsOf({ { "Type", "ProcessMetrics" },
+	                            { "ZoneID", worker.interf.locality.zoneId().get().toString() },
+	                            { "MachineID", worker.interf.locality.machineId().get().toString() } }),
+	                 { "UptimeSeconds",    "Elapsed",
+	                   "CPUSeconds",       "DiskIdleSeconds",
+	                   "DiskReads",        "DiskWrites",
+	                   "DiskReadsCount",   "DiskReadSectors",
+	                   "DiskWritesCount",  "DiskWriteSectors",
+	                   "DiskTotalBytes",   "DiskFreeBytes",
+	                   "CurrentConnections", "ConnectionsEstablished",
+	                   "ConnectionsClosed", "ConnectionErrors",
+	                   "MbpsSent",         "MbpsReceived",
+	                   "TLSPolicyFailures", "Memory",
+	                   "ResidentMemory",   "UnusedAllocatedMemory" },
+	                 moderate);
+}
+
+TraceEventFields hitEvent(TraceEventFields event) {
+	return eventWith(event, { "CacheHits", "CacheMisses" }, amount);
+}
+
+TraceEventFields machineEvent(const WorkerDetails& worker) {
+	return eventWith(
+	    fieldsOf({ { "Type", "MachineMetrics" }, { "MachineID", worker.interf.locality.machineId().get().toString() } }),
+	    { "TotalMemory", "CommittedMemory", "AvailableMemory", "CPUSeconds", "Elapsed", "MbpsSent", "MbpsReceived", "RetransSegs" },
+	    moderate);
+}
+
+TraceEventFields startEvent() {
+	return fieldsOf({ { "Type", "ProgramStart" },
+	                  { "MemoryLimit", std::to_string(1 + chance().randomInt64(0, 1LL << 34)) },
+	                  { "Version", "7.3.63" },
+	                  { "CommandLine", strangeText() } });
+}
+
+TraceEventFields failureEvent() {
+	TraceEventFields event = fieldsOf({ { "Time", format("%.6f", chance().random01() * 2e9) }, { "Type", "FileError" } });
+	if (chance().coinflip()) {
+		event.addField("Error", "io_error");
+	}
+	event.addField("Strange", strangeText());
+	return event;
+}
+
+TraceEventFields latencyEvent() {
+	return rarely() ? TraceEventFields()
+	                : eventWith(fieldsOf({ { "Type", "Latency" } }),
+	                            { "Count", "Min", "Max", "Median", "Mean", "P25", "P90", "P95", "P99", "P99.9" },
+	                            moderate);
+}
+
+TraceEventFields bandEvent() {
+	return rarely() ? TraceEventFields()
+	                : eventWith(fieldsOf({ { "Type", "Bands" } }), { "Band0.01", "Band", "Band1", "Filtered", "Ban" }, counterText);
+}
+
+TraceEventFields busiestTag() {
+	return rarely() ? TraceEventFields()
+	                : eventWith(fieldsOf({ { "Type", "BusiestTag" },
+	                                       { "TagCost", rarely() ? "0" : amount() },
+	                                       { "TotalCost", std::to_string(chance().randomInt64(1, 1LL << 40)) },
+	                                       { "Tag", strangeText() } }),
+	                            { "FractionalBusyness", "Elapsed" },
+	                            moderate);
+}
+
+TraceEventFields storageEvent() {
+	TraceEventFields event = eventWith(fieldsOf({ { "Type", "StorageMetrics" } }),
+	                                   { "BytesStored",      "KvstoreBytesUsed", "KvstoreBytesFree",
+	                                     "KvstoreBytesAvailable", "KvstoreBytesTotal", "KvstoreSizeTotal",
+	                                     "KvstoreNodeTotal", "KvstoreInlineKey", "QueryQueueMax",
+	                                     "LocalRate",        "Version",          "DurableVersion",
+	                                     "VersionLag" },
+	                                   amount);
+	return eventWith(event,
+	                 { "BytesInput", "BytesDurable", "QueryQueue", "FinishedQueries", "LowPriorityQueries", "BytesQueried",
+	                   "RowsQueried", "MutationBytes", "Mutations", "FetchedVersions", "FetchesFromLogs" },
+	                 counterText);
+}
+
+TraceEventFields logEvent() {
+	TraceEventFields event = eventWith(fieldsOf({ { "Type", "TLogMetrics" } }),
+	                                   { "KvstoreBytesUsed", "KvstoreBytesFree", "KvstoreBytesAvailable", "KvstoreBytesTotal",
+	                                     "QueueDiskBytesUsed", "QueueDiskBytesFree", "QueueDiskBytesAvailable",
+	                                     "QueueDiskBytesTotal", "Version" },
+	                                   amount);
+	return eventWith(event, { "BytesInput", "BytesDurable" }, counterText);
+}
+
+TraceEventFields rocksEvent() {
+	return chance().coinflip()
+	           ? TraceEventFields()
+	           : eventWith(fieldsOf({ { "Type", "RocksDBMetrics" } }),
+	                       { "BlockCacheHits", "BlockCacheMisses", "EstPendCompactBytes", "AllMemtablesBytes",
+	                         "EstimateSstReaderBytes", "BlockCacheUsage", "CommitDelayed", "StallMicros" },
+	                       amount);
+}
+
+TraceEventFields ratekeeperEvent() {
+	TraceEventFields event = fieldsOf({ { "Type", "RkUpdate" },
+	                                    { "AutoThrottlingEnabled", chance().coinflip() ? "1" : "0" },
+	                                    { "StorageServers", std::to_string(chance().randomInt(0, 3)) },
+	                                    { "TLogs", std::to_string(chance().randomInt(0, 3)) },
+	                                    { "Reason", std::to_string(chance().randomInt(0, 14)) },
+	                                    { "ReasonServerID", "" } });
+	event = eventWith(event, { "TPSLimit", "ReleasedTPS", "ReleasedBatchTPS" }, moderate);
+	event = eventWith(event,
+	                  { "TagsAutoThrottled", "TagsAutoThrottledBusyRead", "TagsAutoThrottledBusyWrite", "TagsManuallyThrottled" },
+	                  []() { return std::to_string(chance().randomInt(0, 9)); });
+	return eventWith(event,
+	                 { "WorstFreeSpaceStorageServer", "WorstFreeSpaceTLog", "TotalDiskUsageBytes", "WorstStorageServerQueue",
+	                   "LimitingStorageServerQueue", "WorstStorageServerVersionLag", "LimitingStorageServerVersionLag",
+	                   "WorstStorageServerDurabilityLag", "LimitingStorageServerDurabilityLag", "WorstTLogQueue" },
+	                 amount);
+}
+
+TraceEventFields grvTrafficEvent() {
+	return eventWith(fieldsOf({ { "Type", "GrvProxyMetrics" } }),
+	                 { "TxnStartOut", "TxnSystemPriorityStartOut", "TxnDefaultPriorityStartOut", "TxnBatchPriorityStartOut",
+	                   "TxnRequestErrors" },
+	                 counterText);
+}
+
+TraceEventFields commitTrafficEvent() {
+	return eventWith(fieldsOf({ { "Type", "ProxyMetrics" }, { "NumTenants", amount() } }),
+	                 { "Mutations", "MutationBytes", "TxnConflicts", "TxnRejectedForQueuedTooLong", "TxnCommitOutSuccess",
+	                   "KeyServerLocationOut", "KeyServerLocationErrors", "TxnCommitErrors" },
+	                 counterText);
+}
+
+TraceEventFields manifestEvent() {
+	return eventWith(fieldsOf({ { "Type", "BlobManagerMetrics" } }),
+	                 { "LastManifestDumpTs", "LastManifestSeqNo", "Epoch", "ManifestSizeInBytes" },
+	                 amount);
+}
+
+TraceEventFields granuleWorkerEvent() {
+	return eventWith(fieldsOf({ { "Type", "BlobWorkerMetrics" },
+	                            { "ID", strangeText() },
+	                            { "NumRangesAssigned", std::to_string(chance().randomInt(0, 90)) },
+	                            { "MutationBytesBuffered", amount() } }),
+	                 { "S3PutReqs", "S3GetReqs", "S3DeleteReqs", "CompressionBytesRaw", "CompressionBytesFinal" },
+	                 counterText);
+}
+
+TraceEventFields recoveryEvent() {
+	return eventWith(fieldsOf({ { "Type", "MasterRecoveryState" },
+	                            { "StatusCode", std::to_string(chance().randomInt(0, 15)) },
+	                            { "MissingIDs", strangeText() } }),
+	                 { "RequiredTLogs", "RequiredCommitProxies", "RequiredGrvProxies", "RequiredResolvers" },
+	                 []() { return std::to_string(chance().randomInt(0, 9)); });
+}
+
+NetworkAddress anyClientAddress() {
+	if (chance().coinflip()) {
+		return anyAddress();
+	}
+	IPAddress::IPAddressStore store{};
+	store[chance().randomInt(0, 16)] = chance().randomInt(0, 256);
+	return NetworkAddress(IPAddress(store), chance().randomInt(1, 4000), chance().coinflip(), chance().coinflip());
+}
+
+OpenDatabaseRequest::Samples anySamples() {
+	OpenDatabaseRequest::Samples samples;
+	samples.count = chance().randomInt(0, 100);
+	for (int i = chance().randomInt(0, 5); i > 0; i--) {
+		samples.samples.insert({ anyClientAddress(), Key(StringRef(strangeText())) });
+	}
+	return samples;
+}
+
+OpenDatabaseRequest anyRequest() {
+	OpenDatabaseRequest request;
+	request.clientCount = chance().randomInt(0, 1000);
+	for (int i = chance().randomInt(0, 4); i > 0; i--) {
+		Standalone<ClientVersionRef> version;
+		version.clientVersion = StringRef(version.arena(), placeName("7.3.", 3));
+		version.sourceVersion = StringRef(version.arena(), placeName("source", 3));
+		version.protocolVersion = StringRef(version.arena(), placeName("protocol", 4));
+		request.supportedVersions[version] = anySamples();
+		request.maxProtocolSupported[placeName("protocol", 4)] = anySamples();
+		request.issues[rarely() ? Key("incorrect_cluster_file_contents"_sr) : Key(StringRef(strangeText()))] = anySamples();
+	}
+	return request;
+}
+
+WorkerDetails anyResident() {
+	WorkerDetails worker = anyWorker();
+	LocalityData locality;
+	locality.set(LocalityData::keyProcessId, Standalone<StringRef>(StringRef(strangeText())));
+	locality.set(LocalityData::keyZoneId, Standalone<StringRef>(placeName("zone", 12)));
+	locality.set(LocalityData::keyMachineId, Standalone<StringRef>(placeName("machine", 12)));
+	if (!rarely()) {
+		locality.set(LocalityData::keyDcId, Standalone<StringRef>(placeName("dc", 5)));
+	}
+	worker.interf.locality = locality;
+	worker.degraded = rarely();
+	return worker;
+}
+
 } // namespace
+
+CrustaceanPopulation CrustaceanPopulation::sound() {
+	CrustaceanPopulation people;
+	people.workers = several(1, 20, anyResident);
+	if (!rarely()) {
+		people.configuration = anyConfiguration(people.workers);
+	}
+	if (chance().coinflip()) {
+		people.healthyZone = placeName("zone", 12);
+	}
+	auto anyPlace = [&]() { return anyOf(people.workers).interf.address(); };
+	for (const auto& worker : people.workers) {
+		NetworkAddress address = worker.interf.address();
+		people.processes[address] = rarely() ? TraceEventFields() : hitEvent(processEvent(worker));
+		people.machines[address] = rarely() ? TraceEventFields() : machineEvent(worker);
+		people.starts[address] = rarely() ? TraceEventFields() : startEvent();
+		people.networks[address] = eventWith(fieldsOf({ { "Type", "NetworkMetrics" } }), { "Elapsed", "PriorityStarvedBelow1" }, moderate);
+		people.failures[address] = rarely() ? failureEvent() : TraceEventFields();
+		people.openErrors[address] =
+		    rarely() ? fieldsOf({ { "Type", "TraceFileOpenError" }, { "Filename", strangeText() }, { "Error", "io_error" } })
+		             : TraceEventFields();
+		if (rarely()) {
+			Standalone<VectorRef<StringRef>> issues;
+			issues.push_back_deep(issues.arena(), StringRef(strangeText()));
+			issues.push_back_deep(issues.arena(), "incorrect_cluster_file_contents"_sr);
+			people.issues.emplace_back(address, issues);
+		}
+	}
+	for (int i = chance().randomInt(0, 4); i > 0; i--) {
+		CommitProxyInterface commitProxy;
+		commitProxy.commit = decltype(commitProxy.commit)(Endpoint({ anyPlace() }, chance().randomUniqueID()));
+		people.commitProxies.push_back({ commitProxy,
+		                                 { { "CommitLatencyMetrics", latencyEvent() },
+		                                   { "CommitLatencyBands", bandEvent() },
+		                                   { "CommitBatchingWindowSize", latencyEvent() } } });
+		GrvProxyInterface grvProxy;
+		grvProxy.getConsistentReadVersion =
+		    decltype(grvProxy.getConsistentReadVersion)(Endpoint({ anyPlace() }, chance().randomUniqueID()));
+		people.grvProxies.push_back({ grvProxy,
+		                              { { "GRVLatencyMetrics", latencyEvent() },
+		                                { "GRVBatchLatencyMetrics", latencyEvent() },
+		                                { "GRVLatencyBands", bandEvent() } } });
+		TLogInterface log(chance().randomUniqueID(), chance().randomUniqueID(), LocalityData());
+		log.peekMessages = decltype(log.peekMessages)(Endpoint({ anyPlace() }, chance().randomUniqueID()));
+		people.logs.push_back({ log, { { "TLogMetrics", logEvent() } } });
+	}
+	for (int i = chance().randomInt(0, 8); i > 0; i--) {
+		StorageServerInterface server(chance().randomUniqueID());
+		server.getValue = decltype(server.getValue)(Endpoint({ anyPlace() }, chance().randomUniqueID()));
+		if (rarely()) {
+			server.tssPairID = chance().randomUniqueID();
+		}
+		Optional<StorageMetadataType> metadata;
+		if (chance().coinflip()) {
+			metadata = StorageMetadataType(
+			    chance().randomInt(0, 2000000000), KeyValueStoreType::SSD_BTREE_V2, chance().coinflip());
+		}
+		people.storage.push_back({ StorageServerMetaInfo(server, metadata),
+		                           { { "StorageMetrics", storageEvent() },
+		                             { "ReadLatencyMetrics", latencyEvent() },
+		                             { "ReadLatencyBands", bandEvent() },
+		                             { "BusiestReadTag", busiestTag() },
+		                             { "BusiestWriteTag", busiestTag() },
+		                             { "RocksDBMetrics", rocksEvent() } } });
+	}
+	for (int i = chance().randomInt(0, 6); i > 0; i--) {
+		double age = rarely() ? 3 * SERVER_KNOBS->COORDINATOR_REGISTER_INTERVAL : 0;
+		people.clients[anyClientAddress()] = { now() - age, anyRequest() };
+	}
+	people.recovery = recoveryEvent();
+	if (!rarely()) {
+		people.available = fieldsOf({ { "Type", "MasterRecoveryAvailable" }, { "AvailableAtVersion", amount() } });
+		people.generations =
+		    fieldsOf({ { "Type", "MasterRecoveryGenerations" }, { "ActiveGenerations", std::to_string(chance().randomInt(0, 9)) } });
+	}
+	people.readVersion = rarely() ? ErrorOr<Version>(timed_out()) : ErrorOr<Version>(chance().randomInt64(0, 1LL << 40));
+	people.ratekeeper = ratekeeperEvent();
+	people.batchRatekeeper = ratekeeperEvent();
+	people.grvTraffic = several(0, 4, grvTrafficEvent);
+	people.commitTraffic = several(0, 4, commitTrafficEvent);
+	people.granuleWorkers = several(0, 4, granuleWorkerEvent);
+	people.manifest = manifestEvent();
+	people.replicated = several(0, 4, []() { return rarely() ? Optional<int>() : Optional<int>(chance().randomInt(0, 5)); });
+	return people;
+}
+
+CrustaceanPopulation CrustaceanPopulation::damaged() {
+	CrustaceanPopulation people = sound();
+	for (auto* events : { &people.processes, &people.machines, &people.networks, &people.openErrors }) {
+		for (auto& [address, event] : *events) {
+			event = damage(event);
+		}
+	}
+	for (auto& [address, event] : people.starts) {
+		event = damagedBeside(event, { "MemoryLimit" });
+	}
+	auto damageMetrics = [](auto& servers) {
+		for (auto& [server, metrics] : servers) {
+			for (auto& [name, event] : metrics) {
+				event = damagedBeside(event, { "TotalCost" });
+			}
+		}
+	};
+	damageMetrics(people.commitProxies);
+	damageMetrics(people.grvProxies);
+	damageMetrics(people.logs);
+	damageMetrics(people.storage);
+	for (auto* event :
+	     { &people.recovery, &people.available, &people.generations, &people.ratekeeper, &people.batchRatekeeper, &people.manifest }) {
+		*event = damage(*event);
+	}
+	for (auto* events : { &people.grvTraffic, &people.commitTraffic, &people.granuleWorkers }) {
+		for (auto& event : *events) {
+			event = damage(event);
+		}
+	}
+	return people;
+}
 
 CrustaceanStatusCase CrustaceanStatusCase::sound() {
 	CrustaceanStatusCase question;

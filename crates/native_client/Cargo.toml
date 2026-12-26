@@ -1,0 +1,13 @@
+[package]
+name = "crustacean-native-client"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+bytes.workspace = true
+crustacean-core.workspace = true
+crustacean-ratekeeper.workspace = true
+crustacean-runtime.workspace = true
+
+[dev-dependencies]
+crustacean-bench.workspace = true

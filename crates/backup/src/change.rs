@@ -16,8 +16,9 @@ use crate::{
 pub const NORMAL_END: &[u8] = b"\xff";
 pub const METADATA_VERSION: &[u8] = b"\xff/metadataVersion";
 
-const REGISTRATION: &[u8] = b"\xff/metacluster/clusterRegistration";
-const SYSTEM_PREFIXES: [&[u8]; 3] = [b"\xff/tenant/", b"\xff/tagQuota/", b"\xff\x02/blobRange/"];
+pub const REGISTRATION: &[u8] = b"\xff/metacluster/clusterRegistration";
+pub const SYSTEM_PREFIXES: [&[u8]; 3] =
+    [b"\xff/tenant/", b"\xff/tagQuota/", b"\xff\x02/blobRange/"];
 
 const TENANT_PREFIX_BYTES: usize = 8;
 const CHECKSUM: u8 = 0x80;

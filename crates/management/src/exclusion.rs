@@ -1,5 +1,6 @@
 use std::{
     collections::BTreeSet,
+    ffi::CStr,
     fmt::{Display, Formatter, Result as Written},
     net::{Ipv4Addr, Ipv6Addr},
     pin::pin,
@@ -441,6 +442,46 @@ fn note_failure(office: &impl Office, event: Event, fault: &Fault) {
     office.report(event.by(Reporter::Nobody).because(*fault));
 }
 
+enum Stage {
+    Running,
+    Settled,
+}
+
+struct Witness<'a, O: Office> {
+    office: &'a O,
+    kind: &'static CStr,
+    stage: Stage,
+}
+
+impl<'a, O: Office> Witness<'a, O> {
+    fn of(office: &'a O, kind: &'static CStr) -> Self {
+        Self {
+            office,
+            kind,
+            stage: Stage::Running,
+        }
+    }
+
+    fn note(&self, fault: &Fault) {
+        note_failure(self.office, Event::info(self.kind), fault);
+    }
+
+    async fn settle(mut self, work: impl Future<Output = Result<(), Fault>>) -> Result<(), Fault> {
+        let outcome = work.await;
+        self.stage = Stage::Settled;
+        outcome.inspect_err(|fault| self.note(fault))
+    }
+}
+
+impl<O: Office> Drop for Witness<'_, O> {
+    fn drop(&mut self) {
+        match self.stage {
+            Stage::Running => self.note(&Fault::CANCELLED),
+            Stage::Settled => {}
+        }
+    }
+}
+
 fn begin_by_route<D: Database>(database: &D, dialect: Dialect) -> D::Transaction {
     database.discard_unbound(Dialect::ReadsItsWrites);
     database.discard_unbound(Dialect::Native);
@@ -461,21 +502,17 @@ pub async fn exclude_everywhere(
         Route::Direct => (Dialect::Native, &[][..]),
         Route::Special => (Dialect::ReadsItsWrites, SPECIAL),
     };
+    let failure = match order.subject {
+        Subject::Servers(_) => c"ExcludeServersError",
+        Subject::Localities(_) | Subject::EveryLocality => c"ExcludeLocalitiesError",
+    };
     let transaction = begin_by_route(&database, dialect);
     persevere(&transaction, privileges, async |transaction| {
-        let done = match attempt(transaction).await {
-            Ok(()) => transaction.commit().await,
-            failed => failed,
+        let work = async {
+            attempt(transaction).await?;
+            transaction.commit().await
         };
-        done.inspect_err(|fault| {
-            let event = match order.subject {
-                Subject::Servers(_) => Event::info(c"ExcludeServersError"),
-                Subject::Localities(_) | Subject::EveryLocality => {
-                    Event::info(c"ExcludeLocalitiesError")
-                }
-            };
-            note_failure(&office, event, fault)
-        })
+        Witness::of(&office, failure).settle(work).await
     })
     .await
 }
@@ -522,21 +559,17 @@ pub async fn include(
         Route::Direct => (Dialect::Native, EMERGENCY),
         Route::Special => (Dialect::ReadsItsWrites, SPECIAL),
     };
+    let failure = match order.subject {
+        Subject::Servers(_) => c"IncludeServersError",
+        Subject::Localities(_) | Subject::EveryLocality => c"IncludeLocalitiesError",
+    };
     let transaction = begin_by_route(&database, dialect);
     persevere(&transaction, privileges, async |transaction| {
-        let done = match pardon(&office, transaction, route, &order, &change) {
-            Ok(()) => transaction.commit().await,
-            failed => failed,
+        let work = async {
+            pardon(&office, transaction, route, &order, &change)?;
+            transaction.commit().await
         };
-        done.inspect_err(|fault| {
-            let event = match order.subject {
-                Subject::Servers(_) => Event::info(c"IncludeServersError"),
-                Subject::Localities(_) | Subject::EveryLocality => {
-                    Event::info(c"IncludeLocalitiesError")
-                }
-            };
-            note_failure(&office, event, fault)
-        })
+        Witness::of(&office, failure).settle(work).await
     })
     .await
 }

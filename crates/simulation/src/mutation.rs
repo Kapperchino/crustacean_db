@@ -4,6 +4,7 @@ use crustacean_core::{
     version::{Version, Versionstamp},
 };
 use crustacean_exported::exported;
+use crustacean_native_client::commit::Operands;
 
 const SET: u8 = 0;
 const CLEAR: u8 = 1;
@@ -73,6 +74,14 @@ impl RawMutation {
             first: key.into(),
             second: value.into(),
             checksums: [0; 4],
+        }
+    }
+
+    pub unsafe fn as_operands<'a>(&self) -> Operands<'a> {
+        Operands {
+            kind: self.kind,
+            first: unsafe { self.first.as_slice() },
+            second: unsafe { self.second.as_slice() },
         }
     }
 

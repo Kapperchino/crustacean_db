@@ -1,0 +1,13 @@
+  --tls-certificate-file CERTFILE
+                 The path of a file containing the TLS certificate and CA
+                 chain.
+  --tls-ca-file CERTAUTHFILE
+                 The path of a file containing the CA certificates chain.
+  --tls-key-file KEYFILE
+                 The path of a file containing the private key corresponding
+                 to the TLS certificate.
+  --tls-password PASSCODE
+                 The passphrase of encrypted private key
+  --tls-verify-peers CONSTRAINTS
+                 The constraints by which to validate TLS peers. The contents
+                 and format of CONSTRAINTS are plugin-specific.

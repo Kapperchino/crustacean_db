@@ -110,7 +110,7 @@ async fn keep_popping<P: RemoteDesk>(
         turn = match turn {
             Turn::Ask => {
                 *replies = try_join_all([]);
-                *replies = try_join_all(logs.versions());
+                *replies = try_join_all(logs.versions().into_iter().rev());
                 match select(&mut *replies, &mut changed).await {
                     Either::Right((change, _)) => change.map(|()| Turn::Leave)?,
                     Either::Left((versions, _)) => {

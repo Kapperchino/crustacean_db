@@ -36,6 +36,14 @@ impl Metrics {
         self.bytes_read.max(self.reads * empty_read_penalty).max(0)
     }
 
+    pub fn fits(&self, limit: &Self) -> bool {
+        self.bytes <= limit.bytes
+            && self.bytes_written <= limit.bytes_written
+            && self.ios <= limit.ios
+            && self.bytes_read <= limit.bytes_read
+            && self.reads <= limit.reads
+    }
+
     fn each(self, change: impl Fn(i64) -> i64) -> Self {
         Self {
             bytes: change(self.bytes),

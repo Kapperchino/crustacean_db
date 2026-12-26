@@ -12,7 +12,10 @@ struct CrustaceanQueueOptions {
 	uint16_t version;
 };
 extern "C" {
-CrustaceanQueue* crustacean_queue_open(CrustaceanQueueOptions, Promise<Void>* failed, Promise<Void>* stopped);
+CrustaceanQueue* crustacean_queue_open(CrustaceanQueueOptions,
+                                       Promise<Void>* failed,
+                                       Promise<Void>* stopped,
+                                       Future<Void>* watch);
 void crustacean_queue_close(CrustaceanQueue*, int32_t destroy);
 uint64_t crustacean_queue_initialize(const CrustaceanQueue*, int64_t recoverAt, CrustaceanCompletion);
 uint64_t crustacean_queue_read_next(const CrustaceanQueue*, size_t bytes, CrustaceanCompletion);
@@ -51,7 +54,8 @@ public:
 	                                  FLOW_KNOBS->INCREMENTAL_DELETE_INTERVAL,
 	                                  uint16_t(version) },
 	                                new Promise<Void>(failed),
-	                                new Promise<Void>(stopped))) {}
+	                                new Promise<Void>(stopped),
+	                                new Future<Void>(onError))) {}
 
 	const CrustaceanQueue* handle() const { return queue; }
 

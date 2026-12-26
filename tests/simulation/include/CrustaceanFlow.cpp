@@ -255,6 +255,9 @@ void crustacean_note_close(TraceEvent* note) {
 	delete note;
 }
 
+void crustacean_future_release(Future<Void>* future) {
+	delete future;
+}
 void crustacean_promise_settle(Promise<Void>* promise, CrustaceanOutcome outcome) {
 	switch (outcome.state) {
 	case CrustaceanState::Failed:

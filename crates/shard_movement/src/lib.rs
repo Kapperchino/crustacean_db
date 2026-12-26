@@ -24,7 +24,7 @@ pub mod limits;
 pub mod measurement;
 pub mod membership;
 pub mod merging;
-pub mod metrics;
+pub use crustacean_core::metrics;
 pub mod mover;
 pub mod moves;
 pub mod ownership;

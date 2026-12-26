@@ -17,6 +17,7 @@ impl ErrorCode {
     pub const END_OF_STREAM: Self = Self(1);
     pub const OPERATION_FAILED: Self = Self(1000);
     pub const WRONG_SHARD_SERVER: Self = Self(1001);
+    pub const ALL_ALTERNATIVES_FAILED: Self = Self(1006);
     pub const OPERATION_OBSOLETE: Self = Self(1002);
     pub const TIMED_OUT: Self = Self(1004);
     pub const COORDINATED_STATE_CONFLICT: Self = Self(1005);
@@ -25,6 +26,7 @@ impl ErrorCode {
     pub const TLOG_STOPPED: Self = Self(1011);
     pub const NOT_COMMITTED: Self = Self(1020);
     pub const COMMIT_UNKNOWN_RESULT: Self = Self(1021);
+    pub const COMMIT_UNKNOWN_RESULT_FATAL: Self = Self(1022);
     pub const TRANSACTION_CANCELLED: Self = Self(1025);
     pub const CONNECTION_FAILED: Self = Self(1026);
     pub const COORDINATORS_CHANGED: Self = Self(1027);
@@ -55,12 +57,13 @@ impl ErrorCode {
     pub const CHANGE_FEED_NOT_REGISTERED: Self = Self(1060);
     pub const GRANULE_ASSIGNMENT_CONFLICT: Self = Self(1061);
     pub const BLOB_GRANULE_TRANSACTION_TOO_OLD: Self = Self(1064);
+    pub const CHANGE_FEED_POPPED: Self = Self(1066);
     pub const REMOTE_KVS_CANCELLED: Self = Self(1067);
     pub const GRV_PROXY_MEMORY_LIMIT_EXCEEDED: Self = Self(1078);
+    pub const STORAGE_TOO_MANY_FEED_STREAMS: Self = Self(1080);
     pub const BLOB_GRANULE_REQUEST_FAILED: Self = Self(1079);
     pub const DUPLICATE_SNAPSHOT_REQUEST: Self = Self(1083);
     pub const BROKEN_PROMISE: Self = Self(1100);
-    pub const ALL_ALTERNATIVES_FAILED: Self = Self(1006);
     pub const OPERATION_CANCELLED: Self = Self(1101);
     pub const FUTURE_RELEASED: Self = Self(1102);
     pub const RECRUITMENT_FAILED: Self = Self(1200);
@@ -135,6 +138,7 @@ impl ErrorCode {
     pub const TENANT_PREFIX_ALLOCATOR_CONFLICT: Self = Self(2135);
     pub const ILLEGAL_TENANT_ACCESS: Self = Self(2138);
     pub const TENANT_REMOVED: Self = Self(2142);
+    pub const TENANT_LOCKED: Self = Self(2144);
     pub const INVALID_TUPLE_TYPE: Self = Self(2250);
     pub const SNAP_PATH_NOT_WHITELISTED: Self = Self(2505);
     pub const SNAP_NOT_FULLY_RECOVERED_UNSUPPORTED: Self = Self(2506);

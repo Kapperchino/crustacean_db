@@ -91,6 +91,10 @@ pub fn unsigned(severity: Severity, kind: &'static CStr) -> Event {
     Event::new(severity, kind).by(Reporter::Nobody)
 }
 
+pub fn expose(host: &impl Host, kind: &'static CStr) -> impl Fn(Fault) {
+    move |fault| host.report(unsigned(Severity::Info, kind).because(fault))
+}
+
 pub fn blame(host: &impl Host, event: Event, fault: Fault) {
     if fault.code != ErrorCode::OPERATION_CANCELLED {
         host.report(event.because(fault));

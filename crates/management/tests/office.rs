@@ -21,7 +21,7 @@ use crustacean_management::{
     staff::{self, Class},
 };
 use crustacean_runtime::fault::Fault;
-use futures::executor::block_on;
+use futures::{FutureExt, executor::block_on};
 use town::{Town, address};
 
 const LOCK: &[u8] = b"\xff/dbLocked";
@@ -262,6 +262,26 @@ fn servers_are_excluded_and_included() {
     };
     include(Route::Special, everyone);
     assert_eq!(town.keys().len(), 3);
+}
+
+#[test]
+fn an_abandoned_change_of_exclusions_is_reported() {
+    let order = || Order {
+        subject: Subject::Servers(vec![exclusion("1.2.3.4")]),
+        verdict: Verdict::Excluded,
+    };
+    let last_events = |town: &Town| town.events().pop();
+    for route in [Route::Direct, Route::Special] {
+        let town = Town::default();
+        town.silence_commits();
+        let included = include(town.clone(), town.clone(), route, order()).now_or_never();
+        assert!(included.is_none());
+        assert_eq!(last_events(&town).as_deref(), Some("IncludeServersError"));
+        let excluded =
+            exclude_everywhere(town.clone(), town.clone(), route, order()).now_or_never();
+        assert!(excluded.is_none());
+        assert_eq!(last_events(&town).as_deref(), Some("ExcludeServersError"));
+    }
 }
 
 fn staffed() -> Town {

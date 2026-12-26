@@ -1,0 +1,125 @@
+--- x/fdbclient/MonitorLeader.actor.cpp
++++ x/fdbclient/MonitorLeader.actor.cpp
+@@ -27,8 +27,12 @@
+ #include "fdbrpc/genericactors.actor.h"
+ #include "flow/Platform.h"
+ #include "flow/IConnection.h"
++#ifdef CRUSTACEAN
++#include "CrustaceanConnection.h"
++#endif
+ #include "flow/actorcompiler.h" // has to be last include
+ 
++#ifndef CRUSTACEAN
+ namespace {
+ 
+ std::string trim(std::string const& connectionString) {
+@@ -50,6 +54,7 @@
+ }
+ 
+ } // namespace
++#endif
+ 
+ // Returns the connection string currently held in this object. This may not match the stored record if it hasn't
+ // been persisted or if the persistent storage for the record has been modified externally.
+@@ -85,6 +90,26 @@
+ }
+ 
+ ClusterConnectionString::ClusterConnectionString(const std::string& connectionString) {
++#ifdef CRUSTACEAN
++	const auto connection = CrustaceanConnection::read(connectionString);
++	key = connection.key;
++	keyDesc = connection.description;
++	std::set<Hostname> hostnameSet;
++	std::set<NetworkAddress> addressSet;
++	for (const auto& coordinator : connection.coordinators) {
++		bool added;
++		if (Hostname::isHostname(coordinator)) {
++			hostnames.push_back(Hostname::parse(coordinator));
++			added = hostnameSet.insert(hostnames.back()).second;
++		} else {
++			coords.push_back(NetworkAddress::parse(coordinator));
++			added = addressSet.insert(coords.back()).second;
++		}
++		if (!added) {
++			throw connection_string_invalid();
++		}
++	}
++#else
+ 	auto trimmed = trim(connectionString);
+ 	// Split on '@' into key@addrs
+ 	int pAt = trimmed.find_first_of('@');
+@@ -123,6 +148,7 @@
+ 		p = pComma + 1;
+ 	}
+ 	ASSERT((coords.size() + hostnames.size()) > 0);
++#endif
+ }
+ 
+ TEST_CASE("/fdbclient/MonitorLeader/parseConnectionString/addresses") {
+@@ -407,6 +433,11 @@
+ }
+ 
+ void ClusterConnectionString::parseKey(const std::string& key) {
++#ifdef CRUSTACEAN
++	const auto connection = CrustaceanConnection::readKey(key);
++	this->key = connection.key;
++	this->keyDesc = connection.description;
++#else
+ 	// Check the structure of the given key, and fill in this->key and this->keyDesc
+ 
+ 	// The key must contain one (and only one) : character
+@@ -433,6 +464,7 @@
+ 
+ 	this->key = StringRef(key);
+ 	this->keyDesc = StringRef(desc);
++#endif
+ }
+ 
+ std::string ClusterConnectionString::toString() const {
+@@ -536,6 +568,9 @@
+ // bool represents if the LeaderInfo is a majority answer or not.
+ // This function also masks the first 7 bits of changeId of the nominees and returns the Leader with masked changeId
+ Optional<std::pair<LeaderInfo, bool>> getLeader(const std::vector<Optional<LeaderInfo>>& nominees) {
++#ifdef CRUSTACEAN
++	return crustaceanLeader(nominees);
++#else
+ 	// If any coordinator says that the quorum is forwarded, then it is
+ 	for (int i = 0; i < nominees.size(); i++)
+ 		if (nominees[i].present() && nominees[i].get().forward)
+@@ -577,6 +612,7 @@
+ 
+ 	bool majority = bestCount >= nominees.size() / 2 + 1;
+ 	return std::pair<LeaderInfo, bool>(nominees[maskedNominees[bestIdx].second].get(), majority);
++#endif
+ }
+ 
+ // Leader is the process that will be elected by coordinators as the cluster controller
+@@ -837,6 +873,18 @@
+ 	}
+ }
+ 
++static bool nextCoordinator(int& index, int successIndex, int coordinatorsSize) {
++#ifdef CRUSTACEAN
++	CrustaceanRotation rotation{ size_t(index), size_t(successIndex) };
++	const bool exhausted = crustacean_rotation_advance(&rotation, coordinatorsSize);
++	index = rotation.current;
++	return exhausted;
++#else
++	index = (index + 1) % coordinatorsSize;
++	return index == successIndex;
++#endif
++}
++
+ ACTOR Future<MonitorLeaderInfo> monitorProxiesOneGeneration(
+     Reference<IClusterConnectionRecord> connRecord,
+     Reference<AsyncVar<ClientDBInfo>> clientInfo,
+@@ -972,8 +1020,7 @@
+ 			TraceEvent("MonitorProxiesConnectFailed")
+ 			    .detail("Error", rep.getError().name())
+ 			    .detail("Coordinator", clientLeaderServer.getAddressString());
+-			index = (index + 1) % coordinatorsSize;
+-			if (index == successIndex) {
++			if (nextCoordinator(index, successIndex, coordinatorsSize)) {
+ 				allConnectionsFailed = true;
+ 				wait(delay(CLIENT_KNOBS->COORDINATOR_RECONNECTION_DELAY));
+ 			}

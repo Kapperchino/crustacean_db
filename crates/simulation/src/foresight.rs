@@ -14,7 +14,7 @@ use crate::{
     memory::{Items, Span},
 };
 
-fn operation(code: u8) -> Option<AtomicOp> {
+pub fn operation(code: u8) -> Option<AtomicOp> {
     match code {
         2 => Some(AtomicOp::Add),
         6 => Some(AtomicOp::LegacyAnd),

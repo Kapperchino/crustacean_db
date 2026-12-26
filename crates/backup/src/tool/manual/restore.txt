@@ -1,0 +1,61 @@
+FoundationDB {package} (v{version})
+Usage: fdbrestore [TOP_LEVEL_OPTIONS] (start | status | abort | wait) [OPTIONS]
+
+ TOP LEVEL OPTIONS:
+  --build-flags  Print build information and exit.
+  -v, --version  Print version information and exit.
+  -h, --help     Display this help and exit.
+
+ ACTION OPTIONS:
+  Options for all commands:
+
+  --dest-cluster-file CONNFILE
+                 The cluster file to restore data into.
+  -t, --tagname TAGNAME
+                 The restore tag to act on.  Default is 'default'
+
+  Options for start:
+
+  -r URL         The Backup URL for the restore to read from.
+{urls}  -w, --waitfordone
+                 Wait for the restore to complete before exiting.  Prints progress updates.
+  -k KEYS        List of key ranges from the backup to restore.
+  --keys-file FILE
+                 Same as -k option, except keys are specified in the input file.
+  --remove-prefix PREFIX
+                 Prefix to remove from the restored keys.
+  --add-prefix PREFIX
+                 Prefix to add to the restored keys
+  -n, --dryrun   Perform a trial run with no changes made.
+  --log          Enables trace file logging for the CLI session.
+  --logdir PATH  Specifies the output directory for trace files. If
+                 unspecified, defaults to the current directory. Has
+                 no effect unless --log is specified.
+  --loggroup LOG_GROUP
+                 Sets the LogGroup field with the specified value for all
+                 events in the trace output (defaults to `default').
+  --trace-format FORMAT
+                 Select the format of the trace files. xml (the default) and json are supported.
+                 Has no effect unless --log is specified.
+  --incremental
+                 Performs incremental restore without the base backup.
+                 This tells the backup agent to only replay the log files from the backup source.
+                 This also allows a restore to be performed into a non-empty destination database.
+  --begin-version
+                 To be used in conjunction with incremental restore.
+                 Indicates to the backup agent to only begin replaying log files from a certain version, instead of the entire set.
+  --encryption-key-file                 The AES-128-GCM key in the provided file is used for decrypting backup files.
+{tls}  -v DBVERSION   The version at which the database will be restored.
+  --timestamp    Instead of a numeric version, use this to specify a timestamp in {time_format}
+                 and it will be converted to a version from that time using metadata in orig_cluster_file.
+  --orig-cluster-file CONNFILE
+                 The cluster file for the original database from which the backup was created.  The original database
+                 is only needed to convert a --timestamp argument to a database version.
+  --user-data
+                  Restore only the user keyspace. This option should NOT be used alongside --system-metadata (below) and CANNOT be used alongside other specified key ranges.
+  --system-metadata
+                 Restore only the relevant system keyspace. This option should NOT be used alongside --user-data (above) and CANNOT be used alongside other specified key ranges.
+
+  KEYS FORMAT:   "<BEGINKEY> <ENDKEY>" [...]
+
+{blob_credentials}

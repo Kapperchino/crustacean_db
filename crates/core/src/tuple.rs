@@ -66,15 +66,16 @@ pub fn of_real(number: f64) -> Bytes {
 
 pub fn integer(element: &[u8]) -> Option<i64> {
     let (code, digits) = element.split_first()?;
-    let magnitude = digits
-        .iter()
-        .try_fold(0i64, |magnitude, digit| {
-            Some(magnitude.checked_mul(256)? + i64::from(*digit))
-        })
-        .filter(|_| digits.len() == usize::from(code.abs_diff(ZERO)))?;
+    let read = |padding: u8| {
+        let mut word = [padding; 8];
+        let padded = word.len().checked_sub(digits.len())?;
+        word[padded..].copy_from_slice(digits);
+        Some(i64::from_be_bytes(word))
+    };
+    let is_whole = digits.len() == usize::from(code.abs_diff(ZERO));
     match code {
-        0x0d..ZERO => Some(magnitude - i64::MAX.checked_shr(63 - 8 * digits.len() as u32)?),
-        ZERO..=0x1b => Some(magnitude),
+        0x0c..ZERO if is_whole => read(0xff).map(|word| word.wrapping_add(1)),
+        ZERO..=0x1c if is_whole => read(0),
         _ => None,
     }
 }

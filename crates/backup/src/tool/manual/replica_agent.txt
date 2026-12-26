@@ -1,0 +1,25 @@
+FoundationDB {package} (v{version})
+Usage: dr_agent [OPTIONS]
+
+  -d, --destination CONNFILE
+                 The path of a file containing the connection string for the
+                 destination FoundationDB cluster.
+  -s, --source CONNFILE
+                 The path of a file containing the connection string for the
+                 source FoundationDB cluster.
+  --log          Enables trace file logging for the CLI session.
+  --logdir PATH  Specifes the output directory for trace files. If
+                 unspecified, defaults to the current directory. Has
+                 no effect unless --log is specified.
+  --loggroup LOG_GROUP
+                 Sets the LogGroup field with the specified value for all
+                 events in the trace output (defaults to `default').
+  --trace-format FORMAT
+                 Select the format of the trace files. xml (the default) and json are supported.
+                 Has no effect unless --log is specified.
+  -m, --memory SIZE
+                 Memory limit. The default value is 8GiB. When specified
+                 without a unit, MiB is assumed.
+{tls}  --build-flags  Print build information and exit.
+  -v, --version  Print version information and exit.
+  -h, --help     Display this help and exit.

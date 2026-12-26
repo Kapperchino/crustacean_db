@@ -1,0 +1,15 @@
+--- x/fdbclient/RYWIterator.cpp
++++ x/fdbclient/RYWIterator.cpp
+@@ -410,6 +410,12 @@
+ //	}
+ //	printf("\n");
+ //}
++
++#ifdef CRUSTACEAN
++#include "CrustaceanWriteMap.h"
++#define WriteMap CrustaceanWriteMap
++#define RYWIterator CrustaceanMergedIterator
++#endif
+ 
+ static int getWriteMapCount(WriteMap* p) {
+ 	//	printWriteMap(p);

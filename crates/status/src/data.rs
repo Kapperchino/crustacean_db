@@ -330,7 +330,9 @@ impl DataState {
             notices: Vec::new(),
         };
         let failure = state.describe(reports, configured, known).err();
-        state.notices.extend(failure.map(Unreadable::into_notice));
+        state
+            .notices
+            .extend(failure.and_then(Unreadable::into_notice));
         state
     }
 }

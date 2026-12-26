@@ -1,16 +1,82 @@
 --- x/fdbclient/StatusClient.actor.cpp
 +++ x/fdbclient/StatusClient.actor.cpp
-@@ -29,6 +29,9 @@
+@@ -29,6 +29,10 @@
  #include "fdbrpc/genericactors.actor.h"
  #include <cstdint>
  
 +#ifdef CRUSTACEAN
++#include "CrustaceanLayers.h"
 +#include "CrustaceanStatusClient.h"
 +#endif
  #include "flow/actorcompiler.h" // has to be last include
  
  json_spirit::mValue readJSONStrictly(const std::string& s) {
-@@ -301,6 +304,7 @@
+@@ -146,12 +150,12 @@
+ 	throw std::exception();
+ }
+ 
+-void JSONDoc::cleanOps(json_spirit::mObject& obj) {
++static void cleanOpsUpstream(json_spirit::mObject& obj) {
+ 	auto kv = obj.begin();
+ 	while (kv != obj.end()) {
+ 		if (kv->second.type() == json_spirit::obj_type) {
+ 			json_spirit::mObject& o = kv->second.get_obj();
+-			std::string op = getOperator(o);
++			std::string op = JSONDoc::getOperator(o);
+ 			// If an operator was found, replace object with its value.
+ 			if (!op.empty()) {
+ 				// The "count_keys" operator needs special handling
+@@ -177,20 +181,37 @@
+ 				continue;
+ 			} else {
+ 				// It's not an operator, just a regular object so clean it too.
+-				cleanOps(o);
++				cleanOpsUpstream(o);
+ 			}
+ 		}
+ 		++kv;
+ 	}
+ }
+ 
+-void JSONDoc::mergeInto(json_spirit::mObject& dst, const json_spirit::mObject& src) {
++void JSONDoc::cleanOps(json_spirit::mObject& obj) {
++#ifdef CRUSTACEAN
++	crustaceanReplace(obj, crustaceanCleaned(obj), [](json_spirit::mObject& document) { cleanOpsUpstream(document); });
++#else
++	cleanOpsUpstream(obj);
++#endif
++}
++
++static void mergeIntoUpstream(json_spirit::mObject& dst, const json_spirit::mObject& src) {
+ 	for (auto& i : src) {
+ 		// printf("Merging key: %s\n", i.first.c_str());
+-		mergeValueInto(dst[i.first], i.second);
++		JSONDoc::mergeValueInto(dst[i.first], i.second);
+ 	}
+ }
+ 
++void JSONDoc::mergeInto(json_spirit::mObject& dst, const json_spirit::mObject& src) {
++#ifdef CRUSTACEAN
++	crustaceanReplace(
++	    dst, crustaceanMerged(dst, src), [&](json_spirit::mObject& target) { mergeIntoUpstream(target, src); });
++#else
++	mergeIntoUpstream(dst, src);
++#endif
++}
++
+ void JSONDoc::mergeValueInto(json_spirit::mValue& dst, const json_spirit::mValue& src) {
+ 	if (src.is_null())
+ 		return;
+@@ -226,7 +247,7 @@
+ 
+ 		// If objects are not operators then defer to mergeInto
+ 		if (op.empty()) {
+-			mergeInto(dst.get_obj(), src.get_obj());
++			mergeIntoUpstream(dst.get_obj(), src.get_obj());
+ 			break;
+ 		}
+ 
+@@ -301,6 +322,7 @@
  	}
  }
  
@@ -18,7 +84,7 @@
  // Check if a quorum of coordination servers is reachable
  // Will not throw, will just return non-present Optional if error
  ACTOR Future<Optional<StatusObject>> clientCoordinatorsStatusFetcher(Reference<IClusterConnectionRecord> connRecord,
-@@ -621,13 +625,22 @@
+@@ -621,13 +643,22 @@
  		}
  	}
  }

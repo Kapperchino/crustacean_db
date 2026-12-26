@@ -45,6 +45,25 @@ pub fn integer(text: &[u8]) -> Option<Scanned<'_, i64>> {
     })
 }
 
+pub fn natural(text: &[u8]) -> Option<Scanned<'_, u64>> {
+    let text = unpadded(text);
+    let start = sign(text);
+    let end = start + digits(&text[start..]);
+    let magnitude = text[start..end].iter().try_fold(0_u64, |total, digit| {
+        total
+            .checked_mul(10)
+            .and_then(|total| total.checked_add(u64::from(digit - b'0')))
+    });
+    (end > start).then(|| Scanned {
+        value: match (magnitude, text[0]) {
+            (None, _) => u64::MAX,
+            (Some(magnitude), b'-') => magnitude.wrapping_neg(),
+            (Some(magnitude), _) => magnitude,
+        },
+        rest: &text[end..],
+    })
+}
+
 fn word(text: &[u8]) -> Option<usize> {
     let starts = |word: &&[u8]| {
         text.get(..word.len())
@@ -102,6 +121,12 @@ fn entire<T>(scanned: Option<Scanned<'_, T>>) -> Result<T, ErrorCode> {
 impl Numeric for i64 {
     fn parse(text: &[u8]) -> Result<Self, ErrorCode> {
         entire(integer(text))
+    }
+}
+
+impl Numeric for u64 {
+    fn parse(text: &[u8]) -> Result<Self, ErrorCode> {
+        entire(natural(text))
     }
 }
 

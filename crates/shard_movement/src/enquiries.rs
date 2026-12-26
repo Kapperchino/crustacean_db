@@ -22,7 +22,7 @@ use crate::{
         SERVER_LIST,
     },
     lease::{Intent, Lease, read_id},
-    mover::{Mover, everything, listings, tag_book},
+    mover::{Mover, everything, listings, narrated, tag_book},
     placement::Placement,
     region_map::RegionMap,
     salvage::shards,
@@ -163,15 +163,15 @@ pub async fn locations<M: Mover>(
     let transaction = mover.database().begin(Dialect::Native);
     start_reading(&transaction);
     persist(&transaction, async |transaction| {
-        let found = locations_once(&mover, transaction, &keys).await;
-        found.inspect_err(|fault| {
-            mover.report(
+        let failure = |fault| {
+            Some(
                 Event::new(Severity::Alarm, c"GetSourceServerInterfacesError")
                     .unnamed()
-                    .because(*fault)
+                    .because(fault)
                     .detail(c"Range", &keys),
-            );
-        })
+            )
+        };
+        narrated(&mover, failure, locations_once(&mover, transaction, &keys)).await
     })
     .await
 }

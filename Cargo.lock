@@ -256,6 +256,7 @@ dependencies = [
  "crc32c",
  "crustacean-core",
  "crustacean-encryption",
+ "crustacean-options",
  "crustacean-runtime",
  "crustacean-status",
  "futures",
@@ -421,6 +422,7 @@ dependencies = [
 name = "crustacean-grv-proxy"
 version = "0.1.0"
 dependencies = [
+ "bytes",
  "crustacean-bench",
  "crustacean-core",
  "crustacean-ratekeeper",
@@ -473,6 +475,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "crustacean-native-client"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "crustacean-bench",
+ "crustacean-core",
+ "crustacean-ratekeeper",
+ "crustacean-runtime",
+]
+
+[[package]]
 name = "crustacean-old-log"
 version = "0.1.0"
 dependencies = [
@@ -487,12 +500,26 @@ dependencies = [
 [[package]]
 name = "crustacean-options"
 version = "0.1.0"
+dependencies = [
+ "bytes",
+]
 
 [[package]]
 name = "crustacean-ratekeeper"
 version = "0.1.0"
 dependencies = [
  "bytes",
+ "crustacean-core",
+ "crustacean-runtime",
+ "futures",
+]
+
+[[package]]
+name = "crustacean-read-your-writes"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "crustacean-bench",
  "crustacean-core",
  "crustacean-runtime",
  "futures",
@@ -614,8 +641,10 @@ dependencies = [
  "crustacean-log-cursor",
  "crustacean-log-system",
  "crustacean-management",
+ "crustacean-native-client",
  "crustacean-old-log",
  "crustacean-ratekeeper",
+ "crustacean-read-your-writes",
  "crustacean-redwood-pager",
  "crustacean-redwood-tree",
  "crustacean-resolver",

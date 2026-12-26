@@ -170,11 +170,11 @@ struct CrustaceanDecoded<Reference<T>> {
 	static Reference<T> decode(uint64_t value) { return Reference<T>(reinterpret_cast<T*>(value)); }
 };
 
-template <class T>
-class CrustaceanActor final : public SAV<T>, public FastAllocated<CrustaceanActor<T>> {
+template <class T, class Decoder = CrustaceanDecoded<T>>
+class CrustaceanActor final : public SAV<T>, public FastAllocated<CrustaceanActor<T, Decoder>> {
 public:
-	using FastAllocated<CrustaceanActor<T>>::operator new;
-	using FastAllocated<CrustaceanActor<T>>::operator delete;
+	using FastAllocated<CrustaceanActor<T, Decoder>>::operator new;
+	using FastAllocated<CrustaceanActor<T, Decoder>>::operator delete;
 
 	template <class Start>
 	static Future<T> run(Start start) {
@@ -207,7 +207,7 @@ private:
 		} else if constexpr (std::is_same_v<T, Void>) {
 			actor->sendAndDelPromiseRef(Void());
 		} else {
-			actor->sendAndDelPromiseRef(CrustaceanDecoded<T>::decode(outcome.value));
+			actor->sendAndDelPromiseRef(Decoder::decode(outcome.value));
 		}
 	}
 
