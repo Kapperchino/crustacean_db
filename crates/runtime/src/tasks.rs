@@ -49,6 +49,12 @@ pub async fn checkpoint() {
     }
 }
 
+pub async fn awaited<T>(work: impl Future<Output = T>) -> T {
+    let outcome = work.await;
+    checkpoint().await;
+    outcome
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct TaskId(pub u64);
 

@@ -1,27 +1,76 @@
 --- x/fdbbackup/CMakeLists.txt
 +++ x/fdbbackup/CMakeLists.txt
-@@ -6,6 +6,11 @@
+@@ -2,24 +2,59 @@
+ 	BackupTLSConfig.cpp
+ 	Decode.cpp
+ 	backup.actor.cpp)
++if(CRUSTACEAN_LIBRARY AND NOT CRUSTACEAN_SHADOW)
++  set(FDBBACKUP_SRCS BackupTLSConfig.cpp)
++endif()
+ 
  add_flow_target(EXECUTABLE NAME fdbbackup SRCS ${FDBBACKUP_SRCS})
  target_include_directories(fdbbackup PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_BINARY_DIR}/include")
  target_link_libraries(fdbbackup PRIVATE fdbclient)
-+if(CRUSTACEAN_LIBRARY)
++if(CRUSTACEAN_LIBRARY AND CRUSTACEAN_SHADOW)
 +  target_sources(fdbbackup PRIVATE $<TARGET_OBJECTS:crustacean_client>)
++  target_link_libraries(fdbbackup PRIVATE ${CRUSTACEAN_LIBRARY})
++  target_link_options(fdbbackup PRIVATE -Wl,-dead_strip)
++endif()
++if(CRUSTACEAN_LIBRARY AND NOT CRUSTACEAN_SHADOW)
++  target_sources(fdbbackup PRIVATE $<TARGET_OBJECTS:crustacean_client> ${CRUSTACEAN_INCLUDE}/programs/backup.cpp)
++  target_include_directories(fdbbackup PRIVATE ${CRUSTACEAN_INCLUDE})
++  target_compile_definitions(fdbbackup PRIVATE CRUSTACEAN)
 +  target_link_libraries(fdbbackup PRIVATE ${CRUSTACEAN_LIBRARY})
 +  target_link_options(fdbbackup PRIVATE -Wl,-dead_strip)
 +endif()
  
  set(FDBCONVERT_SRCS
  	FileConverter.actor.cpp)
++if(CRUSTACEAN_LIBRARY AND NOT CRUSTACEAN_SHADOW)
++  set(FDBCONVERT_SRCS BackupTLSConfig.cpp)
++endif()
+ add_flow_target(EXECUTABLE NAME fdbconvert SRCS ${FDBCONVERT_SRCS})
+ target_include_directories(fdbconvert PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_BINARY_DIR}/include")
+ target_link_libraries(fdbconvert PRIVATE fdbclient)
++if(CRUSTACEAN_LIBRARY AND NOT CRUSTACEAN_SHADOW)
++  target_sources(fdbconvert PRIVATE $<TARGET_OBJECTS:crustacean_client> ${CRUSTACEAN_INCLUDE}/programs/convert.cpp)
++  target_include_directories(fdbconvert PRIVATE ${CRUSTACEAN_INCLUDE})
++  target_compile_definitions(fdbconvert PRIVATE CRUSTACEAN)
++  target_link_libraries(fdbconvert PRIVATE ${CRUSTACEAN_LIBRARY})
++  target_link_options(fdbconvert PRIVATE -Wl,-dead_strip)
++endif()
+ 
+ set(FDBDECODE_SRCS
+ 	Decode.cpp
+ 	BackupTLSConfig.cpp
+ 	FileDecoder.actor.cpp)
++if(CRUSTACEAN_LIBRARY AND NOT CRUSTACEAN_SHADOW)
++  set(FDBDECODE_SRCS BackupTLSConfig.cpp)
++endif()
+ add_flow_target(EXECUTABLE NAME fdbdecode SRCS ${FDBDECODE_SRCS})
+ target_include_directories(fdbdecode PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_BINARY_DIR}/include")
+ target_link_libraries(fdbdecode PRIVATE fdbclient)
++if(CRUSTACEAN_LIBRARY AND NOT CRUSTACEAN_SHADOW)
++  target_sources(fdbdecode PRIVATE $<TARGET_OBJECTS:crustacean_client> ${CRUSTACEAN_INCLUDE}/programs/decode.cpp)
++  target_include_directories(fdbdecode PRIVATE ${CRUSTACEAN_INCLUDE})
++  target_compile_definitions(fdbdecode PRIVATE CRUSTACEAN)
++  target_link_libraries(fdbdecode PRIVATE ${CRUSTACEAN_LIBRARY})
++  target_link_options(fdbdecode PRIVATE -Wl,-dead_strip)
++endif()
+ 
+ if(NOT OPEN_FOR_IDE)
+   if(GENERATE_DEBUG_PACKAGES)
 --- x/fdbclient/CMakeLists.txt
 +++ x/fdbclient/CMakeLists.txt
-@@ -99,3 +99,25 @@
+@@ -99,3 +99,26 @@
    target_link_libraries(fdbclient_sampling PUBLIC awssdk_target)
  endif()
  
 +if(CRUSTACEAN_LIBRARY)
 +  set(CRUSTACEAN_CLIENT_BRIDGE)
-+  foreach(name Cipher Commit Connection Container Council Database FileBackup Flow Folder Layers Management
-+               NativeClient ReadYourWrites Replica SpecialKeys Splits StatusClient TaskBucket)
++  foreach(name Admission BackupTool Cipher Commit Connection Container Council Database FileBackup Flow Folder GranuleReads
++               Layers Lifetime Management Monitoring NativeClient RangeStream ReadYourWrites Replica SpecialKeys
++               SpecialRegistry Splits StatusClient Submission TaskBucket Wishes)
 +    list(APPEND CRUSTACEAN_CLIENT_BRIDGE ${CRUSTACEAN_INCLUDE}/Crustacean${name}.cpp)
 +  endforeach()
 +  set(CRUSTACEAN_CLIENT_BRIDGE ${CRUSTACEAN_CLIENT_BRIDGE} PARENT_SCOPE)

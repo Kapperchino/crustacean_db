@@ -154,13 +154,13 @@ impl Drop for Inquiry {
     }
 }
 
-fn told<T: Coded + 'static>(operation: *mut RawOperation) -> Operation<T> {
+pub fn told<T: Coded + 'static>(operation: *mut RawOperation) -> Operation<T> {
     fetched(operation)
         .map(|told| told.and_then(|told| T::decoded(told.into())))
         .boxed_local()
 }
 
-fn telling<T: Coded>(told: T) -> Bytes {
+pub fn telling<T: Coded>(told: T) -> Bytes {
     told.encoded().into()
 }
 

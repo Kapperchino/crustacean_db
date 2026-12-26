@@ -8,6 +8,8 @@ use crustacean_runtime::{
     eventual::Eventual,
     fault::Fault,
     host::Host,
+    last_first::LastFirst,
+    priority::Priority,
 };
 use crustacean_status::layers::{Horizon, Tree, Value};
 
@@ -33,16 +35,16 @@ pub trait Librarian: Notebook {
     fn present(&self, tree: Tree) -> Presentation<Self::Report>;
 }
 
-async fn breathe(host: &impl Host) -> Result<(), Fault> {
-    match host.breathe() {
-        Some(breath) => breath.await,
+async fn give_way(host: &impl Host) -> Result<(), Fault> {
+    match host.give_way(Priority::DEFAULT_YIELD) {
+        Some(turn) => turn.await,
         None => Ok(()),
     }
 }
 
 struct Library<'a, L> {
     librarian: &'a L,
-    documents: RefCell<Vec<Eventual<Rows>>>,
+    documents: RefCell<LastFirst<Eventual<Rows>>>,
     shelf: RefCell<Tree>,
 }
 
@@ -75,12 +77,12 @@ impl<L: Librarian> Library<'_, L> {
 
     async fn shelve(&self, key: &Bytes, text: &[u8]) -> Result<(), Fault> {
         let parsed = self.librarian.parse(text);
-        breathe(self.librarian).await?;
+        give_way(self.librarian).await?;
         match parsed {
             Some(tree) => {
                 let horizon = self.librarian.horizon();
                 horizon.merge(&mut self.shelf.borrow_mut(), tree);
-                breathe(self.librarian).await
+                give_way(self.librarian).await
             }
             None => {
                 self.librarian.report(

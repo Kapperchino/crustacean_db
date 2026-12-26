@@ -1,3 +1,5 @@
+use std::fmt::{Display, Formatter};
+
 use crustacean_core::version::Version;
 
 use crate::container::path::{Fields, file_name};
@@ -47,6 +49,31 @@ pub struct SnapshotEntry {
 pub struct Listed {
     pub path: String,
     pub bytes: i64,
+}
+
+impl Display for LogEntry {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
+        let (Version(begin), Version(end)) = self.span();
+        write!(
+            formatter,
+            "beginVersion:{begin} endVersion:{end} blockSize:{} filename:{} fileSize:{} tagId: ",
+            self.block_bytes, self.name, self.bytes
+        )?;
+        match self.partition_id() {
+            id @ 0.. => write!(formatter, "{id}"),
+            _ => formatter.write_str("(None)"),
+        }
+    }
+}
+
+impl Display for RangeEntry {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "version:{} blockSize:{} fileName:{} fileSize:{}",
+            self.version.0, self.block_bytes, self.name, self.bytes
+        )
+    }
 }
 
 impl LogEntry {

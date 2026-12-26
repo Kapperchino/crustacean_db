@@ -75,6 +75,17 @@ pub enum Choice {
     TlsPeers,
     TlsPassword,
     TlsAuthorities,
+    FileType,
+    InputFile,
+    ListOnly,
+    ValidateFilters,
+    KeyPrefix,
+    FiltersFile,
+    HexPrefix,
+    FilterBegin,
+    FilterEnd,
+    EndVersion,
+    Save,
 }
 
 type Group = &'static [Spelling<Choice>];
@@ -237,6 +248,39 @@ const LEAVING: Group = &[
     flag(Choice::StopSourceLogs, "--cleanup"),
     flag(Choice::DestinationOnly, "--dstonly"),
 ];
+
+const FILES: Group = &[
+    value(Choice::Container, "-r"),
+    value(Choice::Container, "--container"),
+    value(Choice::FileType, "-t"),
+    value(Choice::FileType, "--file-type"),
+    value(Choice::BeginVersion, "-b"),
+    value(Choice::BeginVersion, "--begin"),
+    flag(Choice::Crash, "--crash"),
+    value(Choice::EndVersion, "-e"),
+    value(Choice::EndVersion, "--end"),
+    flag(Choice::Trace, "--log"),
+    value(Choice::TraceDirectory, "--logdir"),
+    value(Choice::TraceGroup, "--loggroup"),
+    value(Choice::InputFile, "-i"),
+    value(Choice::InputFile, "--input"),
+    value(Choice::BlobCredentials, "--blob-credentials"),
+    flag(Choice::ListOnly, "--list-only"),
+    flag(Choice::ValidateFilters, "--validate-filters"),
+    value(Choice::KeyPrefix, "-k"),
+    value(Choice::FiltersFile, "--filters"),
+    value(Choice::HexPrefix, "--hex-prefix"),
+    value(Choice::FilterBegin, "--begin-version-filter"),
+    value(Choice::FilterEnd, "--end-version-filter"),
+    value(Choice::Knob, "--knob-"),
+    flag(Choice::Save, "-s"),
+    flag(Choice::Save, "--save"),
+];
+
+pub fn file_spellings() -> impl Iterator<Item = Spelling<Choice>> {
+    let groups = [FILES, FORMAT, TLS, BUILD, HELP];
+    groups.into_iter().flatten().copied()
+}
 
 impl Action {
     pub fn spellings(self) -> impl Iterator<Item = Spelling<Choice>> {

@@ -15,7 +15,7 @@ use crate::{
             watching::Reporting,
         },
     },
-    tool::{console::Console, operating::Rehearsal, refusing::Command},
+    tool::{console::Console, refusing::Command},
     trace::{Bounds, Stretch, unsigned},
 };
 
@@ -24,8 +24,13 @@ const NO_BEGIN: Version = Version(-1);
 
 pub struct RestoreDesk<'a, D: Depot, C: Console> {
     pub shop: &'a Shop<D>,
-    pub database: &'a D::Database,
     pub console: &'a C,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target<'a, D> {
+    Real(&'a D),
+    Rehearsal,
 }
 
 fn note() -> Event {
@@ -56,25 +61,25 @@ impl<D: Depot, C: Console> RestoreDesk<'_, D, C> {
     pub async fn restore(
         &self,
         request: RestoreRequest<D::Database>,
-        rehearsal: Rehearsal,
+        target: Target<'_, D::Database>,
     ) -> Result<(), Fault> {
-        self.told(self.restored(request, rehearsal).await)
+        self.told(self.restored(request, target).await)
     }
 
     async fn restored(
         &self,
         mut request: RestoreRequest<D::Database>,
-        rehearsal: Rehearsal,
+        target: Target<'_, D::Database>,
     ) -> Result<String, Fault> {
         let archive = self.shop.depot.open(&request.submission.place)?;
         if request.submission.version == UNSET {
             request.submission.version = self.newest(&archive, &request).await?;
         }
         let version = request.submission.version;
-        match rehearsal {
-            Rehearsal::Real => {
+        match target {
+            Target::Real(database) => {
                 let ending = (request.patience, request.reporting);
-                let Version(restored) = restore(self.shop, self.database, request).await?;
+                let Version(restored) = restore(self.shop, database, request).await?;
                 Ok(match ending {
                     (Patience::UntilDone, Reporting::Spoken) => {
                         format!("Restored to version {restored}\n")
@@ -82,7 +87,7 @@ impl<D: Depot, C: Console> RestoreDesk<'_, D, C> {
                     _ => String::new(),
                 })
             }
-            Rehearsal::Dry => {
+            Target::Rehearsal => {
                 let wanted = Wanted {
                     version,
                     begin: NO_BEGIN,
@@ -130,17 +135,13 @@ impl<D: Depot, C: Console> RestoreDesk<'_, D, C> {
         request: ParallelRestore,
         patience: Patience,
         reporting: Reporting,
-        rehearsal: Rehearsal,
+        target: Target<'_, D::Database>,
     ) -> Result<(), Fault> {
         let restored = async {
             self.announce(&request);
-            let version = match rehearsal {
-                Rehearsal::Real => self.submit(request, patience).await?,
-                Rehearsal::Dry => self.rehearse(&request, reporting).await?,
-            };
-            let mark = match rehearsal {
-                Rehearsal::Real => "",
-                Rehearsal::Dry => " (DRY RUN)",
+            let (version, mark) = match target {
+                Target::Real(database) => (self.submit(database, request, patience).await?, ""),
+                Target::Rehearsal => (self.rehearse(&request, reporting).await?, " (DRY RUN)"),
             };
             Ok(match (patience, reporting) {
                 (Patience::UntilDone, Reporting::Spoken) => {
@@ -179,7 +180,12 @@ impl<D: Depot, C: Console> RestoreDesk<'_, D, C> {
         self.shop.host().report(event);
     }
 
-    async fn submit(&self, request: ParallelRestore, patience: Patience) -> Result<Version, Fault> {
+    async fn submit(
+        &self,
+        database: &D::Database,
+        request: ParallelRestore,
+        patience: Patience,
+    ) -> Result<Version, Fault> {
         let version = match request.version {
             UNSET => {
                 self.report(note().detail(c"TargetRestoreVersion", "Largest restorable version"));
@@ -200,12 +206,12 @@ impl<D: Depot, C: Console> RestoreDesk<'_, D, C> {
                 .detail(c"SubmitRestoreRequests", request.ranges.len())
                 .detail(c"RestoreUID", job),
         );
-        submit_parallel_restore(self.shop, self.database, &request).await?;
+        submit_parallel_restore(self.shop, database, &request).await?;
         match patience {
             Patience::UntilDone => {
                 let waiting = |step| note().detail(c"BackupAndParallelRestore", step);
                 self.report(waiting("WaitForRestoreToFinish"));
-                finish_parallel_restore(self.shop, self.database, job, After::Unlock).await?;
+                finish_parallel_restore(self.shop, database, job, After::Unlock).await?;
                 self.report(waiting("RestoreFinished"));
             }
             Patience::UntilSubmitted => {
@@ -230,13 +236,10 @@ impl<D: Depot, C: Console> RestoreDesk<'_, D, C> {
         let archive = self.shop.depot.open(&request.place)?;
         let described = archive.describe(Depth::Surface).await?;
         let version = match request.version {
-            Version(..=0) => {
-                described.date(self.database).await?;
-                described.last_restorable().ok_or_else(|| {
-                    self.console.complain("Backup is not restorable\n");
-                    IMPOSSIBLE
-                })?
-            }
+            Version(..=0) => described.last_restorable().ok_or_else(|| {
+                self.console.complain("Backup is not restorable\n");
+                IMPOSSIBLE
+            })?,
             version => version,
         };
         let wanted = Wanted {

@@ -1,7 +1,10 @@
 use bytes::Bytes;
 use crustacean_exported::exported;
 use crustacean_runtime::{codec::Coded, coded, fault::Fault};
-use crustacean_status::layers::{Horizon, Tree, Value};
+use crustacean_status::{
+    layers::{Horizon, Tree, Value},
+    multi_version::Report,
+};
 
 use crate::{
     memory::{Collector, Items},
@@ -56,4 +59,13 @@ pub unsafe extern "C-unwind" fn crustacean_layers_clean(
 ) {
     let document: Document = unsafe { asked(&question) };
     deliver(Horizon(horizon).clean(document.0), &receiver);
+}
+
+#[exported]
+pub unsafe extern "C-unwind" fn crustacean_layers_report_versions(
+    question: Items<u8>,
+    receiver: Collector<Items<u8>>,
+) {
+    let report: Report = unsafe { asked(&question) };
+    deliver(report.into(), &receiver);
 }

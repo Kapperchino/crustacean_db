@@ -2,15 +2,16 @@ use bytes::Bytes;
 use crustacean_core::{error::ErrorCode, version::Version};
 use crustacean_runtime::fault::Fault;
 
-use crate::messages::Moment;
+use crate::{database::Row, messages::Moment};
 
 pub const CORRUPTED: Fault = Fault::genuine(ErrorCode(2362));
 pub const UNSUPPORTED: Fault = Fault::genuine(ErrorCode(2367));
 pub const BAD_READ: Fault = Fault::genuine(ErrorCode(2368));
 pub const BAD_PADDING: Fault = Fault::genuine(ErrorCode(2369));
 
-const PARTITIONED: u32 = 4110;
+pub const PARTITIONED: u32 = 4110;
 const LEGACY: u32 = 2001;
+const ROWS: u32 = 1001;
 const PADDING: u8 = 0xff;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -102,14 +103,16 @@ impl Texts {
 fn read_records<T>(
     texts: &mut Texts,
     format: u32,
-    read: impl Fn(&mut Texts) -> Result<T, Fault>,
+    first: impl FnOnce(&mut Texts) -> Result<Vec<T>, Fault>,
+    read: impl Fn(&mut Texts, &[T]) -> Result<T, Fault>,
 ) -> Result<Vec<T>, Fault> {
-    let mut records = Vec::new();
     match texts.little_u32()? == format {
         false => Err(UNSUPPORTED),
         true => {
+            let mut records = first(texts)?;
             while !texts.is_padding() {
-                records.push(read(texts)?);
+                let record = read(texts, &records)?;
+                records.push(record);
             }
             match texts.is_only_padding() {
                 true => Ok(records),
@@ -122,31 +125,57 @@ fn read_records<T>(
 fn records<T>(
     block: Bytes,
     format: u32,
-    read: impl Fn(&mut Texts) -> Result<T, Fault>,
+    first: impl FnOnce(&mut Texts) -> Result<Vec<T>, Fault>,
+    read: impl Fn(&mut Texts, &[T]) -> Result<T, Fault>,
 ) -> Result<Vec<T>, Damage> {
     let mut texts = Texts::new(block);
-    read_records(&mut texts, format, read).map_err(|fault| Damage {
+    read_records(&mut texts, format, first, read).map_err(|fault| Damage {
         fault,
         offset: texts.offset,
     })
 }
 
 pub fn partitioned(block: Bytes) -> Result<Vec<Record>, Damage> {
-    records(block, PARTITIONED, |texts| {
-        Ok(Record {
-            at: Moment {
-                version: Version(texts.big_u64()? as i64),
-                sub: texts.big_u32()?,
-            },
-            text: texts.big_text()?,
-        })
-    })
+    records(
+        block,
+        PARTITIONED,
+        |_| Ok(Vec::new()),
+        |texts, _| {
+            Ok(Record {
+                at: Moment {
+                    version: Version(texts.big_u64()? as i64),
+                    sub: texts.big_u32()?,
+                },
+                text: texts.big_text()?,
+            })
+        },
+    )
 }
 
 pub fn legacy(block: Bytes) -> Result<Vec<Entry>, Damage> {
-    records(block, LEGACY, |texts| {
-        Ok(Entry {
+    records(
+        block,
+        LEGACY,
+        |_| Ok(Vec::new()),
+        |texts, _| {
+            Ok(Entry {
+                key: texts.big_text()?,
+                value: texts.big_text()?,
+            })
+        },
+    )
+}
+
+pub fn plain_rows(block: Bytes) -> Result<Vec<Row>, Damage> {
+    let first = |texts: &mut Texts| {
+        Ok(vec![Row {
             key: texts.big_text()?,
+            value: Bytes::new(),
+        }])
+    };
+    records(block, ROWS, first, |texts, rows| {
+        Ok(Row {
+            key: rows[0].key.clone(),
             value: texts.big_text()?,
         })
     })

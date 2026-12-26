@@ -7,7 +7,7 @@ use crustacean_coordination::{
 use crustacean_core::error::ErrorCode;
 use crustacean_exported::exported;
 use crustacean_native_client::{
-    connection::{ClusterKey, Connection, Rotation, Round},
+    connection::{ClusterKey, Connection},
     multi_version::{Library, Origin, Protocol, Transition, option_values},
 };
 
@@ -44,26 +44,6 @@ pub unsafe extern "C-unwind" fn crustacean_connection_read(
         receiver.receive_key(&key);
         receiver.extend(coordinators.iter().map(|part| Items::from(part.as_ref())));
     }))
-}
-
-#[repr(C)]
-pub struct RawRotation {
-    current: usize,
-    connected: usize,
-}
-
-#[exported]
-pub unsafe extern "C-unwind" fn crustacean_rotation_advance(
-    raw: &mut RawRotation,
-    coordinators: usize,
-) -> i32 {
-    let mut rotation = Rotation {
-        current: raw.current,
-        connected: raw.connected,
-    };
-    let round = rotation.advance(coordinators);
-    raw.current = rotation.current;
-    i32::from(round == Round::Exhausted)
 }
 
 #[repr(C)]

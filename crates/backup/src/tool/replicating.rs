@@ -16,6 +16,7 @@ use crate::{
     },
     task_bucket::agent::{Activity, Agent},
     tool::{console::Console, refusing::Command},
+    trace::Printable,
 };
 
 const UNMOVED: Moving = Moving {
@@ -35,10 +36,14 @@ impl<M: Mirror, C: Console> ReplicaDesk<'_, M, C> {
         Bytes::copy_from_slice(self.tag.as_bytes())
     }
 
+    fn shown_tag(&self) -> String {
+        Printable(self.tag.as_bytes()).to_string()
+    }
+
     fn told(&self, command: Command, outcome: Result<String, Fault>) -> Result<(), Fault> {
         outcome
             .map(|line| self.console.say(&line))
-            .map_err(|fault| command.refuse(self.console, self.tag, fault))
+            .map_err(|fault| command.refuse(self.console, &self.shown_tag(), fault))
     }
 
     pub async fn submit(&self, ranges: &[KeyRange]) -> Result<(), Fault> {
@@ -60,7 +65,10 @@ impl<M: Mirror, C: Console> ReplicaDesk<'_, M, C> {
                 bucket: self.shop.bucket.clone(),
                 database: self.copy.clone(),
             };
-            let line = format!("The DR on tag `{}' was successfully submitted", self.tag);
+            let line = format!(
+                "The DR on tag `{}' was successfully submitted",
+                self.shown_tag()
+            );
             match agent.check_activity().await? {
                 Activity::Active => Ok(line + ".\n"),
                 Activity::Idle => {
@@ -85,7 +93,10 @@ impl<M: Mirror, C: Console> ReplicaDesk<'_, M, C> {
             moving: UNMOVED,
             scrutiny,
         };
-        let line = format!("The DR on tag `{}' was successfully switched.\n", self.tag);
+        let line = format!(
+            "The DR on tag `{}' was successfully switched.\n",
+            self.shown_tag()
+        );
         let switched = switch_over(self.shop, reversed, &switchover).await;
         self.told(Command::SwitchReplica, switched.map(|()| line))
     }
@@ -110,7 +121,10 @@ impl<M: Mirror, C: Console> ReplicaDesk<'_, M, C> {
             })
             .await
         };
-        let line = format!("The DR on tag `{}' was successfully aborted.\n", self.tag);
+        let line = format!(
+            "The DR on tag `{}' was successfully aborted.\n",
+            self.shown_tag()
+        );
         self.told(Command::AbortReplica, aborted.await.map(|()| line))
     }
 

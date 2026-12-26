@@ -1,8 +1,10 @@
 #include "CrustaceanLayers.h"
+#include "CrustaceanMarks.h"
 
 extern "C" {
 void crustacean_layers_merge(CrustaceanKey question, uint64_t horizon, CrustaceanCollector<CrustaceanKey>);
 void crustacean_layers_clean(CrustaceanKey question, uint64_t horizon, CrustaceanCollector<CrustaceanKey>);
+void crustacean_layers_report_versions(CrustaceanKey question, CrustaceanCollector<CrustaceanKey>);
 }
 
 namespace {
@@ -135,6 +137,27 @@ json_spirit::mObject crustaceanCleaned(const json_spirit::mObject& document) {
 	BinaryWriter writer(AssumeVersion(defaultProtocolVersion));
 	writeObject(writer, document);
 	return consulted(writer, crustacean_layers_clean);
+}
+
+json_spirit::mObject CrustaceanVersionsReport::document() const {
+	BinaryWriter writer(AssumeVersion(defaultProtocolVersion));
+	writer << phase << failure;
+	writeText(writer, record);
+	writer << int32_t(protocol.present());
+	if (protocol.present()) {
+		writer << protocol.get();
+	}
+	writer << int32_t(clients.size());
+	for (const auto& client : clients) {
+		writer << client.protocol;
+		writeText(writer, client.release);
+		writer << client.thread;
+	}
+	writeValue(writer, database.present() ? json_spirit::mValue(database.get()) : json_spirit::mValue());
+	writer << databaseFailure;
+	return consulted(writer, [](CrustaceanKey question, uint64_t, CrustaceanCollector<CrustaceanKey> answer) {
+		crustacean_layers_report_versions(question, answer);
+	});
 }
 
 #ifdef CRUSTACEAN_SHADOW

@@ -1,0 +1,52 @@
+Decoder for FoundationDB backup mutation logs.
+Usage: fdbdecode  [OPTIONS]
+  -r, --container URL
+                 Backup container URL, e.g., file:///some/path/.
+  -i, --input    FILE
+                 Log file filter, only matched files are decoded.
+  --log          Enables trace file logging for the CLI session.
+  --logdir PATH  Specifes the output directory for trace files. If
+                 unspecified, defaults to the current directory. Has
+                 no effect unless --log is specified.
+  --loggroup     LOG_GROUP
+                 Sets the LogGroup field with the specified value for all
+                 events in the trace output (defaults to `default').
+  --trace-format FORMAT
+                 Select the format of the trace files, xml (the default) or json.
+                 Has no effect unless --log is specified.
+  --crash        Crash on serious error.
+  --blob-credentials FILE
+                 File containing blob credentials in JSON format.
+                 The same credential format/file fdbbackup uses.
+  --tls-certificate-file CERTFILE
+                 The path of a file containing the TLS certificate and CA
+                 chain.
+  --tls-ca-file CERTAUTHFILE
+                 The path of a file containing the CA certificates chain.
+  --tls-key-file KEYFILE
+                 The path of a file containing the private key corresponding
+                 to the TLS certificate.
+  --tls-password PASSCODE
+                 The passphrase of encrypted private key
+  --tls-verify-peers CONSTRAINTS
+                 The constraints by which to validate TLS peers. The contents
+                 and format of CONSTRAINTS are plugin-specific.
+  -t, --file-type [log|range|both]
+                 Specifies the backup file type to decode.
+  --build-flags  Print build information and exit.
+  --list-only    Print file list and exit.
+  --validate-filters Validate the default RangeMap filtering logic with a slower one.
+  -k KEY_PREFIX  Use a single prefix for filtering mutations.
+  --filters PREFIX_FILTER_FILE
+                 A file containing a list of prefix filters in HEX format separated by ";",
+                 e.g., "\x05\x01;\x15\x2b"
+  --hex-prefix   HEX_PREFIX
+                 The prefix specified in HEX format, e.g., --hex-prefix "\\x05\\x01".
+  --begin-version-filter BEGIN_VERSION
+                 The version range's begin version (inclusive) for filtering.
+  --end-version-filter END_VERSION
+                 The version range's end version (exclusive) for filtering.
+  --knob-KNOBNAME KNOBVALUE
+                 Changes a knob value. KNOBNAME should be lowercase.
+  -s, --save     Save a copy of downloaded files (default: not saving).
+

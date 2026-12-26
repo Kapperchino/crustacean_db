@@ -198,6 +198,10 @@ pub struct FlowDatabase(Rc<Retained>);
 impl FlowDatabase {
     pub unsafe fn retained(database: NonNull<RawDatabase>) -> Self {
         unsafe { crustacean_database_retain(database.as_ptr()) };
+        unsafe { Self::adopted(database) }
+    }
+
+    pub unsafe fn adopted(database: NonNull<RawDatabase>) -> Self {
         Self(Rc::new(Retained(database)))
     }
 

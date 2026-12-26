@@ -1,14 +1,16 @@
 --- x/fdbclient/ReadYourWrites.actor.cpp
 +++ x/fdbclient/ReadYourWrites.actor.cpp
-@@ -26,8 +26,31 @@
+@@ -26,8 +26,33 @@
  #include "fdbclient/StatusClient.h"
  #include "fdbclient/MonitorLeader.h"
  #include "flow/Util.h"
 +#ifdef CRUSTACEAN
++#include "CrustaceanAdmission.h"
++#include "CrustaceanLifetime.h"
 +#include "CrustaceanReadYourWrites.h"
 +#endif
  #include "flow/actorcompiler.h" // This must be the last #include.
-+
+ 
 +#ifdef CRUSTACEAN
 +struct ReadYourWritesTransaction::OwnWrites : CrustaceanOwnWrites {
 +	explicit OwnWrites(Arena*) {}
@@ -22,7 +24,7 @@
 +		cache.arena = arena;
 +		writes.arena = arena;
 +	}
- 
++
 +	SnapshotCache cache;
 +	WriteMap writes;
 +	CoalescedKeyRefRangeMap<bool> readConflicts;
@@ -32,7 +34,7 @@
  class RYWImpl {
  public:
  	template <class Iter>
-@@ -85,6 +108,7 @@
+@@ -85,6 +110,7 @@
  		using Result = MappedRangeResult;
  	};
  
@@ -40,7 +42,7 @@
  	// read() Performs a read (get, getKey, getRange, etc), in the context of the given transaction.  Snapshot or RYW
  	// reads are distingushed by the type Iter being SnapshotCache::iterator or RYWIterator. Fills in the snapshot cache
  	// as a side effect but does not affect conflict ranges. Some (indicated) overloads of read are required to update
-@@ -114,12 +138,12 @@
+@@ -114,12 +140,12 @@
  			KeyRef k(ryw->arena, read.key);
  
  			if (res.present()) {
@@ -55,7 +57,7 @@
  				if (!dependent)
  					return Optional<Value>();
  			}
-@@ -168,6 +192,7 @@
+@@ -168,6 +194,7 @@
  	static Future<RangeResult> read(ReadYourWritesTransaction* ryw, GetRangeReq<true> read, Iter* it) {
  		return getRangeValueBack(ryw, read.begin, read.end, read.limits, it);
  	};
@@ -63,15 +65,106 @@
  
  	// readThrough() performs a read in the RYW disabled case, passing it on relatively directly to the underlying
  	// transaction. Responsible for clipping results to the non-system keyspace when appropriate, since NativeAPI
-@@ -214,6 +239,7 @@
+@@ -184,6 +211,88 @@
+ 		return key;
+ 	}
+ 
++#ifdef CRUSTACEAN
++	class RangePassage final : public CrustaceanPassageDesk {
++	public:
++		RangePassage(ReadYourWritesTransaction* ryw,
++		             KeySelector begin,
++		             KeySelector end,
++		             GetRangeLimits limits,
++		             Snapshot snapshot,
++		             Reverse reverse,
++		             std::shared_ptr<RangeResult> result)
++		  : ryw(ryw), begin(begin), end(end), limits(limits), snapshot(snapshot), reverse(reverse), result(result) {}
++
++		Key lastKey() override { return ryw->getMaxReadKey(); }
++		Future<Key> findEnd() override { return ryw->tr.getKey(end, snapshot); }
++		void moveEnd(KeyRef key) override { end = firstGreaterOrEqual(Key(key)); }
++		Future<Void> read() override {
++			return store(*result, ryw->tr.getRange(begin, end, limits, snapshot, reverse));
++		}
++		size_t rows() override { return reverse ? 0 : result->size(); }
++		KeyRef key(size_t row) override { return (*result)[int(row)].key; }
++		void keep(size_t rows) override {
++			*result = RangeResult(RangeResultRef(VectorRef<KeyValueRef>(result->begin(), int(rows)), false),
++			                      result->arena());
++		}
++
++	private:
++		ReadYourWritesTransaction* ryw;
++		KeySelector begin, end;
++		GetRangeLimits limits;
++		Snapshot snapshot;
++		Reverse reverse;
++		std::shared_ptr<RangeResult> result;
++	};
++
++	class MappedPassage final : public CrustaceanPassageDesk {
++	public:
++		MappedPassage(ReadYourWritesTransaction* ryw,
++		              KeySelector begin,
++		              KeySelector end,
++		              Key mapper,
++		              GetRangeLimits limits,
++		              Snapshot snapshot,
++		              Reverse reverse,
++		              std::shared_ptr<MappedRangeResult> result)
++		  : ryw(ryw), begin(begin), end(end), mapper(mapper), limits(limits), snapshot(snapshot), reverse(reverse),
++		    result(result) {}
++
++		Key lastKey() override { return ryw->getMaxReadKey(); }
++		Future<Key> findEnd() override { return ryw->tr.getKey(end, snapshot); }
++		void moveEnd(KeyRef key) override { end = firstGreaterOrEqual(Key(key)); }
++		Future<Void> read() override {
++			return store(*result, ryw->tr.getMappedRange(begin, end, mapper, limits, snapshot, reverse));
++		}
++		size_t rows() override { return 0; }
++		KeyRef key(size_t) override { return KeyRef(); }
++		void keep(size_t) override {}
++
++	private:
++		ReadYourWritesTransaction* ryw;
++		KeySelector begin, end;
++		Key mapper;
++		GetRangeLimits limits;
++		Snapshot snapshot;
++		Reverse reverse;
++		std::shared_ptr<MappedRangeResult> result;
++	};
++
++	static CrustaceanEnd endOf(const KeySelector& end, bool backwards) {
++		return backwards && end.offset > 1 ? CrustaceanEnd::Sought : CrustaceanEnd::Settled;
++	}
++
++	template <bool backwards>
++	static Future<RangeResult> readThrough(ReadYourWritesTransaction* ryw,
++	                                       GetRangeReq<backwards> read,
++	                                       Snapshot snapshot) {
++		const auto result = std::make_shared<RangeResult>();
++		const Reverse reverse(backwards);
++		auto* passage = new RangePassage(ryw, read.begin, read.end, read.limits, snapshot, reverse, result);
++		return map(crustaceanReadThrough(passage, endOf(read.end, backwards)),
++		           [result](const Void&) { return *result; });
++	}
++#else
+ 	ACTOR template <bool backwards>
+ 	static Future<RangeResult> readThrough(ReadYourWritesTransaction* ryw,
+ 	                                       GetRangeReq<backwards> read,
+@@ -213,7 +322,9 @@
+ 
  		return v;
  	}
++#endif
  
 +#ifndef CRUSTACEAN
  	// addConflictRange(ryw,read,result) is called after a serializable read and is responsible for adding the relevant
  	// conflict range
  
-@@ -327,7 +353,7 @@
+@@ -327,7 +438,7 @@
  		}
  		if (it.is_unmodified_range() || (it.is_operation() && !it.is_independent())) {
  			ryw->approximateSize += 2 * key.expectedSize() + 1 + sizeof(KeyRangeRef);
@@ -80,7 +173,7 @@
  		}
  	}
  
-@@ -344,11 +370,12 @@
+@@ -344,11 +455,12 @@
  				                                       std::min(keys.end, it.endKey().toArenaOrRef(ryw->arena)));
  				if (!insert_range.empty()) {
  					ryw->approximateSize += keys.expectedSize() + sizeof(KeyRangeRef);
@@ -94,7 +187,7 @@
  
  	ACTOR template <class Req>
  	static Future<typename Req::Result> readWithConflictRangeThrough(ReadYourWritesTransaction* ryw,
-@@ -363,9 +390,10 @@
+@@ -363,9 +475,10 @@
  			}
  		}
  	}
@@ -106,7 +199,7 @@
  		choose {
  			when(typename Req::Result result = wait(read(ryw, req, &it))) {
  				return result;
-@@ -379,32 +407,99 @@
+@@ -379,7 +492,7 @@
  	static Future<typename Req::Result> readWithConflictRangeRYW(ReadYourWritesTransaction* ryw,
  	                                                             Req req,
  	                                                             Snapshot snapshot) {
@@ -115,16 +208,10 @@
  		choose {
  			when(typename Req::Result result = wait(read(ryw, req, &it))) {
  				// Some overloads of addConflictRange() require it to point to the "right" key and others don't.  The
- 				// corresponding overloads of read() have to provide that guarantee!
- 				if (!snapshot)
- 					addConflictRange(ryw, req, it.extractWriteMapIterator(), result);
-+				return result;
-+			}
-+			when(wait(ryw->resetPromise.getFuture())) {
-+				throw internal_error();
-+			}
-+		}
-+	}
+@@ -393,18 +506,85 @@
+ 			}
+ 		}
+ 	}
 +#endif
 +
 +#ifdef CRUSTACEAN
@@ -156,9 +243,9 @@
 +		choose {
 +			when(Result result = wait(reading)) {
 +				ryw->approximateSize += ryw->own->takeReadSize();
- 				return result;
- 			}
- 			when(wait(ryw->resetPromise.getFuture())) {
++				return result;
++			}
++			when(wait(ryw->resetPromise.getFuture())) {
 +				throw internal_error();
 +			}
 +		}
@@ -180,10 +267,10 @@
 +				demanded(
 +				    ryw->own->noteMapped(range->begin, range->end, false, range->result, ryw->getMaxReadKey()));
 +			} else {
- 				throw internal_error();
- 			}
- 		}
- 	}
++				throw internal_error();
++			}
++		}
++	}
 +#endif
 +
  	template <class Req>
@@ -208,7 +295,7 @@
  	template <class Iter>
  	static void resolveKeySelectorFromCache(KeySelector& key,
  	                                        Iter& it,
-@@ -761,7 +856,7 @@
+@@ -761,7 +941,7 @@
  
  				//TraceEvent("RYWCacheInsert", randomID).detail("Range", range).detail("ExpectedSize", snapshot_read.expectedSize()).detail("Rows", snapshot_read.size()).detail("Results", snapshot_read).detail("More", snapshot_read.more).detail("ReadToBegin", snapshot_read.readToBegin).detail("ReadThroughEnd", snapshot_read.readThroughEnd).detail("ReadThrough", snapshot_read.readThrough);
  
@@ -217,7 +304,7 @@
  					ryw->arena.dependsOn(snapshot_read.arena());
  
  				// TODO: Is there a more efficient way to deal with invalidation?
-@@ -1071,7 +1166,7 @@
+@@ -1071,7 +1251,7 @@
  					reversed[snapshot_read.size() - i - 1] = snapshot_read[i];
  				}
  
@@ -226,7 +313,7 @@
  					ryw->arena.dependsOn(snapshot_read.arena());
  
  				// TODO: Is there a more efficient way to deal with invalidation?
-@@ -1125,6 +1220,7 @@
+@@ -1125,6 +1305,7 @@
  
  		return result;
  	}
@@ -234,15 +321,37 @@
  
  #ifndef __INTEL_COMPILER
  #pragma region GetMappedRange
-@@ -1160,6 +1256,7 @@
+@@ -1142,6 +1323,19 @@
+ 		// read.limits, it);
+ 	};
+ 
++#ifdef CRUSTACEAN
++	template <bool backwards>
++	static Future<MappedRangeResult> readThrough(ReadYourWritesTransaction* ryw,
++	                                             GetMappedRangeReq<backwards> read,
++	                                             Snapshot snapshot) {
++		const auto result = std::make_shared<MappedRangeResult>();
++		const Reverse reverse(backwards);
++		auto* passage =
++		    new MappedPassage(ryw, read.begin, read.end, read.mapper, read.limits, snapshot, reverse, result);
++		return map(crustaceanReadThrough(passage, endOf(read.end, backwards)),
++		           [result](const Void&) { return *result; });
++	}
++#else
+ 	ACTOR template <bool backwards>
+ 	static Future<MappedRangeResult> readThrough(ReadYourWritesTransaction* ryw,
+ 	                                             GetMappedRangeReq<backwards> read,
+@@ -1159,7 +1353,9 @@
+ 		    read.begin, read.end, read.mapper, read.limits, snapshot, backwards ? Reverse::True : Reverse::False));
  		return v;
  	}
++#endif
  
 +#ifndef CRUSTACEAN
  	template <bool backwards>
  	static void addConflictRangeAndMustUnmodified(ReadYourWritesTransaction* ryw,
  	                                              GetMappedRangeReq<backwards> read,
-@@ -1190,7 +1287,18 @@
+@@ -1190,7 +1386,18 @@
  			}
  		}
  	}
@@ -261,7 +370,7 @@
  	// For Snapshot::True and NOT readYourWritesDisabled.
  	ACTOR template <bool backwards>
  	static Future<MappedRangeResult> readWithConflictRangeRYW(ReadYourWritesTransaction* ryw,
-@@ -1201,8 +1309,7 @@
+@@ -1201,8 +1408,7 @@
  				// Insert read conflicts (so that it supported Snapshot::True) and check it is not modified (so it masks
  				// sure not break RYW semantic while not implementing RYW) for both the primary getRange and all
  				// underlying getValue/getRanges.
@@ -271,10 +380,114 @@
  				return result;
  			}
  			when(wait(ryw->resetPromise.getFuture())) {
-@@ -1349,6 +1456,21 @@
- 		wait(ryw->tr.commit());
+@@ -1252,6 +1458,27 @@
+ 			CODE_PROBE(itCopy->value.size() > 1, "Multiple watches on the same key triggered by RYOW");
+ 
+ 			for (int i = 0; i < itCopy->value.size(); i++) {
++#ifdef CRUSTACEAN
++				Reference<Watch>& watch = itCopy->value[i];
++				switch (crustaceanReaction(watch->onChangeTrigger.isSet(),
++				                           watch->valuePresent ? Optional<Optional<Value>>(watch->value)
++				                                               : Optional<Optional<Value>>(),
++				                           watch->setPresent ? Optional<Optional<Value>>(watch->setValue)
++				                                             : Optional<Optional<Value>>(),
++				                           valueKnown ? Optional<Optional<ValueRef>>(val) : Optional<Optional<ValueRef>>())) {
++				case CrustaceanReaction::Forget:
++					swapAndPop(&itCopy->value, i--);
++					break;
++				case CrustaceanReaction::Trigger:
++					watch->onChangeTrigger.send(Void());
++					swapAndPop(&itCopy->value, i--);
++					break;
++				case CrustaceanReaction::Remember:
++					watch->setPresent = true;
++					watch->setValue = val.castTo<Value>();
++					break;
++				}
++#else
+ 				if (itCopy->value[i]->onChangeTrigger.isSet()) {
+ 					swapAndPop(&itCopy->value, i--);
+ 				} else if (!valueKnown ||
+@@ -1267,6 +1494,7 @@
+ 					itCopy->value[i]->setPresent = true;
+ 					itCopy->value[i]->setValue = val.castTo<Value>();
+ 				}
++#endif
+ 			}
+ 
+ 			if (itCopy->value.size() == 0)
+@@ -1281,6 +1509,64 @@
+ 		triggerWatches(ryw, singleKeyRange(key), val, valueKnown);
  	}
  
++#ifdef CRUSTACEAN
++	class WatchedKey final : public CrustaceanWatchedDesk {
++	public:
++		WatchedKey(ReadYourWritesTransaction* ryw, Key key) : ryw(ryw), key(key), watched(new Watch(key)) {
++			ryw->reading.add(done.getFuture());
++		}
++
++		Future<Void> read() override {
++			if (!ryw->options.readYourWritesDisabled) {
++				ryw->watchMap[key].push_back(watched);
++				value = readWithConflictRange(ryw, GetValueReq(key), Snapshot::False);
++			} else {
++				ryw->approximateSize += 2 * key.expectedSize() + 1;
++				value = ryw->tr.get(key);
++			}
++			return success(value);
++		}
++		void finishReading() override { done.send(Void()); }
++		Future<Void> interruption() override { return ryw->resetPromise.getFuture(); }
++		Future<Void> triggered() override { return watched->onChangeTrigger.getFuture(); }
++		void trigger() override { watched->onChangeTrigger.send(Void()); }
++		CrustaceanWatchSighting adopt() override {
++			watched->valuePresent = true;
++			watched->value = value.get();
++			return watched->setPresent && watched->setValue != watched->value ? CrustaceanWatchSighting::Overwritten
++			                                                                  : CrustaceanWatchSighting::Expected;
++		}
++		Future<Void> watch() override { return ryw->tr.watch(watched); }
++
++	private:
++		ReadYourWritesTransaction* ryw;
++		Key key;
++		Future<Optional<Value>> value;
++		Reference<Watch> watched;
++		Promise<Void> done;
++	};
++
++	static Future<Void> watch(ReadYourWritesTransaction* ryw, Key key) {
++		return crustaceanWatch(new WatchedKey(ryw, key));
++	}
++
++	class LostCommit final : public CrustaceanFlightDesk {
++	public:
++		explicit LostCommit(ReadYourWritesTransaction* ryw)
++		  : ryw(Reference<ReadYourWritesTransaction>::addRef(ryw)) {}
++
++		Future<Void> readVersion() override { return success(ryw->getReadVersion()); }
++		void interrupt(const Error& error) override {
++			if (!ryw->resetPromise.isSet()) {
++				ryw->resetPromise.sendError(error);
++			}
++		}
++		Future<Void> commit() override { return ryw->tr.commit(); }
++
++	private:
++		Reference<ReadYourWritesTransaction> ryw;
++	};
++#else
+ 	ACTOR static Future<Void> watch(ReadYourWritesTransaction* ryw, Key key) {
+ 		state Future<Optional<Value>> val;
+ 		state Future<Void> watchFuture;
+@@ -1347,8 +1633,25 @@
+ 		wait(delay(deterministicRandom()->random01() * 5));
+ 		TraceEvent("ClientBuggifyInFlightCommit").log();
+ 		wait(ryw->tr.commit());
++	}
++#endif
++
 +	static void passReadConflicts(ReadYourWritesTransaction* ryw) {
 +#ifdef CRUSTACEAN
 +		for (const auto& range : ryw->own->readRanges()) {
@@ -288,12 +501,13 @@
 +			}
 +		}
 +#endif
-+	}
-+
+ 	}
+ 
++#ifndef CRUSTACEAN
  	ACTOR static Future<Void> commit(ReadYourWritesTransaction* ryw) {
  		try {
  			ryw->commitStarted = true;
-@@ -1391,12 +1513,7 @@
+@@ -1391,12 +1694,7 @@
  
  			ryw->writeRangeToNativeTransaction(KeyRangeRef(StringRef(), allKeys.end));
  
@@ -307,7 +521,103 @@
  
  			if (CLIENT_BUGGIFY && ryw->options.timeoutInSeconds > 0) {
  				simulateTimeoutInFlightCommit(ryw);
-@@ -1547,8 +1664,10 @@
+@@ -1422,6 +1720,7 @@
+ 			throw;
+ 		}
+ 	}
++#endif
+ 
+ 	// This function must not block unless a non-empty commitFuture is passed in
+ 	// If commitFuture is specified, this will wait for the future and report the result of
+@@ -1496,6 +1795,79 @@
+ 		return Void();
+ 	}
+ 
++#ifdef CRUSTACEAN
++	class Session final : public CrustaceanSessionDesk {
++	public:
++		explicit Session(ReadYourWritesTransaction* ryw) : ryw(ryw) {}
++
++		int32_t apiVersion() override { return ryw->getDatabase()->apiVersion.version(); }
++		Future<Void> interruption() override { return ryw->resetPromise.getFuture(); }
++		Optional<Error> interrupted() override {
++			return ryw->resetPromise.isSet() ? ryw->resetPromise.getFuture().getError() : Optional<Error>();
++		}
++		void interrupt(const Error& error) override { ryw->resetPromise.sendError(error); }
++		void renew() override { ryw->resetRyow(); }
++
++		void beginCommit() override { ryw->commitStarted = true; }
++		void withdrawCommit() override { ryw->commitStarted = false; }
++		Optional<Future<Void>> commitSpecialKeys() override {
++			return ryw->options.specialKeySpaceChangeConfiguration ? ryw->getDatabase()->specialKeySpace->commit(ryw)
++			                                                       : Optional<Future<Void>>();
++		}
++		Future<Void> readsFinished() override { return ryw->reading; }
++		CrustaceanManner manner() override {
++			return ryw->options.readYourWritesDisabled ? CrustaceanManner::Directly : CrustaceanManner::WithOwnWrites;
++		}
++		void stashRanges() override {
++			ryw->nativeReadRanges = ryw->tr.readConflictRanges();
++			ryw->nativeWriteRanges = ryw->tr.writeConflictRanges();
++			for (const auto& f : ryw->tr.getExtraReadConflictRanges()) {
++				if (f.isReady() && f.get().first < f.get().second) {
++					ryw->nativeReadRanges.push_back(
++					    ryw->nativeReadRanges.arena(),
++					    KeyRangeRef(f.get().first, f.get().second)
++					        .withPrefix(readConflictRangeKeysRange.begin, ryw->nativeReadRanges.arena()));
++				}
++			}
++		}
++		void handOverWrites() override {
++			ryw->writeRangeToNativeTransaction(KeyRangeRef(StringRef(), allKeys.end));
++			passReadConflicts(ryw);
++		}
++		bool losesCommit(CrustaceanManner manner) override {
++			return manner == CrustaceanManner::Directly ? losesDirectCommit() : losesOwnCommit();
++		}
++		void loseCommit() override {
++			ASSERT(ryw->options.timeoutInSeconds > 0);
++			uncancellable(crustaceanFinishLostCommit(new LostCommit(ryw)));
++		}
++		Future<Void> commit() override { return ryw->tr.commit(); }
++		void logSuccess() override { ryw->debugLogRetries(); }
++		void startOver() override { ryw->reset(); }
++		void discard() override { ryw->tr.reset(); }
++
++		void complain(const Error& error) override {
++			if (ryw->debugTraces.size() > 0 || ryw->debugMessages.size() > 0) {
++				ASSERT(printDebugMessages(ryw, {}, error).isReady());
++			}
++		}
++		CrustaceanRetries retries() override { return { ryw->retries, ryw->options.maxRetries }; }
++		void keepRetries(int32_t made) override { ryw->retries = made; }
++		Future<Void> recover(const Error& error) override { return ryw->tr.onError(error); }
++		void logRetry(const Error& error) override { ryw->debugLogRetries(error); }
++
++	private:
++		bool losesDirectCommit() { return CLIENT_BUGGIFY && ryw->options.timeoutInSeconds > 0; }
++		bool losesOwnCommit() { return CLIENT_BUGGIFY && ryw->options.timeoutInSeconds > 0; }
++
++		ReadYourWritesTransaction* ryw;
++	};
++
++	static Future<Void> commit(ReadYourWritesTransaction* ryw) { return crustaceanCommit(new Session(ryw)); }
++	static Future<Void> onError(ReadYourWritesTransaction* ryw, Error e) {
++		return crustaceanRetry(new Session(ryw), e);
++	}
++#else
+ 	ACTOR static Future<Void> onError(ReadYourWritesTransaction* ryw, Error e) {
+ 		if (ryw->debugTraces.size() > 0 || ryw->debugMessages.size() > 0) {
+ 			// printDebugMessages returns a future but will not block if called with an empty second argument
+@@ -1533,6 +1905,7 @@
+ 			throw;
+ 		}
+ 	}
++#endif
+ 
+ 	ACTOR static Future<Version> getReadVersion(ReadYourWritesTransaction* ryw) {
+ 		choose {
+@@ -1547,8 +1920,10 @@
  	}
  };
  
@@ -319,7 +629,60 @@
      approximateSize(0), creationTime(now()), commitStarted(false), versionStampFuture(tr.getVersionstamp()),
      specialKeySpaceWriteMap(std::make_pair(false, Optional<Value>()), specialKeys.end), options(tr) {
  	std::copy(
-@@ -1980,12 +2099,18 @@
+@@ -1564,6 +1939,26 @@
+ 	*this = ReadYourWritesTransaction(cx, tenant);
+ }
+ 
++#ifdef CRUSTACEAN
++class Timebomb final : public CrustaceanDeadlineDesk {
++public:
++	explicit Timebomb(Promise<Void> resetPromise) : resetPromise(resetPromise) {}
++
++	void interrupt(const Error& error) override {
++		if (!resetPromise.isSet()) {
++			resetPromise.sendError(error);
++		}
++	}
++
++private:
++	Promise<Void> resetPromise;
++};
++
++Future<Void> timebomb(double endTime, Promise<Void> resetPromise) {
++	return crustaceanExpire(
++	    new Timebomb(resetPromise), endTime, CLIENT_KNOBS->TRANSACTION_TIMEOUT_DELAY_INTERVAL);
++}
++#else
+ ACTOR Future<Void> timebomb(double endTime, Promise<Void> resetPromise) {
+ 	while (now() < endTime) {
+ 		wait(delayUntil(std::min(endTime + 0.0001, now() + CLIENT_KNOBS->TRANSACTION_TIMEOUT_DELAY_INTERVAL)));
+@@ -1572,6 +1967,7 @@
+ 		resetPromise.sendError(transaction_timed_out());
+ 	throw transaction_timed_out();
+ }
++#endif
+ 
+ void ReadYourWritesTransaction::resetTimeout() {
+ 	timeoutActor =
+@@ -1954,6 +2350,9 @@
+ 		}
+ 	}
+ 
++#ifdef CRUSTACEAN
++	KeyRangeRef r = crustaceanShortened(keys);
++#else
+ 	// There aren't any keys in the database with size larger than max key size, so if range contains large keys
+ 	// we can translate it to an equivalent one with smaller keys
+ 	KeyRef begin = keys.begin;
+@@ -1969,6 +2368,7 @@
+ 	}
+ 
+ 	KeyRangeRef r = KeyRangeRef(begin, end);
++#endif
+ 
+ 	if (r.empty()) {
+ 		return;
+@@ -1980,12 +2380,18 @@
  		return;
  	}
  
@@ -339,7 +702,7 @@
  void ReadYourWritesTransaction::updateConflictMap(KeyRef const& key, WriteMap::iterator& it) {
  	RYWImpl::updateConflictMap(this, key, it);
  }
-@@ -1993,9 +2118,13 @@
+@@ -1993,9 +2399,13 @@
  void ReadYourWritesTransaction::updateConflictMap(KeyRangeRef const& keys, WriteMap::iterator& it) {
  	RYWImpl::updateConflictMap(this, keys, it);
  }
@@ -354,7 +717,7 @@
  	it.skip(keys.begin);
  
  	bool inClearRange = false;
-@@ -2069,6 +2198,7 @@
+@@ -2069,6 +2479,7 @@
  	if (inConflictRange) {
  		tr.addWriteConflictRange(KeyRangeRef(conflictBegin.toArenaOrRef(arena), keys.end));
  	}
@@ -362,7 +725,7 @@
  }
  
  ReadYourWritesTransactionOptions::ReadYourWritesTransactionOptions(Transaction const& tr) {
-@@ -2089,7 +2219,12 @@
+@@ -2089,7 +2500,12 @@
  }
  
  void ReadYourWritesTransaction::getWriteConflicts(KeyRangeMap<bool>* result) {
@@ -376,7 +739,7 @@
  	it.skip(allKeys.begin);
  
  	bool inConflictRange = false;
-@@ -2108,6 +2243,7 @@
+@@ -2108,6 +2524,7 @@
  	if (inConflictRange) {
  		result->insert(KeyRangeRef(conflictBegin.toArenaOrRef(arena), getMaxWriteKey()), true);
  	}
@@ -384,7 +747,7 @@
  }
  
  void ReadYourWritesTransaction::setTransactionID(UID id) {
-@@ -2125,7 +2261,14 @@
+@@ -2125,7 +2542,14 @@
  	RangeResult result;
  	if (!options.readYourWritesDisabled) {
  		kr = kr.removePrefix(readConflictRangeKeysRange.begin);
@@ -400,7 +763,7 @@
  		if (iter->begin() == allKeys.begin && !iter->value()) {
  			++iter; // Conventionally '' is missing from the result range if it's not part of a read conflict
  		}
-@@ -2136,6 +2279,7 @@
+@@ -2136,6 +2560,7 @@
  				                             iter->value() ? "1"_sr : "0"_sr));
  			}
  		}
@@ -408,7 +771,7 @@
  	} else {
  		CoalescedKeyRefRangeMap<ValueRef> readConflicts{ "0"_sr, specialKeys.end };
  		for (const auto& range : tr.readConflictRanges())
-@@ -2168,7 +2312,12 @@
+@@ -2168,7 +2593,12 @@
  
  	if (!options.readYourWritesDisabled) {
  		KeyRangeRef strippedWriteRangePrefix = kr.removePrefix(writeConflictRangeKeysRange.begin);
@@ -422,7 +785,7 @@
  		it.skip(strippedWriteRangePrefix.begin);
  		if (it.beginKey() > allKeys.begin)
  			--it;
-@@ -2179,6 +2328,7 @@
+@@ -2179,6 +2609,7 @@
  				        .withPrefix(writeConflictRangeKeysRange.begin, result.arena()),
  				    "1"_sr);
  		}
@@ -430,7 +793,34 @@
  	} else {
  		for (const auto& range : tr.writeConflictRanges())
  			writeConflicts.insert(range.withPrefix(writeConflictRangeKeysRange.begin, result.arena()), "1"_sr);
-@@ -2268,7 +2418,11 @@
+@@ -2223,6 +2654,18 @@
+ 		throw used_during_commit();
+ 	}
+ 
++#ifdef CRUSTACEAN
++	const auto addressing =
++	    getTransactionState()->options.rawAccess ? CrustaceanAddressing::Raw : CrustaceanAddressing::Plain;
++	const CrustaceanAtomic atomic = crustaceanAdmittedAtomic(
++	    { tr.getDatabase()->apiVersion.version(), addressing, toCrustacean(getMaxWriteKey()), crustaceanKeyLimits() },
++	    operationType,
++	    key,
++	    operand);
++	operationType = atomic.operation;
++	KeyRef k = atomic.key(key, arena);
++	ValueRef v = atomic.operand(operand, arena);
++#else
+ 	if (key == metadataVersionKey) {
+ 		if (operationType != MutationRef::SetVersionstampedValue || operand != metadataVersionRequiredValue) {
+ 			throw client_invalid_operation();
+@@ -2260,6 +2703,7 @@
+ 		v = ValueRef(arena, operand);
+ 	}
+ 
++#endif
+ 	if (operationType == MutationRef::SetVersionstampedKey) {
+ 		CODE_PROBE(options.readYourWritesDisabled, "SetVersionstampedKey without ryw enabled");
+ 		// this does validation of the key and needs to be performed before the readYourWritesDisabled path
+@@ -2268,7 +2712,11 @@
  		addWriteConflict = AddConflictRange::False;
  		if (!options.readYourWritesDisabled) {
  			writeRangeToNativeTransaction(range);
@@ -443,7 +833,23 @@
  		}
  		// k is the unversionstamped key provided by the user.  If we've filled in a minimum bound
  		// for the versionstamp, we need to make sure that's reflected when we insert it into the
-@@ -2292,7 +2446,11 @@
+@@ -2276,6 +2724,7 @@
+ 		transformVersionstampKey(k, tr.getCachedReadVersion().orDefault(0), 0);
+ 	}
+ 
++#ifndef CRUSTACEAN
+ 	if (operationType == MutationRef::SetVersionstampedValue) {
+ 		if (v.size() < 4)
+ 			throw client_invalid_operation();
+@@ -2285,6 +2734,7 @@
+ 		if (pos < 0 || pos + 10 > v.size() - 4)
+ 			throw client_invalid_operation();
+ 	}
++#endif
+ 
+ 	approximateSize += k.expectedSize() + v.expectedSize() + sizeof(MutationRef) +
+ 	                   (addWriteConflict ? sizeof(KeyRangeRef) + 2 * key.expectedSize() + 1 : 0);
+@@ -2292,7 +2742,11 @@
  		return tr.atomicOp(k, v, (MutationRef::Type)operationType, addWriteConflict);
  	}
  
@@ -456,7 +862,23 @@
  	RYWImpl::triggerWatches(this, k, Optional<ValueRef>(), false);
  }
  
-@@ -2350,7 +2508,11 @@
+@@ -2341,16 +2795,27 @@
+ 	}
+ 
+ 	// TODO: check transaction size here
++#ifdef CRUSTACEAN
++	crustaceanAdmitSet(
++	    key,
++	    value,
++	    getTransactionState()->options.rawAccess ? CrustaceanAddressing::Raw : CrustaceanAddressing::Plain);
++#else
+ 	if (key.size() > getMaxWriteKeySize(key, getTransactionState()->options.rawAccess)) {
+ 		throw key_too_large();
+ 	}
+ 	if (value.size() > CLIENT_KNOBS->VALUE_SIZE_LIMIT)
+ 		throw value_too_large();
++#endif
+ 
  	KeyRef k = KeyRef(arena, key);
  	ValueRef v = ValueRef(arena, value);
  
@@ -469,7 +891,25 @@
  	RYWImpl::triggerWatches(this, key, value);
  }
  
-@@ -2399,7 +2561,11 @@
+@@ -2377,6 +2842,9 @@
+ 		return tr.clear(range, addWriteConflict);
+ 	}
+ 
++#ifdef CRUSTACEAN
++	KeyRangeRef r = crustaceanShortened(range);
++#else
+ 	// There aren't any keys in the database with size larger than the max key size, so if range contains large keys
+ 	// we can translate it to an equivalent one with smaller keys
+ 	KeyRef begin = range.begin;
+@@ -2392,6 +2860,7 @@
+ 	}
+ 
+ 	KeyRangeRef r = KeyRangeRef(begin, end);
++#endif
+ 
+ 	if (r.empty()) {
+ 		return;
+@@ -2399,7 +2868,11 @@
  
  	r = KeyRangeRef(arena, r);
  
@@ -482,7 +922,7 @@
  	RYWImpl::triggerWatches(this, r, Optional<ValueRef>());
  }
  
-@@ -2432,7 +2598,11 @@
+@@ -2432,7 +2905,11 @@
  	    r.expectedSize() + sizeof(KeyRangeRef) + (addWriteConflict ? sizeof(KeyRangeRef) + r.expectedSize() : 0);
  
  	// SOMEDAY: add an optimized single key clear to write map
@@ -495,7 +935,25 @@
  
  	RYWImpl::triggerWatches(this, r, Optional<ValueRef>());
  }
-@@ -2496,7 +2666,11 @@
+@@ -2469,6 +2946,9 @@
+ 		}
+ 	}
+ 
++#ifdef CRUSTACEAN
++	KeyRangeRef r = crustaceanShortened(keys);
++#else
+ 	// There aren't any keys in the database with size larger than the max key size, so if range contains large keys
+ 	// we can translate it to an equivalent one with smaller keys
+ 	KeyRef begin = keys.begin;
+@@ -2484,6 +2964,7 @@
+ 	}
+ 
+ 	KeyRangeRef r = KeyRangeRef(begin, end);
++#endif
+ 
+ 	if (r.empty()) {
+ 		return;
+@@ -2496,7 +2977,11 @@
  	}
  
  	r = KeyRangeRef(arena, r);
@@ -508,7 +966,68 @@
  }
  
  Future<Void> ReadYourWritesTransaction::commit() {
-@@ -2536,7 +2710,7 @@
+@@ -2532,11 +3017,68 @@
+ }
+ 
+ void ReadYourWritesTransaction::setOptionImpl(FDBTransactionOptions::Option option, Optional<StringRef> value) {
++#ifdef CRUSTACEAN
++	const CrustaceanOwnGrant grant =
++	    crustaceanOwnGranted(option, value, reading.getFutureCount() > 0 || !own->unused());
++	switch (grant.right) {
++	case CrustaceanOwnRight::Nothing:
++		break;
++	case CrustaceanOwnRight::IgnoreOwnWrites:
++		options.readYourWritesDisabled = true;
++		break;
++	case CrustaceanOwnRight::ReadWithoutAhead:
++		options.readAheadDisabled = true;
++		break;
++	case CrustaceanOwnRight::WriteWithoutConflict:
++		options.nextWriteDisableConflictRange = true;
++		break;
++	case CrustaceanOwnRight::AccessSystemKeys:
++		options.readSystemKeys = true;
++		options.writeSystemKeys = true;
++		break;
++	case CrustaceanOwnRight::ReadSystemKeys:
++		options.readSystemKeys = true;
++		break;
++	case CrustaceanOwnRight::LimitTime:
++		options.timeoutInSeconds = grant.amount / 1000.0;
++		resetTimeout();
++		break;
++	case CrustaceanOwnRight::LimitRetries:
++		options.maxRetries = int(grant.amount);
++		break;
++	case CrustaceanOwnRight::LogRetries:
++		options.debugRetryLogging = true;
++		if (!transactionDebugInfo) {
++			transactionDebugInfo = makeReference<TransactionDebugInfo>();
++			transactionDebugInfo->lastRetryLogTime = creationTime;
++		}
++		transactionDebugInfo->transactionName = value.orDefault(StringRef()).toString();
++		break;
++	case CrustaceanOwnRight::ShowOwnWritesInSnapshots:
++		options.snapshotRywEnabled++;
++		break;
++	case CrustaceanOwnRight::HideOwnWritesInSnapshots:
++		options.snapshotRywEnabled--;
++		break;
++	case CrustaceanOwnRight::UseDuringCommit:
++		options.disableUsedDuringCommitProtection = true;
++		break;
++	case CrustaceanOwnRight::RelaxSpecialKeys:
++		options.specialKeySpaceRelaxed = true;
++		break;
++	case CrustaceanOwnRight::ChangeSpecialKeys:
++		options.specialKeySpaceChangeConfiguration = true;
++		break;
++	case CrustaceanOwnRight::ReadUnreadable:
++		options.bypassUnreadable = true;
++		break;
++	}
++#else
+ 	switch (option) {
  	case FDBTransactionOptions::READ_YOUR_WRITES_DISABLE:
  		validateOptionValueNotPresent(value);
  
@@ -517,7 +1036,13 @@
  			throw client_invalid_operation();
  
  		options.readYourWritesDisabled = true;
-@@ -2620,11 +2794,9 @@
+@@ -2615,16 +3157,15 @@
+ 	default:
+ 		break;
+ 	}
++#endif
+ 
+ 	tr.setOption(option, value);
  }
  
  void ReadYourWritesTransaction::operator=(ReadYourWritesTransaction&& r) noexcept {
@@ -530,7 +1055,7 @@
  	watchMap = std::move(r.watchMap);
  	reading = std::move(r.reading);
  	resetPromise = std::move(r.resetPromise);
-@@ -2637,8 +2809,7 @@
+@@ -2637,8 +3178,7 @@
  	commitStarted = r.commitStarted;
  	options = r.options;
  	transactionDebugInfo = r.transactionDebugInfo;
@@ -540,7 +1065,7 @@
  	persistentOptions = std::move(r.persistentOptions);
  	sensitivePersistentOptions = std::move(r.sensitivePersistentOptions);
  	nativeReadRanges = std::move(r.nativeReadRanges);
-@@ -2650,15 +2821,13 @@
+@@ -2650,15 +3190,13 @@
  }
  
  ReadYourWritesTransaction::ReadYourWritesTransaction(ReadYourWritesTransaction&& r) noexcept
@@ -559,7 +1084,7 @@
  	watchMap = std::move(r.watchMap);
  	r.resetPromise = Promise<Void>();
  	persistentOptions = std::move(r.persistentOptions);
-@@ -2702,9 +2871,7 @@
+@@ -2702,9 +3240,7 @@
  
  	timeoutActor.cancel();
  	arena = Arena();

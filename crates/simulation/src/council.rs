@@ -106,7 +106,7 @@ unsafe extern "C-unwind" {
     ) -> *mut RawResult;
 }
 
-fn text(read: impl FnOnce(Collector<Items<u8>>)) -> Bytes {
+pub fn text(read: impl FnOnce(Collector<Items<u8>>)) -> Bytes {
     let texts: Vec<Text> = collected(read);
     texts
         .into_iter()

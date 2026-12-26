@@ -9,10 +9,23 @@ use crate::tool::{
 pub enum Exit {
     Success,
     Failure,
+    Exception,
+}
+
+impl Exit {
+    pub fn code(self) -> i32 {
+        match self {
+            Self::Success => 0,
+            Self::Failure => 1,
+            Self::Exception => 11,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Errand {
+    pub name: String,
+    pub word: String,
     pub program: Program,
     pub action: Action,
     pub settings: Settings,
@@ -48,6 +61,8 @@ impl<T: Terminal> Front<'_, T> {
                 let settings = reader.read(action, words.iter().cloned());
                 let settings = settings.map_err(|stop| self.stop(program, stop))?;
                 Ok(Errand {
+                    name: name.into(),
+                    word: first.clone(),
                     program,
                     action,
                     settings,

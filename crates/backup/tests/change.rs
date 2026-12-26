@@ -3,7 +3,7 @@ mod bench;
 use bench::{Bench, Dice};
 use bytes::Bytes;
 use crustacean_backup::{
-    change::{Change, Decoded, Flaw, Kind},
+    change::{Change, Decoded, Flaw, Kind, Seal},
     wire::Writer,
 };
 use crustacean_runtime::fault::Fault;
@@ -38,13 +38,26 @@ fn a_matching_checksum_is_removed() {
     let checksum = SET_CHECKSUM.to_le_bytes();
     let plain = [b"value".as_slice(), &checksum].concat();
     let indexed = [plain.as_slice(), &[7, 0]].concat();
-    let intact = Decoded {
+    let intact = |seal| Decoded {
         change: set(),
+        seal,
         flaw: None,
     };
-    assert_eq!(decoded(stored(CHECKSUM, b"key", &plain)), intact);
-    assert_eq!(decoded(stored(INDEXED_CHECKSUM, b"key", &indexed)), intact);
-    assert_eq!(decoded(stored(0, b"key", b"value")), intact);
+    let sealed = |index| {
+        Some(Seal {
+            checksum: SET_CHECKSUM,
+            index,
+        })
+    };
+    assert_eq!(
+        decoded(stored(CHECKSUM, b"key", &plain)),
+        intact(sealed(None))
+    );
+    assert_eq!(
+        decoded(stored(INDEXED_CHECKSUM, b"key", &indexed)),
+        intact(sealed(Some(7)))
+    );
+    assert_eq!(decoded(stored(0, b"key", b"value")), intact(None));
 }
 
 #[test]
@@ -56,7 +69,12 @@ fn a_single_key_clear_is_checked_in_its_full_form() {
         first: Bytes::from_static(b"key"),
         second: Bytes::from_static(b"key\0"),
     };
-    assert_eq!(decoded, Decoded { change, flaw: None });
+    let seal = Some(Seal {
+        checksum: CLEAR_CHECKSUM,
+        index: None,
+    });
+    let flaw = None;
+    assert_eq!(decoded, Decoded { change, seal, flaw });
 }
 
 #[test]

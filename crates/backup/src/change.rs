@@ -151,10 +151,26 @@ impl Change {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Seal {
+    pub checksum: u32,
+    pub index: Option<u16>,
+}
+
+impl Display for Seal {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "checksum: {} ", self.checksum)?;
+        match self.index {
+            Some(index) => write!(formatter, "accumulativechecksumindex: {index} "),
+            None => Ok(()),
+        }
+    }
+}
+
 struct Stored {
     kind: Kind,
     second: Bytes,
-    checksum: Option<u32>,
+    seal: Option<Seal>,
 }
 
 impl Stored {
@@ -168,18 +184,23 @@ impl Stored {
             None => Ok(Self {
                 kind: flagged,
                 second,
-                checksum: None,
+                seal: None,
             }),
             Some(index_bytes) => {
                 let bytes = second
                     .len()
                     .checked_sub(index_bytes + CHECKSUM_BYTES)
                     .ok_or_else(|| Fault::violated("a mutation with a checksum has room for it"))?;
-                let checksum = Reader::new(&second[bytes..]).array()?;
+                let mut reader = Reader::new(&second[bytes..]);
+                let checksum = u32::from_le_bytes(reader.array()?);
+                let index = match index_bytes {
+                    0 => None,
+                    _ => Some(u16::from_le_bytes(reader.array()?)),
+                };
                 Ok(Self {
                     kind: Kind(flagged.0 & !(CHECKSUM | CHECKSUM_INDEX)),
                     second: second.slice(..bytes),
-                    checksum: Some(u32::from_le_bytes(checksum)),
+                    seal: Some(Seal { checksum, index }),
                 })
             }
         }
@@ -209,16 +230,13 @@ impl Flaw {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Decoded {
     pub change: Change,
+    pub seal: Option<Seal>,
     pub flaw: Option<Flaw>,
 }
 
 impl Decoded {
     fn new(kind: Kind, first: Bytes, second: Bytes) -> Result<Self, Fault> {
-        let Stored {
-            kind,
-            second,
-            checksum,
-        } = Stored::new(kind, second)?;
+        let Stored { kind, second, seal } = Stored::new(kind, second)?;
         let (change, ending) = match (kind, second.is_empty(), first.split_last()) {
             (Kind::CLEAR_RANGE, true, Some((last, key))) => (
                 Change {
@@ -238,12 +256,12 @@ impl Decoded {
             ),
         };
         let computed = change.checksum();
-        let flaw = match (ending, checksum) {
+        let flaw = match (ending, seal.map(|seal| seal.checksum)) {
             (0, Some(stored)) if stored != computed => Some(Flaw::Mismatched { stored, computed }),
             (0, _) => None,
             _ => Some(Flaw::Unterminated),
         };
-        Ok(Self { change, flaw })
+        Ok(Self { change, seal, flaw })
     }
 
     pub fn checked(self, host: &impl Host) -> Change {

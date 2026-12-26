@@ -15,6 +15,7 @@ pub mod page;
 pub mod progress;
 pub mod reading;
 pub mod refusal;
+pub mod registry;
 pub mod session;
 pub mod settings;
 pub mod versions;

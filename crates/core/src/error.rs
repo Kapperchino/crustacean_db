@@ -102,6 +102,7 @@ impl ErrorCode {
     pub const RANGE_LIMITS_INVALID: Self = Self(2012);
     pub const ATTRIBUTE_NOT_FOUND: Self = Self(2014);
     pub const USED_DURING_COMMIT: Self = Self(2017);
+    pub const INVALID_MUTATION_TYPE: Self = Self(2018);
     pub const ATTRIBUTE_TOO_LARGE: Self = Self(2019);
     pub const TRANSACTION_INVALID_VERSION: Self = Self(2020);
     pub const NO_COMMIT_VERSION: Self = Self(2021);

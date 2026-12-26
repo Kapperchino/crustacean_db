@@ -98,6 +98,38 @@ pub fn option_values(text: &[u8], separator: u8) -> Result<Vec<Bytes>, ErrorCode
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EnvironmentNumber {
+    Whole(i64),
+    Followed,
+    Unreadable,
+}
+
+impl From<&[u8]> for EnvironmentNumber {
+    fn from(text: &[u8]) -> Self {
+        let is_blank = |byte: &&u8| matches!(byte, b' ' | b'\t'..=b'\r');
+        let blanks = text.iter().take_while(is_blank).count();
+        let signs = text[blanks..]
+            .iter()
+            .take(1)
+            .filter(|byte| matches!(byte, b'+' | b'-'))
+            .count();
+        let digits = text[blanks + signs..]
+            .iter()
+            .take_while(|byte| byte.is_ascii_digit())
+            .count();
+        let end = blanks + signs + digits;
+        let number = std::str::from_utf8(&text[blanks..end])
+            .ok()
+            .and_then(|number| number.parse().ok());
+        match (number, end == text.len()) {
+            (None, _) => Self::Unreadable,
+            (Some(_), false) => Self::Followed,
+            (Some(number), true) => Self::Whole(number),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -112,6 +144,31 @@ mod tests {
         [r"a\", r"\a", r"a:\b"].into_iter().for_each(|text| {
             assert_eq!(read(text), Err(ErrorCode::INVALID_OPTION_VALUE));
         });
+    }
+
+    #[test]
+    fn environment_numbers_are_whole_after_blanks() {
+        let read = |text: &str| EnvironmentNumber::from(text.as_bytes());
+        assert_eq!(read(" \t42"), EnvironmentNumber::Whole(42));
+        assert_eq!(read("+7"), EnvironmentNumber::Whole(7));
+        assert_eq!(
+            read("-9223372036854775808"),
+            EnvironmentNumber::Whole(i64::MIN)
+        );
+        ["1 ", "0x10", "3.5"]
+            .into_iter()
+            .for_each(|text| assert_eq!(read(text), EnvironmentNumber::Followed));
+        [
+            "",
+            " ",
+            "+",
+            "- 1",
+            "a",
+            "9223372036854775808",
+            "9223372036854775808 ",
+        ]
+        .into_iter()
+        .for_each(|text| assert_eq!(read(text), EnvironmentNumber::Unreadable));
     }
 
     #[test]

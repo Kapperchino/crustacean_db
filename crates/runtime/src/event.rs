@@ -1,4 +1,8 @@
-use std::{borrow::Cow, ffi::CStr, time::Duration};
+use std::{
+    borrow::Cow,
+    ffi::{CStr, CString},
+    time::Duration,
+};
 
 use bytes::Bytes;
 use crustacean_core::key::KeyRange;
@@ -54,6 +58,7 @@ pub enum Reporter {
 pub enum Length {
     Usual,
     UpTo(i32),
+    DetailsUpTo(i32),
     LongDetails,
     Unlimited,
 }
@@ -140,6 +145,7 @@ pub struct Detail {
 pub struct Event {
     pub severity: Severity,
     pub kind: &'static CStr,
+    pub name: Option<CString>,
     pub reporter: Reporter,
     pub repetition: Repetition,
     pub length: Length,
@@ -154,6 +160,7 @@ impl Event {
         Self {
             severity,
             kind,
+            name: None,
             reporter: Reporter::Host,
             repetition: Repetition::Every,
             length: Length::Usual,
@@ -170,6 +177,13 @@ impl Event {
 
     pub fn error(kind: &'static CStr) -> Self {
         Self::new(Severity::Error, kind)
+    }
+
+    pub fn named(self, name: CString) -> Self {
+        Self {
+            name: Some(name),
+            ..self
+        }
     }
 
     pub fn by(self, reporter: Reporter) -> Self {

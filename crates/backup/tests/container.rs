@@ -77,8 +77,12 @@ impl Contents for Stored {
         settled(Ok(self.0.len() as i64))
     }
 
-    fn read(&self, bytes: i64) -> Operation<Bytes> {
-        settled(Ok(self.0.slice(..bytes as usize)))
+    fn name(&self) -> String {
+        String::new()
+    }
+
+    fn read(&self, offset: i64, bytes: i64) -> Operation<Bytes> {
+        settled(Ok(self.0.slice(offset as usize..(offset + bytes) as usize)))
     }
 }
 

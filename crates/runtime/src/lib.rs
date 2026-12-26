@@ -7,6 +7,7 @@ pub mod event;
 pub mod eventual;
 pub mod fault;
 pub mod host;
+pub mod last_first;
 pub mod notified;
 pub mod permits;
 pub mod priority;

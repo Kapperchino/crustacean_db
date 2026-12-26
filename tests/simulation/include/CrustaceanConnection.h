@@ -2,10 +2,6 @@
 #include "CrustaceanMarks.h"
 #include "fdbclient/CoordinationInterface.h"
 
-struct CrustaceanRotation {
-	size_t current, connected;
-};
-
 struct CrustaceanLeaderNominee {
 	int32_t present, elsewhere;
 	uint64_t first, second;
@@ -25,7 +21,6 @@ struct CrustaceanPoll {
 extern "C" {
 int32_t crustacean_cluster_key_read(CrustaceanKey text, CrustaceanCollector<CrustaceanKey>);
 int32_t crustacean_connection_read(CrustaceanKey text, CrustaceanCollector<CrustaceanKey>);
-int32_t crustacean_rotation_advance(CrustaceanRotation*, size_t coordinators);
 CrustaceanPoll crustacean_nominees_poll(CrustaceanNominees);
 }
 

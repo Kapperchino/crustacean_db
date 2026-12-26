@@ -17,6 +17,7 @@ use crate::{
     },
     task_bucket::agent::{Activity, Agent},
     tool::{console::Console, refusing::Command},
+    trace::Printable,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,10 +59,14 @@ impl<D: Depot, C: Console> Desk<'_, D, C> {
         Bytes::copy_from_slice(self.tag.as_bytes())
     }
 
+    fn shown_tag(&self) -> String {
+        Printable(self.tag.as_bytes()).to_string()
+    }
+
     fn told(&self, command: Command, outcome: Result<String, Fault>) -> Result<(), Fault> {
         outcome
             .map(|line| self.console.say(&line))
-            .map_err(|fault| command.refuse(self.console, self.tag, fault))
+            .map_err(|fault| command.refuse(self.console, &self.shown_tag(), fault))
     }
 
     pub async fn submit(
@@ -107,7 +112,7 @@ impl<D: Depot, C: Console> Desk<'_, D, C> {
     }
 
     async fn follow(&self, patience: Patience, rehearsal: Rehearsal) -> Result<String, Fault> {
-        let (tag, mark) = (self.tag, rehearsal.mark());
+        let (tag, mark) = (self.shown_tag(), rehearsal.mark());
         match patience {
             Patience::UntilDone => {
                 self.console.say(&format!(
@@ -170,15 +175,20 @@ impl<D: Depot, C: Console> Desk<'_, D, C> {
         });
         let line = format!(
             "The backup on tag `{}' was successfully aborted.\n",
-            self.tag
+            self.shown_tag()
         );
         self.told(Command::AbortBackup, aborted.await.map(|()| line))
     }
 
     pub async fn wait(&self, awaited: Awaited) -> Result<(), Fault> {
         let state = self.finish(awaited).await;
-        let line =
-            |state: BackupState| format!("The backup on tag `{}' {}.\n", self.tag, state.text());
+        let line = |state: BackupState| {
+            format!(
+                "The backup on tag `{}' {}.\n",
+                self.shown_tag(),
+                state.text()
+            )
+        };
         self.told(Command::Other, state.map(line))
     }
 
@@ -192,12 +202,12 @@ impl<D: Depot, C: Console> Desk<'_, D, C> {
             match patience {
                 Patience::UntilSubmitted => Ok(format!(
                     "The backup on tag `{}' was successfully discontinued.\n",
-                    self.tag
+                    self.shown_tag()
                 )),
                 Patience::UntilDone => {
                     self.console.say(&format!(
                         "Discontinued and now waiting for the backup on tag `{}' to complete.\n",
-                        self.tag
+                        self.shown_tag()
                     ));
                     self.finish(Awaited::Stopped).await?;
                     Ok(String::new())

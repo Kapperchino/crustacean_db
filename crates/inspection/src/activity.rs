@@ -1,5 +1,7 @@
 use crustacean_core::error::ErrorCode;
-use crustacean_runtime::{eventual::Eventual, fault::Fault, host::Operation};
+use crustacean_runtime::{
+    eventual::Eventual, fault::Fault, host::Operation, last_first::LastFirst,
+};
 use crustacean_status::{
     json::Object,
     reading::{Fields, Lapse},
@@ -84,8 +86,10 @@ impl Workload {
 }
 
 enum Asked {
-    Everyone(Vec<Eventual<Fields>>),
-    Some { _answers: Vec<Eventual<Fields>> },
+    Everyone(LastFirst<Eventual<Fields>>),
+    Some {
+        _answers: LastFirst<Eventual<Fields>>,
+    },
 }
 
 impl Asked {
@@ -94,7 +98,7 @@ impl Asked {
         workers: &[Option<C::Worker>],
         event: &'static str,
     ) -> Self {
-        let answers: Vec<_> = workers
+        let answers: LastFirst<_> = workers
             .iter()
             .map_while(Option::as_ref)
             .map(|worker| briefly(correspondent, worker, event))
@@ -117,7 +121,7 @@ fn ask_proxies<C: Correspondent>(correspondent: &C, proxies: &Proxies<C::Worker>
     let commit = Asked::of(correspondent, &proxies.commit, "ProxyMetrics");
     let grv = match commit {
         Asked::Everyone(_) => Asked::of(correspondent, &proxies.grv, "GrvProxyMetrics"),
-        Asked::Some { .. } => Asked::Everyone(Vec::new()),
+        Asked::Some { .. } => Asked::Everyone(LastFirst::default()),
     };
     [commit, grv]
 }

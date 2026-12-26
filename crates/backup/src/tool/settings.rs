@@ -125,12 +125,12 @@ impl Settings {
         }
     }
 
-    fn with_flag(mut self, choice: Choice) -> Self {
+    pub fn with_flag(mut self, choice: Choice) -> Self {
         self.flags.insert(choice);
         self
     }
 
-    fn with_text(mut self, choice: Choice, text: String) -> Self {
+    pub fn with_text(mut self, choice: Choice, text: String) -> Self {
         self.texts.insert(choice, text);
         self
     }
@@ -145,7 +145,7 @@ impl Settings {
         self
     }
 
-    fn with_knob(mut self, name: String, value: String) -> Self {
+    pub fn with_knob(mut self, name: String, value: String) -> Self {
         self.knobs.push(Named { name, value });
         self
     }

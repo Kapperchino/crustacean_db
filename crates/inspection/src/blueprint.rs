@@ -10,7 +10,7 @@ use crustacean_management::{
     maintenance::{DISTRIBUTION_MODE, HEALTHY_ZONE, Maintenance, REBALANCE_IGNORED},
     replication::{replicas, replicas_key},
 };
-use crustacean_runtime::{eventual::Eventual, fault::Fault};
+use crustacean_runtime::{eventual::Eventual, fault::Fault, last_first::LastFirst};
 use crustacean_status::settings::{Clock, Redundancy, Replicas};
 use futures::{
     TryFutureExt,
@@ -81,7 +81,7 @@ struct Reads {
     distribution: Option<Eventual<Option<Bytes>>>,
     unbalanced: Option<Eventual<Option<Bytes>>>,
     zone: Option<Eventual<Option<Bytes>>>,
-    replicas: Vec<Eventual<Option<Bytes>>>,
+    replicas: LastFirst<Eventual<Option<Bytes>>>,
 }
 
 struct Stored {

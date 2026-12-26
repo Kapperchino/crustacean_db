@@ -31,7 +31,8 @@ pub struct Rank(pub [i64; 3]);
 
 pub trait Contents: 'static {
     fn size(&self) -> Operation<i64>;
-    fn read(&self, bytes: i64) -> Operation<Bytes>;
+    fn name(&self) -> String;
+    fn read(&self, offset: i64, bytes: i64) -> Operation<Bytes>;
 }
 
 pub trait Shelf: Clone + 'static {
@@ -74,7 +75,7 @@ pub fn by_versions((begin, end): (Version, Version)) -> Rank {
 pub async fn read_whole<S: Shelf>(shelf: &S, path: &str) -> Result<Bytes, Fault> {
     let contents = shelf.open(path).await?;
     let bytes = contents.size().await?;
-    contents.read(bytes).await
+    contents.read(0, bytes).await
 }
 
 pub async fn write_whole<S: Shelf>(shelf: &S, path: &str, contents: Bytes) -> Result<(), Fault> {

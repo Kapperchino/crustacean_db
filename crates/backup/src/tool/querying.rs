@@ -58,15 +58,37 @@ pub struct Query<'a, S: Shelf, C: Console> {
     pub detail: Detail,
 }
 
-enum Refusal {
+enum Obstacle {
     Told(String),
     Fault(Fault),
 }
 
-impl From<Fault> for Refusal {
+impl From<Fault> for Obstacle {
     fn from(fault: Fault) -> Self {
         Self::Fault(fault)
     }
+}
+
+pub struct Refusal<'a, H: Host, C: Console> {
+    pub host: &'a H,
+    pub console: &'a C,
+    pub operation: Uid,
+}
+
+impl<H: Host, C: Console> Refusal<'_, H, C> {
+    pub fn tell(&self, result: Object, reason: &str) {
+        tell(self.console, &result.with("error", reason));
+        self.host.report(
+            unsigned(Severity::Info, c"BackupQueryFailure")
+                .detail(c"OperationId", self.operation)
+                .detail(c"Reason", reason.to_string()),
+        );
+    }
+}
+
+fn tell(console: &impl Console, result: &Object) {
+    let text = result.to_text();
+    console.say(&format!("{}\n", String::from_utf8_lossy(&text)));
 }
 
 #[derive(Default)]
@@ -130,34 +152,26 @@ impl<S: Shelf, C: Console> Query<'_, S, C> {
                     result.put("ranges", files.ranges);
                     result.put("logs", files.logs);
                 }
-                self.tell(&result);
+                tell(self.console, &result);
             }
-            Err(Refusal::Told(reason)) => self.refuse(result, &reason),
-            Err(Refusal::Fault(fault)) => self.refuse(result, &self.console.reason(fault)),
+            Err(Obstacle::Told(reason)) => self.refusal().tell(result, &reason),
+            Err(Obstacle::Fault(fault)) => self.refusal().tell(result, &self.console.reason(fault)),
         }
     }
 
-    pub fn refuse(&self, mut result: Object, reason: &str) {
-        result.put("error", reason);
-        self.tell(&result);
-        self.report(
-            unsigned(Severity::Info, c"BackupQueryFailure")
-                .detail(c"OperationId", self.operation.to_string())
-                .detail(c"Reason", reason.to_string()),
-        );
-    }
-
-    fn tell(&self, result: &Object) {
-        let text = result.to_text();
-        self.console
-            .say(&format!("{}\n", String::from_utf8_lossy(&text)));
+    fn refusal(&self) -> Refusal<'_, S::Host, C> {
+        Refusal {
+            host: self.shelf.host(),
+            console: self.console,
+            operation: self.operation,
+        }
     }
 
     fn report(&self, event: Event) {
         self.shelf.host().report(event);
     }
 
-    async fn search(&self, result: &mut Object, files: &mut Files) -> Result<(), Refusal> {
+    async fn search(&self, result: &mut Object, files: &mut Files) -> Result<(), Obstacle> {
         let description = describe(self.shelf, Depth::Surface, UNSET).await?;
         let (least, most) = restorable_ends(&description, self.ranges);
         let restore = match self.restore {
@@ -176,7 +190,7 @@ impl<S: Shelf, C: Console> Query<'_, S, C> {
                 .detail(c"SnapshotVersion", snapshot.unwrap_or(UNSET).0),
         );
         if restore < Version(0) {
-            Err(Refusal::Told(format!(
+            Err(Obstacle::Told(format!(
                 "the specified restorable version {} is not valid",
                 restore.0
             )))?;
@@ -186,7 +200,7 @@ impl<S: Shelf, C: Console> Query<'_, S, C> {
                 let set = self.find(restore, UNSET, Consistency::Complete).await?;
                 let set = set.ok_or_else(|| {
                     let reason = "no restorable files set found for specified key ranges";
-                    Refusal::Told(reason.into())
+                    Obstacle::Told(reason.into())
                 })?;
                 self.accept(result, files, &set);
                 Ok(())
@@ -194,7 +208,7 @@ impl<S: Shelf, C: Console> Query<'_, S, C> {
             Some(snapshot) => {
                 let set = self.find(snapshot, UNSET, Consistency::Complete).await?;
                 let set = set.ok_or_else(|| {
-                    Refusal::Told(format!(
+                    Obstacle::Told(format!(
                         "no restorable files set found for specified key ranges from \
                          snapshotVersion {}",
                         snapshot.0

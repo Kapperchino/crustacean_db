@@ -76,7 +76,12 @@ unsafe extern "C-unwind" {
     fn crustacean_shelf_delete(shelf: *mut RawShelf, path: Items<u8>) -> *mut RawOperation;
     fn crustacean_shelf_order(ranks: Items<[i64; 3]>, order: *mut usize);
     fn crustacean_reading_size(reading: *mut RawReading) -> *mut RawOperation;
-    fn crustacean_reading_read(reading: *mut RawReading, bytes: i64) -> *mut RawOperation;
+    fn crustacean_reading_name(reading: *mut RawReading) -> *mut c_void;
+    fn crustacean_reading_read(
+        reading: *mut RawReading,
+        offset: i64,
+        bytes: i64,
+    ) -> *mut RawOperation;
     fn crustacean_reading_rows(
         reading: *mut RawReading,
         offset: i64,
@@ -102,7 +107,7 @@ impl Drop for Held {
 }
 
 #[derive(Clone)]
-struct FlowShelf {
+pub struct FlowShelf {
     host: FlowHost,
     knobs: Knobs,
     held: Rc<Held>,
@@ -111,6 +116,10 @@ struct FlowShelf {
 impl FlowShelf {
     unsafe fn received(shelf: *mut RawShelf) -> Self {
         unsafe { crustacean_shelf_retain(shelf) };
+        unsafe { Self::adopted(shelf) }
+    }
+
+    pub unsafe fn adopted(shelf: *mut RawShelf) -> Self {
         Self {
             host: FlowHost { id: [0; 2] },
             knobs: unsafe { crustacean_shelf_knobs() },
@@ -118,12 +127,12 @@ impl FlowShelf {
         }
     }
 
-    fn raw(&self) -> *mut RawShelf {
+    pub fn raw(&self) -> *mut RawShelf {
         self.held.0
     }
 }
 
-struct FlowReading(*mut RawReading);
+pub struct FlowReading(*mut RawReading);
 
 impl Drop for FlowReading {
     fn drop(&mut self) {
@@ -138,8 +147,12 @@ impl Contents for FlowReading {
             .boxed_local()
     }
 
-    fn read(&self, bytes: i64) -> Operation<Bytes> {
-        fetched(unsafe { crustacean_reading_read(self.0, bytes) })
+    fn name(&self) -> String {
+        lossy(unsafe { crustacean_reading_name(self.0) })
+    }
+
+    fn read(&self, offset: i64, bytes: i64) -> Operation<Bytes> {
+        fetched(unsafe { crustacean_reading_read(self.0, offset, bytes) })
             .map_ok(Bytes::from)
             .boxed_local()
     }
@@ -420,8 +433,8 @@ impl Told {
     }
 }
 
-struct FlowCalendar {
-    versions_per_second: i64,
+pub struct FlowCalendar {
+    pub versions_per_second: i64,
 }
 
 impl Calendar for FlowCalendar {

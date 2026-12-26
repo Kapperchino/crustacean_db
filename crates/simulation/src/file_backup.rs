@@ -597,7 +597,7 @@ fn text(text: *mut c_void) -> Bytes {
     Text::received(text).to_vec().into()
 }
 
-struct PlaceTexts {
+pub struct PlaceTexts {
     proxy: Vec<Items<u8>>,
     key_file: Vec<Items<u8>>,
 }
@@ -613,7 +613,7 @@ impl From<&Place> for PlaceTexts {
 }
 
 impl PlaceTexts {
-    fn raw(&self, place: &Place) -> RawPlace {
+    pub fn raw(&self, place: &Place) -> RawPlace {
         RawPlace {
             url: place.url.as_ref().into(),
             proxy: self.proxy.as_slice().into(),

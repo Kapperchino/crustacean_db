@@ -262,10 +262,13 @@ void crustacean_shelf_order(CrustaceanReignItems<CrustaceanContainerRank> ranks,
 CrustaceanOperation* crustacean_reading_size(CrustaceanReading* reading) {
 	return toOperation(guarded([&] { return reading->file->size(); }));
 }
-CrustaceanOperation* crustacean_reading_read(CrustaceanReading* reading, int64_t bytes) {
+Standalone<StringRef>* crustacean_reading_name(CrustaceanReading* reading) {
+	return new Standalone<StringRef>(StringRef(reading->file->getFilename()));
+}
+CrustaceanOperation* crustacean_reading_read(CrustaceanReading* reading, int64_t offset, int64_t bytes) {
 	return toOperation(guarded([&] {
 		Standalone<StringRef> contents = makeString(bytes);
-		return map(holdWhile(contents, uncancellable(holdWhile(contents, reading->file->read(mutateString(contents), bytes, 0)))),
+		return map(holdWhile(contents, uncancellable(holdWhile(contents, reading->file->read(mutateString(contents), bytes, offset)))),
 		           [=](int read) { return Standalone<StringRef>(contents.substr(0, read), contents.arena()); });
 	}));
 }

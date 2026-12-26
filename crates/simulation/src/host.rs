@@ -423,12 +423,13 @@ impl Host for FlowHost {
         let (longest, longest_detail) = match event.length {
             Length::Usual => (0, 0),
             Length::UpTo(length) => (length, 0),
+            Length::DetailsUpTo(length) => (0, length),
             Length::LongDetails => (0, UNLIMITED),
             Length::Unlimited => (UNLIMITED, UNLIMITED),
         };
         let details: Vec<RawDetail> = event.details.iter().map(RawDetail::from).collect();
         let raw = RawEvent {
-            kind: event.kind.as_ptr(),
+            kind: event.name.as_deref().unwrap_or(event.kind).as_ptr(),
             id: match event.reporter {
                 Reporter::Host => self.id,
                 Reporter::Nobody => [0; 2],
