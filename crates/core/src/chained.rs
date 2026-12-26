@@ -66,6 +66,11 @@ impl<K: Scatter, V> ChainedMap<K, V> {
         self.find(key).map(|place| &self.entry(place).value)
     }
 
+    pub fn get_mut(&mut self, key: &K) -> Option<&mut V> {
+        let place = self.find(key)?;
+        Some(&mut self.entry_mut(place).value)
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = (&K, &V)> {
         self.chain(FRONT)
             .map(|place| self.entry(place))

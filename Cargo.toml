@@ -11,6 +11,7 @@ crustacean-commit-proxy = { path = "crates/commit_proxy" }
 crustacean-backup = { path = "crates/backup" }
 crustacean-bench = { path = "crates/bench" }
 crustacean-blob = { path = "crates/blob" }
+crustacean-cipher = { path = "crates/cipher" }
 crustacean-client = { path = "crates/client" }
 crustacean-cluster-controller = { path = "crates/cluster_controller" }
 crustacean-configuration = { path = "crates/configuration" }
@@ -23,6 +24,7 @@ crustacean-grv-proxy = { path = "crates/grv_proxy" }
 crustacean-log = { path = "crates/log" }
 crustacean-log-cursor = { path = "crates/log_cursor" }
 crustacean-log-system = { path = "crates/log_system" }
+crustacean-management = { path = "crates/management" }
 crustacean-old-log = { path = "crates/old_log" }
 crustacean-ratekeeper = { path = "crates/ratekeeper" }
 crustacean-redwood-pager = { path = "crates/redwood_pager" }
@@ -35,6 +37,7 @@ crustacean-server = { path = "crates/server" }
 crustacean-shard-movement = { path = "crates/shard_movement" }
 crustacean-status = { path = "crates/status" }
 crustacean-storage = { path = "crates/storage" }
+crustacean-special-keys = { path = "crates/special_keys" }
 crustacean-storage-server = { path = "crates/storage_server" }
 crustacean-wire = { path = "crates/wire" }
 crustacean-worker = { path = "crates/worker" }

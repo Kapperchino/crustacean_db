@@ -107,3 +107,23 @@ fn the_result_of_the_committed_attempt_is_returned() {
     });
     assert_eq!(bench.finish(&read).unwrap().unwrap(), "e");
 }
+
+#[test]
+fn an_attempt_that_is_cancelled_resets_its_transaction() {
+    let bench = Bench::new(&Dice::seeded(4));
+    let store = filled(&bench).calm();
+    let transaction = begun(&store);
+    let (attempted, pausing) = (transaction.clone(), bench.clone());
+    let attempt = Actor::launch(async move {
+        persevere(&attempted, &[], async |transaction| {
+            transaction.get(b"a").await?;
+            pausing.after(1000.0).await
+        })
+        .await
+    });
+    bench.finish(&Actor::launch(bench.after(1.0))).unwrap();
+    assert!(store.is_held_by_a_reader_of(b"a"));
+    drop(attempt);
+    assert!(!store.is_held_by_a_reader_of(b"a"));
+    drop(transaction);
+}

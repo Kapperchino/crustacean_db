@@ -230,7 +230,8 @@ CrustaceanOutcome crustacean_cluster_publish(ClusterControllerData* cluster,
                                              size_t count) {
 	return attempted([&] {
 		auto& db = cluster->db;
-		ClientDBInfo client = db.serverInfo->get().client;
+		auto edition = std::make_unique<ClientDBInfo>(db.serverInfo->get().client);
+		ClientDBInfo& client = *edition;
 		client.history.clear();
 		std::transform(chapters, chapters + count, std::back_inserter(client.history), toHistory);
 		client.id = deterministicRandom()->randomUniqueID();
@@ -240,7 +241,11 @@ CrustaceanOutcome crustacean_cluster_publish(ClusterControllerData* cluster,
 		info.client = client;
 		db.serverInfo->set(info);
 		db.clientInfo->set(client);
+		return edition.release();
 	});
+}
+void crustacean_cluster_drop_edition(ClientDBInfo* edition) {
+	delete edition;
 }
 
 int32_t crustacean_cluster_granules(ClusterControllerData* cluster) {

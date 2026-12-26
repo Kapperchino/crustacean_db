@@ -7,7 +7,7 @@ use crustacean_runtime::{
     priority::Priority,
 };
 
-const PATIENCE: u32 = 100;
+pub(crate) const PATIENCE: u32 = 100;
 const RAREST_REPORT: u32 = 1024;
 
 #[repr(u32)]
@@ -75,15 +75,15 @@ enum Attempt {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Report {
+pub(crate) enum Report {
     Silent,
     Due,
 }
 
 #[derive(Debug)]
-struct Troubles {
+pub(crate) struct Troubles {
     latest: Option<ErrorCode>,
-    count: u32,
+    pub(crate) count: u32,
     next_report: u32,
 }
 
@@ -98,7 +98,7 @@ impl Default for Troubles {
 }
 
 impl Troubles {
-    fn add(&mut self) -> Report {
+    pub(crate) fn add(&mut self) -> Report {
         self.count += 1;
         match self.count == self.next_report {
             true => {

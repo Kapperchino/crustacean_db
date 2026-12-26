@@ -16,6 +16,7 @@ use crustacean_worker::{
     },
 };
 use futures::FutureExt;
+use std::{cell::RefCell, rc::Rc};
 
 const LONGEST_DELAY: f64 = 0.25;
 
@@ -350,4 +351,36 @@ fn a_broken_store_ends_running_work_and_is_reported() {
     );
     assert_eq!(bench.kinds(), ["WorkerTerminatingByIOError"]);
     assert_eq!(bench.reports.borrow()[0].fault, Some(Fault::IO));
+}
+
+struct Witness {
+    name: &'static str,
+    log: Rc<RefCell<Vec<&'static str>>>,
+}
+
+impl Drop for Witness {
+    fn drop(&mut self) {
+        self.log.borrow_mut().push(self.name);
+    }
+}
+
+#[test]
+fn a_cancelled_charge_releases_its_store_before_its_work() {
+    let log = Rc::default();
+    let pending = |name| {
+        let witness = Witness {
+            name,
+            log: Rc::clone(&log),
+        };
+        async move {
+            let _witness = witness;
+            futures::future::pending().await
+        }
+        .boxed_local()
+    };
+    let charge = charge(pending("work"), pending("store"), pending("closed"));
+    let mut supervising = supervised(Bench::new(Setting::Simulated), charge).boxed_local();
+    assert!((&mut supervising).now_or_never().is_none());
+    drop(supervising);
+    assert_eq!(*log.borrow(), ["store", "closed", "work"]);
 }

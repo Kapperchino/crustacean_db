@@ -250,8 +250,8 @@ impl Transaction for Draft {
         Err(Fault::INTERNAL)
     }
 
-    fn stamp(&self, _key: &[u8], _value: &[u8]) -> Result<(), Fault> {
-        Err(Fault::INTERNAL)
+    fn stamp(&self, key: &[u8], value: &[u8]) -> Result<(), Fault> {
+        self.set(key, value)
     }
 
     fn clear(&self, range: &KeyRange) -> Result<(), Fault> {

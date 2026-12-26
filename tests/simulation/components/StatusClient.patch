@@ -1,0 +1,43 @@
+--- x/fdbclient/StatusClient.actor.cpp
++++ x/fdbclient/StatusClient.actor.cpp
+@@ -29,6 +29,9 @@
+ #include "fdbrpc/genericactors.actor.h"
+ #include <cstdint>
+ 
++#ifdef CRUSTACEAN
++#include "CrustaceanStatusClient.h"
++#endif
+ #include "flow/actorcompiler.h" // has to be last include
+ 
+ json_spirit::mValue readJSONStrictly(const std::string& s) {
+@@ -301,6 +304,7 @@
+ 	}
+ }
+ 
++#ifndef CRUSTACEAN
+ // Check if a quorum of coordination servers is reachable
+ // Will not throw, will just return non-present Optional if error
+ ACTOR Future<Optional<StatusObject>> clientCoordinatorsStatusFetcher(Reference<IClusterConnectionRecord> connRecord,
+@@ -621,13 +625,22 @@
+ 		}
+ 	}
+ }
++#endif
+ 
+ Future<StatusObject> StatusClient::statusFetcher(Database db) {
+ 	db->lastStatusFetch = now();
+ 	if (!db->statusClusterInterface) {
+ 		db->statusClusterInterface = makeReference<AsyncVar<Optional<ClusterInterface>>>();
++#ifdef CRUSTACEAN
++		db->statusLeaderMon = crustaceanExpireStatus(db);
++#else
+ 		db->statusLeaderMon = timeoutMonitorLeader(db);
++#endif
+ 	}
+ 
++#ifdef CRUSTACEAN
++	return crustaceanFetchStatus(db->getConnectionRecord(), db->statusClusterInterface);
++#else
+ 	return statusFetcherImpl(db->getConnectionRecord(), db->statusClusterInterface);
++#endif
+ }

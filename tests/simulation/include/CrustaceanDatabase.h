@@ -11,7 +11,10 @@ void crustacean_database_release(DatabaseContext*);
 CrustaceanBackupTransaction* crustacean_transaction_begin(DatabaseContext*, int32_t readsItsWrites);
 }
 
+CrustaceanBackupTransaction* toBackupTransaction(Transaction*);
 CrustaceanBackupTransaction* toBackupTransaction(const Reference<ReadYourWritesTransaction>&);
+FDBTransactionOptions::Option crustaceanOption(int32_t privilege);
+Transaction& nativeTransaction(CrustaceanBackupTransaction*);
 Reference<ReadYourWritesTransaction> toReadYourWrites(CrustaceanBackupTransaction*);
 
 inline uint64_t encode(const RangeResult& rows) {

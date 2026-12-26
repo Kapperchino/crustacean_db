@@ -6,7 +6,7 @@ use crustacean_runtime::{event::Event, fault::Fault, host::Host};
 use crate::{
     assignment::Assignment,
     config::{Config, Enrollment, Enrollments, packed_number},
-    database::{Database, Dialect, Privilege, Transaction},
+    database::{Attempt, Database, Dialect, Privilege, Transaction},
     services::Cluster,
     slot::{Occupied, Slot},
     uid::Uid,
@@ -42,7 +42,10 @@ impl<C: Cluster> Enrolling<C> {
         let mut membership = Membership::Unwritten;
         let mut round = Round::Repeat;
         while let Round::Repeat = round {
-            round = match self.attempt(&transaction, &changed, &mut membership).await {
+            round = match Attempt::on(&transaction)
+                .settle(self.attempt(&transaction, &changed, &mut membership))
+                .await
+            {
                 Ok(round) => round,
                 Err(fault) => {
                     transaction.recover(fault).await?;

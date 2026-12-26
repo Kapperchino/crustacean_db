@@ -1,0 +1,767 @@
+--- x/fdbclient/BlobCipher.cpp
++++ x/fdbclient/BlobCipher.cpp
+@@ -59,9 +59,26 @@
+ 
+ #define BLOB_CIPHER_DEBUG DEBUG_ENCRYPT_KEY_CIPHER
+ 
++#ifdef CRUSTACEAN
++#include "CrustaceanCipher.h"
++#endif
++
++static EVP_CIPHER_CTX* newCipherContext() {
++#ifdef CRUSTACEAN
++	return nullptr;
++#else
++	return EVP_CIPHER_CTX_new();
++#endif
++}
++
+ namespace {
+ void validateEncryptHeaderFlagVersion(const int flagsVersion) {
++#ifdef CRUSTACEAN
+ 	ASSERT(CLIENT_KNOBS->ENABLE_CONFIGURABLE_ENCRYPTION);
++	const CrustaceanSealVersions versions = sealVersions();
++	demandCipher(crustacean_header_admit_flags(&versions, flagsVersion));
++#else
++	ASSERT(CLIENT_KNOBS->ENABLE_CONFIGURABLE_ENCRYPTION);
+ 
+ 	if (flagsVersion > CLIENT_KNOBS->ENCRYPT_HEADER_FLAGS_VERSION) {
+ 		TraceEvent("EncryptHeaderUnsupportedFlagVersion")
+@@ -69,13 +86,20 @@
+ 		    .detail("Version", flagsVersion);
+ 		throw not_implemented();
+ 	}
++#endif
+ }
+ 
+ void validateEncryptHeaderAlgoHeaderVersion(const EncryptCipherMode cipherMode,
+                                             const EncryptAuthTokenMode authMode,
+                                             const EncryptAuthTokenAlgo authAlgo,
+                                             const int version) {
++#ifdef CRUSTACEAN
+ 	ASSERT(CLIENT_KNOBS->ENABLE_CONFIGURABLE_ENCRYPTION);
++	const CrustaceanSealVersions versions = sealVersions();
++	demandCipher(crustacean_header_admit_layout(
++	    &versions, { uint8_t(cipherMode), uint8_t(authMode), uint8_t(authAlgo) }, version));
++#else
++	ASSERT(CLIENT_KNOBS->ENABLE_CONFIGURABLE_ENCRYPTION);
+ 
+ 	if (cipherMode != ENCRYPT_CIPHER_MODE_AES_256_CTR) {
+ 		TraceEvent("EncryptHeaderUnsupportedEncryptCipherMode")
+@@ -108,6 +132,7 @@
+ 		    .detail("MaxSsupportedVersion", maxSupportedVersion);
+ 		throw not_implemented();
+ 	}
++#endif
+ }
+ } // namespace
+ 
+@@ -118,6 +143,12 @@
+                                                    const EncryptCipherMode cipherMode,
+                                                    const EncryptAuthTokenMode authMode,
+                                                    const EncryptAuthTokenAlgo authAlgo) {
++#ifdef CRUSTACEAN
++	size_t size = 0;
++	demandCipher(crustacean_header_size(
++	    flagVersion, algoVersion, { uint8_t(cipherMode), uint8_t(authMode), uint8_t(authAlgo) }, &size));
++	return size;
++#else
+ 	if (flagVersion != 1) {
+ 		TraceEvent("BlobCipherGetHeaderSizeInvalidFlagVersion").detail("FlagVersion", flagVersion);
+ 		throw not_implemented();
+@@ -144,6 +175,7 @@
+ 		}
+ 	}
+ 	return total;
++#endif
+ }
+ 
+ const uint8_t* BlobCipherEncryptHeaderRef::getIV() const {
+@@ -246,7 +278,19 @@
+                                                                  const BlobCipherDetails& headerCipherDetails,
+                                                                  const EncryptHeaderCipherKCVs& kcvs,
+                                                                  const StringRef& ivRef) const {
++#ifdef CRUSTACEAN
+ 	ASSERT(CLIENT_KNOBS->ENABLE_CONFIGURABLE_ENCRYPTION);
++	const CrustaceanSealVersions versions = sealVersions();
++	const CrustaceanSealedHeader sealed = toSealedHeader(*this);
++	demandCipher(crustacean_header_compare(
++	    &sealed,
++	    &versions,
++	    toCipherSeal(textCipherDetails, kcvs.textKCV),
++	    toCipherSeal(headerCipherDetails, kcvs.headerKCV.present() ? kcvs.headerKCV.get() : 0),
++	    kcvs.headerKCV.present(),
++	    toCrustacean(ivRef)));
++#else
++	ASSERT(CLIENT_KNOBS->ENABLE_CONFIGURABLE_ENCRYPTION);
+ 
+ 	validateEncryptHeaderFlagVersion(flagsVersion());
+ 	ASSERT_EQ(flagsVersion(), 1);
+@@ -339,6 +383,7 @@
+ 			throw encrypt_key_check_value_mismatch();
+ 		}
+ 	}
++#endif
+ }
+ 
+ // BlobCipherMetrics methods
+@@ -452,6 +497,20 @@
+                             const EncryptCipherRandomSalt& salt,
+                             const int64_t refreshAt,
+                             const int64_t expireAt) {
++#ifdef CRUSTACEAN
++	cipher = std::make_unique<uint8_t[]>(AES_256_KEY_LENGTH);
++	demandCipher(crustacean_cipher_derive(
++	    { domainId, baseCiphId, salt, baseCiphKCV }, toCipherText(baseCiph, baseCiphLen), cipher.get()));
++	baseCipher = std::make_unique<uint8_t[]>(baseCiphLen);
++	memcpy(baseCipher.get(), baseCiph, baseCiphLen);
++	baseCipherLen = baseCiphLen;
++	baseCipherKCV = baseCiphKCV;
++	baseCipherId = baseCiphId;
++	encryptDomainId = domainId;
++	randomSalt = salt;
++	refreshAtTS = refreshAt;
++	expireAtTS = expireAt;
++#else
+ 	if (baseCiphLen > MAX_BASE_CIPHER_LEN) {
+ 		// HMAC_SHA digest generation accepts upto MAX_BASE_CIPHER_LEN key-buffer, longer keys are truncated and weakens
+ 		// the security guarantees.
+@@ -499,8 +558,10 @@
+ 	    .detail("ExpireAtTS", expireAtTS)
+ 	    .detail("BaseCipherKCV", baseCipherKCV);
+ #endif
++#endif
+ }
+ 
++#ifndef CRUSTACEAN
+ void BlobCipherKey::applyHmacSha256Derivation() {
+ 	Arena arena;
+ 	uint8_t buf[baseCipherLen + sizeof(EncryptCipherRandomSalt)];
+@@ -513,6 +574,7 @@
+ 		memcpy(cipher.get() + digestLen, buf, AES_256_KEY_LENGTH - digestLen);
+ 	}
+ }
++#endif
+ 
+ void BlobCipherKey::reset() {
+ 	memset(baseCipher.get(), 0, baseCipherLen);
+@@ -521,6 +583,7 @@
+ 
+ // BlobKeyIdCache class methods
+ 
++#ifndef CRUSTACEAN
+ BlobCipherKeyIdCache::BlobCipherKeyIdCache(EncryptCipherDomainId dId, size_t* sizeStat)
+   : domainId(dId), latestBaseCipherKeyId(), latestRandomSalt(), sizeStat(sizeStat) {
+ 	ASSERT(sizeStat != nullptr);
+@@ -726,6 +789,7 @@
+ 	}
+ 	return cipherKeys;
+ }
++#endif
+ 
+ // BlobCipherKeyCache class methods
+ 
+@@ -736,6 +800,15 @@
+                                                              const EncryptCipherKeyCheckValue baseCipherKCV,
+                                                              const int64_t refreshAt,
+                                                              const int64_t expireAt) {
++#ifdef CRUSTACEAN
++	const CrustaceanCipherMaterial material{
++		{ domainId, baseCipherId, INVALID_ENCRYPT_RANDOM_SALT, baseCipherKCV }, toCipherText(baseCipher, baseCipherLen), refreshAt, expireAt
++	};
++	BlobCipherKey* cipher = nullptr;
++	const Reference<BlobCipherKey> kept = takeCipher(crustacean_vault_insert(crustaceanVault(this), &material, &cipher), cipher);
++	size = crustacean_vault_size(crustaceanVault(this));
++	return kept;
++#else
+ 	if (domainId == INVALID_ENCRYPT_DOMAIN_ID || baseCipherId == INVALID_ENCRYPT_CIPHER_KEY_ID) {
+ 		throw encrypt_invalid_id();
+ 	}
+@@ -763,6 +836,7 @@
+ 		throw;
+ 	}
+ 	return cipherKey;
++#endif
+ }
+ 
+ Reference<BlobCipherKey> BlobCipherKeyCache::insertCipherKey(const EncryptCipherDomainId& domainId,
+@@ -773,6 +847,15 @@
+                                                              const EncryptCipherRandomSalt& salt,
+                                                              const int64_t refreshAt,
+                                                              const int64_t expireAt) {
++#ifdef CRUSTACEAN
++	const CrustaceanCipherMaterial material{
++		{ domainId, baseCipherId, salt, baseCipherKCV }, toCipherText(baseCipher, baseCipherLen), refreshAt, expireAt
++	};
++	BlobCipherKey* cipher = nullptr;
++	const Reference<BlobCipherKey> kept = takeCipher(crustacean_vault_insert_salted(crustaceanVault(this), &material, &cipher), cipher);
++	size = crustacean_vault_size(crustaceanVault(this));
++	return kept;
++#else
+ 	if (domainId == INVALID_ENCRYPT_DOMAIN_ID || baseCipherId == INVALID_ENCRYPT_CIPHER_KEY_ID ||
+ 	    salt == INVALID_ENCRYPT_RANDOM_SALT) {
+ 		throw encrypt_invalid_id();
+@@ -801,9 +884,14 @@
+ 		throw;
+ 	}
+ 	return cipherKey;
++#endif
+ }
+ 
+ Reference<BlobCipherKey> BlobCipherKeyCache::getLatestCipherKey(const EncryptCipherDomainId& domainId) {
++#ifdef CRUSTACEAN
++	BlobCipherKey* cipher = nullptr;
++	return takeCipher(crustacean_vault_latest(crustaceanVault(this), domainId, &cipher), cipher);
++#else
+ 	if (domainId == INVALID_ENCRYPT_DOMAIN_ID) {
+ 		TraceEvent(SevWarn, "BlobCipherGetLatestCipherKeyInvalidID").detail("DomainId", domainId);
+ 		throw encrypt_invalid_id();
+@@ -820,11 +908,16 @@
+ 	cipherKey.isValid() ? ++BlobCipherMetrics::getInstance()->latestCipherKeyCacheHit
+ 	                    : ++BlobCipherMetrics::getInstance()->latestCipherKeyCacheMiss;
+ 	return cipherKey;
++#endif
+ }
+ 
+ Reference<BlobCipherKey> BlobCipherKeyCache::getCipherKey(const EncryptCipherDomainId& domainId,
+                                                           const EncryptCipherBaseKeyId& baseCipherId,
+                                                           const EncryptCipherRandomSalt& salt) {
++#ifdef CRUSTACEAN
++	BlobCipherKey* cipher = nullptr;
++	return takeCipher(crustacean_vault_known(crustaceanVault(this), domainId, baseCipherId, salt, &cipher), cipher);
++#else
+ 	auto domainItr = domainCacheMap.find(domainId);
+ 	if (domainItr == domainCacheMap.end()) {
+ 		return Reference<BlobCipherKey>();
+@@ -837,9 +930,14 @@
+ 	                    : ++BlobCipherMetrics::getInstance()->cipherKeyCacheMiss;
+ 
+ 	return cipherKey;
++#endif
+ }
+ 
+ void BlobCipherKeyCache::resetEncryptDomainId(const EncryptCipherDomainId domainId) {
++#ifdef CRUSTACEAN
++	demandCipher(crustacean_vault_reset(crustaceanVault(this), domainId));
++	size = crustacean_vault_size(crustaceanVault(this));
++#else
+ 	auto domainItr = domainCacheMap.find(domainId);
+ 	if (domainItr == domainCacheMap.end()) {
+ 		return;
+@@ -850,10 +948,16 @@
+ 	size -= keyIdCache->getSize();
+ 	keyIdCache->cleanup();
+ 	TraceEvent(SevInfo, "BlobCipherResetEncryptDomainId").detail("DomainId", domainId);
++#endif
+ }
+ 
+ void BlobCipherKeyCache::cleanup() noexcept {
++#ifdef CRUSTACEAN
+ 	Reference<BlobCipherKeyCache> instance = BlobCipherKeyCache::getInstance();
++	crustacean_vault_clear(crustaceanVault(instance.getPtr()));
++	instance->size = 0;
++#else
++	Reference<BlobCipherKeyCache> instance = BlobCipherKeyCache::getInstance();
+ 
+ 	TraceEvent(SevInfo, "BlobCipherKeyCacheCleanup").log();
+ 
+@@ -865,9 +969,13 @@
+ 
+ 	instance->domainCacheMap.clear();
+ 	instance->size = 0;
++#endif
+ }
+ 
+ std::vector<Reference<BlobCipherKey>> BlobCipherKeyCache::getAllCiphers(const EncryptCipherDomainId& domainId) {
++#ifdef CRUSTACEAN
++	return crustaceanCiphers(this, domainId);
++#else
+ 	auto domainItr = domainCacheMap.find(domainId);
+ 	if (domainItr == domainCacheMap.end()) {
+ 		return {};
+@@ -875,6 +983,7 @@
+ 
+ 	Reference<BlobCipherKeyIdCache> keyIdCache = domainItr->second;
+ 	return keyIdCache->getAllCipherKeys();
++#endif
+ }
+ 
+ int getEncryptCurrentAlgoHeaderVersion(const EncryptAuthTokenMode mode, const EncryptAuthTokenAlgo algo) {
+@@ -892,6 +1001,9 @@
+ }
+ 
+ void BlobCipherDetails::validateCipherDetailsWithCipherKey(Reference<BlobCipherKey> cipherKey) {
++#ifdef CRUSTACEAN
++	demandCipher(crustacean_cipher_confirm_details(toCipherSeal(*this, 0), toCipherSeal(*cipherKey)));
++#else
+ 	if (!(baseCipherId == cipherKey->getBaseCipherId() && encryptDomainId == cipherKey->getDomainId() &&
+ 	      salt == cipherKey->getSalt())) {
+ 		TraceEvent(SevWarn, "EncryptionHeaderCipherMismatch")
+@@ -903,6 +1015,7 @@
+ 		    .detail("ExpectedTextSalt", salt);
+ 		throw encrypt_header_metadata_mismatch();
+ 	}
++#endif
+ }
+ 
+ // EncryptBlobCipherAes265Ctr class methods
+@@ -913,7 +1026,7 @@
+                                                        const int ivLen,
+                                                        const EncryptAuthTokenMode mode,
+                                                        BlobCipherMetrics::UsageType usageType)
+-  : ctx(EVP_CIPHER_CTX_new()), textCipherKey(tCipherKey), headerCipherKeyOpt(hCipherKeyOpt), authTokenMode(mode),
++  : ctx(newCipherContext()), textCipherKey(tCipherKey), headerCipherKeyOpt(hCipherKeyOpt), authTokenMode(mode),
+     usageType(usageType) {
+ 	ASSERT_EQ(ivLen, AES_256_IV_LENGTH);
+ 	authTokenAlgo = getAuthTokenAlgoFromMode(authTokenMode);
+@@ -928,7 +1041,7 @@
+                                                        const EncryptAuthTokenMode mode,
+                                                        const EncryptAuthTokenAlgo algo,
+                                                        BlobCipherMetrics::UsageType usageType)
+-  : ctx(EVP_CIPHER_CTX_new()), textCipherKey(tCipherKey), headerCipherKeyOpt(hCipherKeyOpt), authTokenMode(mode),
++  : ctx(newCipherContext()), textCipherKey(tCipherKey), headerCipherKeyOpt(hCipherKeyOpt), authTokenMode(mode),
+     authTokenAlgo(algo), usageType(usageType) {
+ 	ASSERT_EQ(ivLen, AES_256_IV_LENGTH);
+ 	memcpy(&iv[0], cipherIV, ivLen);
+@@ -939,7 +1052,7 @@
+                                                        Optional<Reference<BlobCipherKey>> hCipherKeyOpt,
+                                                        const EncryptAuthTokenMode mode,
+                                                        BlobCipherMetrics::UsageType usageType)
+-  : ctx(EVP_CIPHER_CTX_new()), textCipherKey(tCipherKey), headerCipherKeyOpt(hCipherKeyOpt), authTokenMode(mode),
++  : ctx(newCipherContext()), textCipherKey(tCipherKey), headerCipherKeyOpt(hCipherKeyOpt), authTokenMode(mode),
+     usageType(usageType) {
+ 	authTokenAlgo = getAuthTokenAlgoFromMode(authTokenMode);
+ 	deterministicRandom()->randomBytes(iv, AES_256_IV_LENGTH);
+@@ -951,7 +1064,7 @@
+                                                        const EncryptAuthTokenMode mode,
+                                                        const EncryptAuthTokenAlgo algo,
+                                                        BlobCipherMetrics::UsageType usageType)
+-  : ctx(EVP_CIPHER_CTX_new()), textCipherKey(tCipherKey), headerCipherKeyOpt(hCipherKeyOpt), authTokenMode(mode),
++  : ctx(newCipherContext()), textCipherKey(tCipherKey), headerCipherKeyOpt(hCipherKeyOpt), authTokenMode(mode),
+     authTokenAlgo(algo), usageType(usageType) {
+ 	deterministicRandom()->randomBytes(iv, AES_256_IV_LENGTH);
+ 	init();
+@@ -970,6 +1083,9 @@
+ 		throw internal_error();
+ 	}
+ 
++#ifdef CRUSTACEAN
++	ctx = openCipherStream(textCipherKey->data(), iv);
++#else
+ 	if (ctx == nullptr) {
+ 		throw encrypt_ops_error();
+ 	}
+@@ -979,8 +1095,10 @@
+ 	if (EVP_EncryptInit_ex(ctx, nullptr, nullptr, textCipherKey.getPtr()->data(), iv) != 1) {
+ 		throw encrypt_ops_error();
+ 	}
++#endif
+ }
+ 
++#ifndef CRUSTACEAN
+ template <class Params>
+ void EncryptBlobCipherAes265Ctr::setCipherAlgoHeaderWithAuthV1(const uint8_t* ciphertext,
+                                                                const int ciphertextLen,
+@@ -1056,10 +1174,23 @@
+ 	flags->authTokenAlgo = authTokenAlgo;
+ 	headerRef->flags = *flags;
+ }
++#endif
+ 
+ void EncryptBlobCipherAes265Ctr::updateEncryptHeader(const uint8_t* ciphertext,
+                                                      const int ciphertextLen,
+                                                      BlobCipherEncryptHeaderRef* headerRef) {
++#ifdef CRUSTACEAN
++	ASSERT_EQ(1, CLIENT_KNOBS->ENCRYPT_HEADER_FLAGS_VERSION);
++	ASSERT_EQ(1, getEncryptCurrentAlgoHeaderVersion(authTokenMode, authTokenAlgo));
++	const BlobCipherEncryptHeaderFlagsV1 flags(ENCRYPT_CIPHER_MODE_AES_256_CTR, authTokenMode, authTokenAlgo);
++	const CrustaceanSealingKeys keys = toSealingKeys(textCipherKey, headerCipherKeyOpt);
++	CrustaceanSealedHeader sealed{};
++	sealed.flags = toSealFlags(flags);
++	memcpy(sealed.vector, iv, AES_256_IV_LENGTH);
++	demandCipher(crustacean_header_seal(&sealed, &keys, toCipherText(ciphertext, ciphertextLen)));
++	headerRef->flags = flags;
++	takeSealedHeader(headerRef, sealed);
++#else
+ 	ASSERT_LE(CLIENT_KNOBS->ENCRYPT_HEADER_FLAGS_VERSION, std::numeric_limits<uint8_t>::max());
+ 	ASSERT_EQ(1, CLIENT_KNOBS->ENCRYPT_HEADER_FLAGS_VERSION);
+ 
+@@ -1071,11 +1202,22 @@
+ 	int algoHeaderVersion = getEncryptCurrentAlgoHeaderVersion(authTokenMode, authTokenAlgo);
+ 	ASSERT_EQ(algoHeaderVersion, 1);
+ 	setCipherAlgoHeaderV1(ciphertext, ciphertextLen, flags, headerRef);
++#endif
+ }
+ 
+ void EncryptBlobCipherAes265Ctr::updateEncryptHeader(const uint8_t* ciphertext,
+                                                      const int ciphertextLen,
+                                                      BlobCipherEncryptHeader* header) {
++#ifdef CRUSTACEAN
++	const CrustaceanSealingKeys keys = toSealingKeys(textCipherKey, headerCipherKeyOpt);
++	ASSERT(isEncryptHeaderAuthTokenDetailsValid(authTokenMode, authTokenAlgo));
++	demandCipher(
++	    crustacean_envelope_seal({ ENCRYPT_CIPHER_MODE_AES_256_CTR, uint8_t(authTokenMode), uint8_t(authTokenAlgo) },
++	                             iv,
++	                             &keys,
++	                             toCipherText(ciphertext, ciphertextLen),
++	                             reinterpret_cast<uint8_t*>(header)));
++#else
+ 	// Populate encryption header flags details
+ 	header->flags.size = sizeof(BlobCipherEncryptHeader);
+ 	header->flags.headerVersion = EncryptBlobCipherAes265Ctr::ENCRYPT_HEADER_VERSION;
+@@ -1118,6 +1260,7 @@
+ 		                 (EncryptAuthTokenAlgo)header->flags.authTokenAlgo,
+ 		                 AUTH_TOKEN_MAX_SIZE);
+ 	}
++#endif
+ }
+ 
+ StringRef EncryptBlobCipherAes265Ctr::encrypt(const uint8_t* plaintext,
+@@ -1134,6 +1277,9 @@
+ 	uint8_t* ciphertext = mutateString(encryptBuf);
+ 
+ 	if (!g_network->isSimulated() || !ENABLE_MUTATION_TRACKING_WITH_BLOB_CIPHER) {
++#ifdef CRUSTACEAN
++		demandCipher(crustacean_stream_copy(toCipherStream(ctx), toCipherText(plaintext, plaintextLen), ciphertext));
++#else
+ 		int bytes{ 0 };
+ 		if (EVP_EncryptUpdate(ctx, ciphertext, &bytes, plaintext, plaintextLen) != 1) {
+ 			TraceEvent(SevWarn, "BlobCipherEncryptUpdateFailed")
+@@ -1155,6 +1301,7 @@
+ 			    .detail("EncryptedBufLen", bytes + finalBytes);
+ 			throw encrypt_ops_error();
+ 		}
++#endif
+ 	} else {
+ 		memcpy(ciphertext, plaintext, plaintextLen);
+ 	}
+@@ -1186,6 +1333,9 @@
+ 	}
+ 
+ 	if (!g_network->isSimulated() || !ENABLE_MUTATION_TRACKING_WITH_BLOB_CIPHER) {
++#ifdef CRUSTACEAN
++		demandCipher(crustacean_stream_finish(toCipherStream(ctx), plaintext, plaintextLen));
++#else
+ 		int bytes{ 0 };
+ 		if (EVP_EncryptUpdate(ctx, plaintext, &bytes, plaintext, plaintextLen) != 1) {
+ 			TraceEvent(SevWarn, "BlobCipherInplaceEncryptUpdateFailed")
+@@ -1208,6 +1358,7 @@
+ 			    .detail("EncryptDomainId", textCipherKey->getDomainId());
+ 			throw encrypt_ops_error();
+ 		}
++#endif
+ 	}
+ 
+ 	// Ensure encryption header authToken details sanity
+@@ -1244,6 +1395,9 @@
+ 	uint8_t* ciphertext = encryptBuf->begin();
+ 
+ 	if (!g_network->isSimulated() || !ENABLE_MUTATION_TRACKING_WITH_BLOB_CIPHER) {
++#ifdef CRUSTACEAN
++		demandCipher(crustacean_stream_copy(toCipherStream(ctx), toCipherText(plaintext, plaintextLen), ciphertext));
++#else
+ 		int bytes{ 0 };
+ 		if (EVP_EncryptUpdate(ctx, ciphertext, &bytes, plaintext, plaintextLen) != 1) {
+ 			TraceEvent(SevWarn, "BlobCipherEncryptUpdateFailed")
+@@ -1266,6 +1420,7 @@
+ 			    .detail("EncryptedBufLen", bytes + finalBytes);
+ 			throw encrypt_ops_error();
+ 		}
++#endif
+ 	} else {
+ 		memcpy(ciphertext, plaintext, plaintextLen);
+ 	}
+@@ -1300,6 +1455,9 @@
+ 	memset(reinterpret_cast<uint8_t*>(header), 0, sizeof(BlobCipherEncryptHeader));
+ 
+ 	if (!g_network->isSimulated() || !ENABLE_MUTATION_TRACKING_WITH_BLOB_CIPHER) {
++#ifdef CRUSTACEAN
++		demandCipher(crustacean_stream_finish(toCipherStream(ctx), plaintext, plaintextLen));
++#else
+ 		int bytes{ 0 };
+ 		if (EVP_EncryptUpdate(ctx, plaintext, &bytes, plaintext, plaintextLen) != 1) {
+ 			TraceEvent(SevWarn, "BlobCipherInplaceEncryptUpdateFailed")
+@@ -1322,6 +1480,7 @@
+ 			    .detail("EncryptDomainId", textCipherKey->getDomainId());
+ 			throw encrypt_ops_error();
+ 		}
++#endif
+ 	}
+ 
+ 	updateEncryptHeader(plaintext, plaintextLen, header);
+@@ -1341,7 +1500,11 @@
+ 
+ EncryptBlobCipherAes265Ctr::~EncryptBlobCipherAes265Ctr() {
+ 	if (ctx != nullptr) {
++#ifdef CRUSTACEAN
++		crustacean_stream_close(toCipherStream(ctx));
++#else
+ 		EVP_CIPHER_CTX_free(ctx);
++#endif
+ 	}
+ }
+ 
+@@ -1351,8 +1514,11 @@
+                                                        Optional<Reference<BlobCipherKey>> hCipherKeyOpt,
+                                                        const uint8_t* iv,
+                                                        BlobCipherMetrics::UsageType usageType)
+-  : ctx(EVP_CIPHER_CTX_new()), usageType(usageType), textCipherKey(tCipherKey), headerCipherKeyOpt(hCipherKeyOpt),
++  : ctx(newCipherContext()), usageType(usageType), textCipherKey(tCipherKey), headerCipherKeyOpt(hCipherKeyOpt),
+     authTokensValidationDone(false) {
++#ifdef CRUSTACEAN
++	ctx = openCipherStream(tCipherKey->data(), iv);
++#else
+ 	if (ctx == nullptr) {
+ 		throw encrypt_ops_error();
+ 	}
+@@ -1362,8 +1528,10 @@
+ 	if (!EVP_DecryptInit_ex(ctx, nullptr, nullptr, tCipherKey.getPtr()->data(), iv)) {
+ 		throw encrypt_ops_error();
+ 	}
++#endif
+ }
+ 
++#ifndef CRUSTACEAN
+ template <class Params>
+ void DecryptBlobCipherAes256Ctr::validateAuthTokenV1(const uint8_t* ciphertext,
+                                                      const int ciphertextLen,
+@@ -1472,12 +1640,23 @@
+ 		Sha256KCV::checkEqual(headerCipherKeyOpt.get(), kcvs.headerKCV.get());
+ 	}
+ }
++#endif
+ 
+ void DecryptBlobCipherAes256Ctr::validateEncryptHeader(const uint8_t* ciphertext,
+                                                        const int ciphertextLen,
+                                                        const BlobCipherEncryptHeaderRef& headerRef,
+                                                        EncryptAuthTokenMode* authTokenMode,
+                                                        EncryptAuthTokenAlgo* authTokenAlgo) {
++#ifdef CRUSTACEAN
++	ASSERT(CLIENT_KNOBS->ENABLE_CONFIGURABLE_ENCRYPTION);
++	const CrustaceanSealVersions versions = sealVersions();
++	const CrustaceanSealingKeys keys = toSealingKeys(textCipherKey, headerCipherKeyOpt);
++	const CrustaceanSealedHeader sealed = toSealedHeader(headerRef);
++	demandCipher(crustacean_header_admit(&sealed, &versions, &keys, toCipherText(ciphertext, ciphertextLen)));
++	*authTokenMode = EncryptAuthTokenMode(sealed.flags.mode);
++	*authTokenAlgo = EncryptAuthTokenAlgo(sealed.flags.algorithm);
++	authTokensValidationDone = *authTokenMode != ENCRYPT_HEADER_AUTH_TOKEN_MODE_NONE;
++#else
+ 	// FlagsVersion is computed based on std::variant available index
+ 	ASSERT_EQ(headerRef.flagsVersion(), 1);
+ 
+@@ -1488,6 +1667,7 @@
+ 
+ 	*authTokenMode = (EncryptAuthTokenMode)flags.authTokenMode;
+ 	*authTokenAlgo = (EncryptAuthTokenAlgo)flags.authTokenAlgo;
++#endif
+ }
+ 
+ StringRef DecryptBlobCipherAes256Ctr::decrypt(const uint8_t* ciphertext,
+@@ -1508,6 +1688,9 @@
+ 
+ 	uint8_t* plaintext = mutateString(decrypted);
+ 	if (!g_network->isSimulated() || !ENABLE_MUTATION_TRACKING_WITH_BLOB_CIPHER) {
++#ifdef CRUSTACEAN
++		demandCipher(crustacean_stream_copy(toCipherStream(ctx), toCipherText(ciphertext, ciphertextLen), plaintext));
++#else
+ 		int bytesDecrypted{ 0 };
+ 		if (!EVP_DecryptUpdate(ctx, plaintext, &bytesDecrypted, ciphertext, ciphertextLen)) {
+ 			TraceEvent(SevWarn, "BlobCipherDecryptUpdateFailed")
+@@ -1530,6 +1713,7 @@
+ 			    .detail("DecryptedBufLen", bytesDecrypted + finalBlobBytes);
+ 			throw encrypt_ops_error();
+ 		}
++#endif
+ 	} else {
+ 		memcpy(plaintext, ciphertext, ciphertextLen);
+ 	}
+@@ -1552,6 +1736,11 @@
+ void DecryptBlobCipherAes256Ctr::verifyHeaderSingleAuthToken(const uint8_t* ciphertext,
+                                                              const int ciphertextLen,
+                                                              const BlobCipherEncryptHeader& header) {
++#ifdef CRUSTACEAN
++	const CrustaceanSealingKeys keys = toSealingKeys(textCipherKey, headerCipherKeyOpt);
++	demandCipher(crustacean_envelope_authenticate(
++	    reinterpret_cast<const uint8_t*>(&header), &keys, toCipherText(ciphertext, ciphertextLen)));
++#else
+ 	ASSERT(headerCipherKeyOpt.present() && headerCipherKeyOpt.get().isValid());
+ 	// prepare the payload {cipherText + encryptionHeader}
+ 	// ensure the 'authToken' is reset before computing the 'authentication token'
+@@ -1587,6 +1776,7 @@
+ 
+ 		throw encrypt_header_authtoken_mismatch();
+ 	}
++#endif
+ }
+ 
+ void DecryptBlobCipherAes256Ctr::verifyAuthTokens(const uint8_t* ciphertext,
+@@ -1599,6 +1789,10 @@
+ }
+ 
+ void DecryptBlobCipherAes256Ctr::verifyEncryptHeaderMetadata(const BlobCipherEncryptHeader& header) {
++#ifdef CRUSTACEAN
++	const CrustaceanSealingKeys keys = toSealingKeys(textCipherKey, headerCipherKeyOpt);
++	demandCipher(crustacean_envelope_inspect(reinterpret_cast<const uint8_t*>(&header), &keys));
++#else
+ 	// validate header flag sanity
+ 	if (header.flags.headerVersion != EncryptBlobCipherAes265Ctr::ENCRYPT_HEADER_VERSION ||
+ 	    header.flags.encryptMode != EncryptCipherMode::ENCRYPT_CIPHER_MODE_AES_256_CTR ||
+@@ -1619,6 +1813,7 @@
+ 	if (header.flags.authTokenMode != ENCRYPT_HEADER_AUTH_TOKEN_MODE_NONE) {
+ 		Sha256KCV::checkEqual(headerCipherKeyOpt.get(), header.headerKCV);
+ 	}
++#endif
+ }
+ 
+ Reference<EncryptBuf> DecryptBlobCipherAes256Ctr::decrypt(const uint8_t* ciphertext,
+@@ -1649,6 +1844,9 @@
+ 
+ 	uint8_t* plaintext = decrypted->begin();
+ 	if (!g_network->isSimulated() || !ENABLE_MUTATION_TRACKING_WITH_BLOB_CIPHER) {
++#ifdef CRUSTACEAN
++		demandCipher(crustacean_stream_copy(toCipherStream(ctx), toCipherText(ciphertext, ciphertextLen), plaintext));
++#else
+ 		int bytesDecrypted{ 0 };
+ 		if (!EVP_DecryptUpdate(ctx, plaintext, &bytesDecrypted, ciphertext, ciphertextLen)) {
+ 			TraceEvent(SevWarn, "BlobCipherDecryptUpdateFailed")
+@@ -1671,6 +1869,7 @@
+ 			    .detail("DecryptedBufLen", bytesDecrypted + finalBlobBytes);
+ 			throw encrypt_ops_error();
+ 		}
++#endif
+ 	} else {
+ 		memcpy(plaintext, ciphertext, ciphertextLen);
+ 	}
+@@ -1715,6 +1914,9 @@
+ 	}
+ 
+ 	if (!g_network->isSimulated() || !ENABLE_MUTATION_TRACKING_WITH_BLOB_CIPHER) {
++#ifdef CRUSTACEAN
++		demandCipher(crustacean_stream_finish(toCipherStream(ctx), ciphertext, ciphertextLen));
++#else
+ 		int bytesDecrypted{ 0 };
+ 		if (!EVP_DecryptUpdate(ctx, ciphertext, &bytesDecrypted, ciphertext, ciphertextLen)) {
+ 			TraceEvent(SevWarn, "BlobCipherDecryptUpdateFailed")
+@@ -1737,6 +1939,7 @@
+ 			    .detail("EncryptDomainId", textCipherKey->getDomainId());
+ 			throw encrypt_ops_error();
+ 		}
++#endif
+ 	}
+ 
+ 	if (CLIENT_KNOBS->ENABLE_ENCRYPTION_CPU_TIME_LOGGING) {
+@@ -1765,6 +1968,9 @@
+ 	validateEncryptHeader(ciphertext, ciphertextLen, headerRef, &authTokenMode, &authTokenAlgo);
+ 
+ 	if (!g_network->isSimulated() || !ENABLE_MUTATION_TRACKING_WITH_BLOB_CIPHER) {
++#ifdef CRUSTACEAN
++		demandCipher(crustacean_stream_finish(toCipherStream(ctx), ciphertext, ciphertextLen));
++#else
+ 		int bytesDecrypted{ 0 };
+ 		if (!EVP_DecryptUpdate(ctx, ciphertext, &bytesDecrypted, ciphertext, ciphertextLen)) {
+ 			TraceEvent(SevWarn, "BlobCipherDecryptUpdateFailed")
+@@ -1787,6 +1993,7 @@
+ 			    .detail("EncryptDomainId", textCipherKey->getDomainId());
+ 			throw encrypt_ops_error();
+ 		}
++#endif
+ 	}
+ 
+ 	if (CLIENT_KNOBS->ENABLE_ENCRYPTION_CPU_TIME_LOGGING) {
+@@ -1803,12 +2010,17 @@
+ 
+ DecryptBlobCipherAes256Ctr::~DecryptBlobCipherAes256Ctr() {
+ 	if (ctx != nullptr) {
++#ifdef CRUSTACEAN
++		crustacean_stream_close(toCipherStream(ctx));
++#else
+ 		EVP_CIPHER_CTX_free(ctx);
++#endif
+ 	}
+ }
+ 
+ // HmacSha256DigestGen class methods
+ 
++#ifndef CRUSTACEAN
+ HmacSha256DigestGen::HmacSha256DigestGen(const unsigned char* key, size_t len) : ctx(HMAC_CTX_new()) {
+ 	if (!HMAC_Init_ex(ctx, key, len, EVP_sha256(), nullptr)) {
+ 		throw encrypt_ops_error();
+@@ -1878,6 +2090,7 @@
+ 		CMAC_CTX_free(ctx);
+ 	}
+ }
++#endif
+ 
+ void computeAuthToken(const std::vector<std::pair<const uint8_t*, size_t>>& payload,
+                       const uint8_t* key,
+@@ -1892,6 +2105,13 @@
+ 	int authTokenSz = getEncryptHeaderAuthTokenSize(algo);
+ 	ASSERT_LE(authTokenSz, AUTH_TOKEN_MAX_SIZE);
+ 
++#ifdef CRUSTACEAN
++	std::vector<CrustaceanKey> parts;
++	std::transform(payload.begin(), payload.end(), std::back_inserter(parts), [](const auto& part) {
++		return toCipherText(part.first, part.second);
++	});
++	demandCipher(crustacean_cipher_token(uint8_t(algo), key, { parts.data(), parts.size() }, digestBuf));
++#else
+ 	if (algo == EncryptAuthTokenAlgo::ENCRYPT_HEADER_AUTH_TOKEN_ALGO_HMAC_SHA) {
+ 		ASSERT_EQ(authTokenSz, AUTH_TOKEN_HMAC_SHA_SIZE);
+ 
+@@ -1909,6 +2129,7 @@
+ 	} else {
+ 		throw not_implemented();
+ 	}
++#endif
+ }
+ 
+ EncryptAuthTokenMode getEncryptAuthTokenMode(const EncryptAuthTokenMode mode) {
+@@ -1917,6 +2138,7 @@
+ 	                                                     : EncryptAuthTokenMode::ENCRYPT_HEADER_AUTH_TOKEN_MODE_NONE;
+ }
+ 
++#ifndef CRUSTACEAN
+ Sha256KCV::Sha256KCV() : ctx(EVP_MD_CTX_new()) {
+ 	if (ctx == nullptr) {
+ 		TraceEvent(SevError, "ComputeSha256AllocFailed");
+@@ -1929,8 +2151,16 @@
+ 		EVP_MD_CTX_free(ctx);
+ 	}
+ }
++#else
++Sha256KCV::Sha256KCV() : ctx(nullptr) {}
+ 
++Sha256KCV::~Sha256KCV() {}
++#endif
++
+ EncryptCipherKeyCheckValue Sha256KCV::computeKCV(const uint8_t* cipher, const int len) {
++#ifdef CRUSTACEAN
++	return crustacean_cipher_check(toCipherText(cipher, len));
++#else
+ 	if (!EVP_DigestInit_ex(ctx, EVP_sha256(), NULL)) {
+ 		TraceEvent(SevWarnAlways, "ComputeSha256DigestInitFailed");
+ 		throw encrypt_ops_error();
+@@ -1961,10 +2191,15 @@
+ 
+ 	CODE_PROBE(true, "Sha256 KCV generation done");
+ 	return kcv;
++#endif
+ }
+ 
+ void Sha256KCV::checkEqual(const Reference<BlobCipherKey>& cipher, const EncryptCipherKeyCheckValue persisted) {
++#ifdef CRUSTACEAN
+ 	ASSERT(cipher.isValid());
++	demandCipher(crustacean_cipher_confirm_check(toCipherSeal(*cipher), persisted));
++#else
++	ASSERT(cipher.isValid());
+ 
+ #if BLOB_CIPHER_DEBUG
+ 	TraceEvent(SevDebug, "Sha256KCVCheckEqual")
+@@ -1982,6 +2217,7 @@
+ 		throw encrypt_key_check_value_mismatch();
+ 	}
+ 	CODE_PROBE(true, "Sha256 KCV validation done");
++#endif
+ }
+ 
+ // Only used to link unit tests

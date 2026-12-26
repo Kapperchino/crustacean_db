@@ -13,7 +13,7 @@ use futures::{FutureExt, future::select};
 
 use crate::{
     actor::Actor,
-    database::{Database, Dialect, Transaction, persevere, transact},
+    database::{Attempt, Database, Dialect, Transaction, persevere, transact},
     task_bucket::{
         bucket::{Bucket, Parameters, Standing, Stock, Validity},
         task::{Description, KIND, PRIORITY, Priority, Task, VALID_KEY},
@@ -221,7 +221,10 @@ impl<W: Workshop> Agent<W> {
     async fn watch_traffic(self, traffic: Rc<Watched<Traffic>>) -> Result<(), Fault> {
         let mut transaction = self.begin();
         loop {
-            if let Err(fault) = self.follow_traffic(&transaction, &traffic).await {
+            let followed = Attempt::on(&transaction)
+                .settle(self.follow_traffic(&transaction, &traffic))
+                .await;
+            if let Err(fault) = followed {
                 transaction.recover(fault).await?;
             }
             transaction = self.begin();
@@ -411,15 +414,24 @@ impl<W: Workshop> Agent<W> {
         task: &W::Task,
         held: &mut Option<TransactionOf<W>>,
     ) -> Result<Validity, Fault> {
-        let mut verdict = self.check_once(held.insert(self.begin()), task).await;
+        let mut transaction: &TransactionOf<W> = held.insert(self.begin());
+        let mut verdict = self.check_attempt(transaction, task).await;
         while let Err(fault) = verdict {
-            if let Some(transaction) = held {
-                transaction.recover(fault).await?;
-            }
-            let transaction = self.begin();
-            verdict = self.check_once(held.insert(transaction), task).await;
+            transaction.recover(fault).await?;
+            transaction = held.insert(self.begin());
+            verdict = self.check_attempt(transaction, task).await;
         }
         verdict
+    }
+
+    async fn check_attempt(
+        &self,
+        transaction: &TransactionOf<W>,
+        task: &W::Task,
+    ) -> Result<Validity, Fault> {
+        Attempt::on(transaction)
+            .settle(self.check_once(transaction, task))
+            .await
     }
 
     async fn check_once(

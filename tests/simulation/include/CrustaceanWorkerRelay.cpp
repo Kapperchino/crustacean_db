@@ -81,10 +81,11 @@ public:
 		               followers.first + followers.count,
 		               std::back_inserter(request.broadcastInfo),
 		               toEndpoint);
-		auto sent = map(stream.getReplyUnlessFailedFor(request, SERVER_KNOBS->DBINFO_FAILED_DELAY, 0),
-		                [stream, request = request](const ErrorOr<std::vector<Endpoint>>& missed) {
-			                return missed.present() ? Answer(packed(missed.get())) : Answer();
-		                });
+		const Future<ErrorOr<std::vector<Endpoint>>> reply =
+		    stream.getReplyUnlessFailedFor(request, SERVER_KNOBS->DBINFO_FAILED_DELAY, 0);
+		auto sent = map(holdWhile(stream, reply), [request = request](const ErrorOr<std::vector<Endpoint>>& missed) {
+			return missed.present() ? Answer(packed(missed.get())) : Answer();
+		});
 		resetReply(request);
 		return sent;
 	}

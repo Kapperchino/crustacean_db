@@ -29,7 +29,7 @@ use super::{
 };
 use crate::{
     actor::Actor,
-    database::{Database, Dialect, Privilege, Transaction, persevere},
+    database::{Attempt, Database, Dialect, Privilege, Transaction, persevere},
     keys::INVALID,
     trace::{Bounds, blame, unsigned},
     uid::Uid,
@@ -413,7 +413,10 @@ impl<F: Fleet> Controller<F> {
         let transaction = self.fleet().database().begin(Dialect::ReadsItsWrites);
         let mut orders = Vec::new();
         while orders.is_empty() {
-            match self.read_orders(&transaction).await {
+            match Attempt::on(&transaction)
+                .settle(self.read_orders(&transaction))
+                .await
+            {
                 Ok(found) => orders = found,
                 Err(fault) => transaction.recover(fault).await?,
             }

@@ -7,7 +7,7 @@ use crustacean_runtime::{
 };
 
 use crate::{
-    database::Transaction,
+    database::{Attempt, Transaction},
     file::{
         depot::{ACCESS, Depot, Shop},
         restoring::records::{FileKind, RestoreFile},
@@ -88,7 +88,7 @@ pub async fn write_shares<T: Transaction>(
                 .try_for_each(|privilege| transaction.claim(*privilege))?;
             write(share).await
         };
-        match written.await {
+        match Attempt::on(transaction).settle(written).await {
             Ok(next) => {
                 share.start = next;
                 remaining = next < rows;

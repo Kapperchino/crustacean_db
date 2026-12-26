@@ -1,3 +1,5 @@
+use std::cell::RefCell;
+
 use bytes::Bytes;
 use crustacean_backup::{
     database::{Database, Dialect, Privilege, Row, Transaction},
@@ -116,7 +118,8 @@ impl Chapter {
 struct Unreadable;
 
 pub trait SettingsDesk: Records {
-    fn publish(&self, history: &[Chapter]) -> Result<(), Fault>;
+    type Edition;
+    fn publish(&self, history: &[Chapter]) -> Result<Self::Edition, Fault>;
 }
 
 fn chapter(desk: &impl SettingsDesk, row: &Row) -> Result<Result<Chapter, Unreadable>, Fault> {
@@ -157,14 +160,18 @@ pub async fn watch_settings(desk: impl SettingsDesk) -> Result<(), Fault> {
     let database = desk.database(Connection::Broadcast);
     database.discard_unbound(Dialect::ReadsItsWrites);
     vigil
-        .keep(
+        .keep_holding(
             &database,
-            async |transaction| match transaction.get(SETTINGS_VERSION).await? {
+            async |transaction, edition: &RefCell<Option<_>>| match transaction
+                .get(SETTINGS_VERSION)
+                .await?
+            {
                 None => Ok(()),
                 Some(_) => {
                     let range = KeyRange::starting_with(Bytes::from_static(SETTINGS_HISTORY));
                     let rows = transaction.scan(&range, desk.row_limit()).await?;
-                    desk.publish(&history(&desk, &Vec::from(rows))?)
+                    edition.replace(Some(desk.publish(&history(&desk, &Vec::from(rows))?)?));
+                    Ok(())
                 }
             },
             |()| {},

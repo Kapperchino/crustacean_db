@@ -16,6 +16,7 @@ use crustacean_storage_server::{
     load::Load,
     metrics_desk::{MetricsDesk, Question, serve_metrics},
     metrics_watch::{Bounds, LoadWatch, watch_load},
+    shard_inquiry::{ShardInquiry, Standing, inquire},
 };
 use futures::{
     FutureExt,
@@ -252,5 +253,68 @@ fn questions_come_before_the_first_expiry() {
     assert_eq!(
         *host.notes.borrow(),
         ["open", "SplitPoints", "Watch", "expire"]
+    );
+}
+
+struct ShardDesk {
+    host: Machine,
+    surveys: RefCell<VecDeque<Vec<Standing>>>,
+    settling: Deadline,
+}
+
+impl ShardInquiry for ShardDesk {
+    type Host = Machine;
+
+    fn host(&self) -> &Machine {
+        &self.host
+    }
+    fn standings(&self) -> Vec<Standing> {
+        self.surveys.borrow_mut().pop_front().unwrap()
+    }
+    fn await_shard(&self, index: usize) {
+        self.host.note(format!("shard {index}"));
+    }
+    fn await_assignment(&self) {
+        self.host.note("assignment");
+    }
+    fn settled(&self) -> Operation<()> {
+        match self.settling {
+            Deadline::Passed => ready(Ok(())).boxed_local(),
+            Deadline::Far => pending().boxed_local(),
+        }
+    }
+    fn answer(&self) {
+        self.host.note("answer");
+    }
+    fn expire(&self) {
+        self.host.note("expire");
+    }
+}
+
+fn inquired(surveys: &[&[Standing]], settling: Deadline) -> Vec<String> {
+    let host = Machine::default();
+    let desk = ShardDesk {
+        host: host.clone(),
+        surveys: RefCell::new(surveys.iter().map(|survey| survey.to_vec()).collect()),
+        settling,
+    };
+    assert_eq!(inquire(desk).now_or_never(), Some(Ok(())));
+    host.notes.take()
+}
+
+#[test]
+fn shard_states_are_answered_once_every_shard_is_ready() {
+    use Standing::{Pending, Satisfied, Unassigned};
+    assert_eq!(inquired(&[&[Satisfied]], Deadline::Far), ["answer"]);
+    assert_eq!(
+        inquired(
+            &[&[Satisfied, Pending, Unassigned, Pending], &[Satisfied]],
+            Deadline::Passed
+        ),
+        ["shard 1", "assignment", "pause", "answer"]
+    );
+    assert_eq!(
+        inquired(&[&[Pending]], Deadline::Far),
+        ["shard 0", "pause", "expire"]
     );
 }

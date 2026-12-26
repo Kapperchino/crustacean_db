@@ -8,6 +8,7 @@ class CrustaceanBackupTransaction {
 public:
 	virtual ~CrustaceanBackupTransaction() {}
 	virtual ReadYourWritesTransaction* readYourWrites() = 0;
+	virtual Transaction& native() = 0;
 	virtual void setOption(FDBTransactionOptions::Option) = 0;
 	virtual void debugTransaction(UID) = 0;
 	virtual Future<Optional<Value>> get(const Key&) = 0;
@@ -75,6 +76,7 @@ public:
 	explicit Begun(Owner transaction) : transaction(std::move(transaction)) {}
 
 	ReadYourWritesTransaction* readYourWrites() override { return readYourWritesOf(*transaction); }
+	Transaction& native() override { return nativeOf(*transaction); }
 	void setOption(FDBTransactionOptions::Option option) override { transaction->setOption(option); }
 	void debugTransaction(UID id) override { transaction->debugTransaction(id); }
 	Future<Optional<Value>> get(const Key& key) override { return transaction->get(key); }
@@ -96,15 +98,15 @@ public:
 	Future<Void> watch(const Key& key) override { return watchKey(*transaction, key); }
 	void set(KeyRef key, ValueRef value) override { transaction->set(key, value); }
 	void add(KeyRef key, ValueRef amount) override { transaction->atomicOp(key, amount, MutationRef::AddValue); }
+	void stamp(KeyRef key, ValueRef value) override {
+		transaction->atomicOp(key, value, MutationRef::SetVersionstampedValue);
+	}
 	void clear(KeyRangeRef range) override { transaction->clear(range); }
 	void addReadConflictRange(KeyRangeRef range) override { transaction->addReadConflictRange(range); }
 	void addWriteConflictRange(KeyRangeRef range) override { transaction->addWriteConflictRange(range); }
 	Future<Void> commit() override { return transaction->commit(); }
 	Version getCommittedVersion() override { return transaction->getCommittedVersion(); }
 	Future<Void> onError(const Error& error) override { return transaction->onError(error); }
-	void stamp(KeyRef key, ValueRef value) override {
-		transaction->atomicOp(key, value, MutationRef::SetVersionstampedValue);
-	}
 	void reset() override { transaction->reset(); }
 	void renew() override { renewed(*transaction); }
 	void widen() override { widened(nativeOf(*transaction)); }
@@ -152,11 +154,33 @@ static KeySelector toSelector(const CrustaceanBackupSelector& selector) {
 	return KeySelector(KeySelectorRef(toRef(selector.key), selector.after, selector.offset));
 }
 
+CrustaceanBackupTransaction* toBackupTransaction(Transaction* transaction) {
+	return new Begun<Transaction*>(transaction);
+}
 CrustaceanBackupTransaction* toBackupTransaction(const Reference<ReadYourWritesTransaction>& transaction) {
 	return new Begun<Reference<ReadYourWritesTransaction>>(transaction);
 }
+Transaction& nativeTransaction(CrustaceanBackupTransaction* transaction) {
+	return transaction->native();
+}
 Reference<ReadYourWritesTransaction> toReadYourWrites(CrustaceanBackupTransaction* transaction) {
 	return Reference<ReadYourWritesTransaction>::addRef(transaction->readYourWrites());
+}
+
+FDBTransactionOptions::Option crustaceanOption(int32_t privilege) {
+	constexpr FDBTransactionOptions::Option options[] = { FDBTransactionOptions::PRIORITY_SYSTEM_IMMEDIATE,
+		                                                  FDBTransactionOptions::ACCESS_SYSTEM_KEYS,
+		                                                  FDBTransactionOptions::LOCK_AWARE,
+		                                                  FDBTransactionOptions::READ_SYSTEM_KEYS,
+		                                                  FDBTransactionOptions::READ_LOCK_AWARE,
+		                                                  FDBTransactionOptions::PRIORITY_BATCH,
+		                                                  FDBTransactionOptions::COMMIT_ON_FIRST_PROXY,
+		                                                  FDBTransactionOptions::NEXT_WRITE_NO_WRITE_CONFLICT_RANGE,
+		                                                  FDBTransactionOptions::USE_PROVISIONAL_PROXIES,
+		                                                  FDBTransactionOptions::CAUSAL_WRITE_RISKY,
+		                                                  FDBTransactionOptions::RAW_ACCESS,
+		                                                  FDBTransactionOptions::SPECIAL_KEY_SPACE_ENABLE_WRITES };
+	return options[privilege];
 }
 
 extern "C" {
@@ -184,15 +208,7 @@ void crustacean_transaction_end(CrustaceanBackupTransaction* transaction) {
 	delete transaction;
 }
 CrustaceanOutcome crustacean_transaction_claim(CrustaceanBackupTransaction* transaction, int32_t privilege) {
-	constexpr FDBTransactionOptions::Option options[] = { FDBTransactionOptions::PRIORITY_SYSTEM_IMMEDIATE,
-		                                                  FDBTransactionOptions::ACCESS_SYSTEM_KEYS,
-		                                                  FDBTransactionOptions::LOCK_AWARE,
-		                                                  FDBTransactionOptions::READ_SYSTEM_KEYS,
-		                                                  FDBTransactionOptions::READ_LOCK_AWARE,
-		                                                  FDBTransactionOptions::PRIORITY_BATCH,
-		                                                  FDBTransactionOptions::COMMIT_ON_FIRST_PROXY,
-		                                                  FDBTransactionOptions::NEXT_WRITE_NO_WRITE_CONFLICT_RANGE };
-	return attempted([&] { transaction->setOption(options[privilege]); });
+	return attempted([&] { transaction->setOption(crustaceanOption(privilege)); });
 }
 CrustaceanOutcome crustacean_transaction_trace(CrustaceanBackupTransaction* transaction, CrustaceanTraceId id) {
 	return attempted([&] { transaction->debugTransaction(UID(id.part[0], id.part[1])); });

@@ -13,7 +13,9 @@ use futures::future::{Either, select, try_join_all};
 use crate::{
     actor::Actor,
     config::Ranges,
-    database::{Database, Dialect, Isolation, Privilege, Transaction, persevere, transact},
+    database::{
+        Attempt, Database, Dialect, Isolation, Privilege, Transaction, persevere, transact,
+    },
     file::{
         depot::{ACCESS, Shop},
         logs::LATEST_VERSIONS,
@@ -266,7 +268,10 @@ pub async fn wait_for_replica(
     while reached.is_none() {
         let transaction = held.insert(database.begin(Dialect::ReadsItsWrites));
         claim_access(transaction)?;
-        reached = match observe(transaction, job, awaited).await {
+        reached = match Attempt::on(transaction)
+            .settle(observe(transaction, job, awaited))
+            .await
+        {
             Ok(reached) => reached,
             Err(fault) => {
                 transaction.recover(fault).await?;
@@ -540,12 +545,13 @@ async fn halt<M: Mirror>(
     abort: &Abort,
 ) -> Result<Aborted, Fault> {
     let known = RefCell::new(Bytes::new());
-    let attempt = async || {
+    let work = async || {
         URGENT_ACCESS
             .iter()
             .try_for_each(|privilege| transaction.claim(*privilege))?;
         halt_once(shop, transaction, abort, &known).await
     };
+    let attempt = || Attempt::on(transaction).settle(work());
     let mut halted = attempt().await;
     while let Err(fault) = halted {
         blame(

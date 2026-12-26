@@ -15,6 +15,10 @@ pub enum Privilege {
     Background,
     FirstProxy,
     UnguardedNextWrite,
+    ProvisionalProxies,
+    RiskyWrites,
+    RawAccess,
+    SpecialWrites,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,6 +75,12 @@ pub enum Rows {
 }
 
 impl Rows {
+    pub fn every(self) -> Vec<Row> {
+        match self {
+            Self::Complete(rows) | Self::Limited(rows) => rows,
+        }
+    }
+
     pub fn complete(self) -> Result<Vec<Row>, Fault> {
         match self {
             Self::Complete(rows) => Ok(rows),
@@ -85,6 +95,23 @@ impl From<Rows> for Vec<Row> {
             Rows::Complete(rows) | Rows::Limited(rows) => rows,
         }
     }
+}
+
+pub async fn persevere_unless<T, X: Transaction>(
+    transaction: &X,
+    privileges: &[Privilege],
+    is_final: impl Fn(&Fault) -> bool,
+    attempt: impl AsyncFn(&X) -> Result<T, Fault>,
+) -> Result<T, Fault> {
+    persevere(
+        transaction,
+        privileges,
+        async |transaction| match attempt(transaction).await {
+            Err(fault) if !is_final(&fault) => Err(fault),
+            settled => Ok(settled),
+        },
+    )
+    .await?
 }
 
 pub trait Database: Clone + 'static {
@@ -120,17 +147,56 @@ pub trait Transaction: Clone + 'static {
     fn renew(&self) -> Result<(), Fault>;
 }
 
+#[derive(Clone, Copy)]
+enum Stage {
+    Running,
+    Settled,
+}
+
+pub struct Attempt<'a, X: Transaction> {
+    transaction: &'a X,
+    stage: Stage,
+}
+
+impl<'a, X: Transaction> Attempt<'a, X> {
+    pub fn on(transaction: &'a X) -> Self {
+        Self {
+            transaction,
+            stage: Stage::Running,
+        }
+    }
+
+    pub async fn settle<T>(
+        mut self,
+        work: impl Future<Output = Result<T, Fault>>,
+    ) -> Result<T, Fault> {
+        let outcome = work.await;
+        self.stage = Stage::Settled;
+        outcome
+    }
+}
+
+impl<X: Transaction> Drop for Attempt<'_, X> {
+    fn drop(&mut self) {
+        match self.stage {
+            Stage::Running => drop(self.transaction.recover(Fault::CANCELLED)),
+            Stage::Settled => {}
+        }
+    }
+}
+
 pub async fn persevere<T, X: Transaction>(
     transaction: &X,
     privileges: &[Privilege],
     attempt: impl AsyncFn(&X) -> Result<T, Fault>,
 ) -> Result<T, Fault> {
-    let outcome = async || {
+    let work = async || {
         privileges
             .iter()
             .try_for_each(|privilege| transaction.claim(*privilege))?;
         attempt(transaction).await
     };
+    let outcome = || Attempt::on(transaction).settle(work());
     let mut latest = outcome().await;
     while let Err(fault) = latest {
         transaction.recover(fault).await?;

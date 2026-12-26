@@ -22,7 +22,7 @@ use crate::{
     flow::{Outcome, RawCompletion, RawOperation, fetched, started},
     host::{FlowFile, FlowHost, RawFile},
     inquiry::{Outline, RawGrant, RawId, RawInquiry, RawMetadata, Received, received},
-    keys::{check_value, unique_id},
+    keys::unique_id,
     memory::Items,
     queue::shared,
 };
@@ -194,7 +194,7 @@ impl Outside for FlowOutside {
     }
 
     fn check_value(&self, secret: &[u8]) -> Result<CheckValue, Fault> {
-        check_value(secret)
+        Ok(crustacean_cipher::digest::check_value(secret))
     }
 
     fn unique_id(&self) -> UniqueId {

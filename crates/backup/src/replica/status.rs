@@ -3,7 +3,7 @@ use crustacean_core::{protocol::Direction, version::Version};
 use crustacean_runtime::fault::Fault;
 
 use crate::{
-    database::{Database, Dialect, Isolation, Privilege, Row, Selection, Transaction},
+    database::{Attempt, Database, Dialect, Isolation, Privilege, Row, Selection, Transaction},
     file::{
         depot::{ACCESS, Shop},
         status::BackupState,
@@ -72,7 +72,16 @@ pub async fn describe_replica<M: Mirror>(
     let mut held = None;
     let mut text = String::new();
     let mut retries = 0;
-    let mut described = describe(shop, &transaction, errors, tag, &mut held, &mut text).await;
+    let mut described = Attempt::on(&transaction)
+        .settle(describe(
+            shop,
+            &transaction,
+            errors,
+            tag,
+            &mut held,
+            &mut text,
+        ))
+        .await;
     while let Err(fault) = described {
         retries += 1;
         described = match retries > MOST_RETRIES {
@@ -83,7 +92,16 @@ pub async fn describe_replica<M: Mirror>(
             }
             false => {
                 transaction.recover(fault).await?;
-                describe(shop, &transaction, errors, tag, &mut held, &mut text).await
+                Attempt::on(&transaction)
+                    .settle(describe(
+                        shop,
+                        &transaction,
+                        errors,
+                        tag,
+                        &mut held,
+                        &mut text,
+                    ))
+                    .await
             }
         };
     }

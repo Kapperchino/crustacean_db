@@ -1,3 +1,4 @@
+pub mod client_report;
 pub mod counter;
 pub mod data;
 pub mod json;
@@ -6,5 +7,6 @@ pub mod logs;
 pub mod number;
 pub mod reading;
 pub mod scan;
+pub mod schema;
 pub mod tolerance;
 pub mod zones;

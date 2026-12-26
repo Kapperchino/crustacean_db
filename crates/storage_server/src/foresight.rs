@@ -138,6 +138,20 @@ impl Foresight {
         self.values.push(value);
     }
 
+    fn stored_end(&self, end: &Bytes) -> Result<&Bytes, Fault> {
+        self.ends
+            .binary_search(end)
+            .ok()
+            .and_then(|index| self.next_keys.get(index))
+            .ok_or_else(|| Fault::violated("the key after the clear was read ahead"))
+    }
+}
+
+impl Backing for Foresight {
+    fn longest_value(&self) -> usize {
+        self.longest_value
+    }
+
     fn stored_value(&self, key: &Bytes) -> Result<Option<&Bytes>, Fault> {
         self.glimpses
             .binary_search_by(|glimpse| glimpse.key.cmp(key))
@@ -147,15 +161,53 @@ impl Foresight {
             .ok_or_else(|| Fault::violated("the value was read ahead"))
     }
 
-    fn stored_end(&self, end: &Bytes) -> Result<&Bytes, Fault> {
-        self.ends
-            .binary_search(end)
-            .ok()
-            .and_then(|index| self.next_keys.get(index))
-            .ok_or_else(|| Fault::violated("the key after the clear was read ahead"))
+    fn farthest<'a>(
+        &'a self,
+        end: &Bytes,
+        trusted_end: &'a Bytes,
+    ) -> Result<Option<&'a Bytes>, Fault> {
+        match (self.policy, end == trusted_end) {
+            (ClearPolicy::Exact, _) => Ok(None),
+            (ClearPolicy::Widening, true) => Ok(Some(trusted_end)),
+            (ClearPolicy::Widening, false) => self
+                .stored_end(end)
+                .map(|stored| Some(stored.min(trusted_end))),
+        }
+    }
+}
+
+pub struct Unbacked {
+    pub longest_value: usize,
+}
+
+impl Backing for Unbacked {
+    fn longest_value(&self) -> usize {
+        self.longest_value
     }
 
-    pub fn effect(
+    fn stored_value(&self, _: &Bytes) -> Result<Option<&Bytes>, Fault> {
+        Ok(None)
+    }
+
+    fn farthest<'a>(
+        &'a self,
+        _: &Bytes,
+        trusted_end: &'a Bytes,
+    ) -> Result<Option<&'a Bytes>, Fault> {
+        Ok(Some(trusted_end))
+    }
+}
+
+pub trait Backing {
+    fn longest_value(&self) -> usize;
+    fn stored_value(&self, key: &Bytes) -> Result<Option<&Bytes>, Fault>;
+    fn farthest<'a>(
+        &'a self,
+        end: &Bytes,
+        trusted_end: &'a Bytes,
+    ) -> Result<Option<&'a Bytes>, Fault>;
+
+    fn effect(
         &self,
         mutation: Mutation,
         window: &Window,
@@ -173,19 +225,14 @@ impl Foresight {
                     }
                     (AtomicOp::CompareAndClear, _) => Ok(Effect::Nothing),
                     (_, existing) => Ok(op
-                        .apply(existing, &operand, self.longest_value)
+                        .apply(existing, &operand, self.longest_value())
                         .map_or(Effect::Nothing, |value| Effect::Set { key, value })),
                 }
             }
         }
     }
 
-    pub fn unknown_effect(
-        &self,
-        key: Bytes,
-        operand: Bytes,
-        window: &Window,
-    ) -> Result<Effect, Fault> {
+    fn unknown_effect(&self, key: Bytes, operand: Bytes, window: &Window) -> Result<Effect, Fault> {
         let recent = window.find_latest(&key);
         self.existing(&key, &recent)?;
         Ok(Effect::Set {
@@ -214,19 +261,11 @@ impl Foresight {
     ) -> Result<Effect, Fault> {
         let widened = window.widen(requested.begin(), requested.end());
         let begin = widened.begin.unwrap_or_else(|| requested.begin().clone());
-        let end = match (widened.reach, self.policy) {
+        let end = match (widened.reach, self.farthest(requested.end(), trusted_end)?) {
             (Reach::Engulfing(end), _) => end,
-            (_, ClearPolicy::Exact) => requested.end().clone(),
-            (reach, ClearPolicy::Widening) => {
-                let stored = match requested.end() == trusted_end {
-                    true => trusted_end,
-                    false => self.stored_end(requested.end())?.min(trusted_end),
-                };
-                match reach {
-                    Reach::Until { key, resume } if *stored >= key => resume,
-                    _ => stored.clone(),
-                }
-            }
+            (_, None) => requested.end().clone(),
+            (Reach::Until { key, resume }, Some(stored)) if *stored >= key => resume,
+            (_, Some(stored)) => stored.clone(),
         };
         KeyRange::new(begin, end)
             .map(|widened| Effect::Clear { requested, widened })

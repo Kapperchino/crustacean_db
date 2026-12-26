@@ -33,7 +33,7 @@ impl Body {
         self.measured
     }
 
-    fn write(&mut self, text: &[u8]) {
+    pub(crate) fn write(&mut self, text: &[u8]) {
         self.measured += text.len();
         self.write_unmeasured(text);
     }

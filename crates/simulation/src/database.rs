@@ -24,9 +24,27 @@ pub type RawTransaction = c_void;
 type RawRows = c_void;
 
 #[repr(C)]
-struct RawRow {
+pub struct RawRow {
     key: Items<u8>,
     value: Items<u8>,
+}
+
+impl From<&Row> for RawRow {
+    fn from(row: &Row) -> Self {
+        Self {
+            key: Items::from(row.key.as_ref()),
+            value: Items::from(row.value.as_ref()),
+        }
+    }
+}
+
+impl From<&RawRow> for Row {
+    fn from(row: &RawRow) -> Self {
+        Self {
+            key: unsafe { row.key.to_bytes() },
+            value: unsafe { row.value.to_bytes() },
+        }
+    }
 }
 
 #[repr(C)]
@@ -105,11 +123,6 @@ unsafe extern "C-unwind" {
         transaction: *mut RawTransaction,
         key: Items<u8>,
     ) -> *mut RawOperation;
-    fn crustacean_transaction_stamp(
-        transaction: *mut RawTransaction,
-        key: Items<u8>,
-        value: Items<u8>,
-    ) -> Outcome;
     fn crustacean_transaction_scan(
         transaction: *mut RawTransaction,
         span: Span,
@@ -143,6 +156,11 @@ unsafe extern "C-unwind" {
         transaction: *mut RawTransaction,
         key: Items<u8>,
         amount: i64,
+    ) -> Outcome;
+    fn crustacean_transaction_stamp(
+        transaction: *mut RawTransaction,
+        key: Items<u8>,
+        value: Items<u8>,
     ) -> Outcome;
     fn crustacean_transaction_clear(transaction: *mut RawTransaction, span: Span) -> Outcome;
     fn crustacean_transaction_guard_reads(transaction: *mut RawTransaction, span: Span) -> Outcome;

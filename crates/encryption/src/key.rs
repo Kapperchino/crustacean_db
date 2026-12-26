@@ -12,6 +12,7 @@ const MIXING_OFFSET: u64 = 0xe654_6b64;
 pub struct DomainId(pub i64);
 
 impl DomainId {
+    pub const INVALID: Self = Self(-1);
     pub const SYSTEM: Self = Self(-2);
     pub const DEFAULT: Self = Self(-4);
 }
@@ -24,6 +25,10 @@ impl Scatter for DomainId {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct KeyId(pub u64);
+
+impl KeyId {
+    pub const INVALID: Self = Self(0);
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CheckValue(pub u32);
@@ -40,7 +45,7 @@ impl Scatter for KeyAddress {
     }
 }
 
-fn mix(mixed: u64, part: u64) -> u64 {
+pub fn mix(mixed: u64, part: u64) -> u64 {
     let part = part.wrapping_mul(MIXING_FACTOR);
     let part = (part ^ (part >> MIXING_SHIFT)).wrapping_mul(MIXING_FACTOR);
     (mixed ^ part)

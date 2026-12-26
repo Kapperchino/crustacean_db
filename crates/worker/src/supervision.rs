@@ -1,5 +1,3 @@
-use std::pin::pin;
-
 use crustacean_core::error::ErrorCode;
 use crustacean_runtime::{
     event::{Event, Reporter},
@@ -91,20 +89,20 @@ impl End {
 pub async fn supervised(host: impl Host, charge: Charge) -> Result<(), Fault> {
     let Charge {
         id,
-        work,
-        store,
+        mut work,
         closed,
+        store,
         longest_delay,
     } = charge;
-    let mut store = pin!(store.fuse());
-    match select(work, store.as_mut()).await {
+    let mut store = store.fuse();
+    match select(&mut work, &mut store).await {
         Either::Left((finished, _)) => {
             let end = End::Work(finished);
             match end.settling() {
                 Settling::Immediately => {}
                 Settling::OnceClosed => closed.await?,
             }
-            let standing = match store.as_mut().now_or_never() {
+            let standing = match (&mut store).now_or_never() {
                 None => Standing::Silent,
                 Some(_) => Standing::Ended,
             };
@@ -117,7 +115,7 @@ pub async fn supervised(host: impl Host, charge: Charge) -> Result<(), Fault> {
             }
             end.outcome()
         }
-        Either::Right((broken, work)) => {
+        Either::Right((broken, _)) => {
             let fault = broken
                 .err()
                 .ok_or_else(|| Fault::violated("a store only ends with an error"))?;

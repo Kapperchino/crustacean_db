@@ -1,0 +1,19 @@
+[package]
+name = "crustacean-cipher"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+aes = "0.9"
+bytes.workspace = true
+cmac = "0.8"
+crustacean-core.workspace = true
+crustacean-encryption.workspace = true
+crustacean-runtime.workspace = true
+ctr = "0.10"
+hmac = "0.13"
+sha2 = "0.11"
+xxhash-rust = { version = "0.8", features = ["xxh3"] }
+
+[dev-dependencies]
+futures.workspace = true

@@ -27,7 +27,7 @@ use super::{
 use crate::{
     actor::Actor,
     change::{Change, Kind},
-    database::{Database, Dialect, Privilege, Transaction},
+    database::{Attempt, Database, Dialect, Privilege, Transaction},
     messages::Moment,
     slot::Slot,
     trace::{Bounds, blame, unsigned},
@@ -761,7 +761,9 @@ impl<E: Surroundings> Writing<E> {
         ranges: &[KeyRange],
     ) -> Result<(), Fault> {
         let (mut clears, mut retries) = (0.0, 0);
-        let mut cleared = self.try_clear(transaction, ranges, &mut clears).await;
+        let mut cleared = Attempt::on(transaction)
+            .settle(self.try_clear(transaction, ranges, &mut clears))
+            .await;
         while let Err(fault) = cleared {
             retries += 1;
             if retries > self.knobs.transaction_retries {
@@ -772,7 +774,9 @@ impl<E: Surroundings> Writing<E> {
                 blame(self.host(), event, fault);
             }
             transaction.recover(fault).await?;
-            cleared = self.try_clear(transaction, ranges, &mut clears).await;
+            cleared = Attempt::on(transaction)
+                .settle(self.try_clear(transaction, ranges, &mut clears))
+                .await;
         }
         self.batch.count(Tally::ClearTransactions, 1);
         Ok(())
@@ -847,7 +851,9 @@ impl<E: Surroundings> Writing<E> {
     ) -> Result<(), Fault> {
         let reading = Slot::default();
         let mut retries = 0;
-        let mut values = self.try_fetch(transaction, keys, &reading).await;
+        let mut values = Attempt::on(transaction)
+            .settle(self.try_fetch(transaction, keys, &reading))
+            .await;
         while let Err(fault) = values {
             self.batch.count(Tally::FetchRetries, 1);
             if retries > keys.len() {
@@ -859,7 +865,9 @@ impl<E: Surroundings> Writing<E> {
             }
             retries += 1;
             transaction.recover(fault).await?;
-            values = self.try_fetch(transaction, keys, &reading).await;
+            values = Attempt::on(transaction)
+                .settle(self.try_fetch(transaction, keys, &reading))
+                .await;
         }
         self.batch.count(Tally::FetchTransactions, 1);
         let mut staging = self.batch.staging.borrow_mut();
@@ -939,15 +947,15 @@ impl<E: Surroundings> Writing<E> {
             |event| event.detail(c"Begin", &writes.begin),
         );
         let mut effort = Effort::default();
-        let mut committed = self
-            .try_commit(&transaction, writes, bytes, &mut effort)
+        let mut committed = Attempt::on(&transaction)
+            .settle(self.try_commit(&transaction, writes, bytes, &mut effort))
             .await;
         while let Err(fault) = committed {
             self.batch.count(Tally::AppliedRetries, 1);
             transaction.recover(fault).await?;
             self.batch.adjust(|traffic| traffic.in_flight -= bytes);
-            committed = self
-                .try_commit(&transaction, writes, bytes, &mut effort)
+            committed = Attempt::on(&transaction)
+                .settle(self.try_commit(&transaction, writes, bytes, &mut effort))
                 .await;
         }
         self.batch.count(Tally::AppliedTransactions, 1);

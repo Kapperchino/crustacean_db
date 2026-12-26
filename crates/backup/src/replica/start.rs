@@ -5,7 +5,7 @@ use crustacean_runtime::{event::Severity, fault::Fault};
 use crate::{
     actor::Actor,
     config::Ranges,
-    database::{Database, Dialect, Transaction, persevere},
+    database::{Attempt, Database, Dialect, Transaction, persevere},
     file::{
         depot::{ACCESS, Completion, Shop, Trade},
         logs::{LATEST_VERSIONS, start_logging},
@@ -189,7 +189,10 @@ impl<M: Mirror> Starting<M> {
         let mut agreement = Agreement::Pending;
         while agreement == Agreement::Pending {
             let transaction = held.insert(self.database.begin(Dialect::ReadsItsWrites));
-            agreement = match self.record_begin(transaction, &mut begin).await {
+            agreement = match Attempt::on(transaction)
+                .settle(self.record_begin(transaction, &mut begin))
+                .await
+            {
                 Ok(()) => Agreement::Reached,
                 Err(fault) => {
                     blame(

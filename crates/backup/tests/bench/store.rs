@@ -432,8 +432,8 @@ impl Transaction for Attempt {
         self.write(&KeyRange::single(key.clone()), Write::Add(key, amount))
     }
 
-    fn stamp(&self, _key: &[u8], _value: &[u8]) -> Result<(), Fault> {
-        Err(Fault::INTERNAL)
+    fn stamp(&self, key: &[u8], value: &[u8]) -> Result<(), Fault> {
+        self.set(key, value)
     }
 
     fn clear(&self, range: &KeyRange) -> Result<(), Fault> {

@@ -5,7 +5,7 @@ use bytes::Bytes;
 use crustacean_core::{atomic::AtomicOp, key::KeyRange, mutation::Mutation};
 use crustacean_runtime::fault::Fault;
 use crustacean_storage_server::{
-    foresight::{ClearPolicy, Effect, Foresight, Wishes},
+    foresight::{Backing, ClearPolicy, Effect, Foresight, Wishes},
     window::Window,
 };
 
@@ -39,7 +39,7 @@ pub struct RawMutation {
     code: u8,
 }
 
-enum Request {
+pub(crate) enum Request {
     Known(Mutation),
     Unknown { key: Bytes, operand: Bytes },
     Inverted,
@@ -49,7 +49,7 @@ impl RawMutation {
     const SET: u8 = 0;
     const CLEAR_RANGE: u8 = 1;
 
-    unsafe fn to_request(&self) -> Request {
+    pub(crate) unsafe fn to_request(&self) -> Request {
         let (first, second) = unsafe { (self.first.to_bytes(), self.second.to_bytes()) };
         match (self.code, operation(self.code)) {
             (Self::SET, _) => Request::Known(Mutation::Set {
@@ -87,7 +87,7 @@ pub struct RawReceiver {
 }
 
 impl RawReceiver {
-    fn receive(&self, effect: &Effect) {
+    pub(crate) fn receive(&self, effect: &Effect) {
         match effect {
             Effect::Nothing => {}
             Effect::Set { key, value } => (self.set)(

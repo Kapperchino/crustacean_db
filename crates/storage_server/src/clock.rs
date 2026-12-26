@@ -1,3 +1,5 @@
+use std::ffi::CStr;
+
 use crustacean_core::{error::ErrorCode, version::Version};
 use crustacean_runtime::{
     event::{Event, Reporter, Severity},
@@ -52,6 +54,10 @@ pub trait Clock {
     fn patience(&self) -> f64;
     fn reaching(&self, version: Version) -> Operation<()>;
     fn span(&self, place: Place, parent: Option<&Self::Span>) -> Self::Span;
+
+    fn lateness(&self) -> &'static CStr {
+        c"ShardServerFutureVersion1000x"
+    }
 }
 
 pub async fn admit<C: Clock>(
@@ -153,7 +159,7 @@ fn report_missing_version(clock: &impl Clock, version: Version) {
     if clock.host().uniform() < REPORTED_WAITS {
         let [first, second] = clock.server();
         clock.host().report(
-            Event::new(Severity::Warning, c"ShardServerFutureVersion1000x")
+            Event::new(Severity::Warning, clock.lateness())
                 .by(Reporter::Entity([first, second]))
                 .detail(c"Version", version.0)
                 .detail(c"MyVersion", clock.newest().0)

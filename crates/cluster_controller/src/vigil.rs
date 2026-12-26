@@ -1,6 +1,6 @@
 use bytes::Bytes;
 use crustacean_backup::{
-    database::{Database, Dialect, Privilege, Transaction},
+    database::{Attempt, Database, Dialect, Privilege, Transaction},
     slot::Slot,
 };
 use crustacean_runtime::fault::Fault;
@@ -25,12 +25,34 @@ impl Vigil {
         study: impl AsyncFn(&D::Transaction) -> Result<T, Fault>,
         conclude: impl Fn(T),
     ) -> Result<(), Fault> {
+        let study = async |transaction: &D::Transaction, _: &()| study(transaction).await;
+        self.keep_holding(database, study, conclude).await
+    }
+
+    pub async fn keep_holding<D: Database, T, H: Default>(
+        &self,
+        database: &D,
+        study: impl AsyncFn(&D::Transaction, &H) -> Result<T, Fault>,
+        conclude: impl Fn(T),
+    ) -> Result<(), Fault> {
         let change = Slot::default();
         let mut transaction = database.begin(Dialect::ReadsItsWrites);
+        let mut held = H::default();
         loop {
-            match self.turn(&transaction, &change, &study, &conclude).await {
+            match Attempt::on(&transaction)
+                .settle(self.turn(
+                    &transaction,
+                    &change,
+                    async |transaction| study(transaction, &held).await,
+                    &conclude,
+                ))
+                .await
+            {
                 Err(fault) => transaction.recover(fault).await?,
-                Ok(()) => transaction = self.renewed(database, transaction),
+                Ok(()) => {
+                    transaction = self.renewed(database, transaction);
+                    held = H::default();
+                }
             }
         }
     }
@@ -39,7 +61,7 @@ impl Vigil {
         &self,
         transaction: &X,
         change: &Slot<()>,
-        study: &impl AsyncFn(&X) -> Result<T, Fault>,
+        study: impl AsyncFn(&X) -> Result<T, Fault>,
         conclude: &impl Fn(T),
     ) -> Result<(), Fault> {
         self.reset_at(Renewal::ResetBeforeAttempt, transaction)?;

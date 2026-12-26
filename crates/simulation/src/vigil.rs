@@ -30,6 +30,7 @@ use crate::{
 
 type RawController = c_void;
 type RawStock = c_void;
+type RawClientInfo = c_void;
 type RawAppeals = c_void;
 type RawEnquiries = c_void;
 
@@ -115,6 +116,7 @@ unsafe extern "C-unwind" {
         chapters: *const RawChapter,
         count: usize,
     ) -> Outcome;
+    fn crustacean_cluster_drop_edition(edition: *mut RawClientInfo);
     fn crustacean_cluster_granules(cluster: *mut RawController) -> i32;
     fn crustacean_cluster_set_granules(cluster: *mut RawController, enabled: i32);
     fn crustacean_cluster_set_restoring(cluster: *mut RawController, restoring: i32);
@@ -292,8 +294,18 @@ impl Storeroom for FlowCluster {
     }
 }
 
+pub struct FlowEdition(*mut RawClientInfo);
+
+impl Drop for FlowEdition {
+    fn drop(&mut self) {
+        unsafe { crustacean_cluster_drop_edition(self.0) };
+    }
+}
+
 impl SettingsDesk for FlowCluster {
-    fn publish(&self, history: &[Chapter]) -> Result<(), Fault> {
+    type Edition = FlowEdition;
+
+    fn publish(&self, history: &[Chapter]) -> Result<FlowEdition, Fault> {
         let raw: Vec<RawChapter> = history
             .iter()
             .map(|chapter| RawChapter {
@@ -301,7 +313,9 @@ impl SettingsDesk for FlowCluster {
                 changes: Items::from(chapter.changes.as_deref()),
             })
             .collect();
-        unsafe { crustacean_cluster_publish(self.controller, raw.as_ptr(), raw.len()) }.finished()
+        unsafe { crustacean_cluster_publish(self.controller, raw.as_ptr(), raw.len()) }
+            .result()
+            .map(|edition| FlowEdition(edition as *mut RawClientInfo))
     }
 }
 

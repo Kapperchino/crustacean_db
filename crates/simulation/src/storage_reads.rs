@@ -74,7 +74,7 @@ pub struct RawSelector {
 }
 
 impl RawSelector {
-    unsafe fn to_selector(&self) -> KeySelector {
+    pub(crate) unsafe fn to_selector(&self) -> KeySelector {
         KeySelector {
             key: unsafe { self.key.to_bytes() },
             anchor: match self.after_key {
@@ -158,7 +158,7 @@ struct RawStored {
 pub(crate) type RawVisit = c_void;
 type RawSpan = c_void;
 type RawPermit = c_void;
-type RawRows = c_void;
+pub(crate) type RawRows = c_void;
 pub(crate) type RawTray = c_void;
 
 unsafe extern "C-unwind" {
@@ -324,7 +324,11 @@ pub struct FlowRows {
 }
 
 impl FlowRows {
-    fn received(stored: *mut RawRows) -> Self {
+    pub(crate) fn raw(&self) -> *const RawRows {
+        self.stored
+    }
+
+    pub(crate) fn received(stored: *mut RawRows) -> Self {
         Self {
             stored,
             view: unsafe { crustacean_storage_stored_view(stored) },

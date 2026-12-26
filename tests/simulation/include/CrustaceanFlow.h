@@ -71,9 +71,13 @@ inline void demand(const CrustaceanOutcome& outcome) {
 
 template <class Attempt>
 CrustaceanOutcome attempted(Attempt attempt) {
+	using Result = decltype(attempt());
+	static_assert(std::is_pointer_v<Result> || std::is_integral_v<Result> || std::is_void_v<Result>);
 	try {
-		if constexpr (std::is_pointer_v<decltype(attempt())>) {
+		if constexpr (std::is_pointer_v<Result>) {
 			return { reinterpret_cast<uint64_t>(attempt()), CrustaceanState::Ready, 0, 0 };
+		} else if constexpr (std::is_integral_v<Result>) {
+			return { uint64_t(attempt()), CrustaceanState::Ready, 0, 0 };
 		} else {
 			attempt();
 			return { 0, CrustaceanState::Ready, 0, 0 };

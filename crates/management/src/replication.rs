@@ -1,0 +1,115 @@
+use bytes::Bytes;
+use crustacean_backup::{
+    database::{Database, Dialect, Privilege, Transaction},
+    wire::{Reader, Writer},
+};
+use crustacean_core::key::KeyRange;
+use crustacean_runtime::{fault::Fault, host::Operation};
+use futures::{FutureExt, future::select_all, future::try_join_all};
+
+use crate::{mode::PREFIX, office::Office, staff::every};
+
+const REPLICAS: &[u8] = b"\xff\x02/datacenterReplicas/";
+
+const PRESENT: u8 = 1;
+
+const READER: &[Privilege] = &[
+    Privilege::ReadSystemKeys,
+    Privilege::FirstInLine,
+    Privilege::LockAware,
+];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Layout {
+    pub datacenters: Vec<Bytes>,
+    pub usable_regions: i32,
+    pub team_size: i32,
+}
+
+pub trait Surveyor: Office {
+    fn layout(&self, configuration: &[(Bytes, Bytes)]) -> Result<Layout, Fault>;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Progress {
+    Replicating,
+    Replicated,
+}
+
+fn replicas_key(datacenter: &[u8]) -> Bytes {
+    Writer::starting_with(REPLICAS)
+        .bytes(&[PRESENT])
+        .text(datacenter)
+        .finish()
+}
+
+fn replicas(stored: &[u8]) -> Result<i32, Fault> {
+    Reader::versioned(stored)?.i32()
+}
+
+async fn look(
+    surveyor: &impl Surveyor,
+    transaction: &impl Transaction,
+    watches: &mut Vec<Operation<()>>,
+) -> Result<Progress, Fault> {
+    READER
+        .iter()
+        .try_for_each(|privilege| transaction.claim(*privilege))?;
+    let range = KeyRange::starting_with(PREFIX.into());
+    let rows = transaction.scan(&range, surveyor.limits().rows).await?;
+    let layout = surveyor.layout(&every(surveyor, rows)?)?;
+    let keys = layout
+        .datacenters
+        .iter()
+        .map(|datacenter| replicas_key(datacenter))
+        .collect::<Vec<_>>();
+    let stored = try_join_all(keys.iter().map(|key| transaction.get(key))).await?;
+    watches.clear();
+    let lacking = keys
+        .iter()
+        .zip(stored)
+        .map(|(key, stored)| {
+            let count = stored.as_deref().map(replicas).transpose()?;
+            Ok(count
+                .is_none_or(|count| count < layout.team_size)
+                .then_some(key))
+        })
+        .collect::<Result<Vec<_>, Fault>>()?;
+    watches.extend(
+        lacking
+            .into_iter()
+            .flatten()
+            .map(|key| transaction.watch(key)),
+    );
+    let enough = layout.usable_regions == 1 && watches.len() < layout.datacenters.len();
+    match watches.is_empty() || enough {
+        true => Ok(Progress::Replicated),
+        false => {
+            transaction.commit().await?;
+            select_all(watches.iter_mut())
+                .map(|(first, ..)| first)
+                .await?;
+            transaction.reset()?;
+            Ok(Progress::Replicating)
+        }
+    }
+}
+
+pub async fn await_replication(
+    surveyor: impl Surveyor,
+    database: impl Database,
+) -> Result<(), Fault> {
+    let transaction = database.begin(Dialect::ReadsItsWrites);
+    let mut watches = Vec::new();
+    let mut progress = Progress::Replicating;
+    while progress == Progress::Replicating {
+        progress = match look(&surveyor, &transaction, &mut watches).await {
+            Ok(progress) => progress,
+            Err(fault) => {
+                transaction.recover(fault).await?;
+                Progress::Replicating
+            }
+        };
+    }
+    Ok(())
+}

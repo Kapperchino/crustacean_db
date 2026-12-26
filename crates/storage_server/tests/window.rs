@@ -10,7 +10,7 @@ use crustacean_core::{
 use crustacean_runtime::fault::Fault;
 use crustacean_storage::table::{Change as Write, Extent, Limits, Order, Row as StoredRow, Table};
 use crustacean_storage_server::{
-    foresight::{ClearPolicy, Effect, Foresight, Glimpse, Wishes},
+    foresight::{Backing, ClearPolicy, Effect, Foresight, Glimpse, Wishes},
     history::{Entry, History, Release, Shape},
     journal::{Journal, Page, Retired, Written},
     scan::{Allowance, Query, Run, Scan, Stored},

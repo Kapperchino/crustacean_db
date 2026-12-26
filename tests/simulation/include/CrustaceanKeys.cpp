@@ -229,10 +229,6 @@ void crustacean_cipher_metadata_drop(const CrustaceanCipherMetadataList* items) 
 	delete items;
 }
 
-CrustaceanOutcome crustacean_cipher_check_value(CrustaceanKey secret, uint32_t* check) {
-	return attempted([&] { *check = Sha256KCV().computeKCV(secret.first, secret.count); });
-}
-
 CrustaceanCipherId crustacean_cipher_unique_id() {
 	return toCipherId(deterministicRandom()->randomUniqueID());
 }

@@ -1,0 +1,916 @@
+--- x/fdbclient/ManagementAPI.actor.cpp
++++ x/fdbclient/ManagementAPI.actor.cpp
+@@ -45,6 +45,11 @@
+ #include "fdbclient/Schemas.h"
+ #include "fdbrpc/SimulatorProcessInfo.h"
+ 
++#ifdef CRUSTACEAN
++#include "CrustaceanAutomatic.h"
++#include "CrustaceanCouncil.h"
++#include "CrustaceanSchema.h"
++#endif
+ #include "flow/actorcompiler.h" // This must be the last #include.
+ 
+ bool isInteger(const std::string& s) {
+@@ -57,8 +62,15 @@
+ 
+ // Defines the mapping between configuration names (as exposed by fdbcli, buildConfiguration()) and actual configuration
+ // parameters
++#ifdef CRUSTACEAN
+ std::map<std::string, std::string> configForToken(std::string const& mode) {
+ 	std::map<std::string, std::string> out;
++	demand(crustacean_management_settings(toCrustacean(StringRef(mode)), &out, &crustaceanKeepSetting));
++	return out;
++}
++#else
++std::map<std::string, std::string> configForToken(std::string const& mode) {
++	std::map<std::string, std::string> out;
+ 	std::string p = configKeysPrefix.toString();
+ 
+ 	if (mode == "new") {
+@@ -416,7 +428,28 @@
+ 
+ 	return out;
+ }
++#endif
+ 
++#ifdef CRUSTACEAN
++ConfigurationResult buildConfiguration(std::vector<StringRef> const& modeTokens,
++                                       std::map<std::string, std::string>& outConf) {
++	const std::vector<CrustaceanKey> modes = toManagementNames(modeTokens);
++	std::vector<CrustaceanManagementSetting> known;
++	for (const auto& [key, value] : outConf) {
++		known.push_back({ toCrustacean(StringRef(key)), toCrustacean(StringRef(value)) });
++	}
++	std::map<std::string, std::string> built;
++	const CrustaceanOutcome outcome = crustacean_management_build(
++	    { modes.data(), modes.size() }, { known.data(), known.size() }, &built, &crustaceanKeepSetting);
++	outConf = std::move(built);
++	demand(outcome);
++	constexpr ConfigurationResult results[] = { ConfigurationResult::SUCCESS,
++		                                        ConfigurationResult::CONFLICTING_OPTIONS,
++		                                        ConfigurationResult::UNKNOWN_OPTION,
++		                                        ConfigurationResult::INCOMPLETE_CONFIGURATION };
++	return results[outcome.value];
++}
++#else
+ ConfigurationResult buildConfiguration(std::vector<StringRef> const& modeTokens,
+                                        std::map<std::string, std::string>& outConf) {
+ 	for (auto it : modeTokens) {
+@@ -487,6 +520,7 @@
+ 	}
+ 	return ConfigurationResult::SUCCESS;
+ }
++#endif
+ 
+ ConfigurationResult buildConfiguration(std::string const& configMode, std::map<std::string, std::string>& outConf) {
+ 	std::vector<StringRef> modes;
+@@ -546,6 +580,9 @@
+ 			return true;
+ 		}
+ 	}
++#ifdef CRUSTACEAN
++	return crustacean_management_encryption_suits(encryptMode.mode, tenantMode.mode);
++#else
+ 	TraceEvent(SevDebug, "EncryptAndTenantModes")
+ 	    .detail("EncryptMode", encryptMode.toString())
+ 	    .detail("TenantMode", tenantMode.toString());
+@@ -559,9 +596,13 @@
+ 	}
+ 
+ 	return true;
++#endif
+ }
+ 
+ bool isTenantModeModeConfigValid(DatabaseConfiguration oldConfiguration, DatabaseConfiguration newConfiguration) {
++#ifdef CRUSTACEAN
++	return crustacean_management_tenancy_may_become(oldConfiguration.tenantMode.mode, newConfiguration.tenantMode.mode);
++#else
+ 	TenantMode oldTenantMode = oldConfiguration.tenantMode;
+ 	TenantMode newTenantMode = newConfiguration.tenantMode;
+ 	TraceEvent(SevDebug, "TenantModes")
+@@ -576,6 +617,7 @@
+ 		return false;
+ 	}
+ 	return true;
++#endif
+ }
+ 
+ TEST_CASE("/ManagementAPI/ChangeConfig/TenantMode") {
+@@ -698,6 +740,13 @@
+ 	}
+ }
+ 
++#ifdef CRUSTACEAN
++ConfigureAutoResult parseConfig(StatusObject const& status) {
++	return crustaceanSuggestion(status);
++}
++#define parseConfig crustaceanConfigurationTwin
++#endif
++#if !defined(CRUSTACEAN) || defined(CRUSTACEAN_SHADOW)
+ ConfigureAutoResult parseConfig(StatusObject const& status) {
+ 	ConfigureAutoResult result;
+ 	StatusObjectReader statusObj(status);
+@@ -966,7 +1015,14 @@
+ 
+ 	return result;
+ }
++#endif
++#undef parseConfig
+ 
++#ifdef CRUSTACEAN
++Future<std::vector<ProcessData>> getWorkers(Transaction* const& tr) {
++	return crustaceanManaged<std::vector<ProcessData>>(crustacean_management_workers, toBackupTransaction(tr));
++}
++#else
+ ACTOR Future<std::vector<ProcessData>> getWorkers(Transaction* tr) {
+ 	state Future<RangeResult> processClasses = tr->getRange(processClassKeys, CLIENT_KNOBS->TOO_MANY);
+ 	state Future<RangeResult> processData = tr->getRange(workerListKeys, CLIENT_KNOBS->TOO_MANY);
+@@ -997,7 +1053,13 @@
+ 
+ 	return results;
+ }
++#endif
+ 
++#ifdef CRUSTACEAN
++Future<std::vector<ProcessData>> getWorkers(Database const& cx) {
++	return crustaceanManaged<std::vector<ProcessData>>(crustacean_management_all_workers, toCrustacean(cx));
++}
++#else
+ ACTOR Future<std::vector<ProcessData>> getWorkers(Database cx) {
+ 	state Transaction tr(cx);
+ 	loop {
+@@ -1012,7 +1074,13 @@
+ 		}
+ 	}
+ }
++#endif
+ 
++#ifdef CRUSTACEAN
++Future<Optional<ClusterConnectionString>> getConnectionString(Database const& cx) {
++	return crustaceanManaged<Optional<ClusterConnectionString>>(crustacean_council_connection, toCrustacean(cx));
++}
++#else
+ ACTOR Future<Optional<ClusterConnectionString>> getConnectionString(Database cx) {
+ 	state Transaction tr(cx);
+ 	loop {
+@@ -1028,11 +1096,15 @@
+ 		}
+ 	}
+ }
++#endif
+ 
++#ifndef CRUSTACEAN
+ static std::vector<std::string> connectionStrings;
++#endif
+ 
+ namespace {
+ 
++#ifndef CRUSTACEAN
+ ACTOR Future<Optional<ClusterConnectionString>> getClusterConnectionStringFromStorageServer(Transaction* tr) {
+ 
+ 	tr->setOption(FDBTransactionOptions::LOCK_AWARE);
+@@ -1082,6 +1154,7 @@
+ 		return clusterConnectionString;
+ 	}
+ }
++#endif
+ 
+ ACTOR Future<Void> verifyConfigurationDatabaseAlive(Database cx) {
+ 	state Backoff backoff;
+@@ -1109,6 +1182,7 @@
+ 	}
+ }
+ 
++#ifndef CRUSTACEAN
+ ACTOR Future<Void> resetPreviousCoordinatorsKey(Database cx) {
+ 	loop {
+ 		// When the change coordinators transaction succeeds, it uses the
+@@ -1128,9 +1202,31 @@
+ 		}
+ 	}
+ }
++#endif
+ 
+ } // namespace
++
++#ifdef CRUSTACEAN
++Future<Void> crustaceanConfigurationAlive(Database const& cx) {
++	return verifyConfigurationDatabaseAlive(cx);
++}
+ 
++Future<Optional<CoordinatorsResult>> changeQuorumChecker(Transaction* const& tr,
++                                                         ClusterConnectionString* const& conn,
++                                                         std::string const& newName,
++                                                         bool const& disableConfigDB) {
++	return crustaceanManaged<Optional<CoordinatorsResult>>(crustacean_council_reinstate,
++	                                                       toCrustacean(tr->getDatabase()),
++	                                                       toBackupTransaction(tr),
++	                                                       conn,
++	                                                       toCrustacean(StringRef(newName)),
++	                                                       disableConfigDB);
++}
++
++Future<CoordinatorsResult> changeQuorum(Database const& cx, Reference<IQuorumChange> const& change) {
++	return crustaceanManaged<CoordinatorsResult>(crustacean_council_change, toCrustacean(cx), change.getPtr());
++}
++#else
+ ACTOR Future<Optional<CoordinatorsResult>> changeQuorumChecker(Transaction* tr,
+                                                                ClusterConnectionString* conn,
+                                                                std::string newName,
+@@ -1359,6 +1455,7 @@
+ 		}
+ 	}
+ }
++#endif
+ 
+ struct NameQuorumChange final : IQuorumChange {
+ 	std::string newName;
+@@ -1385,9 +1482,21 @@
+ 	                                                           std::vector<NetworkAddress> oldCoordinators,
+ 	                                                           Reference<IClusterConnectionRecord> ccr,
+ 	                                                           CoordinatorsResult& err) override {
++#ifdef CRUSTACEAN
++		return crustaceanDesiredCoordinators(tr, desired, oldCoordinators, ccr, err);
++#else
+ 		return getDesired(Reference<AutoQuorumChange>::addRef(this), tr, oldCoordinators, ccr, &err);
++#endif
+ 	}
+ 
++#ifdef CRUSTACEAN
++	void addDesiredWorkers(std::vector<NetworkAddress>& chosen,
++	                       const std::vector<ProcessData>& workers,
++	                       int desiredCount,
++	                       const std::set<AddressExclusion>& excluded) {
++		crustaceanSpreadCoordinators(chosen, workers, desiredCount, excluded);
++	}
++#else
+ 	ACTOR static Future<int> getRedundancy(AutoQuorumChange* self, Transaction* tr) {
+ 		state Future<Optional<Value>> fStorageReplicas = tr->get("storage_replicas"_sr.withPrefix(configKeysPrefix));
+ 		state Future<Optional<Value>> fLogReplicas = tr->get("log_replicas"_sr.withPrefix(configKeysPrefix));
+@@ -1611,11 +1720,17 @@
+ 			}
+ 		}
+ 	}
++#endif
+ };
+ Reference<IQuorumChange> autoQuorumChange(int desired) {
+ 	return Reference<IQuorumChange>(new AutoQuorumChange(desired));
+ }
+ 
++#ifdef CRUSTACEAN
++Future<Void> excludeServers(Transaction* const& tr, std::vector<AddressExclusion> const& servers, bool const& failed) {
++	return crustaceanExcluded<Void>(crustacean_management_exclude, toBackupTransaction(tr), servers, failed);
++}
++#else
+ ACTOR Future<Void> excludeServers(Transaction* tr, std::vector<AddressExclusion> servers, bool failed) {
+ 	tr->setOption(FDBTransactionOptions::ACCESS_SYSTEM_KEYS);
+ 	tr->setOption(FDBTransactionOptions::PRIORITY_SYSTEM_IMMEDIATE);
+@@ -1648,7 +1763,14 @@
+ 	    .detail("ExclusionUpdated", containNewExclusion);
+ 	return Void();
+ }
++#endif
+ 
++#ifdef CRUSTACEAN
++Future<Void> excludeServers(Database const& cx, std::vector<AddressExclusion> const& servers, bool const& failed) {
++	return crustaceanExcluded<Void>(
++	    crustacean_management_exclude_everywhere, toCrustacean(cx), servers, failed, exclusionRoute(cx));
++}
++#else
+ ACTOR Future<Void> excludeServers(Database cx, std::vector<AddressExclusion> servers, bool failed) {
+ 	if (cx->apiVersionAtLeast(700)) {
+ 		state ReadYourWritesTransaction ryw(cx);
+@@ -1689,8 +1811,20 @@
+ 		}
+ 	}
+ }
++#endif
+ 
+ // excludes localities by setting the keys in api version below 7.0
++#ifdef CRUSTACEAN
++Future<Void> excludeLocalities(Transaction* const& tr,
++                               std::unordered_set<std::string> const& localities,
++                               bool const& failed) {
++	return crustaceanExcludedPlaces<Void>(crustacean_management_exclude,
++	                                      toBackupTransaction(tr),
++	                                      localities,
++	                                      CrustaceanExclusionSubject::Localities,
++	                                      failed);
++}
++#else
+ ACTOR Future<Void> excludeLocalities(Transaction* tr, std::unordered_set<std::string> localities, bool failed) {
+ 	tr->setOption(FDBTransactionOptions::ACCESS_SYSTEM_KEYS);
+ 	tr->setOption(FDBTransactionOptions::PRIORITY_SYSTEM_IMMEDIATE);
+@@ -1722,9 +1856,22 @@
+ 	    .detail("ExclusionUpdated", containNewExclusion);
+ 	return Void();
+ }
++#endif
+ 
+ // Exclude the servers matching the given set of localities from use as state servers.
+ // excludes localities by setting the keys.
++#ifdef CRUSTACEAN
++Future<Void> excludeLocalities(Database const& cx,
++                               std::unordered_set<std::string> const& localities,
++                               bool const& failed) {
++	return crustaceanExcludedPlaces<Void>(crustacean_management_exclude_everywhere,
++	                                      toCrustacean(cx),
++	                                      localities,
++	                                      CrustaceanExclusionSubject::Localities,
++	                                      failed,
++	                                      exclusionRoute(cx));
++}
++#else
+ ACTOR Future<Void> excludeLocalities(Database cx, std::unordered_set<std::string> localities, bool failed) {
+ 	if (cx->apiVersionAtLeast(700)) {
+ 		state ReadYourWritesTransaction ryw(cx);
+@@ -1766,7 +1913,14 @@
+ 		}
+ 	}
+ }
++#endif
+ 
++#ifdef CRUSTACEAN
++Future<Void> includeServers(Database const& cx, std::vector<AddressExclusion> const& servers, bool const& failed) {
++	return crustaceanExcluded<Void>(
++	    crustacean_management_include, toCrustacean(cx), servers, failed, exclusionRoute(cx));
++}
++#else
+ ACTOR Future<Void> includeServers(Database cx, std::vector<AddressExclusion> servers, bool failed) {
+ 	state std::string versionKey = deterministicRandom()->randomUniqueID().toString();
+ 	if (cx->apiVersionAtLeast(700)) {
+@@ -1867,9 +2021,24 @@
+ 		}
+ 	}
+ }
++#endif
+ 
+ // Remove the given localities from the exclusion list.
+ // include localities by clearing the keys.
++#ifdef CRUSTACEAN
++Future<Void> includeLocalities(Database const& cx,
++                               std::vector<std::string> const& localities,
++                               bool const& failed,
++                               bool const& includeAll) {
++	return crustaceanExcludedPlaces<Void>(crustacean_management_include,
++	                                      toCrustacean(cx),
++	                                      localities,
++	                                      includeAll ? CrustaceanExclusionSubject::EveryLocality
++	                                                 : CrustaceanExclusionSubject::Localities,
++	                                      failed,
++	                                      exclusionRoute(cx));
++}
++#else
+ ACTOR Future<Void> includeLocalities(Database cx, std::vector<std::string> localities, bool failed, bool includeAll) {
+ 	state std::string versionKey = deterministicRandom()->randomUniqueID().toString();
+ 	if (cx->apiVersionAtLeast(700)) {
+@@ -1954,7 +2123,17 @@
+ 		}
+ 	}
+ }
++#endif
+ 
++#ifdef CRUSTACEAN
++Future<Void> setClass(Database const& cx, AddressExclusion const& server, ProcessClass const& processClass) {
++	return crustaceanManaged<Void>(
++	    crustacean_management_reassign,
++	    toCrustacean(cx),
++	    toManagementServer(server),
++	    CrustaceanManagementClass{ int16_t(processClass.classType()), int16_t(processClass.classSource()) });
++}
++#else
+ ACTOR Future<Void> setClass(Database cx, AddressExclusion server, ProcessClass processClass) {
+ 	state Transaction tr(cx);
+ 
+@@ -1989,7 +2168,13 @@
+ 		}
+ 	}
+ }
++#endif
+ 
++#ifdef CRUSTACEAN
++Future<std::vector<AddressExclusion>> getExcludedServerList(Transaction* const& tr) {
++	return crustaceanManaged<std::vector<AddressExclusion>>(crustacean_management_servers, toBackupTransaction(tr), 0);
++}
++#else
+ ACTOR Future<std::vector<AddressExclusion>> getExcludedServerList(Transaction* tr) {
+ 	state RangeResult r = wait(tr->getRange(excludedServersKeys, CLIENT_KNOBS->TOO_MANY));
+ 	ASSERT(!r.more && r.size() < CLIENT_KNOBS->TOO_MANY);
+@@ -2003,7 +2188,13 @@
+ 	uniquify(exclusions);
+ 	return exclusions;
+ }
++#endif
+ 
++#ifdef CRUSTACEAN
++Future<std::vector<AddressExclusion>> getExcludedFailedServerList(Transaction* const& tr) {
++	return crustaceanManaged<std::vector<AddressExclusion>>(crustacean_management_servers, toBackupTransaction(tr), 1);
++}
++#else
+ ACTOR Future<std::vector<AddressExclusion>> getExcludedFailedServerList(Transaction* tr) {
+ 	state RangeResult r = wait(tr->getRange(failedServersKeys, CLIENT_KNOBS->TOO_MANY));
+ 	ASSERT(!r.more && r.size() < CLIENT_KNOBS->TOO_MANY);
+@@ -2017,7 +2208,13 @@
+ 	uniquify(exclusions);
+ 	return exclusions;
+ }
++#endif
+ 
++#ifdef CRUSTACEAN
++Future<std::vector<AddressExclusion>> getAllExcludedServers(Transaction* const& tr) {
++	return crustaceanManaged<std::vector<AddressExclusion>>(crustacean_management_all_servers, toBackupTransaction(tr));
++}
++#else
+ ACTOR Future<std::vector<AddressExclusion>> getAllExcludedServers(Transaction* tr) {
+ 	state std::vector<AddressExclusion> exclusions;
+ 	// Request all exclusion based information concurrently.
+@@ -2057,7 +2254,13 @@
+ 	uniquify(exclusions);
+ 	return exclusions;
+ }
++#endif
+ 
++#ifdef CRUSTACEAN
++Future<std::vector<AddressExclusion>> getAllExcludedServers(Database const& cx) {
++	return crustaceanManaged<std::vector<AddressExclusion>>(crustacean_management_all_servers_anywhere, toCrustacean(cx));
++}
++#else
+ ACTOR Future<std::vector<AddressExclusion>> getAllExcludedServers(Database cx) {
+ 	state Transaction tr(cx);
+ 	loop {
+@@ -2072,7 +2275,13 @@
+ 		}
+ 	}
+ }
++#endif
+ 
++#ifdef CRUSTACEAN
++Future<std::vector<std::string>> getExcludedLocalityList(Transaction* const& tr) {
++	return crustaceanManaged<std::vector<std::string>>(crustacean_management_localities, toBackupTransaction(tr), 0);
++}
++#else
+ ACTOR Future<std::vector<std::string>> getExcludedLocalityList(Transaction* tr) {
+ 	state RangeResult r = wait(tr->getRange(excludedLocalityKeys, CLIENT_KNOBS->TOO_MANY));
+ 	ASSERT(!r.more && r.size() < CLIENT_KNOBS->TOO_MANY);
+@@ -2085,7 +2294,13 @@
+ 	uniquify(excludedLocalities);
+ 	return excludedLocalities;
+ }
++#endif
+ 
++#ifdef CRUSTACEAN
++Future<std::vector<std::string>> getExcludedFailedLocalityList(Transaction* const& tr) {
++	return crustaceanManaged<std::vector<std::string>>(crustacean_management_localities, toBackupTransaction(tr), 1);
++}
++#else
+ ACTOR Future<std::vector<std::string>> getExcludedFailedLocalityList(Transaction* tr) {
+ 	state RangeResult r = wait(tr->getRange(failedLocalityKeys, CLIENT_KNOBS->TOO_MANY));
+ 	ASSERT(!r.more && r.size() < CLIENT_KNOBS->TOO_MANY);
+@@ -2098,7 +2313,13 @@
+ 	uniquify(excludedLocalities);
+ 	return excludedLocalities;
+ }
++#endif
+ 
++#ifdef CRUSTACEAN
++Future<std::vector<std::string>> getAllExcludedLocalities(Transaction* const& tr) {
++	return crustaceanManaged<std::vector<std::string>>(crustacean_management_all_localities, toBackupTransaction(tr));
++}
++#else
+ ACTOR Future<std::vector<std::string>> getAllExcludedLocalities(Transaction* tr) {
+ 	state std::vector<std::string> exclusions;
+ 	state Future<std::vector<std::string>> fExcludedLocalities = getExcludedLocalityList(tr);
+@@ -2115,8 +2336,14 @@
+ 	uniquify(exclusions);
+ 	return exclusions;
+ }
++#endif
+ 
+ // Get the list of excluded localities by reading the keys.
++#ifdef CRUSTACEAN
++Future<std::vector<std::string>> getAllExcludedLocalities(Database const& cx) {
++	return crustaceanManaged<std::vector<std::string>>(crustacean_management_all_localities_anywhere, toCrustacean(cx));
++}
++#else
+ ACTOR Future<std::vector<std::string>> getAllExcludedLocalities(Database cx) {
+ 	state Transaction tr(cx);
+ 	loop {
+@@ -2131,6 +2358,7 @@
+ 		}
+ 	}
+ }
++#endif
+ 
+ // Decodes the locality string to a pair of locality prefix and its value.
+ // The prefix could be dcid, processid, machineid, processid.
+@@ -2198,6 +2426,11 @@
+ 	return locality_addresses;
+ }
+ 
++#ifdef CRUSTACEAN
++Future<Void> printHealthyZone(Database const& cx) {
++	return crustaceanManaged<Void>(crustacean_management_announce_zone, toCrustacean(cx));
++}
++#else
+ ACTOR Future<Void> printHealthyZone(Database cx) {
+ 	state Transaction tr(cx);
+ 	loop {
+@@ -2222,7 +2455,14 @@
+ 		}
+ 	}
+ }
++#endif
+ 
++#ifdef CRUSTACEAN
++Future<bool> clearHealthyZone(Database const& cx, bool const& printWarning, bool const& clearSSFailureZoneString) {
++	return crustaceanManaged<bool>(
++	    crustacean_management_end_zone, toCrustacean(cx), printWarning, clearSSFailureZoneString);
++}
++#else
+ ACTOR Future<bool> clearHealthyZone(Database cx, bool printWarning, bool clearSSFailureZoneString) {
+ 	state Transaction tr(cx);
+ 	TraceEvent("ClearHealthyZone").detail("ClearSSFailureZoneString", clearSSFailureZoneString);
+@@ -2249,7 +2489,17 @@
+ 		}
+ 	}
+ }
++#endif
+ 
++#ifdef CRUSTACEAN
++Future<bool> setHealthyZone(Database const& cx,
++                            StringRef const& zoneId,
++                            double const& seconds,
++                            bool const& printWarning) {
++	return crustaceanManaged<bool>(
++	    crustacean_management_begin_zone, toCrustacean(cx), toCrustacean(zoneId), seconds, printWarning);
++}
++#else
+ ACTOR Future<bool> setHealthyZone(Database cx, StringRef zoneId, double seconds, bool printWarning) {
+ 	state Transaction tr(cx);
+ 	TraceEvent("SetHealthyZone").detail("Zone", zoneId).detail("DurationSeconds", seconds);
+@@ -2276,7 +2526,13 @@
+ 		}
+ 	}
+ }
++#endif
+ 
++#ifdef CRUSTACEAN
++Future<int> setDDMode(Database const& cx, int const& mode) {
++	return crustaceanManaged<int>(crustacean_management_set_distribution, toCrustacean(cx), mode);
++}
++#else
+ ACTOR Future<int> setDDMode(Database cx, int mode) {
+ 	state Transaction tr(cx);
+ 	state int oldMode = -1;
+@@ -2323,7 +2579,20 @@
+ 		}
+ 	}
+ }
++#endif
+ 
++#ifdef CRUSTACEAN
++Future<std::set<NetworkAddress>> checkForExcludingServers(Database const& cx,
++                                                          std::vector<AddressExclusion> const& excl,
++                                                          bool const& waitForAllExcluded) {
++	const std::vector<CrustaceanAddress> servers = toManagementAddresses(excl);
++	return crustaceanManaged<std::set<NetworkAddress>>(
++	    crustacean_management_await_exclusion,
++	    toCrustacean(cx),
++	    CrustaceanManagementAddresses{ servers.data(), servers.size() },
++	    waitForAllExcluded);
++}
++#else
+ ACTOR Future<bool> checkForExcludingServersTxActor(ReadYourWritesTransaction* tr,
+                                                    std::set<AddressExclusion>* exclusions,
+                                                    std::set<NetworkAddress>* inProgressExclusion) {
+@@ -2401,6 +2670,7 @@
+ 	}
+ 	return inProgressExclusion;
+ }
++#endif
+ 
+ ACTOR Future<Void> mgmtSnapCreate(Database cx, Standalone<StringRef> snapCmd, UID snapUID) {
+ 	try {
+@@ -2413,6 +2683,11 @@
+ 	}
+ }
+ 
++#ifdef CRUSTACEAN
++Future<Void> waitForFullReplication(Database const& cx) {
++	return crustaceanManaged<Void>(crustacean_management_await_replication, toCrustacean(cx));
++}
++#else
+ ACTOR Future<Void> waitForFullReplication(Database cx) {
+ 	state ReadYourWritesTransaction tr(cx);
+ 	loop {
+@@ -2452,7 +2727,13 @@
+ 		}
+ 	}
+ }
++#endif
+ 
++#ifdef CRUSTACEAN
++Future<Void> timeKeeperSetDisable(Database const& cx) {
++	return crustaceanManaged<Void>(crustacean_management_disable_time_keeper, toCrustacean(cx));
++}
++#else
+ ACTOR Future<Void> timeKeeperSetDisable(Database cx) {
+ 	loop {
+ 		state Transaction tr(cx);
+@@ -2467,7 +2748,14 @@
+ 		}
+ 	}
+ }
++#endif
+ 
++#ifdef CRUSTACEAN
++Future<Void> lockDatabase(Transaction* const& tr, UID const& id) {
++	return crustaceanManaged<Void>(
++	    crustacean_management_change_lock, toBackupTransaction(tr), toManagementId(id), CrustaceanLockChange::Lock);
++}
++#else
+ ACTOR Future<Void> lockDatabase(Transaction* tr, UID id) {
+ 	tr->setOption(FDBTransactionOptions::ACCESS_SYSTEM_KEYS);
+ 	tr->setOption(FDBTransactionOptions::LOCK_AWARE);
+@@ -2488,7 +2776,14 @@
+ 	tr->addWriteConflictRange(normalKeys);
+ 	return Void();
+ }
++#endif
+ 
++#ifdef CRUSTACEAN
++Future<Void> lockDatabase(Reference<ReadYourWritesTransaction> const& tr, UID const& id) {
++	return crustaceanManaged<Void>(
++	    crustacean_management_change_lock, toBackupTransaction(tr), toManagementId(id), CrustaceanLockChange::Lock);
++}
++#else
+ ACTOR Future<Void> lockDatabase(Reference<ReadYourWritesTransaction> tr, UID id) {
+ 	tr->setOption(FDBTransactionOptions::ACCESS_SYSTEM_KEYS);
+ 	tr->setOption(FDBTransactionOptions::LOCK_AWARE);
+@@ -2509,7 +2804,13 @@
+ 	tr->addWriteConflictRange(normalKeys);
+ 	return Void();
+ }
++#endif
+ 
++#ifdef CRUSTACEAN
++Future<Void> lockDatabase(Database const& cx, UID const& id) {
++	return crustaceanManaged<Void>(crustacean_management_lock_database, toCrustacean(cx), toManagementId(id));
++}
++#else
+ ACTOR Future<Void> lockDatabase(Database cx, UID id) {
+ 	state Transaction tr(cx);
+ 	UID debugID = deterministicRandom()->randomUniqueID();
+@@ -2527,7 +2828,14 @@
+ 		}
+ 	}
+ }
++#endif
+ 
++#ifdef CRUSTACEAN
++Future<Void> unlockDatabase(Transaction* const& tr, UID const& id) {
++	return crustaceanManaged<Void>(
++	    crustacean_management_change_lock, toBackupTransaction(tr), toManagementId(id), CrustaceanLockChange::Unlock);
++}
++#else
+ ACTOR Future<Void> unlockDatabase(Transaction* tr, UID id) {
+ 	tr->setOption(FDBTransactionOptions::ACCESS_SYSTEM_KEYS);
+ 	tr->setOption(FDBTransactionOptions::LOCK_AWARE);
+@@ -2544,7 +2852,14 @@
+ 	tr->clear(singleKeyRange(databaseLockedKey));
+ 	return Void();
+ }
++#endif
+ 
++#ifdef CRUSTACEAN
++Future<Void> unlockDatabase(Reference<ReadYourWritesTransaction> const& tr, UID const& id) {
++	return crustaceanManaged<Void>(
++	    crustacean_management_change_lock, toBackupTransaction(tr), toManagementId(id), CrustaceanLockChange::Unlock);
++}
++#else
+ ACTOR Future<Void> unlockDatabase(Reference<ReadYourWritesTransaction> tr, UID id) {
+ 	tr->setOption(FDBTransactionOptions::ACCESS_SYSTEM_KEYS);
+ 	tr->setOption(FDBTransactionOptions::LOCK_AWARE);
+@@ -2561,7 +2876,13 @@
+ 	tr->clear(singleKeyRange(databaseLockedKey));
+ 	return Void();
+ }
++#endif
+ 
++#ifdef CRUSTACEAN
++Future<Void> unlockDatabase(Database const& cx, UID const& id) {
++	return crustaceanManaged<Void>(crustacean_management_unlock_database, toCrustacean(cx), toManagementId(id));
++}
++#else
+ ACTOR Future<Void> unlockDatabase(Database cx, UID id) {
+ 	state Transaction tr(cx);
+ 	loop {
+@@ -2576,7 +2897,14 @@
+ 		}
+ 	}
+ }
++#endif
+ 
++#ifdef CRUSTACEAN
++Future<Void> checkDatabaseLock(Transaction* const& tr, UID const& id) {
++	return crustaceanManaged<Void>(
++	    crustacean_management_change_lock, toBackupTransaction(tr), toManagementId(id), CrustaceanLockChange::Check);
++}
++#else
+ ACTOR Future<Void> checkDatabaseLock(Transaction* tr, UID id) {
+ 	tr->setOption(FDBTransactionOptions::ACCESS_SYSTEM_KEYS);
+ 	tr->setOption(FDBTransactionOptions::LOCK_AWARE);
+@@ -2589,7 +2917,14 @@
+ 
+ 	return Void();
+ }
++#endif
+ 
++#ifdef CRUSTACEAN
++Future<Void> checkDatabaseLock(Reference<ReadYourWritesTransaction> const& tr, UID const& id) {
++	return crustaceanManaged<Void>(
++	    crustacean_management_change_lock, toBackupTransaction(tr), toManagementId(id), CrustaceanLockChange::Check);
++}
++#else
+ ACTOR Future<Void> checkDatabaseLock(Reference<ReadYourWritesTransaction> tr, UID id) {
+ 	tr->setOption(FDBTransactionOptions::ACCESS_SYSTEM_KEYS);
+ 	tr->setOption(FDBTransactionOptions::LOCK_AWARE);
+@@ -2602,7 +2937,17 @@
+ 
+ 	return Void();
+ }
++#endif
+ 
++#ifdef CRUSTACEAN
++Future<Void> updateChangeFeed(Transaction* const& tr,
++                              Key const& rangeID,
++                              ChangeFeedStatus const& status,
++                              KeyRange const& range) {
++	return crustaceanManaged<Void>(
++	    crustacean_management_update_feed, toBackupTransaction(tr), toCrustacean(rangeID), int32_t(status), toManagementSpan(range));
++}
++#else
+ ACTOR Future<Void> updateChangeFeed(Transaction* tr, Key rangeID, ChangeFeedStatus status, KeyRange range) {
+ 	state Key rangeIDKey = rangeID.withPrefix(changeFeedPrefix);
+ 	tr->setOption(FDBTransactionOptions::ACCESS_SYSTEM_KEYS);
+@@ -2637,7 +2982,17 @@
+ 	}
+ 	return Void();
+ }
++#endif
+ 
++#ifdef CRUSTACEAN
++Future<Void> updateChangeFeed(Reference<ReadYourWritesTransaction> const& tr,
++                              Key const& rangeID,
++                              ChangeFeedStatus const& status,
++                              KeyRange const& range) {
++	return crustaceanManaged<Void>(
++	    crustacean_management_update_feed, toBackupTransaction(tr), toCrustacean(rangeID), int32_t(status), toManagementSpan(range));
++}
++#else
+ ACTOR Future<Void> updateChangeFeed(Reference<ReadYourWritesTransaction> tr,
+                                     Key rangeID,
+                                     ChangeFeedStatus status,
+@@ -2675,7 +3030,17 @@
+ 	}
+ 	return Void();
+ }
++#endif
+ 
++#ifdef CRUSTACEAN
++Future<Void> updateChangeFeed(Database const& cx,
++                              Key const& rangeID,
++                              ChangeFeedStatus const& status,
++                              KeyRange const& range) {
++	return crustaceanManaged<Void>(
++	    crustacean_management_update_feed_everywhere, toCrustacean(cx), toCrustacean(rangeID), int32_t(status), toManagementSpan(range));
++}
++#else
+ ACTOR Future<Void> updateChangeFeed(Database cx, Key rangeID, ChangeFeedStatus status, KeyRange range) {
+ 	state Transaction tr(cx);
+ 	loop {
+@@ -2688,7 +3053,13 @@
+ 		}
+ 	}
+ }
++#endif
+ 
++#ifdef CRUSTACEAN
++Future<Void> advanceVersion(Database const& cx, Version const& v) {
++	return crustaceanManaged<Void>(crustacean_management_advance, toCrustacean(cx), v);
++}
++#else
+ ACTOR Future<Void> advanceVersion(Database cx, Version v) {
+ 	state Transaction tr(cx);
+ 	loop {
+@@ -2708,7 +3079,13 @@
+ 		}
+ 	}
+ }
++#endif
+ 
++#ifdef CRUSTACEAN
++Future<Void> forceRecovery(Reference<IClusterConnectionRecord> const& clusterFile, Key const& dcId) {
++	return crustaceanForceRecovery(clusterFile, dcId);
++}
++#else
+ ACTOR Future<Void> forceRecovery(Reference<IClusterConnectionRecord> clusterFile, Key dcId) {
+ 	state Reference<AsyncVar<Optional<ClusterInterface>>> clusterInterface(new AsyncVar<Optional<ClusterInterface>>);
+ 	state Future<Void> leaderMon = monitorLeader<ClusterInterface>(clusterFile, clusterInterface);
+@@ -2725,7 +3102,17 @@
+ 		}
+ 	}
+ }
++#endif
+ 
++#ifdef CRUSTACEAN
++Future<UID> auditStorage(Reference<IClusterConnectionRecord> const& clusterFile,
++                         KeyRange const& range,
++                         AuditType const& type,
++                         KeyValueStoreType const& engineType,
++                         double const& timeoutSeconds) {
++	return crustaceanAudit(clusterFile, range, type, engineType, timeoutSeconds);
++}
++#else
+ ACTOR Future<UID> auditStorage(Reference<IClusterConnectionRecord> clusterFile,
+                                KeyRange range,
+                                AuditType type,
+@@ -2758,7 +3145,16 @@
+ 
+ 	return auditId;
+ }
++#endif
+ 
++#ifdef CRUSTACEAN
++Future<UID> cancelAuditStorage(Reference<IClusterConnectionRecord> const& clusterFile,
++                               AuditType const& type,
++                               UID const& auditId,
++                               double const& timeoutSeconds) {
++	return crustaceanCancelAudit(clusterFile, type, auditId, timeoutSeconds);
++}
++#else
+ ACTOR Future<UID> cancelAuditStorage(Reference<IClusterConnectionRecord> clusterFile,
+                                      AuditType type,
+                                      UID auditId,
+@@ -2791,7 +3187,13 @@
+ 
+ 	return auditId;
+ }
++#endif
+ 
++#ifdef CRUSTACEAN
++Future<Void> waitForPrimaryDC(Database const& cx, StringRef const& dcId) {
++	return crustaceanManaged<Void>(crustacean_management_reach_primary, toCrustacean(cx), toCrustacean(dcId));
++}
++#else
+ ACTOR Future<Void> waitForPrimaryDC(Database cx, StringRef dcId) {
+ 	state ReadYourWritesTransaction tr(cx);
+ 
+@@ -2812,6 +3214,7 @@
+ 		}
+ 	}
+ }
++#endif
+ 
+ json_spirit::Value_type normJSONType(json_spirit::Value_type type) {
+ 	if (type == json_spirit::int_type)
+@@ -2830,6 +3233,7 @@
+ 	}
+ }
+ 
++#ifdef CRUSTACEAN
+ bool schemaMatch(json_spirit::mValue const& schemaValue,
+                  json_spirit::mValue const& resultValue,
+                  std::string& errorStr,
+@@ -2837,6 +3241,20 @@
+                  bool checkCoverage,
+                  std::string path,
+                  std::string schemaPath) {
++	return crustaceanMatchesSchema(
++	    schemaValue, resultValue, errorStr, sev, checkCoverage ? &schemaCoverage : nullptr, path, schemaPath);
++}
++#define schemaMatch crustaceanSchemaTwin
++#define schemaCoverage crustaceanCoverTwin
++#endif
++#if !defined(CRUSTACEAN) || defined(CRUSTACEAN_SHADOW)
++bool schemaMatch(json_spirit::mValue const& schemaValue,
++                 json_spirit::mValue const& resultValue,
++                 std::string& errorStr,
++                 Severity sev,
++                 bool checkCoverage,
++                 std::string path,
++                 std::string schemaPath) {
+ 	// Returns true if everything in `result` is permitted by `schema`
+ 	bool ok = true;
+ 
+@@ -2979,6 +3397,9 @@
+ 		throw unknown_error();
+ 	}
+ }
++#endif
++#undef schemaMatch
++#undef schemaCoverage
+ 
+ std::string ManagementAPI::generateErrorMessage(const CoordinatorsResult& res) {
+ 	// Note: the error message here should not be changed if possible

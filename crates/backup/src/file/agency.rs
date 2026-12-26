@@ -4,7 +4,7 @@ use crustacean_core::{error::ErrorCode, version::Version};
 use crustacean_runtime::{event::Severity, fault::Fault, host::Host};
 
 use crate::{
-    database::{Database, Dialect, Privilege, Transaction, persevere},
+    database::{Attempt, Database, Dialect, Privilege, Transaction, persevere},
     file::{
         depot::{ACCESS, Depot, Shop},
         legacy::abort_claim,
@@ -193,7 +193,10 @@ pub async fn wait_for_backup<D: Database>(
     while let Look::Changed = look {
         let transaction = database.begin(Dialect::ReadsItsWrites);
         claim_access(&transaction)?;
-        look = match observe(&transaction, tag, awaited, inquiry).await {
+        look = match Attempt::on(&transaction)
+            .settle(observe(&transaction, tag, awaited, inquiry))
+            .await
+        {
             Ok(look) => look,
             Err(fault) => {
                 transaction.recover(fault).await?;

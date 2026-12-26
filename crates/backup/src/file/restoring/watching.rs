@@ -4,7 +4,7 @@ use crustacean_runtime::{event::Severity, fault::Fault, host::Host, priority::Pr
 use futures::future::{Either, select};
 
 use crate::{
-    database::{Database, Dialect, Privilege, Transaction},
+    database::{Attempt, Database, Dialect, Privilege, Transaction},
     file::{
         depot::{ACCESS, Depot, Shop},
         records::{Mishap, RESTORE_AGENT, claim_of},
@@ -40,7 +40,10 @@ pub async fn wait_for_restore<D: Depot>(
     let mut look = Look::Changed;
     while let Look::Changed = look {
         let transaction = database.begin(Dialect::ReadsItsWrites);
-        look = match observe(shop, &transaction, tag, reporting).await {
+        look = match Attempt::on(&transaction)
+            .settle(observe(shop, &transaction, tag, reporting))
+            .await
+        {
             Ok(look) => look,
             Err(fault) => {
                 transaction.recover(fault).await?;

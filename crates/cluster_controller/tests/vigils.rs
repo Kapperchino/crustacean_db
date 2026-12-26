@@ -70,6 +70,7 @@ enum Entry {
     Reassigned(Option<Bytes>, Assignment),
     Reconsidered,
     Published(Vec<Chapter>),
+    Released,
     Displayed(Vec<Row>, Vec<Row>),
     GranulesSet(Granules),
     RestorationSet(Restoration),
@@ -162,10 +163,20 @@ impl Roll for Desk {
     }
 }
 
+struct Edition(Desk);
+
+impl Drop for Edition {
+    fn drop(&mut self) {
+        self.0.enter(Entry::Released);
+    }
+}
+
 impl SettingsDesk for Desk {
-    fn publish(&self, history: &[Chapter]) -> Result<(), Fault> {
+    type Edition = Edition;
+
+    fn publish(&self, history: &[Chapter]) -> Result<Edition, Fault> {
         self.enter(Entry::Published(history.to_vec()));
-        Ok(())
+        Ok(Edition(self.clone()))
     }
 }
 
@@ -447,7 +458,7 @@ fn published(archive: Archive) -> Vec<Chapter> {
     let desk = Desk::over(archive.with(SETTINGS_VERSION, b"v"));
     cancelled(watch_settings(desk.clone()));
     match desk.journal().as_slice() {
-        [Entry::Published(history)] => history.clone(),
+        [Entry::Published(history), Entry::Released] => history.clone(),
         other => panic!("one publication expected, not {other:?}"),
     }
 }
@@ -480,6 +491,23 @@ fn the_first_change_of_a_history_only_carries_its_version() {
             .iter()
             .all(|known| [&history, &refresh].contains(&known))
     );
+}
+
+#[test]
+fn a_publication_is_held_until_the_next_one_or_the_next_change() {
+    let archive = archive(0).with(SETTINGS_VERSION, b"v");
+    let archive = archive.with(&change(5), &contents(PROTOCOL + 1));
+    let desk = Desk::over(archive.conflicting(1).changing(2));
+    cancelled(watch_settings(desk.clone()));
+    let refresh = || {
+        Entry::Published(vec![Chapter {
+            version: Version(i64::MAX),
+            changes: None,
+        }])
+    };
+    let retried = [refresh(), refresh(), Entry::Released];
+    let changed = [Entry::Released, refresh(), Entry::Released];
+    assert_eq!(desk.journal(), [retried, changed].concat());
 }
 
 #[test]

@@ -1,0 +1,933 @@
+--- x/fdbclient/SpecialKeySpace.actor.cpp
++++ x/fdbclient/SpecialKeySpace.actor.cpp
+@@ -39,12 +39,16 @@
+ #include "flow/UnitTest.h"
+ #include "fdbclient/ManagementAPI.actor.h"
+ #include "fdbclient/StatusClient.h"
++#ifdef CRUSTACEAN
++#include "CrustaceanSpecialKeys.h"
++#endif
+ #include "flow/actorcompiler.h" // This must be the last #include.
+ 
+ namespace {
+ const std::string kTracingTransactionIdKey = "transaction_id";
+ const std::string kTracingTokenKey = "token";
+ 
++#ifndef CRUSTACEAN
+ static bool isAlphaNumeric(const std::string& key) {
+ 	// [A-Za-z0-9_]+
+ 	if (!key.size())
+@@ -55,6 +59,7 @@
+ 	}
+ 	return true;
+ }
++#endif
+ } // namespace
+ 
+ std::unordered_map<SpecialKeySpace::MODULE, KeyRange> SpecialKeySpace::moduleToBoundary = {
+@@ -125,6 +130,7 @@
+ // The cache object is used to cache the first read result from the rpc call during the key resolution,
+ // then when we need to do key resolution or result filtering,
+ // we, instead of rpc call, read from this cache object have consistent results
++#ifndef CRUSTACEAN
+ ACTOR Future<Void> moveKeySelectorOverRangeActor(const SpecialKeyRangeReadImpl* skrImpl,
+                                                  ReadYourWritesTransaction* ryw,
+                                                  KeySelector* ks,
+@@ -204,6 +210,7 @@
+ 	    .detail("SpecialKeyRangeEnd", skrImpl->getKeyRange().end);
+ 	return Void();
+ }
++#endif
+ 
+ // This function will normalize the given KeySelector to a standard KeySelector:
+ // orEqual == false && offset == 1 (Standard form)
+@@ -213,6 +220,7 @@
+ // to maintain; Thus, separate each part to make the code easy to understand and more compact
+ // Boundary is the range of the legal key space, which, by default is the range of the module
+ // And (\xff\xff, \xff\xff\xff) if SPECIAL_KEY_SPACE_RELAXED is turned on
++#ifndef CRUSTACEAN
+ ACTOR Future<Void> normalizeKeySelectorActor(SpecialKeySpace* sks,
+                                              ReadYourWritesTransaction* ryw,
+                                              KeySelector* ks,
+@@ -263,6 +271,7 @@
+ 	}
+ 	return Void();
+ }
++#endif
+ 
+ SpecialKeySpace::SpecialKeySpace(KeyRef spaceStartKey, KeyRef spaceEndKey, bool testOnly)
+   : readImpls(nullptr, spaceEndKey),
+@@ -292,6 +301,7 @@
+ 	}
+ }
+ 
++#ifndef CRUSTACEAN
+ ACTOR Future<RangeResult> SpecialKeySpace::checkRYWValid(SpecialKeySpace* sks,
+                                                          ReadYourWritesTransaction* ryw,
+                                                          KeySelector begin,
+@@ -446,6 +456,7 @@
+ 	}
+ 	return result;
+ }
++#endif
+ 
+ Future<RangeResult> SpecialKeySpace::getRange(ReadYourWritesTransaction* ryw,
+                                               KeySelector begin,
+@@ -468,7 +479,11 @@
+ 		return RangeResult();
+ 	}
+ 
++#ifdef CRUSTACEAN
++	return crustaceanSpecialRange(this, ryw, begin, end, limits, reverse);
++#else
+ 	return checkRYWValid(this, ryw, begin, end, limits, reverse);
++#endif
+ }
+ 
+ ACTOR Future<Optional<Value>> SpecialKeySpace::getActor(SpecialKeySpace* sks,
+@@ -493,6 +508,9 @@
+ }
+ 
+ void SpecialKeySpace::set(ReadYourWritesTransaction* ryw, const KeyRef& key, const ValueRef& value) {
++#ifdef CRUSTACEAN
++	crustaceanSpecialWriter(this, ryw, key, value)->set(ryw, key, value);
++#else
+ 	if (!ryw->specialKeySpaceChangeConfiguration())
+ 		throw special_keys_write_disabled();
+ 	auto impl = writeImpls[key];
+@@ -506,9 +524,15 @@
+ 		throw illegal_tenant_access();
+ 	}
+ 	return impl->set(ryw, key, value);
++#endif
+ }
+ 
+ void SpecialKeySpace::clear(ReadYourWritesTransaction* ryw, const KeyRangeRef& range) {
++#ifdef CRUSTACEAN
++	if (auto impl = crustaceanSpecialWriter(this, ryw, range)) {
++		impl->clear(ryw, range);
++	}
++#else
+ 	if (!ryw->specialKeySpaceChangeConfiguration())
+ 		throw special_keys_write_disabled();
+ 	if (range.empty())
+@@ -526,9 +550,13 @@
+ 		throw illegal_tenant_access();
+ 	}
+ 	return begin->clear(ryw, range);
++#endif
+ }
+ 
+ void SpecialKeySpace::clear(ReadYourWritesTransaction* ryw, const KeyRef& key) {
++#ifdef CRUSTACEAN
++	crustaceanSpecialWriter(this, ryw, key)->clear(ryw, key);
++#else
+ 	if (!ryw->specialKeySpaceChangeConfiguration())
+ 		throw special_keys_write_disabled();
+ 	auto impl = writeImpls[key];
+@@ -538,6 +566,7 @@
+ 		throw illegal_tenant_access();
+ 	}
+ 	return impl->clear(ryw, key);
++#endif
+ }
+ 
+ bool validateSnakeCaseNaming(const KeyRef& k) {
+@@ -606,6 +635,7 @@
+ 	return KeyRangeRef(begin->value()->decode(kr.begin), begin->value()->decode(kr.end));
+ }
+ 
++#ifndef CRUSTACEAN
+ ACTOR Future<Void> commitActor(SpecialKeySpace* sks, ReadYourWritesTransaction* ryw) {
+ 	state RangeMap<Key, std::pair<bool, Optional<Value>>, KeyRangeRef>::Ranges ranges =
+ 	    ryw->getSpecialKeySpaceWriteMap().containedRanges(specialKeys);
+@@ -646,9 +676,14 @@
+ 	}
+ 	return Void();
+ }
++#endif
+ 
+ Future<Void> SpecialKeySpace::commit(ReadYourWritesTransaction* ryw) {
++#ifdef CRUSTACEAN
++	return crustaceanSpecialCommit(this, ryw);
++#else
+ 	return commitActor(this, ryw);
++#endif
+ }
+ 
+ // For SKSCTestRWImpl and SKSCTestAsyncReadImpl
+@@ -728,6 +763,7 @@
+ 	return result;
+ }
+ 
++#ifndef CRUSTACEAN
+ ACTOR Future<RangeResult> ddMetricsGetRangeActor(ReadYourWritesTransaction* ryw, KeyRangeRef kr) {
+ 	loop {
+ 		try {
+@@ -760,13 +796,18 @@
+ 		}
+ 	}
+ }
++#endif
+ 
+ DDStatsRangeImpl::DDStatsRangeImpl(KeyRangeRef kr) : SpecialKeyRangeAsyncImpl(kr) {}
+ 
+ Future<RangeResult> DDStatsRangeImpl::getRange(ReadYourWritesTransaction* ryw,
+                                                KeyRangeRef kr,
+                                                GetRangeLimits limitsHint) const {
++#ifdef CRUSTACEAN
++	return crustaceanModuleRange(CrustaceanSpecialModule::ShardMetrics, ryw, kr);
++#else
+ 	return ddMetricsGetRangeActor(ryw, kr);
++#endif
+ }
+ 
+ Key SpecialKeySpace::getManagementApiCommandOptionSpecialKey(const std::string& command, const std::string& option) {
+@@ -781,6 +822,9 @@
+ Future<RangeResult> ManagementCommandsOptionsImpl::getRange(ReadYourWritesTransaction* ryw,
+                                                             KeyRangeRef kr,
+                                                             GetRangeLimits limitsHint) const {
++#ifdef CRUSTACEAN
++	return crustaceanModuleRange(CrustaceanSpecialModule::Options, ryw, kr);
++#else
+ 	RangeResult result;
+ 	// Since we only have limit number of options, a brute force loop here is enough
+ 	for (const auto& option : SpecialKeySpace::getManagementApiOptionsSet()) {
+@@ -793,6 +837,7 @@
+ 		}
+ 	}
+ 	return result;
++#endif
+ }
+ 
+ void ManagementCommandsOptionsImpl::set(ReadYourWritesTransaction* ryw, const KeyRef& key, const ValueRef& value) {
+@@ -827,6 +872,9 @@
+ 	// "res" is the read result regardless of your writes, if ryw disabled, return immediately
+ 	if (ryw->readYourWritesDisabled())
+ 		return res;
++#ifdef CRUSTACEAN
++	return crustaceanSpecialOverlay(ryw, kr, res);
++#else
+ 	// If ryw enabled, we update it with writes from the transaction
+ 	RangeResult result;
+ 	RangeMap<Key, std::pair<bool, Optional<Value>>, KeyRangeRef>::Ranges ranges =
+@@ -870,9 +918,11 @@
+ 		}
+ 	}
+ 	return result;
++#endif
+ }
+ 
+ // read from those readwrite modules in which special keys have one-to-one mapping with real persisted keys
++#ifndef CRUSTACEAN
+ ACTOR Future<RangeResult> rwModuleWithMappingGetRangeActor(ReadYourWritesTransaction* ryw,
+                                                            const SpecialKeyRangeRWImpl* impl,
+                                                            KeyRangeRef kr) {
+@@ -884,14 +934,19 @@
+ 		result.push_back_deep(result.arena(), KeyValueRef(impl->encode(kv.key), kv.value));
+ 	return rywGetRange(ryw, kr, result);
+ }
++#endif
+ 
+ ExcludeServersRangeImpl::ExcludeServersRangeImpl(KeyRangeRef kr) : SpecialKeyRangeRWImpl(kr) {}
+ 
+ Future<RangeResult> ExcludeServersRangeImpl::getRange(ReadYourWritesTransaction* ryw,
+                                                       KeyRangeRef kr,
+                                                       GetRangeLimits limitsHint) const {
++#ifdef CRUSTACEAN
++	return crustaceanModuleRange(CrustaceanSpecialModule::ExcludedServers, ryw, kr);
++#else
+ 	ryw->setOption(FDBTransactionOptions::RAW_ACCESS);
+ 	return rwModuleWithMappingGetRangeActor(ryw, this, kr);
++#endif
+ }
+ 
+ void ExcludeServersRangeImpl::set(ReadYourWritesTransaction* ryw, const KeyRef& key, const ValueRef& value) {
+@@ -909,6 +964,7 @@
+ 	    .withPrefix(SpecialKeySpace::getModuleRange(SpecialKeySpace::MODULE::MANAGEMENT).begin);
+ }
+ 
++#ifndef CRUSTACEAN
+ bool parseNetWorkAddrFromKeys(ReadYourWritesTransaction* ryw,
+                               bool failed,
+                               std::vector<AddressExclusion>& addresses,
+@@ -943,7 +999,9 @@
+ 	}
+ 	return true;
+ }
++#endif
+ 
++#ifndef CRUSTACEAN
+ ACTOR Future<bool> checkExclusion(Database db,
+                                   std::vector<AddressExclusion> addresses,
+                                   std::set<AddressExclusion> exclusions,
+@@ -1169,7 +1227,9 @@
+ 
+ 	return true;
+ }
++#endif
+ 
++#ifndef CRUSTACEAN
+ void includeServers(ReadYourWritesTransaction* ryw) {
+ 	ryw->setOption(FDBTransactionOptions::PRIORITY_SYSTEM_IMMEDIATE);
+ 	ryw->setOption(FDBTransactionOptions::LOCK_AWARE);
+@@ -1206,7 +1266,9 @@
+ 		++iter;
+ 	}
+ }
++#endif
+ 
++#ifndef CRUSTACEAN
+ ACTOR Future<Optional<std::string>> excludeCommitActor(ReadYourWritesTransaction* ryw, bool failed) {
+ 	// parse network addresses
+ 	state Optional<std::string> result;
+@@ -1230,9 +1292,14 @@
+ 
+ 	return result;
+ }
++#endif
+ 
+ Future<Optional<std::string>> ExcludeServersRangeImpl::commit(ReadYourWritesTransaction* ryw) {
++#ifdef CRUSTACEAN
++	return crustaceanModuleCommit(CrustaceanSpecialModule::ExcludedServers, ryw);
++#else
+ 	return excludeCommitActor(ryw, false);
++#endif
+ }
+ 
+ FailedServersRangeImpl::FailedServersRangeImpl(KeyRangeRef kr) : SpecialKeyRangeRWImpl(kr) {}
+@@ -1240,8 +1307,12 @@
+ Future<RangeResult> FailedServersRangeImpl::getRange(ReadYourWritesTransaction* ryw,
+                                                      KeyRangeRef kr,
+                                                      GetRangeLimits limitsHint) const {
++#ifdef CRUSTACEAN
++	return crustaceanModuleRange(CrustaceanSpecialModule::FailedServers, ryw, kr);
++#else
+ 	ryw->setOption(FDBTransactionOptions::RAW_ACCESS);
+ 	return rwModuleWithMappingGetRangeActor(ryw, this, kr);
++#endif
+ }
+ 
+ void FailedServersRangeImpl::set(ReadYourWritesTransaction* ryw, const KeyRef& key, const ValueRef& value) {
+@@ -1260,9 +1331,14 @@
+ }
+ 
+ Future<Optional<std::string>> FailedServersRangeImpl::commit(ReadYourWritesTransaction* ryw) {
++#ifdef CRUSTACEAN
++	return crustaceanModuleCommit(CrustaceanSpecialModule::FailedServers, ryw);
++#else
+ 	return excludeCommitActor(ryw, true);
++#endif
+ }
+ 
++#ifndef CRUSTACEAN
+ ACTOR Future<RangeResult> ExclusionInProgressActor(ReadYourWritesTransaction* ryw, KeyRef prefix, KeyRangeRef kr) {
+ 	state RangeResult result;
+ 	state Transaction& tr = ryw->getTransaction();
+@@ -1353,15 +1429,21 @@
+ 
+ 	return result;
+ }
++#endif
+ 
+ ExclusionInProgressRangeImpl::ExclusionInProgressRangeImpl(KeyRangeRef kr) : SpecialKeyRangeAsyncImpl(kr) {}
+ 
+ Future<RangeResult> ExclusionInProgressRangeImpl::getRange(ReadYourWritesTransaction* ryw,
+                                                            KeyRangeRef kr,
+                                                            GetRangeLimits limitsHint) const {
++#ifdef CRUSTACEAN
++	return crustaceanModuleRange(CrustaceanSpecialModule::ExclusionInProgress, ryw, kr);
++#else
+ 	return ExclusionInProgressActor(ryw, getKeyRange().begin, kr);
++#endif
+ }
+ 
++#ifndef CRUSTACEAN
+ ACTOR Future<RangeResult> getProcessClassActor(ReadYourWritesTransaction* ryw, KeyRef prefix, KeyRangeRef kr) {
+ 	ryw->setOption(FDBTransactionOptions::RAW_ACCESS);
+ 	std::vector<ProcessData> _workers = wait(getWorkers(&ryw->getTransaction()));
+@@ -1387,7 +1469,9 @@
+ 	}
+ 	return rywGetRange(ryw, kr, result);
+ }
++#endif
+ 
++#ifndef CRUSTACEAN
+ ACTOR Future<Optional<std::string>> processClassCommitActor(ReadYourWritesTransaction* ryw, KeyRangeRef range) {
+ 	// enable related options
+ 	ryw->setOption(FDBTransactionOptions::PRIORITY_SYSTEM_IMMEDIATE);
+@@ -1428,16 +1512,24 @@
+ 	}
+ 	return Optional<std::string>();
+ }
++#endif
+ 
+ ProcessClassRangeImpl::ProcessClassRangeImpl(KeyRangeRef kr) : SpecialKeyRangeRWImpl(kr) {}
+ 
+ Future<RangeResult> ProcessClassRangeImpl::getRange(ReadYourWritesTransaction* ryw,
+                                                     KeyRangeRef kr,
+                                                     GetRangeLimits limitsHint) const {
++#ifdef CRUSTACEAN
++	return crustaceanModuleRange(CrustaceanSpecialModule::ProcessClass, ryw, kr);
++#else
+ 	return getProcessClassActor(ryw, getKeyRange().begin, kr);
++#endif
+ }
+ 
+ Future<Optional<std::string>> ProcessClassRangeImpl::commit(ReadYourWritesTransaction* ryw) {
++#ifdef CRUSTACEAN
++	return crustaceanModuleCommit(CrustaceanSpecialModule::ProcessClass, ryw);
++#else
+ 	// Validate network address and process class type
+ 	Optional<std::string> errorMsg;
+ 	auto ranges = ryw->getSpecialKeySpaceWriteMap().containedRanges(getKeyRange());
+@@ -1468,6 +1560,7 @@
+ 		++iter;
+ 	}
+ 	return processClassCommitActor(ryw, getKeyRange());
++#endif
+ }
+ 
+ void throwSpecialKeyApiFailure(ReadYourWritesTransaction* ryw, std::string command, std::string message) {
+@@ -1485,6 +1578,7 @@
+ 	    ryw, "setclass", "Clear range operation is meaningless thus forbidden for setclass");
+ }
+ 
++#ifndef CRUSTACEAN
+ ACTOR Future<RangeResult> getProcessClassSourceActor(ReadYourWritesTransaction* ryw, KeyRef prefix, KeyRangeRef kr) {
+ 	ryw->setOption(FDBTransactionOptions::RAW_ACCESS);
+ 	std::vector<ProcessData> _workers = wait(getWorkers(&ryw->getTransaction()));
+@@ -1512,15 +1606,21 @@
+ 	}
+ 	return result;
+ }
++#endif
+ 
+ ProcessClassSourceRangeImpl::ProcessClassSourceRangeImpl(KeyRangeRef kr) : SpecialKeyRangeReadImpl(kr) {}
+ 
+ Future<RangeResult> ProcessClassSourceRangeImpl::getRange(ReadYourWritesTransaction* ryw,
+                                                           KeyRangeRef kr,
+                                                           GetRangeLimits limitsHint) const {
++#ifdef CRUSTACEAN
++	return crustaceanModuleRange(CrustaceanSpecialModule::ProcessClassSource, ryw, kr);
++#else
+ 	return getProcessClassSourceActor(ryw, getKeyRange().begin, kr);
++#endif
+ }
+ 
++#ifndef CRUSTACEAN
+ ACTOR Future<RangeResult> getLockedKeyActor(ReadYourWritesTransaction* ryw, KeyRangeRef kr) {
+ 	ryw->getTransaction().setOption(FDBTransactionOptions::LOCK_AWARE);
+ 	ryw->getTransaction().setOption(FDBTransactionOptions::RAW_ACCESS);
+@@ -1532,12 +1632,17 @@
+ 	}
+ 	return result;
+ }
++#endif
+ 
+ LockDatabaseImpl::LockDatabaseImpl(KeyRangeRef kr) : SpecialKeyRangeRWImpl(kr) {}
+ 
+ Future<RangeResult> LockDatabaseImpl::getRange(ReadYourWritesTransaction* ryw,
+                                                KeyRangeRef kr,
+                                                GetRangeLimits limitsHint) const {
++#ifdef CRUSTACEAN
++	ASSERT(kr == getKeyRange());
++	return crustaceanModuleRange(CrustaceanSpecialModule::Lock, ryw, kr);
++#else
+ 	// single key range, the queried range should always be the same as the underlying range
+ 	ASSERT(kr == getKeyRange());
+ 	auto lockEntry = ryw->getSpecialKeySpaceWriteMap()[SpecialKeySpace::getManagementApiCommandPrefix("lock")];
+@@ -1551,8 +1656,10 @@
+ 	} else {
+ 		return getLockedKeyActor(ryw, kr);
+ 	}
++#endif
+ }
+ 
++#ifndef CRUSTACEAN
+ ACTOR Future<Optional<std::string>> lockDatabaseCommitActor(ReadYourWritesTransaction* ryw, UID uid) {
+ 	state Optional<std::string> msg;
+ 	ryw->getTransaction().setOption(FDBTransactionOptions::LOCK_AWARE);
+@@ -1574,7 +1681,9 @@
+ 
+ 	return msg;
+ }
++#endif
+ 
++#ifndef CRUSTACEAN
+ ACTOR Future<Optional<std::string>> unlockDatabaseCommitActor(ReadYourWritesTransaction* ryw) {
+ 	ryw->getTransaction().setOption(FDBTransactionOptions::LOCK_AWARE);
+ 	ryw->getTransaction().setOption(FDBTransactionOptions::RAW_ACCESS);
+@@ -1584,8 +1693,12 @@
+ 	}
+ 	return Optional<std::string>();
+ }
++#endif
+ 
+ Future<Optional<std::string>> LockDatabaseImpl::commit(ReadYourWritesTransaction* ryw) {
++#ifdef CRUSTACEAN
++	return crustaceanModuleCommit(CrustaceanSpecialModule::Lock, ryw);
++#else
+ 	auto lockId = ryw->getSpecialKeySpaceWriteMap()[SpecialKeySpace::getManagementApiCommandPrefix("lock")].second;
+ 	if (lockId.present()) {
+ 		std::string uidStr = lockId.get().toString();
+@@ -1600,8 +1713,10 @@
+ 	} else {
+ 		return unlockDatabaseCommitActor(ryw);
+ 	}
++#endif
+ }
+ 
++#ifndef CRUSTACEAN
+ ACTOR Future<RangeResult> getConsistencyCheckKeyActor(ReadYourWritesTransaction* ryw, KeyRangeRef kr) {
+ 	ryw->getTransaction().setOption(FDBTransactionOptions::LOCK_AWARE);
+ 	ryw->getTransaction().setOption(FDBTransactionOptions::RAW_ACCESS);
+@@ -1614,12 +1729,17 @@
+ 	}
+ 	return result;
+ }
++#endif
+ 
+ ConsistencyCheckImpl::ConsistencyCheckImpl(KeyRangeRef kr) : SpecialKeyRangeRWImpl(kr) {}
+ 
+ Future<RangeResult> ConsistencyCheckImpl::getRange(ReadYourWritesTransaction* ryw,
+                                                    KeyRangeRef kr,
+                                                    GetRangeLimits limitsHint) const {
++#ifdef CRUSTACEAN
++	ASSERT(kr == getKeyRange());
++	return crustaceanModuleRange(CrustaceanSpecialModule::ConsistencyCheck, ryw, kr);
++#else
+ 	// single key range, the queried range should always be the same as the underlying range
+ 	ASSERT(kr == getKeyRange());
+ 	auto entry = ryw->getSpecialKeySpaceWriteMap()[SpecialKeySpace::getManagementApiCommandPrefix("consistencycheck")];
+@@ -1633,9 +1753,13 @@
+ 	} else {
+ 		return getConsistencyCheckKeyActor(ryw, kr);
+ 	}
++#endif
+ }
+ 
+ Future<Optional<std::string>> ConsistencyCheckImpl::commit(ReadYourWritesTransaction* ryw) {
++#ifdef CRUSTACEAN
++	return crustaceanModuleCommit(CrustaceanSpecialModule::ConsistencyCheck, ryw);
++#else
+ 	auto entry =
+ 	    ryw->getSpecialKeySpaceWriteMap()[SpecialKeySpace::getManagementApiCommandPrefix("consistencycheck")].second;
+ 	ryw->getTransaction().setOption(FDBTransactionOptions::PRIORITY_SYSTEM_IMMEDIATE);
+@@ -1644,6 +1768,7 @@
+ 	ryw->getTransaction().set(fdbShouldConsistencyCheckBeSuspended,
+ 	                          BinaryWriter::toValue(entry.present(), Unversioned()));
+ 	return Optional<std::string>();
++#endif
+ }
+ 
+ GlobalConfigImpl::GlobalConfigImpl(KeyRangeRef kr) : SpecialKeyRangeRWImpl(kr) {}
+@@ -1655,6 +1780,9 @@
+ Future<RangeResult> GlobalConfigImpl::getRange(ReadYourWritesTransaction* ryw,
+                                                KeyRangeRef kr,
+                                                GetRangeLimits limitsHint) const {
++#ifdef CRUSTACEAN
++	return crustaceanModuleRange(CrustaceanSpecialModule::GlobalConfiguration, ryw, kr);
++#else
+ 	RangeResult result;
+ 	KeyRangeRef modified =
+ 	    KeyRangeRef(kr.begin.removePrefix(getKeyRange().begin), kr.end.removePrefix(getKeyRange().begin));
+@@ -1684,6 +1812,7 @@
+ 	}
+ 
+ 	return result;
++#endif
+ }
+ 
+ // Marks the key for insertion into global configuration.
+@@ -1694,6 +1823,7 @@
+ // Writes global configuration changes to durable memory. Also writes the
+ // changes made in the transaction to a recent history set, and updates the
+ // latest version which the global configuration was updated at.
++#ifndef CRUSTACEAN
+ ACTOR Future<Optional<std::string>> globalConfigCommitActor(GlobalConfigImpl* globalConfig,
+                                                             ReadYourWritesTransaction* ryw) {
+ 	state Transaction& tr = ryw->getTransaction();
+@@ -1737,10 +1867,15 @@
+ 
+ 	return Optional<std::string>();
+ }
++#endif
+ 
+ // Called when a transaction includes keys in the global configuration special-key-space range.
+ Future<Optional<std::string>> GlobalConfigImpl::commit(ReadYourWritesTransaction* ryw) {
++#ifdef CRUSTACEAN
++	return crustaceanModuleCommit(CrustaceanSpecialModule::GlobalConfiguration, ryw);
++#else
+ 	return globalConfigCommitActor(this, ryw);
++#endif
+ }
+ 
+ // Marks the range for deletion from global configuration.
+@@ -1818,6 +1953,7 @@
+ 
+ CoordinatorsImpl::CoordinatorsImpl(KeyRangeRef kr) : SpecialKeyRangeRWImpl(kr) {}
+ 
++#ifndef CRUSTACEAN
+ ACTOR Future<RangeResult> coordinatorsGetRangeActor(ReadYourWritesTransaction* ryw, KeyRef prefix, KeyRangeRef kr) {
+ 	state ClusterConnectionString cs = ryw->getDatabase()->getConnectionRecord()->getConnectionString();
+ 	state std::vector<NetworkAddress> coordinator_processes = wait(cs.tryResolveHostnames());
+@@ -1843,14 +1979,20 @@
+ 	}
+ 	return rywGetRange(ryw, kr, result);
+ }
++#endif
+ 
+ Future<RangeResult> CoordinatorsImpl::getRange(ReadYourWritesTransaction* ryw,
+                                                KeyRangeRef kr,
+                                                GetRangeLimits limitsHint) const {
++#ifdef CRUSTACEAN
++	return crustaceanModuleRange(CrustaceanSpecialModule::Coordinators, ryw, kr);
++#else
+ 	KeyRef prefix(getKeyRange().begin);
+ 	return coordinatorsGetRangeActor(ryw, prefix, kr);
++#endif
+ }
+ 
++#ifndef CRUSTACEAN
+ ACTOR static Future<Optional<std::string>> coordinatorsCommitActor(ReadYourWritesTransaction* ryw, KeyRangeRef kr) {
+ 	state ClusterConnectionString conn; // We don't care about the Key here.
+ 	state std::vector<std::string> process_address_or_hostname_strs;
+@@ -1938,9 +2080,14 @@
+ 	}
+ 	return msg;
+ }
++#endif
+ 
+ Future<Optional<std::string>> CoordinatorsImpl::commit(ReadYourWritesTransaction* ryw) {
++#ifdef CRUSTACEAN
++	return crustaceanModuleCommit(CrustaceanSpecialModule::Coordinators, ryw);
++#else
+ 	return coordinatorsCommitActor(ryw, getKeyRange());
++#endif
+ }
+ 
+ void CoordinatorsImpl::clear(ReadYourWritesTransaction* ryw, const KeyRangeRef& range) {
+@@ -1954,6 +2101,7 @@
+ 
+ CoordinatorsAutoImpl::CoordinatorsAutoImpl(KeyRangeRef kr) : SpecialKeyRangeReadImpl(kr) {}
+ 
++#ifndef CRUSTACEAN
+ ACTOR static Future<RangeResult> CoordinatorsAutoImplActor(ReadYourWritesTransaction* ryw, KeyRangeRef kr) {
+ 	state RangeResult res;
+ 	state std::string autoCoordinatorsKey;
+@@ -2008,15 +2156,22 @@
+ 	res.push_back_deep(res.arena(), KeyValueRef(kr.begin, Value(autoCoordinatorsKey)));
+ 	return res;
+ }
++#endif
+ 
+ Future<RangeResult> CoordinatorsAutoImpl::getRange(ReadYourWritesTransaction* ryw,
+                                                    KeyRangeRef kr,
+                                                    GetRangeLimits limitsHint) const {
++#ifdef CRUSTACEAN
++	ASSERT(kr == getKeyRange());
++	return crustaceanModuleRange(CrustaceanSpecialModule::AutomaticCoordinators, ryw, kr);
++#else
+ 	// single key range, the queried range should always be the same as the underlying range
+ 	ASSERT(kr == getKeyRange());
+ 	return CoordinatorsAutoImplActor(ryw, kr);
++#endif
+ }
+ 
++#ifndef CRUSTACEAN
+ ACTOR static Future<RangeResult> getMinCommitVersionActor(ReadYourWritesTransaction* ryw, KeyRangeRef kr) {
+ 	ryw->getTransaction().setOption(FDBTransactionOptions::LOCK_AWARE);
+ 	ryw->getTransaction().setOption(FDBTransactionOptions::RAW_ACCESS);
+@@ -2029,12 +2184,17 @@
+ 	}
+ 	return result;
+ }
++#endif
+ 
+ AdvanceVersionImpl::AdvanceVersionImpl(KeyRangeRef kr) : SpecialKeyRangeRWImpl(kr) {}
+ 
+ Future<RangeResult> AdvanceVersionImpl::getRange(ReadYourWritesTransaction* ryw,
+                                                  KeyRangeRef kr,
+                                                  GetRangeLimits limitsHint) const {
++#ifdef CRUSTACEAN
++	ASSERT(kr == getKeyRange());
++	return crustaceanModuleRange(CrustaceanSpecialModule::LeastCommitVersion, ryw, kr);
++#else
+ 	// single key range, the queried range should always be the same as the underlying range
+ 	ASSERT(kr == getKeyRange());
+ 	auto entry = ryw->getSpecialKeySpaceWriteMap()[SpecialKeySpace::getManagementApiCommandPrefix("advanceversion")];
+@@ -2048,8 +2208,10 @@
+ 	} else {
+ 		return getMinCommitVersionActor(ryw, kr);
+ 	}
++#endif
+ }
+ 
++#ifndef CRUSTACEAN
+ ACTOR static Future<Optional<std::string>> advanceVersionCommitActor(ReadYourWritesTransaction* ryw, Version v) {
+ 	Optional<Standalone<StringRef>> versionEpochValue = wait(ryw->getTransaction().get(versionEpochKey));
+ 	if (versionEpochValue.present()) {
+@@ -2080,8 +2242,12 @@
+ 	}
+ 	return Optional<std::string>();
+ }
++#endif
+ 
+ Future<Optional<std::string>> AdvanceVersionImpl::commit(ReadYourWritesTransaction* ryw) {
++#ifdef CRUSTACEAN
++	return crustaceanModuleCommit(CrustaceanSpecialModule::LeastCommitVersion, ryw);
++#else
+ 	ryw->getTransaction().setOption(FDBTransactionOptions::RAW_ACCESS);
+ 	auto minCommitVersion =
+ 	    ryw->getSpecialKeySpaceWriteMap()[SpecialKeySpace::getManagementApiCommandPrefix("advanceversion")].second;
+@@ -2098,8 +2264,10 @@
+ 		ryw->getTransaction().clear(minRequiredCommitVersionKey);
+ 	}
+ 	return Optional<std::string>();
++#endif
+ }
+ 
++#ifndef CRUSTACEAN
+ ACTOR static Future<RangeResult> getVersionEpochActor(ReadYourWritesTransaction* ryw, KeyRangeRef kr) {
+ 	ryw->getTransaction().setOption(FDBTransactionOptions::LOCK_AWARE);
+ 	ryw->getTransaction().setOption(FDBTransactionOptions::RAW_ACCESS);
+@@ -2112,17 +2280,26 @@
+ 	}
+ 	return result;
+ }
++#endif
+ 
+ VersionEpochImpl::VersionEpochImpl(KeyRangeRef kr) : SpecialKeyRangeRWImpl(kr) {}
+ 
+ Future<RangeResult> VersionEpochImpl::getRange(ReadYourWritesTransaction* ryw,
+                                                KeyRangeRef kr,
+                                                GetRangeLimits limitsHint) const {
++#ifdef CRUSTACEAN
+ 	ASSERT(kr == getKeyRange());
++	return crustaceanModuleRange(CrustaceanSpecialModule::VersionEpoch, ryw, kr);
++#else
++	ASSERT(kr == getKeyRange());
+ 	return getVersionEpochActor(ryw, kr);
++#endif
+ }
+ 
+ Future<Optional<std::string>> VersionEpochImpl::commit(ReadYourWritesTransaction* ryw) {
++#ifdef CRUSTACEAN
++	return crustaceanModuleCommit(CrustaceanSpecialModule::VersionEpoch, ryw);
++#else
+ 	auto versionEpoch =
+ 	    ryw->getSpecialKeySpaceWriteMap()[SpecialKeySpace::getManagementApiCommandPrefix("versionepoch")].second;
+ 	if (versionEpoch.present()) {
+@@ -2134,6 +2311,7 @@
+ 		ryw->getTransaction().clear(versionEpochKey);
+ 	}
+ 	return Optional<std::string>();
++#endif
+ }
+ 
+ ClientProfilingImpl::ClientProfilingImpl(KeyRangeRef kr) : SpecialKeyRangeRWImpl(kr) {}
+@@ -2141,6 +2319,9 @@
+ Future<RangeResult> ClientProfilingImpl::getRange(ReadYourWritesTransaction* ryw,
+                                                   KeyRangeRef kr,
+                                                   GetRangeLimits limitsHint) const {
++#ifdef CRUSTACEAN
++	return crustaceanModuleRange(CrustaceanSpecialModule::Profiling, ryw, kr);
++#else
+ 	KeyRef prefix = getKeyRange().begin;
+ 	RangeResult result = RangeResult();
+ 	// client_txn_sample_rate
+@@ -2182,9 +2363,13 @@
+ 		}
+ 	}
+ 	return result;
++#endif
+ }
+ 
+ Future<Optional<std::string>> ClientProfilingImpl::commit(ReadYourWritesTransaction* ryw) {
++#ifdef CRUSTACEAN
++	return crustaceanModuleCommit(CrustaceanSpecialModule::Profiling, ryw);
++#else
+ 	ryw->getTransaction().setOption(FDBTransactionOptions::RAW_ACCESS);
+ 
+ 	Standalone<VectorRef<KeyValueRef>> insertions;
+@@ -2231,6 +2416,7 @@
+ 	}
+ 	GlobalConfig::applyChanges(ryw->getTransaction(), insertions, clears);
+ 	return Optional<std::string>();
++#endif
+ }
+ 
+ void ClientProfilingImpl::clear(ReadYourWritesTransaction* ryw, const KeyRangeRef& range) {
+@@ -2557,6 +2743,7 @@
+ // we will calculate the remaining time(truncated to integer, the same as fdbcli) and return back as the value
+ // If the zoneId is the special one `ignoreSSFailuresZoneString`,
+ // value will be 0 (same as fdbcli)
++#ifndef CRUSTACEAN
+ ACTOR static Future<RangeResult> MaintenanceGetRangeActor(ReadYourWritesTransaction* ryw,
+                                                           KeyRef prefix,
+                                                           KeyRangeRef kr) {
+@@ -2582,11 +2769,16 @@
+ 	}
+ 	return rywGetRange(ryw, kr, result);
+ }
++#endif
+ 
+ Future<RangeResult> MaintenanceImpl::getRange(ReadYourWritesTransaction* ryw,
+                                               KeyRangeRef kr,
+                                               GetRangeLimits limitsHint) const {
++#ifdef CRUSTACEAN
++	return crustaceanModuleRange(CrustaceanSpecialModule::Maintenance, ryw, kr);
++#else
+ 	return MaintenanceGetRangeActor(ryw, getKeyRange().begin, kr);
++#endif
+ }
+ 
+ // Commit the change to healthZoneKey
+@@ -2594,6 +2786,7 @@
+ // In addition, if the zoneId now is 'ignoreSSFailuresZoneString',
+ // which means the data distribution is disabled for storage failures.
+ // Only clear this specific key is allowed, any other operations will throw error
++#ifndef CRUSTACEAN
+ ACTOR static Future<Optional<std::string>> maintenanceCommitActor(ReadYourWritesTransaction* ryw, KeyRangeRef kr) {
+ 	// read
+ 	ryw->getTransaction().setOption(FDBTransactionOptions::LOCK_AWARE);
+@@ -2647,14 +2840,20 @@
+ 	}
+ 	return Optional<std::string>();
+ }
++#endif
+ 
+ Future<Optional<std::string>> MaintenanceImpl::commit(ReadYourWritesTransaction* ryw) {
++#ifdef CRUSTACEAN
++	return crustaceanModuleCommit(CrustaceanSpecialModule::Maintenance, ryw);
++#else
+ 	return maintenanceCommitActor(ryw, getKeyRange());
++#endif
+ }
+ 
+ DataDistributionImpl::DataDistributionImpl(KeyRangeRef kr) : SpecialKeyRangeRWImpl(kr) {}
+ 
+ // Read the system keys dataDistributionModeKey and rebalanceDDIgnoreKey
++#ifndef CRUSTACEAN
+ ACTOR static Future<RangeResult> DataDistributionGetRangeActor(ReadYourWritesTransaction* ryw,
+                                                                KeyRef prefix,
+                                                                KeyRangeRef kr) {
+@@ -2688,14 +2887,22 @@
+ 	}
+ 	return rywGetRange(ryw, kr, result);
+ }
++#endif
+ 
+ Future<RangeResult> DataDistributionImpl::getRange(ReadYourWritesTransaction* ryw,
+                                                    KeyRangeRef kr,
+                                                    GetRangeLimits limitsHint) const {
++#ifdef CRUSTACEAN
++	return crustaceanModuleRange(CrustaceanSpecialModule::DataDistribution, ryw, kr);
++#else
+ 	return DataDistributionGetRangeActor(ryw, getKeyRange().begin, kr);
++#endif
+ }
+ 
+ Future<Optional<std::string>> DataDistributionImpl::commit(ReadYourWritesTransaction* ryw) {
++#ifdef CRUSTACEAN
++	return crustaceanModuleCommit(CrustaceanSpecialModule::DataDistribution, ryw);
++#else
+ 	// there are two valid keys in the range
+ 	// <prefix>/mode -> dataDistributionModeKey, the value is only allowed to be set as "0"(disable) or "1"(enable)
+ 	// <prefix>/rebalance_ignored -> rebalanceDDIgnoreKey, value is unused thus empty
+@@ -2766,9 +2973,11 @@
+ 		}
+ 	}
+ 	return msg;
++#endif
+ }
+ 
+ // Clears the special management api keys excludeLocality and failedLocality.
++#ifndef CRUSTACEAN
+ void includeLocalities(ReadYourWritesTransaction* ryw) {
+ 	ryw->setOption(FDBTransactionOptions::PRIORITY_SYSTEM_IMMEDIATE);
+ 	ryw->setOption(FDBTransactionOptions::LOCK_AWARE);
+@@ -2802,9 +3011,11 @@
+ 		}
+ 	}
+ }
++#endif
+ 
+ // Reads the excludedlocality and failed locality keys using management api,
+ // parses them and returns the list.
++#ifndef CRUSTACEAN
+ bool parseLocalitiesFromKeys(ReadYourWritesTransaction* ryw,
+                              bool failed,
+                              std::unordered_set<std::string>& localities,
+@@ -2836,9 +3047,11 @@
+ 	}
+ 	return true;
+ }
++#endif
+ 
+ // On commit, parses the special exclusion keys and get the localities to be excluded, check for exclusions
+ // and add them to the exclusion list. Also, clears the special management api keys with includeLocalities.
++#ifndef CRUSTACEAN
+ ACTOR Future<Optional<std::string>> excludeLocalityCommitActor(ReadYourWritesTransaction* ryw, bool failed) {
+ 	state Optional<std::string> result;
+ 	state std::unordered_set<std::string> localities;
+@@ -2870,14 +3083,19 @@
+ 
+ 	return result;
+ }
++#endif
+ 
+ ExcludedLocalitiesRangeImpl::ExcludedLocalitiesRangeImpl(KeyRangeRef kr) : SpecialKeyRangeRWImpl(kr) {}
+ 
+ Future<RangeResult> ExcludedLocalitiesRangeImpl::getRange(ReadYourWritesTransaction* ryw,
+                                                           KeyRangeRef kr,
+                                                           GetRangeLimits limitsHint) const {
++#ifdef CRUSTACEAN
++	return crustaceanModuleRange(CrustaceanSpecialModule::ExcludedLocalities, ryw, kr);
++#else
+ 	ryw->setOption(FDBTransactionOptions::RAW_ACCESS);
+ 	return rwModuleWithMappingGetRangeActor(ryw, this, kr);
++#endif
+ }
+ 
+ void ExcludedLocalitiesRangeImpl::set(ReadYourWritesTransaction* ryw, const KeyRef& key, const ValueRef& value) {
+@@ -2896,8 +3114,12 @@
+ }
+ 
+ Future<Optional<std::string>> ExcludedLocalitiesRangeImpl::commit(ReadYourWritesTransaction* ryw) {
++#ifdef CRUSTACEAN
++	return crustaceanModuleCommit(CrustaceanSpecialModule::ExcludedLocalities, ryw);
++#else
+ 	// exclude locality with failed option as false.
+ 	return excludeLocalityCommitActor(ryw, false);
++#endif
+ }
+ 
+ FailedLocalitiesRangeImpl::FailedLocalitiesRangeImpl(KeyRangeRef kr) : SpecialKeyRangeRWImpl(kr) {}
+@@ -2905,8 +3127,12 @@
+ Future<RangeResult> FailedLocalitiesRangeImpl::getRange(ReadYourWritesTransaction* ryw,
+                                                         KeyRangeRef kr,
+                                                         GetRangeLimits limitsHint) const {
++#ifdef CRUSTACEAN
++	return crustaceanModuleRange(CrustaceanSpecialModule::FailedLocalities, ryw, kr);
++#else
+ 	ryw->setOption(FDBTransactionOptions::RAW_ACCESS);
+ 	return rwModuleWithMappingGetRangeActor(ryw, this, kr);
++#endif
+ }
+ 
+ void FailedLocalitiesRangeImpl::set(ReadYourWritesTransaction* ryw, const KeyRef& key, const ValueRef& value) {
+@@ -2925,8 +3151,12 @@
+ }
+ 
+ Future<Optional<std::string>> FailedLocalitiesRangeImpl::commit(ReadYourWritesTransaction* ryw) {
++#ifdef CRUSTACEAN
++	return crustaceanModuleCommit(CrustaceanSpecialModule::FailedLocalities, ryw);
++#else
+ 	// exclude locality with failed option as true.
+ 	return excludeLocalityCommitActor(ryw, true);
++#endif
+ }
+ 
+ // Defined in ReadYourWrites.actor.cpp

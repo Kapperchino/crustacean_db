@@ -1,6 +1,7 @@
 #pragma once
 #include "CrustaceanDatabase.h"
 #include "CrustaceanFlow.h"
+#include "CrustaceanStorageSelector.h"
 #include "CrustaceanWindow.h"
 
 struct CrustaceanStorageRows {
@@ -11,11 +12,6 @@ struct CrustaceanStorageStored {
 	CrustaceanStorageRows rows;
 	int64_t logicalBytes;
 	uint32_t more;
-};
-struct CrustaceanStorageSelector {
-	CrustaceanKey key;
-	int32_t offset;
-	uint32_t afterKey;
 };
 struct CrustaceanStorageLimits {
 	int32_t rows, bytes;
@@ -46,9 +42,6 @@ inline uint64_t encode(const PriorityMultiLock::Lock& permit) {
 	return reinterpret_cast<uint64_t>(new PriorityMultiLock::Lock(permit));
 }
 
-inline CrustaceanStorageSelector toStorageSelector(KeySelectorRef const& selector) {
-	return { toCrustacean(selector.getKey()), selector.offset, uint32_t(selector.orEqual) };
-}
 inline KeyRangeRef toStorageRange(CrustaceanSpan const& span) {
 	return KeyRangeRef(toRef(span.begin), toRef(span.end));
 }

@@ -59,8 +59,10 @@ impl ErrorCode {
     pub const BLOB_GRANULE_REQUEST_FAILED: Self = Self(1079);
     pub const DUPLICATE_SNAPSHOT_REQUEST: Self = Self(1083);
     pub const BROKEN_PROMISE: Self = Self(1100);
+    pub const ALL_ALTERNATIVES_FAILED: Self = Self(1006);
     pub const OPERATION_CANCELLED: Self = Self(1101);
     pub const FUTURE_RELEASED: Self = Self(1102);
+    pub const RECRUITMENT_FAILED: Self = Self(1200);
     pub const WORKER_REMOVED: Self = Self(1202);
     pub const TLOG_FAILED: Self = Self(1205);
     pub const WORKER_RECOVERY_FAILED: Self = Self(1206);
@@ -72,9 +74,13 @@ impl ErrorCode {
     pub const INVALID_CLUSTER_ID: Self = Self(1217);
     pub const PLEASE_REBOOT_KV_STORE: Self = Self(1219);
     pub const INCOMPATIBLE_SOFTWARE_VERSION: Self = Self(1220);
+    pub const AUDIT_STORAGE_FAILED: Self = Self(1221);
     pub const PROXY_TAG_THROTTLED: Self = Self(1223);
     pub const STORAGE_QUOTA_EXCEEDED: Self = Self(1225);
+    pub const AUDIT_STORAGE_ERROR: Self = Self(1226);
     pub const MASTER_FAILED: Self = Self(1227);
+    pub const AUDIT_STORAGE_CANCELLED: Self = Self(1232);
+    pub const AUDIT_STORAGE_TASK_OUTDATED: Self = Self(1234);
     pub const PLATFORM_ERROR: Self = Self(1500);
     pub const IO_ERROR: Self = Self(1510);
     pub const FILE_NOT_FOUND: Self = Self(1511);
@@ -106,6 +112,7 @@ impl ErrorCode {
     pub const VALUE_NOT_TUPLE: Self = Self(2042);
     pub const MAPPER_NOT_TUPLE: Self = Self(2043);
     pub const INVALID_THROTTLE_QUOTA: Self = Self(2045);
+    pub const FAILED_TO_RESTORE_CHECKPOINT: Self = Self(2047);
     pub const INCOMPATIBLE_PROTOCOL_VERSION: Self = Self(2100);
     pub const TRANSACTION_TOO_LARGE: Self = Self(2101);
     pub const KEY_TOO_LARGE: Self = Self(2102);
@@ -131,7 +138,15 @@ impl ErrorCode {
     pub const SNAP_PATH_NOT_WHITELISTED: Self = Self(2505);
     pub const SNAP_NOT_FULLY_RECOVERED_UNSUPPORTED: Self = Self(2506);
     pub const SNAP_LOG_ANTI_QUORUM_UNSUPPORTED: Self = Self(2507);
+    pub const ENCRYPT_OPS_ERROR: Self = Self(2700);
+    pub const ENCRYPT_HEADER_METADATA_MISMATCH: Self = Self(2701);
+    pub const ENCRYPT_HEADER_AUTHTOKEN_MISMATCH: Self = Self(2704);
+    pub const ENCRYPT_UPDATE_CIPHER: Self = Self(2705);
+    pub const ENCRYPT_INVALID_ID: Self = Self(2706);
     pub const ENCRYPT_KEYS_FETCH_FAILED: Self = Self(2707);
+    pub const ENCRYPT_KEY_CHECK_VALUE_MISMATCH: Self = Self(2711);
+    pub const ENCRYPT_MAX_BASE_CIPHER_LEN: Self = Self(2712);
+    pub const UNKNOWN_ERROR: Self = Self(4000);
     pub const INTERNAL_ERROR: Self = Self(4100);
     pub const NOT_IMPLEMENTED: Self = Self(4200);
 

@@ -10,7 +10,7 @@ use crustacean_encryption::{
 use crustacean_runtime::{event::Length, fault::Fault, host::Operation};
 
 use crate::{
-    flow::{Outcome, RawCompletion, RawOperation, finished},
+    flow::{RawCompletion, RawOperation, finished},
     host::FlowHost,
     inquiry::{RawId, RawWantedKey, described, granted, received},
     memory::Items,
@@ -19,7 +19,6 @@ use crate::{
 type RawPort = c_void;
 
 unsafe extern "C-unwind" {
-    fn crustacean_cipher_check_value(secret: Items<u8>, check: *mut u32) -> Outcome;
     fn crustacean_cipher_unique_id() -> RawId;
     fn crustacean_key_port_drop(port: *mut RawPort);
     fn crustacean_key_port_next(port: *const RawPort) -> *mut RawOperation;
@@ -41,12 +40,6 @@ unsafe extern "C-unwind" {
     ) -> *mut RawOperation;
     fn crustacean_key_port_count(port: *mut RawPort, tally: u32, amount: i64);
     fn crustacean_key_port_time(port: *mut RawPort, lookup: u32, seconds: f64);
-}
-
-pub fn check_value(secret: &[u8]) -> Result<CheckValue, Fault> {
-    let mut check = 0;
-    let computed = unsafe { crustacean_cipher_check_value(Items::from(secret), &mut check) };
-    computed.finished().map(|()| CheckValue(check))
 }
 
 pub fn unique_id() -> UniqueId {
@@ -81,7 +74,7 @@ impl Port for FlowPort {
     }
 
     fn check_value(&self, secret: &[u8]) -> Result<CheckValue, Fault> {
-        check_value(secret)
+        Ok(crustacean_cipher::digest::check_value(secret))
     }
 
     fn unique_id(&self) -> UniqueId {

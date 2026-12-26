@@ -3,6 +3,7 @@ use bytes::Bytes;
 const BYTES: u8 = 0x01;
 const STRING: u8 = 0x02;
 const ZERO: u8 = 0x14;
+const REAL: u8 = 0x21;
 
 fn string_len(packed: &[u8], from: usize) -> Option<usize> {
     let end = from + packed.get(from..)?.iter().position(|byte| *byte == 0)?;
@@ -30,7 +31,7 @@ fn element_len(packed: &[u8]) -> Option<usize> {
         0x0c..=0x1c => Some(1 + usize::from(code.abs_diff(0x14))),
         0x1d => packed.get(1).map(|len| 2 + usize::from(*len)),
         0x20 => Some(5),
-        0x21 => Some(9),
+        REAL => Some(9),
         0x30 => Some(17),
         0x32 => Some(11),
         0x33 => Some(13),
@@ -41,6 +42,26 @@ fn element_len(packed: &[u8]) -> Option<usize> {
 
 pub fn bytes(content: &[u8]) -> Bytes {
     with_text(&Bytes::from_static(&[BYTES]), content)
+}
+
+pub fn of_integer(number: i64) -> Bytes {
+    let magnitude = number.unsigned_abs().to_be_bytes();
+    let zeros = magnitude.iter().take_while(|byte| **byte == 0).count();
+    let length = (magnitude.len() - zeros) as u8;
+    let (code, digits) = match number < 0 {
+        true => (ZERO - length, number.wrapping_sub(1).to_be_bytes()),
+        false => (ZERO + length, magnitude),
+    };
+    [&[code], &digits[zeros..]].concat().into()
+}
+
+pub fn of_real(number: f64) -> Bytes {
+    let bits = number.to_bits();
+    let ordered = match number.is_sign_negative() {
+        true => !bits,
+        false => bits ^ (1 << 63),
+    };
+    [&[REAL], &ordered.to_be_bytes()[..]].concat().into()
 }
 
 pub fn integer(element: &[u8]) -> Option<i64> {

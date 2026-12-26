@@ -19,7 +19,9 @@ use futures::future::try_join_all;
 
 use crate::{
     actor::Actor,
-    database::{Database, Dialect, Isolation, Row, Rows, Selection, Transaction, transact},
+    database::{
+        Attempt, Database, Dialect, Isolation, Row, Rows, Selection, Transaction, transact,
+    },
     file::{
         depot::{ACCESS, Completion, Shop, Trade},
         reading::{Chunk, Chunks, Ending, Extent, Reading},
@@ -294,7 +296,9 @@ impl<M: Mirror> RangeCopy<M> {
     ) -> Result<Written, Fault> {
         let mut written = Written::Part(Cursor { begin, row: 0 });
         while let Written::Part(cursor) = &written {
-            let attempt = self.attempt(transaction, batch, cursor.clone(), end).await;
+            let attempt = Attempt::on(transaction)
+                .settle(self.attempt(transaction, batch, cursor.clone(), end))
+                .await;
             written = match attempt {
                 Ok(written) => written,
                 Err(fault) => {
