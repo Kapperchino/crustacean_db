@@ -1,7 +1,9 @@
 pub mod automatic;
+pub mod change;
 pub mod compatibility;
 pub mod exclusion;
 pub mod feed;
+pub mod idempotency;
 pub mod lock;
 pub mod maintenance;
 pub mod mode;
@@ -11,3 +13,4 @@ pub mod quorum;
 pub mod replication;
 pub mod staff;
 pub mod steward;
+pub mod survey;

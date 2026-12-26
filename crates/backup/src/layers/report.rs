@@ -17,7 +17,7 @@ use crate::{
     packed::Packed,
     replica::{
         agency::state_of,
-        records::{ReplicaRecords, agent_space},
+        records::{APPLIED_BEGIN, ReplicaRecords, agent_space},
     },
     uid::Uid,
     wire::Reader,
@@ -26,7 +26,6 @@ use crate::{
 const LIFETIME_SECONDS: i64 = 120;
 const MOST_CLAIMS: i32 = 1_000_000;
 const MOST_REPLICAS: i32 = 10_000;
-const APPLIED_VERSIONS: &[u8] = b"\xff\x02/applyMutationsBegin/";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Vitals {
@@ -160,7 +159,7 @@ impl Replica {
     async fn read(transaction: &impl Transaction, tag: Bytes, log: Bytes) -> Result<Self, Fault> {
         let job = Uid::read(&mut Reader::new(&log))?;
         let records = ReplicaRecords::of(job);
-        let applied: Bytes = [APPLIED_VERSIONS, &log].concat().into();
+        let applied: Bytes = [APPLIED_BEGIN, &log].concat().into();
         let (applied, state, range_bytes, log_bytes) = futures::try_join!(
             transaction.glance(&applied),
             state_of(transaction, job, Isolation::Snapshot),

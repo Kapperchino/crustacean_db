@@ -8,6 +8,7 @@ pub mod key;
 pub mod mapper;
 pub mod metrics;
 pub mod mutation;
+pub mod number;
 pub mod protocol;
 pub mod range_map;
 pub mod selector;

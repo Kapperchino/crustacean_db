@@ -1,16 +1,17 @@
 --- x/fdbclient/IdempotencyId.actor.cpp
 +++ x/fdbclient/IdempotencyId.actor.cpp
-@@ -18,6 +18,9 @@
+@@ -18,6 +18,10 @@
   * limitations under the License.
   */
  
 +#ifdef CRUSTACEAN
++#include "CrustaceanManagement.h"
 +#include "CrustaceanSubmission.h"
 +#endif
  #include "fdbclient/IdempotencyId.actor.h"
  #include "fdbclient/ReadYourWrites.h"
  #include "fdbclient/SystemData.h"
-@@ -76,6 +79,9 @@
+@@ -76,6 +80,9 @@
  
  Optional<CommitResult> kvContainsIdempotencyId(const KeyValueRef& kv, const IdempotencyIdRef& id) {
  	ASSERT(id.valid());
@@ -20,7 +21,7 @@
  	StringRef needle = id.asStringRefUnsafe();
  	StringRef haystack = kv.value;
  
-@@ -106,6 +112,7 @@
+@@ -106,6 +113,7 @@
  		}
  	}
  	return {};
@@ -28,3 +29,46 @@
  }
  
  void forceLinkIdempotencyIdTests() {}
+@@ -203,8 +211,37 @@
+ 	reader >> commitVersion;
+ 	commitVersion = bigEndian64(commitVersion);
+ 	reader >> highOrderBatchIndex;
++}
++
++#ifdef CRUSTACEAN
++Future<JsonBuilderObject> getIdmpKeyStatus(Database const& db) {
++	return map(crustaceanManaged<Standalone<StringRef>>(crustacean_management_idempotency_status, db.getPtr()),
++	           [](const Standalone<StringRef>& packed) {
++		           BinaryReader reader(packed, Unversioned());
++		           int64_t size, expiredVersion, expiredTime, oldestIdVersion, oldestIdTime;
++		           reader >> size >> expiredVersion >> expiredTime >> oldestIdVersion >> oldestIdTime;
++		           JsonBuilderObject result;
++		           result["size_bytes"] = size;
++		           if (expiredVersion != 0) {
++			           result["expired_version"] = expiredVersion;
++		           }
++		           if (expiredTime != 0) {
++			           result["expired_age"] = int64_t(now()) - expiredTime;
++		           }
++		           if (oldestIdVersion != 0) {
++			           result["oldest_id_version"] = oldestIdVersion;
++		           }
++		           if (oldestIdTime != 0) {
++			           result["oldest_id_age"] = int64_t(now()) - oldestIdTime;
++		           }
++		           return result;
++	           });
+ }
+ 
++Future<Void> cleanIdempotencyIds(Database const& db, double const& minAgeSeconds) {
++	return crustaceanManaged<Void>(crustacean_management_clean_idempotency, db.getPtr(), minAgeSeconds);
++}
++#else
+ FDB_BOOLEAN_PARAM(Oldest);
+ 
+ // Find the youngest or oldest idempotency id key in `range` (depending on `oldest`)
+@@ -372,3 +409,4 @@
+ 	}
+ 	return Void();
+ }
++#endif

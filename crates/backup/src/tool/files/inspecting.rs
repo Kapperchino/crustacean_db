@@ -20,7 +20,7 @@ use crate::{
         shelf::{Contents, Shelf, by_versions, sorted},
     },
     database::Row,
-    file::{chunks::Versions, submission::Place},
+    file::chunks::Versions,
     restore::block::{BAD_READ, Damage, legacy, plain_rows},
     tool::{
         choices::Choice,
@@ -101,25 +101,25 @@ impl File<'_> {
 pub struct Inspector<'a, O: Office> {
     office: &'a O,
     search: &'a Search,
-    shelf: O::Shelf,
+    shelf: &'a O::Shelf,
     id: Uid,
     versions_per_hash: i64,
 }
 
 impl<'a, O: Office> Inspector<'a, O> {
-    pub fn open(office: &'a O, search: &'a Search, versions_per_hash: i64) -> Result<Self, Fault> {
-        let shelf = office.open(&Place {
-            url: search.inspection.text(Choice::Container).to_string().into(),
-            proxy: None,
-            key_file: None,
-        })?;
-        Ok(Self {
+    pub fn new(
+        office: &'a O,
+        shelf: &'a O::Shelf,
+        search: &'a Search,
+        versions_per_hash: i64,
+    ) -> Self {
+        Self {
             office,
             search,
             shelf,
             id: office.unique_id(),
             versions_per_hash,
-        })
+        }
     }
 
     fn say(&self, line: &str) {
@@ -146,11 +146,11 @@ impl<'a, O: Office> Inspector<'a, O> {
 
     pub async fn run(&self) -> Result<(), Fault> {
         let inspection = &self.search.inspection;
-        let Inventory { logs, .. } = Inventory::take(&self.shelf, FIRST, ALWAYS).await?;
+        let Inventory { logs, .. } = Inventory::take(self.shelf, FIRST, ALWAYS).await?;
         let partitioned = LogKind::Partitioned.folder();
         let logs = logs.into_iter();
         let logs = logs.filter(|log| !log.name.starts_with(partitioned));
-        let logs = sorted(&self.shelf, logs.collect(), |log: &LogEntry| {
+        let logs = sorted(self.shelf, logs.collect(), |log: &LogEntry| {
             by_versions(log.span())
         });
         self.report(
@@ -164,7 +164,7 @@ impl<'a, O: Office> Inspector<'a, O> {
                 .detail(c"Value", inspection.to_string()),
         );
         let terminal = self.office.terminal();
-        tell_contents(&self.shelf, terminal, &self.office.calendar()).await?;
+        tell_contents(self.shelf, terminal, &self.office.calendar()).await?;
         let logs = match inspection.kinds.contains(&FileKind::Logs) {
             true => self.relevant_logs(logs),
             false => Vec::new(),
@@ -197,10 +197,10 @@ impl<'a, O: Office> Inspector<'a, O> {
     }
 
     async fn relevant_ranges(&self) -> Result<Vec<RangeEntry>, Fault> {
-        let snapshots = list_snapshots(&self.shelf, FIRST, ALWAYS).await?;
+        let snapshots = list_snapshots(self.shelf, FIRST, ALWAYS).await?;
         let mut ranges = Vec::new();
         for (index, snapshot) in snapshots.iter().enumerate() {
-            let found = manifest::read(&self.shelf, snapshot).await;
+            let found = manifest::read(self.shelf, snapshot).await;
             let admitted = found.and_then(|found| self.admitted(found));
             match admitted {
                 Ok(admitted) => ranges.extend(admitted),

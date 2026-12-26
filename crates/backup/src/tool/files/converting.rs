@@ -9,7 +9,7 @@ use crate::{
         listing::{ALWAYS, Inventory, NewLog, log_path},
         shelf::{Shelf, by_versions, sorted},
     },
-    file::{logs::hashed, submission::Place, writing::LogBlocks},
+    file::{logs::hashed, writing::LogBlocks},
     services::LogFile,
     tool::{
         console::Console,
@@ -109,31 +109,27 @@ fn relevant<S: Shelf>(shelf: &S, logs: Vec<LogEntry>, conversion: &Conversion) -
 
 pub async fn convert<O: Office>(
     office: &O,
+    shelf: &O::Shelf,
     conversion: &Conversion,
     knobs: &ConvertKnobs,
 ) -> Result<(), Fault> {
     let console = office.terminal();
-    let shelf = office.open(&Place {
-        url: conversion.container().to_string().into(),
-        proxy: None,
-        key_file: None,
-    })?;
-    let Inventory { logs, .. } = Inventory::take(&shelf, FIRST, ALWAYS).await?;
-    let logs = sorted(&shelf, logs, |log| by_versions(log.span()));
+    let Inventory { logs, .. } = Inventory::take(shelf, FIRST, ALWAYS).await?;
+    let logs = sorted(shelf, logs, |log| by_versions(log.span()));
     office.host().report(
         unsigned(Severity::Info, c"Container")
             .detail(c"URL", conversion.container().to_string())
             .detail(c"Logs", logs.len()),
     );
-    tell_contents(&shelf, console, &office.calendar()).await?;
-    let logs = relevant(&shelf, logs, conversion);
+    tell_contents(shelf, console, &office.calendar()).await?;
+    let logs = relevant(shelf, logs, conversion);
     console.say(&format!("Range has {} log files\n", logs.len()));
     logs.iter().for_each(|log| console.say(&format!("{log}\n")));
     console.say("\n");
     let versions = conversion.begin..conversion.end;
-    let mut merged = Merged::open(&shelf, logs, &versions).await?;
+    let mut merged = Merged::open(shelf, logs, &versions).await?;
     let path = log_path(
-        &shelf,
+        shelf,
         NewLog {
             begin: conversion.begin,
             end: conversion.end,

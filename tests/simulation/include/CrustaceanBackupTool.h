@@ -63,6 +63,7 @@ struct CrustaceanConvertKnobs {
 	int32_t blockBytes;
 };
 struct CrustaceanFileErrand;
+struct CrustaceanFileAssignment;
 struct CrustaceanToolErrand;
 struct CrustaceanToolAssignment;
 
@@ -84,5 +85,6 @@ CrustaceanFileErrand* crustacean_decoder_receive(CrustaceanReignItems<Crustacean
 void crustacean_files_equip(const CrustaceanFileErrand*,
                             CrustaceanToolDesk*,
                             void (*equip)(CrustaceanToolDesk*, CrustaceanToolGear));
-uint64_t crustacean_files_perform(CrustaceanFileErrand*, CrustaceanToolDesk*, CrustaceanConvertKnobs, CrustaceanCompletion);
+CrustaceanOutcome crustacean_files_prepare(CrustaceanFileErrand*, CrustaceanToolDesk*);
+uint64_t crustacean_files_perform(CrustaceanFileAssignment*, CrustaceanConvertKnobs, CrustaceanCompletion);
 }

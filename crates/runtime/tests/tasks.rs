@@ -1,11 +1,19 @@
-use std::{cell::Cell, rc::Rc};
+use std::{cell::Cell, future::Future, rc::Rc};
 
 use crustacean_runtime::{
+    eventual::Eventual,
     promise::Promise,
     tasks::{TaskId, checkpoint},
 };
 
 fn progress_after(interruption: fn(TaskId)) -> u32 {
+    progress_through(interruption, checkpoint())
+}
+
+fn progress_through<T: 'static>(
+    interruption: fn(TaskId),
+    wait: impl Future<Output = T> + 'static,
+) -> u32 {
     let steps = Rc::new(Cell::new(0));
     let start = Promise::default();
     let (started, progress) = (start.promised(), steps.clone());
@@ -15,7 +23,7 @@ fn progress_after(interruption: fn(TaskId)) -> u32 {
         started.await.expect("the start is given");
         progress.set(1);
         interruption(known.get().expect("the task knows itself"));
-        checkpoint().await;
+        wait.await;
         progress.set(2);
     }));
     own.set(Some(task));
@@ -43,4 +51,18 @@ fn a_checkpoint_concerns_only_the_innermost_running_task() {
         progress.set(1);
     }));
     assert_eq!(steps.get(), 1);
+}
+
+#[test]
+fn a_cancelled_task_goes_no_further_even_if_its_wait_is_over() {
+    let settled = || {
+        let promise = Promise::default();
+        promise.settle(Ok(()));
+        promise.promised()
+    };
+    assert_eq!(progress_through(TaskId::cancel, settled()), 1);
+    assert_eq!(progress_through(|_| {}, settled()), 2);
+    let ready = || Eventual::settled(Ok(())).into_future();
+    assert_eq!(progress_through(TaskId::cancel, ready()), 1);
+    assert_eq!(progress_through(|_| {}, ready()), 2);
 }

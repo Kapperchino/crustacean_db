@@ -5,12 +5,14 @@ use crustacean_backup::{
     database::{Database, Dialect, Isolation, Privilege, Row, Rows, Selection, Transaction},
     uid::Uid,
 };
+use crustacean_console::{desk::Draft, switches::Chosen};
 use crustacean_core::{
     key::KeyRange,
     protocol::Direction,
     selector::{Anchor, KeySelector},
     version::Version,
 };
+use crustacean_management::idempotency::Estimating;
 use crustacean_runtime::{fault::Fault, host::Operation};
 use futures::{FutureExt, TryFutureExt};
 
@@ -45,6 +47,12 @@ impl From<&RawRow> for Row {
             value: unsafe { row.value.to_bytes() },
         }
     }
+}
+
+#[repr(C)]
+struct OperationPair {
+    first: *mut RawOperation,
+    second: *mut RawOperation,
 }
 
 #[repr(C)]
@@ -110,6 +118,12 @@ unsafe extern "C-unwind" {
         transaction: *mut RawTransaction,
         privilege: Privilege,
     ) -> Outcome;
+    fn crustacean_transaction_choose(
+        transaction: *mut RawTransaction,
+        option: i32,
+        value: *const Items<u8>,
+    ) -> Outcome;
+    fn crustacean_transaction_erase(transaction: *mut RawTransaction, key: Items<u8>) -> Outcome;
     fn crustacean_transaction_trace(transaction: *mut RawTransaction, id: Uid) -> Outcome;
     fn crustacean_transaction_get(
         transaction: *mut RawTransaction,
@@ -133,6 +147,12 @@ unsafe extern "C-unwind" {
         span: Span,
         rows: i32,
     ) -> *mut RawOperation;
+    fn crustacean_transaction_paired_properties(
+        transaction: *mut RawTransaction,
+        first: Span,
+        second: Span,
+        rows: i32,
+    ) -> OperationPair;
     fn crustacean_transaction_select(
         transaction: *mut RawTransaction,
         selection: *const RawSelection,
@@ -145,6 +165,10 @@ unsafe extern "C-unwind" {
         transaction: *mut RawTransaction,
         selector: RawSelector,
         isolation: Isolation,
+    ) -> *mut RawOperation;
+    fn crustacean_transaction_estimate(
+        transaction: *mut RawTransaction,
+        range: Span,
     ) -> *mut RawOperation;
     fn crustacean_transaction_read_version(transaction: *mut RawTransaction) -> *mut RawOperation;
     fn crustacean_transaction_watch(
@@ -248,6 +272,26 @@ impl FlowTransaction {
     }
 }
 
+impl Estimating for FlowTransaction {
+    fn estimated_bytes(&self, range: &KeyRange) -> Operation<i64> {
+        started(unsafe { crustacean_transaction_estimate(self.raw(), range.into()) })
+            .map_ok(|bytes| bytes as i64)
+            .boxed_local()
+    }
+}
+
+impl Draft for FlowTransaction {
+    fn choose(&self, chosen: &Chosen) -> Result<(), Fault> {
+        let value = chosen.value.as_ref().map(|value| Items::from(&value[..]));
+        let value = value.as_ref().map_or(std::ptr::null(), std::ptr::from_ref);
+        unsafe { crustacean_transaction_choose(self.raw(), chosen.code, value) }.finished()
+    }
+
+    fn erase(&self, key: &[u8]) -> Result<(), Fault> {
+        unsafe { crustacean_transaction_erase(self.raw(), key.into()) }.finished()
+    }
+}
+
 struct Fetched(*mut RawRows);
 
 impl From<Fetched> for Rows {
@@ -309,6 +353,14 @@ impl Transaction for FlowTransaction {
 
     fn properties(&self, range: &KeyRange, rows: usize) -> Operation<Rows> {
         scanned(unsafe { crustacean_transaction_properties(self.raw(), range.into(), rows as i32) })
+    }
+
+    fn paired_properties(&self, ranges: &[KeyRange; 2], rows: usize) -> [Operation<Rows>; 2] {
+        let [first, second] = ranges.each_ref().map(Span::from);
+        let started = unsafe {
+            crustacean_transaction_paired_properties(self.raw(), first, second, rows as i32)
+        };
+        [started.first, started.second].map(scanned)
     }
 
     fn select(&self, selection: &Selection) -> Operation<Rows> {

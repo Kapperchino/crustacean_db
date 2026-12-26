@@ -11,19 +11,26 @@ use bytes::Bytes;
 use crustacean_backup::{
     database::{Database, Dialect, Isolation, Privilege, Row, Rows, Selection, Transaction},
     uid::Uid,
+    wire::Reader,
 };
 use crustacean_core::{
     address::{Address, Contact, Ip, Origin},
     error::ErrorCode,
     key::KeyRange,
+    protocol::Direction,
     selector::KeySelector,
     version::Version,
 };
 use crustacean_management::{
+    change::{Blueprint, Engine, Migration, Region, Revision, Spread},
+    compatibility::Tenancy,
+    idempotency::{Estimating, Notary, Stamp},
+    mode::{Clerk as Registrar, PREFIX, ProxyLimits, Settings},
     office::{Limits, Office},
     quorum::{Connection, Council, Portrait, Recognition, Reliability, Tolerance},
     replication::{Layout, Surveyor},
     staff::{Class, Staff, Worker},
+    survey::Usual,
 };
 use crustacean_runtime::{
     event::Event,
@@ -35,6 +42,8 @@ use futures::{
     FutureExt,
     future::{LocalBoxFuture, pending, ready},
 };
+
+const PATIENCE: f64 = 60.0;
 
 #[derive(Default)]
 struct State {
@@ -140,13 +149,18 @@ impl Host for Town {
         Priority::DEFAULT_DELAY
     }
     fn set_priority(&self, _priority: Priority) {}
-    fn pause(&self, _seconds: f64, _priority: Priority) -> Operation<()> {
-        self.0.pauses.set(self.0.pauses.get() + 1);
-        self.0
-            .rows
-            .borrow_mut()
-            .retain(|key, _| !key.starts_with(b"\xff/serverList/"));
-        done(Ok(()))
+    fn pause(&self, seconds: f64, _priority: Priority) -> Operation<()> {
+        match seconds < PATIENCE {
+            true => {
+                self.0.pauses.set(self.0.pauses.get() + 1);
+                self.0
+                    .rows
+                    .borrow_mut()
+                    .retain(|key, _| !key.starts_with(b"\xff/serverList/"));
+                done(Ok(()))
+            }
+            false => pending().boxed_local(),
+        }
     }
     fn pause_about(&self, seconds: f64, priority: Priority) -> Operation<()> {
         self.pause(seconds, priority)
@@ -249,6 +263,9 @@ impl Worker for Clerk {
     fn appoint(self, class: Class) -> Self {
         Self { class, ..self }
     }
+    fn suits_storage(&self) -> bool {
+        self.class.kind != Class::DRAFTED.kind
+    }
 }
 
 impl Staff for Town {
@@ -272,6 +289,92 @@ impl Surveyor for Town {
             usable_regions: configuration.len() as i32,
             team_size: 3,
         })
+    }
+    fn revision(
+        &self,
+        configuration: &[(Bytes, Bytes)],
+        changes: &Settings,
+    ) -> Result<Option<Revision>, Fault> {
+        let old: Settings = configuration.iter().cloned().collect();
+        let new = old.clone().into_iter().chain(changes.clone()).collect();
+        let (old, new) = (blueprint(&old), blueprint(&new));
+        Ok((new.replicas > 0).then_some(Revision { old, new }))
+    }
+    fn usual(&self) -> Usual {
+        Usual {
+            resolvers: 1,
+            commit_proxies: 3,
+            grv_proxies: 1,
+            logs: 3,
+        }
+    }
+    fn attribute(&self, listing: &[u8], name: &[u8]) -> Result<Option<Bytes>, Fault> {
+        Ok((name == b"dcid").then(|| vec![b'0' + listing[0] % 2].into()))
+    }
+    fn restarted_wiggle(&self, stored: &[u8]) -> Result<Bytes, Fault> {
+        Ok([b"restarted ", stored].concat().into())
+    }
+}
+
+impl Registrar for Town {
+    fn lock(&self) -> Bytes {
+        Uid([7, 7]).to_string().into()
+    }
+    fn proxy_limits(&self) -> ProxyLimits {
+        ProxyLimits {
+            usual_grv: 1,
+            usual_commit: 3,
+            most_grv: 4,
+            commit_per_grv: 3,
+        }
+    }
+    fn exclusion(&self, _address: &[u8]) -> Option<Bytes> {
+        None
+    }
+    fn regions(&self, text: &[u8]) -> Result<Bytes, Fault> {
+        Ok(Bytes::copy_from_slice(text))
+    }
+    fn filters_localities(&self, _text: &[u8]) -> bool {
+        true
+    }
+    fn announce(&self, message: &[u8]) {
+        Office::announce(self, &String::from_utf8_lossy(message));
+    }
+    fn report(&self, event: Event) {
+        Host::report(self, event);
+    }
+}
+
+fn setting<'a>(settings: &'a Settings, name: &str) -> &'a str {
+    let stored = settings.get(&[PREFIX, name.as_bytes()].concat()[..]);
+    stored.map_or("", |stored| std::str::from_utf8(stored).unwrap())
+}
+
+fn blueprint(settings: &Settings) -> Blueprint {
+    let number = |name: &str| setting(settings, name).parse().unwrap_or(1);
+    let regions = setting(settings, "regions").split_terminator(',');
+    Blueprint {
+        regions: regions
+            .map(|region| {
+                let (datacenter, priority) = region.split_once(':').unwrap();
+                Region {
+                    datacenter: Bytes::copy_from_slice(datacenter.as_bytes()),
+                    priority: priority.parse().unwrap(),
+                    satellite_logs: 0,
+                    satellites: Vec::new(),
+                }
+            })
+            .collect(),
+        usable_regions: number("usable_regions"),
+        replicas: number("storage_replicas"),
+        log_spread: match setting(settings, "log_replication_policy").contains("dcid") {
+            true => Spread::AcrossDatacenters,
+            false => Spread::Local,
+        },
+        engine: Engine(number("storage_engine")),
+        migration: Migration(number("storage_migration_type")),
+        wiggle_speed: number("perpetual_storage_wiggle"),
+        tenancy: Tenancy::from_code(number("tenant_mode")),
     }
 }
 
@@ -307,6 +410,31 @@ impl Draft {
     }
 }
 
+impl Estimating for Draft {
+    fn estimated_bytes(&self, range: &KeyRange) -> Operation<i64> {
+        let rows = self.town.0.rows.borrow();
+        let rows = rows.range(range.begin().clone()..range.end().clone());
+        done(Ok(rows
+            .map(|(key, value)| (key.len() + value.len()) as i64)
+            .sum()))
+    }
+}
+
+impl Notary for Town {
+    fn expired(&self, stored: &[u8]) -> Result<Stamp, Fault> {
+        let mut reader = Reader::new(stored);
+        let mut number = || reader.array().map(i64::from_le_bytes);
+        Ok(Stamp {
+            version: Version(number()?),
+            time: number()?,
+        })
+    }
+    fn record(&self, expired: Stamp) -> Result<Bytes, Fault> {
+        let numbers = [expired.version.0, expired.time];
+        Ok(numbers.map(i64::to_le_bytes).concat().into())
+    }
+}
+
 impl Transaction for Draft {
     fn claim(&self, privilege: Privilege) -> Result<(), Fault> {
         self.town.0.claims.borrow_mut().push(privilege);
@@ -331,8 +459,18 @@ impl Transaction for Draft {
             });
         done(Ok(Rows::Complete(rows.collect())))
     }
-    fn select(&self, _selection: &Selection) -> Operation<Rows> {
-        unreachable!()
+    fn select(&self, selection: &Selection) -> Operation<Rows> {
+        let rows = self.town.0.rows.borrow();
+        let chosen = rows.range(selection.begin.key.clone()..selection.end.key.clone());
+        let chosen = chosen.map(|(key, value)| Row {
+            key: key.clone(),
+            value: value.clone(),
+        });
+        let most = selection.rows.map_or(usize::MAX, |rows| rows as usize);
+        done(Ok(Rows::Limited(match selection.direction {
+            Direction::Forward => chosen.take(most).collect(),
+            Direction::Reverse => chosen.rev().take(most).collect(),
+        })))
     }
     fn resolve(&self, _selector: &KeySelector, _isolation: Isolation) -> Operation<Bytes> {
         unreachable!()

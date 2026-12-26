@@ -1,0 +1,12 @@
+pub mod alarm;
+pub mod commands;
+pub mod completion;
+pub mod desk;
+pub mod hints;
+pub mod manual;
+pub mod number;
+pub mod session;
+pub mod settings;
+pub mod shell;
+pub mod switches;
+pub mod text;

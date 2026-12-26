@@ -7,7 +7,10 @@ use std::{
     task::{Context, Poll, Waker},
 };
 
-use crate::{fault::Fault, tasks::TaskId};
+use crate::{
+    fault::Fault,
+    tasks::{TaskId, unless_doomed},
+};
 
 type Outcome<T> = Result<T, Fault>;
 
@@ -324,7 +327,7 @@ impl<T: Clone> Future for Listen<T> {
     fn poll(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Outcome<T>> {
         let outcome = self.eventual.outcome().cloned();
         match (outcome, &self.registration) {
-            (Some(outcome), _) => Poll::Ready(outcome),
+            (Some(outcome), _) => unless_doomed(|| Poll::Ready(outcome)),
             (None, Some(_)) => Poll::Pending,
             (None, None) => {
                 let shared = self.eventual.0.clone();

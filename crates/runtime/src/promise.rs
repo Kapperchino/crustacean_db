@@ -6,7 +6,7 @@ use std::{
     task::{Context, Poll, Waker},
 };
 
-use crate::{assertion::asserting, fault::Fault, host::Host};
+use crate::{assertion::asserting, fault::Fault, host::Host, tasks::unless_doomed};
 
 type Outcome<T> = Result<T, Fault>;
 
@@ -100,7 +100,7 @@ impl<T: Clone> Future for Promised<T> {
     type Output = Outcome<T>;
 
     fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Self::Output> {
-        match &mut *self.0.borrow_mut() {
+        unless_doomed(|| match &mut *self.0.borrow_mut() {
             Slot::Settled(outcome) => Poll::Ready(outcome.clone()),
             Slot::Waiting(waiters) => {
                 let waker = context.waker();
@@ -108,6 +108,6 @@ impl<T: Clone> Future for Promised<T> {
                 waiters.push(waker.clone());
                 Poll::Pending
             }
-        }
+        })
     }
 }

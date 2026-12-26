@@ -11,12 +11,17 @@ use crustacean_core::{
 };
 use crustacean_exported::exported;
 use crustacean_management::{
+    automatic::Plan,
+    change::{
+        Blueprint, Caution, Engine, Migration, Region, Revision, Spread, Tuning, change, tune,
+    },
     compatibility::{Encryption, Tenancy},
     exclusion::{
         self, Exclusion, Order, Patience, Route, Subject, Verdict, all_localities, all_servers,
         await_exclusion, exclude, exclude_everywhere,
     },
     feed::{self, Change},
+    idempotency::{self, Notary, Stamp, Status},
     lock,
     maintenance::{self, Manner, Scope},
     mode::{self, Clerk, ProxyLimits, Settings},
@@ -24,6 +29,7 @@ use crustacean_management::{
     replication::{Layout, Surveyor, await_replication},
     staff::{self, Class, Staff, Worker},
     steward::{Audit, Presence, Steward, force_recovery},
+    survey::Usual,
 };
 use crustacean_runtime::{
     event::Event,
@@ -34,7 +40,7 @@ use futures::{FutureExt, TryFutureExt};
 
 use crate::{
     database::{FlowDatabase, FlowTransaction, RawDatabase, RawTransaction},
-    flow::{Delivery, Outcome, RawCompletion, RawOperation, finished, started},
+    flow::{self, Delivery, Outcome, RawCompletion, RawOperation, finished, started},
     host::FlowHost,
     memory::{Collector, Items, Span, decoded, flagged},
     warden::{RawAddress, RawContact},
@@ -79,6 +85,95 @@ pub struct RawClass {
 }
 
 #[repr(C)]
+pub struct RawAssignment {
+    address: RawAddress,
+    class: RawClass,
+}
+
+impl RawAssignment {
+    pub fn new(address: Address, Class { kind, source }: Class) -> Self {
+        Self {
+            address: address.into(),
+            class: RawClass { kind, source },
+        }
+    }
+}
+
+#[repr(C)]
+pub struct RawTuning {
+    assignments: Items<RawAssignment>,
+    replication: Items<u8>,
+    logs: Plan,
+    commit_proxies: Plan,
+    grv_proxies: Plan,
+    resolvers: Plan,
+}
+
+impl RawTuning {
+    unsafe fn open(&self) -> Tuning {
+        let assignments = unsafe { self.assignments.as_slice() }.iter();
+        let replication = unsafe { self.replication.to_bytes() };
+        Tuning {
+            classes: assignments
+                .map(|RawAssignment { address, class }| ((*address).into(), (*class).into()))
+                .collect(),
+            replication: Some(replication).filter(|replication| !replication.is_empty()),
+            logs: self.logs,
+            commit_proxies: self.commit_proxies,
+            grv_proxies: self.grv_proxies,
+            resolvers: self.resolvers,
+        }
+    }
+}
+
+#[repr(C)]
+struct RawRegion {
+    datacenter: Items<u8>,
+    priority: i32,
+    satellite_logs: i32,
+    satellites: Items<Items<u8>>,
+}
+
+impl RawRegion {
+    unsafe fn open(&self) -> Region {
+        Region {
+            datacenter: unsafe { self.datacenter.to_bytes() },
+            priority: self.priority,
+            satellite_logs: self.satellite_logs,
+            satellites: unsafe { self.satellites.to_keys() },
+        }
+    }
+}
+
+#[repr(C)]
+struct RawBlueprint {
+    regions: Items<RawRegion>,
+    usable_regions: i32,
+    replicas: i32,
+    log_spread: Spread,
+    engine: i32,
+    migration: i32,
+    wiggle_speed: i32,
+    tenancy: i32,
+}
+
+impl From<&RawBlueprint> for Blueprint {
+    fn from(raw: &RawBlueprint) -> Self {
+        let regions = unsafe { raw.regions.as_slice() }.iter();
+        Self {
+            regions: regions.map(|region| unsafe { region.open() }).collect(),
+            usable_regions: raw.usable_regions,
+            replicas: raw.replicas,
+            log_spread: raw.log_spread,
+            engine: Engine(raw.engine),
+            migration: Migration(raw.migration),
+            wiggle_speed: raw.wiggle_speed,
+            tenancy: Tenancy::from_code(raw.tenancy),
+        }
+    }
+}
+
+#[repr(C)]
 pub struct RawOrder {
     servers: Items<RawAddress>,
     localities: Items<Items<u8>>,
@@ -101,6 +196,21 @@ unsafe extern "C-unwind" {
         sizes: &mut RawSizes,
         datacenters: Collector<Items<u8>>,
     ) -> i32;
+    fn crustacean_management_revision(
+        rows: Items<RawSetting>,
+        changes: Items<RawSetting>,
+        blueprints: Collector<&RawBlueprint>,
+    ) -> i32;
+    fn crustacean_management_usual() -> Usual;
+    fn crustacean_management_expired(
+        stored: Items<u8>,
+        version: *mut i64,
+        time: *mut i64,
+    ) -> Outcome;
+    fn crustacean_management_expired_record(version: i64, time: i64) -> Outcome;
+    fn crustacean_management_attribute(listing: Items<u8>, name: Items<u8>) -> Outcome;
+    fn crustacean_management_restarted_wiggle(stored: Items<u8>) -> Outcome;
+    fn crustacean_management_worker_stores(worker: *mut RawWorker) -> i32;
     fn crustacean_management_worker(listing: Items<u8>) -> Outcome;
     fn crustacean_management_worker_copy(worker: *mut RawWorker) -> *mut RawWorker;
     fn crustacean_management_worker_drop(worker: *mut RawWorker);
@@ -225,6 +335,10 @@ impl Worker for FlowWorker {
         unsafe { crustacean_management_worker_appoint(self.0.as_ptr(), class) };
         self
     }
+    fn suits_storage(&self) -> bool {
+        let stores = unsafe { crustacean_management_worker_stores(self.0.as_ptr()) };
+        flagged(stores, true, false)
+    }
 }
 
 impl Staff for FlowOffice {
@@ -238,15 +352,67 @@ impl Staff for FlowOffice {
     }
 }
 
+fn raw_settings<'a>(settings: impl Iterator<Item = (&'a Bytes, &'a Bytes)>) -> Vec<RawSetting> {
+    settings
+        .map(|(key, value)| RawSetting {
+            key: Items::from(key.as_ref()),
+            value: Items::from(value.as_ref()),
+        })
+        .collect()
+}
+
+impl Notary for FlowOffice {
+    fn expired(&self, stored: &[u8]) -> Result<Stamp, Fault> {
+        let mut stamp = Stamp::default();
+        let (version, time) = (&raw mut stamp.version.0, &raw mut stamp.time);
+        unsafe { crustacean_management_expired(stored.into(), version, time) }.finished()?;
+        Ok(stamp)
+    }
+
+    fn record(&self, expired: Stamp) -> Result<Bytes, Fault> {
+        let Stamp { version, time } = expired;
+        text_of(unsafe { crustacean_management_expired_record(version.0, time) })
+            .map(Option::unwrap_or_default)
+    }
+}
+
 impl Surveyor for FlowOffice {
+    fn revision(
+        &self,
+        configuration: &[(Bytes, Bytes)],
+        changes: &Settings,
+    ) -> Result<Option<Revision>, Fault> {
+        let rows = raw_settings(configuration.iter().map(|(key, value)| (key, value)));
+        let changes = raw_settings(changes.iter());
+        let read = |blueprints| unsafe {
+            crustacean_management_revision(
+                Items::from(&rows[..]),
+                Items::from(&changes[..]),
+                blueprints,
+            )
+        };
+        let blueprints: Vec<Blueprint> =
+            decoded::<&RawBlueprint, _>(read).map_err(Fault::genuine)?;
+        let mut blueprints = blueprints.into_iter();
+        let (old, new) = (blueprints.next(), blueprints.next());
+        Ok(old.zip(new).map(|(old, new)| Revision { old, new }))
+    }
+
+    fn usual(&self) -> Usual {
+        unsafe { crustacean_management_usual() }
+    }
+
+    fn attribute(&self, listing: &[u8], name: &[u8]) -> Result<Option<Bytes>, Fault> {
+        text_of(unsafe { crustacean_management_attribute(listing.into(), name.into()) })
+    }
+
+    fn restarted_wiggle(&self, stored: &[u8]) -> Result<Bytes, Fault> {
+        let restarted = unsafe { crustacean_management_restarted_wiggle(stored.into()) };
+        text_of(restarted)?.ok_or_else(|| Fault::violated("a wiggle has metrics"))
+    }
+
     fn layout(&self, configuration: &[(Bytes, Bytes)]) -> Result<Layout, Fault> {
-        let rows = configuration
-            .iter()
-            .map(|(key, value)| RawSetting {
-                key: Items::from(key.as_ref()),
-                value: Items::from(value.as_ref()),
-            })
-            .collect::<Vec<_>>();
+        let rows = raw_settings(configuration.iter().map(|(key, value)| (key, value)));
         let mut sizes = RawSizes::default();
         let read = |datacenters| unsafe {
             crustacean_management_layout(Items::from(&rows[..]), &mut sizes, datacenters)
@@ -301,6 +467,11 @@ impl Clerk for FlowOffice {
     fn report(&self, event: Event) {
         Host::report(self, event);
     }
+}
+
+pub fn text_of(text: Outcome) -> Result<Option<Bytes>, Fault> {
+    let text = text.result()?;
+    Ok((text != 0).then(|| Bytes::from(flow::Text::received(text as *mut c_void).to_vec())))
 }
 
 pub struct Text(pub Bytes);
@@ -663,13 +834,84 @@ pub unsafe extern "C-unwind" fn crustacean_management_reassign(
 type Keep = extern "C-unwind" fn(*mut c_void, RawSetting);
 
 fn keep_all(settings: &Settings, kept: *mut c_void, keep: Keep) {
-    settings.iter().for_each(|(key, value)| {
-        let setting = RawSetting {
-            key: Items::from(key.as_ref()),
-            value: Items::from(value.as_ref()),
-        };
-        keep(kept, setting);
-    });
+    raw_settings(settings.iter())
+        .into_iter()
+        .for_each(|setting| keep(kept, setting));
+}
+
+impl RawSetting {
+    unsafe fn open_all(settings: &Items<Self>) -> Settings {
+        let settings = unsafe { settings.as_slice() }.iter();
+        settings
+            .map(|setting| unsafe { (setting.key.to_bytes(), setting.value.to_bytes()) })
+            .collect()
+    }
+}
+
+#[exported]
+pub unsafe extern "C-unwind" fn crustacean_management_change(
+    raw: *mut RawDatabase,
+    settings: Items<RawSetting>,
+    caution: Caution,
+    completion: RawCompletion,
+) -> u64 {
+    let (database, settings) = unsafe { (database(raw), RawSetting::open_all(&settings)) };
+    completion.run(async move {
+        let transaction = database.begin(Dialect::ReadsItsWrites);
+        let changed = change(&OFFICE, &transaction, settings, caution).await;
+        changed.map(|outcome| outcome as u64)
+    })
+}
+
+#[exported]
+pub unsafe extern "C-unwind" fn crustacean_management_idempotency_status(
+    raw: *mut RawDatabase,
+    completion: RawCompletion,
+) -> u64 {
+    let database = unsafe { database(raw) };
+    completion.run(async move {
+        let status = idempotency::database_status(OFFICE, database).await?;
+        let Status {
+            bytes,
+            expired,
+            oldest,
+        } = status;
+        let numbers = [
+            bytes,
+            expired.version.0,
+            expired.time,
+            oldest.version.0,
+            oldest.time,
+        ];
+        Ok(Bytes::from(numbers.map(i64::to_le_bytes).concat()))
+    })
+}
+
+#[exported]
+pub unsafe extern "C-unwind" fn crustacean_management_clean_idempotency(
+    raw: *mut RawDatabase,
+    least_age: f64,
+    completion: RawCompletion,
+) -> u64 {
+    completion.run(idempotency::clean_database(
+        OFFICE,
+        unsafe { database(raw) },
+        least_age,
+    ))
+}
+
+#[exported]
+pub unsafe extern "C-unwind" fn crustacean_management_tune(
+    raw: *mut RawDatabase,
+    tuning: &RawTuning,
+    completion: RawCompletion,
+) -> u64 {
+    let (database, tuning) = unsafe { (database(raw), tuning.open()) };
+    completion.run(async move {
+        let transaction = database.begin(Dialect::ReadsItsWrites);
+        let tuned = tune(&OFFICE, &transaction, &tuning).await;
+        tuned.map(|outcome| outcome as u64)
+    })
 }
 
 #[exported]
@@ -692,10 +934,7 @@ pub unsafe extern "C-unwind" fn crustacean_management_build(
     keep: Keep,
 ) -> Outcome {
     let modes = unsafe { modes.to_keys() };
-    let known = unsafe { known.as_slice() }.iter();
-    let mut settings = known
-        .map(|setting| unsafe { (setting.key.to_bytes(), setting.value.to_bytes()) })
-        .collect::<Settings>();
+    let mut settings = unsafe { RawSetting::open_all(&known) };
     let built = mode::build(modes.iter().map(Bytes::as_ref), &mut settings, &OFFICE);
     keep_all(&settings, kept, keep);
     built

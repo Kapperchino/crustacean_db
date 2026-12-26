@@ -1,6 +1,6 @@
 use bytes::Bytes;
 use crustacean_backup::database::{Privilege, Row, Transaction};
-use crustacean_core::{error::ErrorCode, key::KeyRange, version::Version};
+use crustacean_core::{error::ErrorCode, key::KeyRange, number::General, version::Version};
 use crustacean_management::{
     maintenance::{HEALTHY_ZONE, Maintenance},
     office::Office,
@@ -99,27 +99,6 @@ impl Plan {
     }
 }
 
-fn shown(number: f64) -> String {
-    let digits = format!("{number:.16e}");
-    let (mantissa, exponent) = digits.split_once('e').unwrap_or((&digits, "0"));
-    let exponent = exponent.parse::<i32>().unwrap_or_default();
-    let trimmed = |text: String| match text.contains('.') {
-        true => text.trim_end_matches('0').trim_end_matches('.').to_owned(),
-        false => text,
-    };
-    match exponent {
-        -4..17 => trimmed(format!("{number:.*}", (16 - exponent) as usize)),
-        _ => {
-            let sign = match exponent < 0 {
-                true => '-',
-                false => '+',
-            };
-            let mantissa = trimmed(mantissa.to_owned());
-            format!("{mantissa}e{sign}{:02}", exponent.abs())
-        }
-    }
-}
-
 async fn begin(
     session: &impl Session,
     transaction: &impl Transaction,
@@ -130,7 +109,7 @@ async fn begin(
     match (is_blocked, wish.seconds < 0.0) {
         (true, _) => Ok(Some(Refusal::of(COMMAND, DISTRIBUTION_IS_OFF))),
         (false, true) => {
-            let seconds = shown(wish.seconds);
+            let seconds = General::exact(wish.seconds).to_string();
             let message = format!("The specified maintenance time {seconds} is a negative value");
             Ok(Some(Refusal::of(COMMAND, message)))
         }
@@ -166,24 +145,5 @@ pub async fn commit(session: &impl Session) -> Verdict {
         Plan::Nothing => Ok(None),
         Plan::Several => Ok(Some(Refusal::of(COMMAND, SEVERAL))),
         Plan::Begin(wish) => begin(session, &transaction, current.as_ref(), wish).await,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::shown;
-
-    #[test]
-    fn numbers_are_shown_with_seventeen_digits() {
-        let shown = [-1.0, -0.1, -2.5, -1e17, -1e-5, -123456.75].map(shown);
-        let expected = [
-            "-1",
-            "-0.10000000000000001",
-            "-2.5",
-            "-1e+17",
-            "-1.0000000000000001e-05",
-            "-123456.75",
-        ];
-        assert_eq!(shown, expected);
     }
 }

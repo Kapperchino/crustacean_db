@@ -496,13 +496,41 @@ impl FileErrand {
         }
     }
 
-    async fn run(self, office: FlowOffice, knobs: ConvertKnobs) -> Result<(), Fault> {
+    fn container(&self) -> &str {
         match self {
-            Self::Convert(conversion) => convert(&office, &conversion, &knobs).await,
-            Self::Inspect(search) => {
-                Inspector::open(&office, &search, knobs.versions_per_hash)?
-                    .run()
-                    .await
+            Self::Convert(conversion) => conversion.container(),
+            Self::Inspect(search) => search.container(),
+        }
+    }
+}
+
+struct FileAssignment {
+    office: FlowOffice,
+    errand: FileErrand,
+    shelf: <FlowOffice as Office>::Shelf,
+}
+
+impl FileAssignment {
+    fn prepare(office: FlowOffice, errand: FileErrand) -> Result<Self, Fault> {
+        let shelf = office.open(&Place {
+            url: errand.container().to_string().into(),
+            proxy: None,
+            key_file: None,
+        })?;
+        Ok(Self {
+            office,
+            errand,
+            shelf,
+        })
+    }
+
+    async fn run(self, knobs: ConvertKnobs) -> Result<(), Fault> {
+        let (office, shelf) = (&self.office, &self.shelf);
+        match &self.errand {
+            FileErrand::Convert(conversion) => convert(office, shelf, conversion, &knobs).await,
+            FileErrand::Inspect(search) => {
+                let inspector = Inspector::new(office, shelf, search, knobs.versions_per_hash);
+                inspector.run().await
             }
         }
     }
@@ -558,16 +586,26 @@ pub unsafe extern "C-unwind" fn crustacean_files_equip(
 }
 
 #[exported]
-pub unsafe extern "C-unwind" fn crustacean_files_perform(
+pub unsafe extern "C-unwind" fn crustacean_files_prepare(
     errand: *mut c_void,
     desk: *mut RawDesk,
-    knobs: ConvertKnobs,
-    completion: RawCompletion,
-) -> u64 {
+) -> Outcome {
     let errand = *unsafe { Box::from_raw(errand.cast::<FileErrand>()) };
     let office = FlowOffice {
         host: FlowHost { id: [0; 2] },
         desk,
     };
-    completion.run(errand.run(office, knobs))
+    FileAssignment::prepare(office, errand)
+        .map(|assignment| Box::into_raw(Box::new(assignment)) as u64)
+        .into()
+}
+
+#[exported]
+pub unsafe extern "C-unwind" fn crustacean_files_perform(
+    assignment: *mut c_void,
+    knobs: ConvertKnobs,
+    completion: RawCompletion,
+) -> u64 {
+    let assignment = unsafe { Box::from_raw(assignment.cast::<FileAssignment>()) };
+    completion.run(assignment.run(knobs))
 }

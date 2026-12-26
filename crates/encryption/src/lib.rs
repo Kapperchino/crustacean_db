@@ -7,5 +7,4 @@ pub mod metadata;
 pub mod proxy;
 pub mod rest;
 pub mod simulated;
-pub mod text;
 pub mod trail;

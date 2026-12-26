@@ -14,14 +14,17 @@ use crustacean_runtime::{
     fault::Fault,
     host::{Host, Odds, Operation, Setting, Site},
     priority::Priority,
-    tasks::TaskId,
+    tasks::{TaskId, is_doomed},
 };
 use crustacean_storage::{
     host::{File, Opening, PageRun, Removal, Volume},
     page::{PAGE_SIZE, Page},
 };
 use crustacean_worker::cabinet::Paper;
-use futures::{FutureExt, TryFutureExt, future::LocalBoxFuture};
+use futures::{
+    FutureExt, TryFutureExt,
+    future::{LocalBoxFuture, pending},
+};
 
 use crate::{
     cursor::{FlowLog, FlowPage},
@@ -339,6 +342,14 @@ impl FlowHost {
     }
 }
 
+fn paused(operation: *mut RawOperation) -> Option<Operation<()>> {
+    match (operation.is_null(), is_doomed()) {
+        (false, _) => Some(finished(operation)),
+        (true, true) => Some(pending().boxed_local()),
+        (true, false) => None,
+    }
+}
+
 impl Host for FlowHost {
     fn setting(&self) -> Setting {
         match unsafe { crustacean_simulated() } {
@@ -372,13 +383,11 @@ impl Host for FlowHost {
     }
 
     fn give_way(&self, priority: Priority) -> Option<Operation<()>> {
-        let operation = unsafe { crustacean_give_way(priority.0) };
-        (!operation.is_null()).then(|| finished(operation))
+        paused(unsafe { crustacean_give_way(priority.0) })
     }
 
     fn breathe(&self) -> Option<Operation<()>> {
-        let operation = unsafe { crustacean_breathe() };
-        (!operation.is_null()).then(|| finished(operation))
+        paused(unsafe { crustacean_breathe() })
     }
 
     fn is_pressed(&self, priority: Priority) -> bool {

@@ -1,5 +1,6 @@
 #pragma once
 #include "CrustaceanFlow.h"
+#include "fdbclient/IClientApi.h"
 #include "fdbclient/NativeAPI.actor.h"
 #include "fdbclient/ReadYourWrites.h"
 
@@ -13,6 +14,8 @@ CrustaceanBackupTransaction* crustacean_transaction_begin(DatabaseContext*, int3
 
 CrustaceanBackupTransaction* toBackupTransaction(Transaction*);
 CrustaceanBackupTransaction* toBackupTransaction(const Reference<ReadYourWritesTransaction>&);
+CrustaceanBackupTransaction* toBackupTransaction(const Reference<ITransaction>&);
+Reference<ITransaction> toThreaded(CrustaceanBackupTransaction*);
 FDBTransactionOptions::Option crustaceanOption(int32_t privilege);
 Transaction& nativeTransaction(CrustaceanBackupTransaction*);
 Reference<ReadYourWritesTransaction> toReadYourWrites(CrustaceanBackupTransaction*);

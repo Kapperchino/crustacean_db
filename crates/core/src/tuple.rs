@@ -1,5 +1,7 @@
 use bytes::Bytes;
 
+use crate::error::ErrorCode;
+
 const BYTES: u8 = 0x01;
 const STRING: u8 = 0x02;
 const ZERO: u8 = 0x14;
@@ -137,4 +139,58 @@ pub fn with_text(element: &Bytes, content: &[u8]) -> Bytes {
         }))
         .chain([0])
         .collect()
+}
+
+fn printable(text: &[u8]) -> String {
+    let letters = text.iter().map(|byte| match byte {
+        b'\\' => "\\\\".into(),
+        b' '..=b'~' => char::from(*byte).to_string(),
+        _ => format!("\\x{byte:02x}"),
+    });
+    letters.collect()
+}
+
+fn ordered<const SIZE: usize>(digits: &[u8]) -> Option<[u8; SIZE]> {
+    let mut digits: [u8; SIZE] = digits.try_into().ok()?;
+    match digits.first()? & 0x80 {
+        0 => digits.iter_mut().for_each(|digit| *digit ^= 0xff),
+        _ => digits[0] ^= 0x80,
+    }
+    Some(digits)
+}
+
+fn stamp(digits: &[u8]) -> Option<String> {
+    let version = i64::from_be_bytes(digits.get(..8)?.try_into().ok()?);
+    let batch = i16::from_be_bytes(digits.get(8..10)?.try_into().ok()?);
+    let user = i16::from_be_bytes(digits.get(10..12)?.try_into().ok()?);
+    Some(format!(
+        "Transaction Version: '{version}', BatchNumber: '{batch}', UserVersion : '{user}'"
+    ))
+}
+
+fn described_element(element: &Bytes) -> Option<String> {
+    let (code, digits) = element.split_first()?;
+    match *code {
+        0x00 => Some("NULL".into()),
+        BYTES => text(element).map(|text| format!("'{}'", printable(&text))),
+        STRING => text(element).map(|text| format!("u'{}'", printable(&text))),
+        0x0c..=0x1c => integer(element).map(|number| number.to_string()),
+        0x20 => ordered(digits).map(|digits| format!("{:.6}", f32::from_be_bytes(digits))),
+        REAL => ordered(digits).map(|digits| format!("{:.6}", f64::from_be_bytes(digits))),
+        0x26 => Some("false".into()),
+        0x27 => Some("true".into()),
+        0x33 => stamp(digits),
+        _ => None,
+    }
+}
+
+pub fn described(packed: &Bytes) -> Result<String, ErrorCode> {
+    let elements = parsed(packed).ok_or(ErrorCode::INVALID_TUPLE_TYPE)?;
+    let texts: Option<Vec<String>> = elements.iter().map(described_element).collect();
+    let texts = texts.ok_or(ErrorCode::INTERNAL_ERROR)?;
+    let text = texts.join(", ");
+    Ok(match texts.len() {
+        0 | 1 => text,
+        _ => format!("({text})"),
+    })
 }

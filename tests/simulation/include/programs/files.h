@@ -27,6 +27,9 @@ inline Future<Void> perform(CrustaceanFileErrand* errand, CrustaceanToolDesk* de
 		                                CLIENT_KNOBS->MUTATION_BLOCK_SIZE,
 		                                CLIENT_KNOBS->LOG_RANGE_BLOCK_SIZE,
 		                                CLIENT_KNOBS->BACKUP_LOGFILE_BLOCK_SIZE };
+	const CrustaceanOutcome prepared = crustacean_files_prepare(errand, desk);
+	demand(prepared);
+	auto assignment = reinterpret_cast<CrustaceanFileAssignment*>(prepared.value);
 	return CrustaceanActor<Void>::run(
-	    [&](CrustaceanCompletion completion) { return crustacean_files_perform(errand, desk, knobs, completion); });
+	    [&](CrustaceanCompletion completion) { return crustacean_files_perform(assignment, knobs, completion); });
 }

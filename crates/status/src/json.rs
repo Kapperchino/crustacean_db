@@ -1,6 +1,6 @@
 use bytes::Bytes;
 
-use crate::number::General;
+use crustacean_core::number::General;
 
 const UNKNOWN: &[u8] = b"-999";
 const HUGE: &[u8] = b"1e99";
@@ -111,7 +111,7 @@ impl Written for f64 {
     fn write_to(&self, body: &mut Body) {
         match self {
             number if number.is_finite() => {
-                body.write_unmeasured(General(*number).to_string().as_bytes());
+                body.write_unmeasured(General::brief(*number).to_string().as_bytes());
             }
             number if number.is_nan() => body.write(UNKNOWN),
             _ => body.write(HUGE),

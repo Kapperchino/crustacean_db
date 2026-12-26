@@ -22,6 +22,7 @@ pub enum Privilege {
     RawAccess,
     SpecialWrites,
     RiskyReads,
+    Creation,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -132,6 +133,9 @@ pub trait Transaction: Clone + 'static {
     fn scan(&self, range: &KeyRange, rows: usize) -> Operation<Rows>;
     fn properties(&self, range: &KeyRange, rows: usize) -> Operation<Rows> {
         self.scan(range, rows)
+    }
+    fn paired_properties(&self, ranges: &[KeyRange; 2], rows: usize) -> [Operation<Rows>; 2] {
+        ranges.each_ref().map(|range| self.properties(range, rows))
     }
     fn select(&self, selection: &Selection) -> Operation<Rows>;
     fn select_properties(&self, selection: &Selection) -> Operation<Rows> {

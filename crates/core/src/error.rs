@@ -89,6 +89,7 @@ impl ErrorCode {
     pub const IO_ERROR: Self = Self(1510);
     pub const FILE_NOT_FOUND: Self = Self(1511);
     pub const NO_CLUSTER_FILE_FOUND: Self = Self(1515);
+    pub const FILE_TOO_LARGE: Self = Self(1516);
     pub const IO_TIMEOUT: Self = Self(1521);
     pub const FILE_CORRUPT: Self = Self(1522);
     pub const LOCK_FILE_FAILURE: Self = Self(1529);
@@ -106,6 +107,7 @@ impl ErrorCode {
     pub const ATTRIBUTE_TOO_LARGE: Self = Self(2019);
     pub const TRANSACTION_INVALID_VERSION: Self = Self(2020);
     pub const NO_COMMIT_VERSION: Self = Self(2021);
+    pub const INVALID_CONFIG_DB_KEY: Self = Self(2028);
     pub const INVALID_CONFIG_PATH: Self = Self(2029);
     pub const MAPPER_BAD_INDEX: Self = Self(2030);
     pub const MAPPER_BAD_RANGE_DESCRIPTOR: Self = Self(2032);
@@ -126,6 +128,7 @@ impl ErrorCode {
     pub const UNSUPPORTED_OPERATION: Self = Self(2108);
     pub const TOO_MANY_TAGS: Self = Self(2109);
     pub const TAG_TOO_LONG: Self = Self(2110);
+    pub const TOO_MANY_TAG_THROTTLES: Self = Self(2111);
     pub const SPECIAL_KEYS_CROSS_MODULE_READ: Self = Self(2112);
     pub const SPECIAL_KEYS_NO_MODULE_FOUND: Self = Self(2113);
     pub const SPECIAL_KEYS_WRITE_DISABLED: Self = Self(2114);

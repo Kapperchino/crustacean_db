@@ -42,6 +42,8 @@ impl Unescaped {
             Some(text) => (-1, text),
             None => (1, text.strip_prefix('+').unwrap_or(text)),
         };
+        let text = text.strip_prefix("0x").unwrap_or(text);
+        let text = text.strip_prefix("0X").unwrap_or(text);
         let is_plain = text.bytes().all(|digit| digit.is_ascii_hexdigit());
         let value = i64::from_str_radix(text, 16).ok().filter(|_| is_plain)?;
         let is_byte = digits.len() == 2 || (0..=255).contains(&(sign * value));
@@ -62,6 +64,7 @@ pub enum Ending {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Line {
     pub statements: Vec<Vec<Bytes>>,
+    pub text: Bytes,
     pub ending: Ending,
 }
 
@@ -76,6 +79,7 @@ struct Reader {
     dialect: Dialect,
     statements: Vec<Vec<Bytes>>,
     words: Vec<Bytes>,
+    word: Vec<u8>,
     text: Vec<u8>,
     token: Token,
     ending: Ending,
@@ -87,6 +91,7 @@ impl Reader {
             dialect,
             statements: Vec::new(),
             words: Vec::new(),
+            word: Vec::new(),
             text: Vec::new(),
             token: Token::Absent,
             ending: Ending::Whole,
@@ -94,14 +99,15 @@ impl Reader {
     }
 
     fn write(&mut self, letter: u8) {
+        self.word.push(letter);
         self.text.push(letter);
         self.token = Token::Written;
     }
 
     fn close_word(&mut self) {
-        let text = std::mem::take(&mut self.text);
+        let word = std::mem::take(&mut self.word);
         if std::mem::replace(&mut self.token, Token::Absent) != Token::Absent {
-            self.words.push(Bytes::from(text));
+            self.words.push(Bytes::from(word));
         }
     }
 
@@ -127,6 +133,7 @@ impl Reader {
         match (rest[0], self.ending) {
             (b';', Ending::Whole) => {
                 self.close_statement();
+                self.text.push(b';');
                 1
             }
             (b'"', _) => {
@@ -135,6 +142,7 @@ impl Reader {
             }
             (letter, Ending::Whole) if self.dialect.separates(letter) => {
                 self.close_word();
+                self.text.push(letter);
                 1
             }
             (b'\\', _) => match self.dialect.unescape(rest) {
@@ -161,6 +169,7 @@ impl Reader {
         self.statements.push(self.words);
         Line {
             statements: self.statements,
+            text: self.text.into(),
             ending: self.ending,
         }
     }
@@ -173,6 +182,7 @@ impl Line {
         while !rest.is_empty() && reader.ending != Ending::Malformed {
             rest = &rest[reader.take(rest)..];
         }
+        reader.text.extend(rest);
         reader.finish()
     }
 }

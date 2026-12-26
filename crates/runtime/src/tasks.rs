@@ -43,8 +43,19 @@ thread_local! {
     static CURRENT: Cell<Option<TaskId>> = const { Cell::new(None) };
 }
 
+pub fn is_doomed() -> bool {
+    CURRENT.get().is_some_and(TaskId::is_cancelled)
+}
+
+pub fn unless_doomed<T>(poll: impl FnOnce() -> Poll<T>) -> Poll<T> {
+    match is_doomed() {
+        true => Poll::Pending,
+        false => poll(),
+    }
+}
+
 pub async fn checkpoint() {
-    if CURRENT.get().is_some_and(TaskId::is_cancelled) {
+    if is_doomed() {
         pending().await
     }
 }

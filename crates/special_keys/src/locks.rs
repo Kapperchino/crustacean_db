@@ -47,16 +47,7 @@ pub async fn read_lock(session: &impl Session, range: &KeyRange) -> Result<Vec<R
 }
 
 fn parsed(text: &[u8]) -> Result<Uid, Fault> {
-    let half = |range| {
-        std::str::from_utf8(&text[range])
-            .ok()
-            .filter(|digits| digits.bytes().all(|digit| digit.is_ascii_hexdigit()))
-            .and_then(|digits| u64::from_str_radix(digits, 16).ok())
-    };
-    (text.len() == 32)
-        .then(|| Some(Uid([half(0..16)?, half(16..32)?])))
-        .flatten()
-        .ok_or_else(|| Fault::violated("an id has thirty-two hexadecimal digits"))
+    Uid::parse(text).ok_or_else(|| Fault::violated("an id has thirty-two hexadecimal digits"))
 }
 
 async fn lock(session: &impl Session, asker: Uid) -> Result<(), Fault> {

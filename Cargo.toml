@@ -15,6 +15,7 @@ crustacean-cipher = { path = "crates/cipher" }
 crustacean-client = { path = "crates/client" }
 crustacean-cluster-controller = { path = "crates/cluster_controller" }
 crustacean-configuration = { path = "crates/configuration" }
+crustacean-console = { path = "crates/console" }
 crustacean-consistency = { path = "crates/consistency" }
 crustacean-coordination = { path = "crates/coordination" }
 crustacean-core = { path = "crates/core" }

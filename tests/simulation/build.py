@@ -14,7 +14,7 @@ VARIANTS = {
     "shadow": {"CRUSTACEAN_LIBRARY": LIBRARY, "CRUSTACEAN_SHADOW": "ON"},
     "rust": {"CRUSTACEAN_LIBRARY": LIBRARY, "CRUSTACEAN_SHADOW": "OFF"},
 }
-PROGRAMS = {"fdbserver": "", "fdbbackup": "-backup", "fdbconvert": "-convert", "fdbdecode": "-decode"}
+PROGRAMS = {"fdbserver": "", "fdbbackup": "-backup", "fdbconvert": "-convert", "fdbdecode": "-decode", "fdbcli": "-cli"}
 BUILDS = {"control": "build-control", "shadow": "build", "rust": "build-rust"}
 OPTIONS = {
     "CMAKE_BUILD_TYPE": "Release",

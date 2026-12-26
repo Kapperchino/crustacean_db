@@ -360,6 +360,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "crustacean-console"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "crustacean-backup",
+ "crustacean-core",
+ "crustacean-encryption",
+ "crustacean-management",
+ "crustacean-options",
+ "crustacean-ratekeeper",
+ "crustacean-runtime",
+ "crustacean-status",
+ "futures",
+]
+
+[[package]]
 name = "crustacean-coordination"
 version = "0.1.0"
 dependencies = [
@@ -483,6 +499,7 @@ dependencies = [
  "bytes",
  "crustacean-backup",
  "crustacean-core",
+ "crustacean-encryption",
  "crustacean-log-system",
  "crustacean-runtime",
  "futures",
@@ -647,6 +664,7 @@ dependencies = [
  "crustacean-commit-proxy",
  "crustacean-configuration",
  "crustacean-consistency",
+ "crustacean-console",
  "crustacean-coordination",
  "crustacean-core",
  "crustacean-encryption",

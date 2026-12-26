@@ -41,6 +41,20 @@ struct CrustaceanExclusionOrder {
 	int32_t failed;
 };
 
+struct CrustaceanChangeAssignment {
+	CrustaceanAddress address;
+	CrustaceanManagementClass role;
+};
+struct CrustaceanChangePlan {
+	int32_t old, automatic, desired;
+};
+struct CrustaceanChangeTuning {
+	const CrustaceanChangeAssignment* assignments;
+	size_t count;
+	CrustaceanKey replication;
+	CrustaceanChangePlan logs, commitProxies, grvProxies, resolvers;
+};
+
 using CrustaceanKeepSetting = void (*)(void* settings, CrustaceanManagementSetting);
 
 struct CrustaceanSteward;
@@ -106,6 +120,13 @@ uint64_t crustacean_management_reassign(DatabaseContext*,
                                         CrustaceanAddress,
                                         CrustaceanManagementClass,
                                         CrustaceanCompletion);
+uint64_t crustacean_management_change(DatabaseContext*,
+                                      CrustaceanManagementSettings,
+                                      int32_t forced,
+                                      CrustaceanCompletion);
+uint64_t crustacean_management_tune(DatabaseContext*, const CrustaceanChangeTuning*, CrustaceanCompletion);
+uint64_t crustacean_management_idempotency_status(DatabaseContext*, CrustaceanCompletion);
+uint64_t crustacean_management_clean_idempotency(DatabaseContext*, double leastAge, CrustaceanCompletion);
 CrustaceanOutcome crustacean_management_settings(CrustaceanKey mode, void* kept, CrustaceanKeepSetting);
 CrustaceanOutcome crustacean_management_build(CrustaceanManagementNames modes,
                                               CrustaceanManagementSettings known,
@@ -140,6 +161,16 @@ inline CrustaceanSpan toManagementSpan(const KeyRangeRef& range) {
 }
 inline CrustaceanAddress toManagementServer(const AddressExclusion& server) {
 	return toCrustacean(NetworkAddress(server.ip, uint16_t(server.port), true, false));
+}
+inline Standalone<StringRef>* toKeptText(const Optional<Value>& text) {
+	return text.present() ? new Standalone<StringRef>(text.get()) : nullptr;
+}
+inline std::vector<CrustaceanManagementSetting> toManagementSettings(std::map<std::string, std::string> const& settings) {
+	std::vector<CrustaceanManagementSetting> result;
+	for (const auto& [key, value] : settings) {
+		result.push_back({ toCrustacean(StringRef(key)), toCrustacean(StringRef(value)) });
+	}
+	return result;
 }
 inline CrustaceanExclusionRoute exclusionRoute(const Database& database) {
 	return database->apiVersionAtLeast(700) ? CrustaceanExclusionRoute::Special : CrustaceanExclusionRoute::Direct;

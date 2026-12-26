@@ -20,6 +20,7 @@ pub const THROTTLES: Section = Section {
 pub const SIGNAL: &[u8] = b"\xff\x02/throttledTags/signal";
 pub const AUTOMATION: &[u8] = b"\xff\x02/throttledTags/autoThrottlingEnabled";
 pub const MOST_MANUAL: &[u8] = b"\xff\x02/throttledTags/manualThrottleLimit";
+pub const MANUAL_COUNT: &[u8] = b"\xff\x02/throttledTags/manualThrottleCount";
 pub const QUOTAS: Section = Section {
     begin: b"\xff/tagQuota/",
     end: b"\xff/tagQuota0",
@@ -108,6 +109,13 @@ pub struct ThrottleKey {
     pub origin: Origin,
     pub urgency: Option<Urgency>,
     pub text: Bytes,
+}
+
+impl ThrottleKey {
+    pub fn place(origin: Origin, urgency: Urgency, text: &[u8]) -> Bytes {
+        let head = [origin as u8, urgency as u8, text.len() as u8];
+        [THROTTLES.begin, &head, text].concat().into()
+    }
 }
 
 impl TryFrom<&Bytes> for ThrottleKey {

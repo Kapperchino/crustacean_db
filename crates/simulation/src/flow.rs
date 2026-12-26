@@ -15,7 +15,7 @@ use crustacean_runtime::{
     assertion::{Surroundings, guarded, install},
     fault::{Fault, Origin},
     host::Operation,
-    tasks::TaskId,
+    tasks::{TaskId, unless_doomed},
 };
 use futures::{FutureExt, Stream, TryFutureExt};
 
@@ -200,7 +200,8 @@ impl Future for FlowFuture {
     type Output = Result<u64, Fault>;
 
     fn poll(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Self::Output> {
-        let polled = unsafe { crustacean_operation_outcome(self.operation) }.poll();
+        let operation = self.operation;
+        let polled = unless_doomed(|| unsafe { crustacean_operation_outcome(operation) }.poll());
         let waker = context.waker();
         let registered = self
             .waker

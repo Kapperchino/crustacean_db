@@ -17,7 +17,7 @@ use crustacean_backup::{
         report::{Files, Replicas, Reporter, Traffic, Vitals},
     },
     packed::{Element, Packed},
-    replica::records::{ReplicaRecords, STATUS, agent_space},
+    replica::records::{APPLIED_BEGIN, ReplicaRecords, STATUS, agent_space},
     uid::Uid,
 };
 use crustacean_encryption::json::{Json, Member};
@@ -140,6 +140,10 @@ fn the_replica_agent_reports_each_tag() {
         (agent_space("tagname").pack(&b"mirror"[..]), JOB.bytes()),
         (records.state(STATUS), Bytes::from("has been started")),
         (Bytes::from_static(b"\xff\x02/pause"), Bytes::new()),
+        (
+            [APPLIED_BEGIN, &JOB.bytes()].concat().into(),
+            Bytes::copy_from_slice(&0i64.to_le_bytes()),
+        ),
     ]);
     let report = tell(rows, async |store, reporter| {
         let pause_key = &Bytes::from_static(b"\xff\x02/pause");
@@ -160,5 +164,6 @@ fn the_replica_agent_reports_each_tag() {
     );
     let running = at("backup.tags.mirror.running_backup");
     assert_eq!(running, Some(Json::Boolean(true)));
-    assert_eq!(at("backup.tags.mirror.seconds_behind"), None);
+    let behind = at("backup.tags.mirror.seconds_behind");
+    assert!(matches!(behind, Some(Json::Real(_))));
 }

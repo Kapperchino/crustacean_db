@@ -1,0 +1,20 @@
+
+When parsing commands, fdbcli considers a space to delimit individual tokens.
+To include a space in a single token, you may either enclose the token in
+quotation marks ("hello world"), prefix the space with a backslash
+(hello\ world), or encode the space as a hex byte (hello\x20world).
+
+To include a literal quotation mark in a token, precede it with a backslash
+(\"hello\ world\").
+
+To express a binary value, encode each byte as either
+   a) a two-digit hex byte preceded by \x
+   b) a four-digit hex byte in the range of 0x0000-0x00FF preceded by \u
+(e.g. \x20 or \u0020 for a space character, or \x0a\x00\x00\x00 or
+\u000a\u0000\u0000\u0000 for a 32-bit, little-endian representation of
+the integer 10.  Any byte can use either syntax, so \u000a\x00\x00\x00
+is also a valid representation of a little-endian value of 10).
+
+All keys and values are displayed by the fdbcli with non-printable characters
+and spaces encoded as two-digit hex bytes.
+

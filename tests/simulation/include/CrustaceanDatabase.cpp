@@ -9,7 +9,8 @@ public:
 	virtual ~CrustaceanBackupTransaction() {}
 	virtual ReadYourWritesTransaction* readYourWrites() = 0;
 	virtual Transaction& native() = 0;
-	virtual void setOption(FDBTransactionOptions::Option) = 0;
+	virtual ITransaction* threaded() { return nullptr; }
+	virtual void setOption(FDBTransactionOptions::Option, Optional<StringRef> value = Optional<StringRef>()) = 0;
 	virtual void debugTransaction(UID) = 0;
 	virtual Future<Optional<Value>> get(const Key&) = 0;
 	virtual Future<Optional<Value>> glance(const Key&) = 0;
@@ -21,11 +22,13 @@ public:
 	                                     Reverse) = 0;
 	virtual Future<Key> getKey(const KeySelector&, Snapshot) = 0;
 	virtual Future<Version> getReadVersion() = 0;
+	virtual Future<int64_t> estimatedBytes(const KeyRange& range) = 0;
 	virtual Future<Void> watch(const Key&) = 0;
 	virtual void set(KeyRef, ValueRef) = 0;
 	virtual void add(KeyRef, ValueRef) = 0;
 	virtual void stamp(KeyRef, ValueRef) = 0;
 	virtual void clear(KeyRangeRef) = 0;
+	virtual void erase(KeyRef) = 0;
 	virtual void addReadConflictRange(KeyRangeRef) = 0;
 	virtual void addWriteConflictRange(KeyRangeRef) = 0;
 	virtual Future<Void> commit() = 0;
@@ -77,7 +80,9 @@ public:
 
 	ReadYourWritesTransaction* readYourWrites() override { return readYourWritesOf(*transaction); }
 	Transaction& native() override { return nativeOf(*transaction); }
-	void setOption(FDBTransactionOptions::Option option) override { transaction->setOption(option); }
+	void setOption(FDBTransactionOptions::Option option, Optional<StringRef> value) override {
+		transaction->setOption(option, value);
+	}
 	void debugTransaction(UID id) override { transaction->debugTransaction(id); }
 	Future<Optional<Value>> get(const Key& key) override { return transaction->get(key); }
 	Future<Optional<Value>> glance(const Key& key) override { return transaction->get(key, Snapshot::True); }
@@ -95,6 +100,10 @@ public:
 		return transaction->getKey(selector, snapshot);
 	}
 	Future<Version> getReadVersion() override { return transaction->getReadVersion(); }
+	Future<int64_t> estimatedBytes(const KeyRange& range) override {
+		ASSERT(readYourWrites());
+		return readYourWrites()->getEstimatedRangeSizeBytes(range);
+	}
 	Future<Void> watch(const Key& key) override { return watchKey(*transaction, key); }
 	void set(KeyRef key, ValueRef value) override { transaction->set(key, value); }
 	void add(KeyRef key, ValueRef amount) override { transaction->atomicOp(key, amount, MutationRef::AddValue); }
@@ -102,6 +111,7 @@ public:
 		transaction->atomicOp(key, value, MutationRef::SetVersionstampedValue);
 	}
 	void clear(KeyRangeRef range) override { transaction->clear(range); }
+	void erase(KeyRef key) override { transaction->clear(key); }
 	void addReadConflictRange(KeyRangeRef range) override { transaction->addReadConflictRange(range); }
 	void addWriteConflictRange(KeyRangeRef range) override { transaction->addWriteConflictRange(range); }
 	Future<Void> commit() override { return transaction->commit(); }
@@ -123,6 +133,66 @@ RangeResult copiedRows(const RangeResult& rows) {
 	return RangeResult(static_cast<const RangeResultRef&>(rows));
 }
 
+Key copiedKey(const Key& key) {
+	return Key(key.contents());
+}
+
+template <class T>
+Future<T> kept(ThreadFuture<T> stored, T (*copy)(const T&)) {
+	return holdWhile(stored, map(safeThreadFutureToFuture(stored), copy));
+}
+
+class Threaded final : public CrustaceanBackupTransaction {
+public:
+	explicit Threaded(Reference<ITransaction> transaction) : transaction(transaction) {}
+
+	ReadYourWritesTransaction* readYourWrites() override { UNREACHABLE(); }
+	Transaction& native() override { UNREACHABLE(); }
+	ITransaction* threaded() override { return transaction.getPtr(); }
+	void setOption(FDBTransactionOptions::Option option, Optional<StringRef> value) override {
+		transaction->setOption(option, value);
+	}
+	void debugTransaction(UID) override { UNREACHABLE(); }
+	Future<Optional<Value>> get(const Key& key) override { return kept(transaction->get(key, false), &copied); }
+	Future<Optional<Value>> glance(const Key& key) override { return kept(transaction->get(key, true), &copied); }
+	Future<RangeResult> getRange(const KeyRange& range, int limit) override {
+		return kept(transaction->getRange(range, limit), &copiedRows);
+	}
+	Future<RangeResult> getRange(const KeySelector& begin,
+	                             const KeySelector& end,
+	                             GetRangeLimits limits,
+	                             Snapshot snapshot,
+	                             Reverse reverse) override {
+		return kept(transaction->getRange(begin, end, limits, snapshot, reverse), &copiedRows);
+	}
+	Future<Key> getKey(const KeySelector& selector, Snapshot snapshot) override {
+		return kept(transaction->getKey(selector, snapshot), &copiedKey);
+	}
+	Future<Version> getReadVersion() override { return safeThreadFutureToFuture(transaction->getReadVersion()); }
+	Future<int64_t> estimatedBytes(const KeyRange& range) override {
+		return safeThreadFutureToFuture(transaction->getEstimatedRangeSizeBytes(range));
+	}
+	Future<Void> watch(const Key& key) override { return safeThreadFutureToFuture(transaction->watch(key)); }
+	void set(KeyRef key, ValueRef value) override { transaction->set(key, value); }
+	void add(KeyRef key, ValueRef amount) override { transaction->atomicOp(key, amount, MutationRef::AddValue); }
+	void stamp(KeyRef key, ValueRef value) override {
+		transaction->atomicOp(key, value, MutationRef::SetVersionstampedValue);
+	}
+	void clear(KeyRangeRef range) override { transaction->clear(range); }
+	void erase(KeyRef key) override { transaction->clear(key); }
+	void addReadConflictRange(KeyRangeRef range) override { transaction->addReadConflictRange(range); }
+	void addWriteConflictRange(KeyRangeRef range) override { transaction->addWriteConflictRange(range); }
+	Future<Void> commit() override { return safeThreadFutureToFuture(transaction->commit()); }
+	Version getCommittedVersion() override { return transaction->getCommittedVersion(); }
+	Future<Void> onError(const Error& error) override { return safeThreadFutureToFuture(transaction->onError(error)); }
+	void reset() override { transaction->reset(); }
+	void renew() override { transaction->reset(); }
+	void widen() override { UNREACHABLE(); }
+
+private:
+	Reference<ITransaction> transaction;
+};
+
 KeyRange toRange(const CrustaceanSpan& span) {
 	return KeyRange(KeyRangeRef(toRef(span.begin), toRef(span.end)));
 }
@@ -133,6 +203,9 @@ struct CrustaceanTraceId {
 	uint64_t part[2];
 };
 
+struct CrustaceanOperationPair {
+	CrustaceanOperation *first, *second;
+};
 struct CrustaceanBackupRow {
 	CrustaceanKey key, value;
 };
@@ -160,6 +233,12 @@ CrustaceanBackupTransaction* toBackupTransaction(Transaction* transaction) {
 CrustaceanBackupTransaction* toBackupTransaction(const Reference<ReadYourWritesTransaction>& transaction) {
 	return new Begun<Reference<ReadYourWritesTransaction>>(transaction);
 }
+CrustaceanBackupTransaction* toBackupTransaction(const Reference<ITransaction>& transaction) {
+	return new Threaded(transaction);
+}
+Reference<ITransaction> toThreaded(CrustaceanBackupTransaction* transaction) {
+	return Reference<ITransaction>::addRef(transaction->threaded());
+}
 Transaction& nativeTransaction(CrustaceanBackupTransaction* transaction) {
 	return transaction->native();
 }
@@ -183,7 +262,8 @@ FDBTransactionOptions::Option crustaceanOption(int32_t privilege) {
 		                                                  FDBTransactionOptions::CAUSAL_WRITE_RISKY,
 		                                                  FDBTransactionOptions::RAW_ACCESS,
 		                                                  FDBTransactionOptions::SPECIAL_KEY_SPACE_ENABLE_WRITES,
-		                                                  FDBTransactionOptions::CAUSAL_READ_RISKY };
+		                                                  FDBTransactionOptions::CAUSAL_READ_RISKY,
+		                                                  FDBTransactionOptions::INITIALIZE_NEW_DATABASE };
 	return options[privilege];
 }
 
@@ -214,6 +294,17 @@ void crustacean_transaction_end(CrustaceanBackupTransaction* transaction) {
 CrustaceanOutcome crustacean_transaction_claim(CrustaceanBackupTransaction* transaction, int32_t privilege) {
 	return attempted([&] { transaction->setOption(crustaceanOption(privilege)); });
 }
+CrustaceanOutcome crustacean_transaction_choose(CrustaceanBackupTransaction* transaction,
+                                                int32_t option,
+                                                const CrustaceanKey* value) {
+	return attempted([&] {
+		transaction->setOption(FDBTransactionOptions::Option(option),
+		                       value ? Optional<StringRef>(toRef(*value)) : Optional<StringRef>());
+	});
+}
+CrustaceanOutcome crustacean_transaction_erase(CrustaceanBackupTransaction* transaction, CrustaceanKey key) {
+	return attempted([&] { transaction->erase(toRef(key)); });
+}
 CrustaceanOutcome crustacean_transaction_trace(CrustaceanBackupTransaction* transaction, CrustaceanTraceId id) {
 	return attempted([&] { transaction->debugTransaction(UID(id.part[0], id.part[1])); });
 }
@@ -239,6 +330,16 @@ CrustaceanOperation* crustacean_transaction_properties(CrustaceanBackupTransacti
 		Future<RangeResult> stored = transaction->getRange(toRange(span), rows);
 		return holdWhile(stored, map(safeThreadFutureToFuture(stored), &copiedRows));
 	}));
+}
+CrustaceanOperationPair crustacean_transaction_paired_properties(CrustaceanBackupTransaction* transaction,
+                                                                 CrustaceanSpan first,
+                                                                 CrustaceanSpan second,
+                                                                 int32_t rows) {
+	Future<RangeResult> firstStored = guarded([&] { return transaction->getRange(toRange(first), rows); });
+	Future<RangeResult> secondStored = guarded([&] { return transaction->getRange(toRange(second), rows); });
+	Future<RangeResult> firstRows = holdWhile(firstStored, map(safeThreadFutureToFuture(firstStored), &copiedRows));
+	Future<RangeResult> secondRows = holdWhile(secondStored, map(safeThreadFutureToFuture(secondStored), &copiedRows));
+	return { toOperation(firstRows), toOperation(secondRows) };
 }
 CrustaceanOperation* crustacean_transaction_select(CrustaceanBackupTransaction* transaction,
                                                    const CrustaceanBackupSelection* selection) {
@@ -269,6 +370,9 @@ CrustaceanOperation* crustacean_transaction_resolve(CrustaceanBackupTransaction*
                                                     CrustaceanBackupSelector selector,
                                                     int32_t snapshot) {
 	return toOperation(guarded([&] { return transaction->getKey(toSelector(selector), Snapshot(snapshot != 0)); }));
+}
+CrustaceanOperation* crustacean_transaction_estimate(CrustaceanBackupTransaction* transaction, CrustaceanSpan range) {
+	return toOperation(guarded([&] { return transaction->estimatedBytes(KeyRange(toRange(range))); }));
 }
 CrustaceanOperation* crustacean_transaction_read_version(CrustaceanBackupTransaction* transaction) {
 	return toOperation(guarded([&] { return transaction->getReadVersion(); }));

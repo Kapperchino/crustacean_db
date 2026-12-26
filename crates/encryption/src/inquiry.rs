@@ -1,11 +1,11 @@
 use std::fmt;
 
+use crustacean_core::number::General;
 use crustacean_runtime::{event::Value, fault::Fault};
 
 use crate::{
     key::{DatedKey, DomainId, Grant, KeyAddress, KeyId},
     metadata::Metadata,
-    text::general,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,7 +73,7 @@ pub struct Health {
 impl fmt::Display for Health {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let [kms, proxy] = [self.kms, self.proxy].map(i32::from);
-        let updated = general(self.updated);
+        let updated = General::brief(self.updated);
         write!(
             formatter,
             "CanConnectToKms({kms}), CanConnectToEKP({proxy}), LastUpdatedTS({updated})"

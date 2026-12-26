@@ -1,0 +1,165 @@
+10 CAUSAL_WRITE_RISKY None
+The transaction, if not self-conflicting, may be committed a second time after commit succeeds, in the event of a fault
+Option takes no parameter
+20 CAUSAL_READ_RISKY None
+The read version will be committed, and usually will be the latest committed, but might not be the latest committed in the event of a simultaneous fault and misbehaving clock.
+Option takes no parameter
+21 CAUSAL_READ_DISABLE None
+
+Option takes no parameter
+23 INCLUDE_PORT_IN_ADDRESS None
+Addresses returned by get_addresses_for_key include the port when enabled. As of api version 630, this option is enabled by default and setting this has no effect.
+Option takes no parameter
+30 NEXT_WRITE_NO_WRITE_CONFLICT_RANGE None
+The next write performed on this transaction will not generate a write conflict range. As a result, other transactions which read the key(s) being modified by the next write will not conflict with this transaction. Care needs to be taken when using this option on a transaction that is shared between multiple threads. When setting this option, write conflict ranges will be disabled on the next write operation, regardless of what thread it is on.
+Option takes no parameter
+40 COMMIT_ON_FIRST_PROXY None
+Committing this transaction will bypass the normal load balancing across commit proxies and go directly to the specifically nominated 'first commit proxy'.
+Option takes no parameter
+50 CHECK_WRITES_ENABLE None
+
+Option takes no parameter
+51 READ_YOUR_WRITES_DISABLE None
+Reads performed by a transaction will not see any prior mutations that occured in that transaction, instead seeing the value which was in the database at the transaction's read version. This option may provide a small performance benefit for the client, but also disables a number of client-side optimizations which are beneficial for transactions which tend to read and write the same keys within a single transaction. It is an error to set this option after performing any reads or writes on the transaction.
+Option takes no parameter
+52 READ_AHEAD_DISABLE None
+Deprecated
+Option takes no parameter
+507 READ_SERVER_SIDE_CACHE_ENABLE None
+Storage server should cache disk blocks needed for subsequent read requests in this transaction.  This is the default behavior.
+Option takes no parameter
+508 READ_SERVER_SIDE_CACHE_DISABLE None
+Storage server should not cache disk blocks needed for subsequent read requests in this transaction.  This can be used to avoid cache pollution for reads not expected to be repeated.
+Option takes no parameter
+509 READ_PRIORITY_NORMAL None
+Use normal read priority for subsequent read requests in this transaction.  This is the default read priority.
+Option takes no parameter
+510 READ_PRIORITY_LOW None
+Use low read priority for subsequent read requests in this transaction.
+Option takes no parameter
+511 READ_PRIORITY_HIGH None
+Use high read priority for subsequent read requests in this transaction.
+Option takes no parameter
+110 DURABILITY_DATACENTER None
+
+Option takes no parameter
+120 DURABILITY_RISKY None
+
+Option takes no parameter
+130 DURABILITY_DEV_NULL_IS_WEB_SCALE None
+Deprecated
+Option takes no parameter
+200 PRIORITY_SYSTEM_IMMEDIATE None
+Specifies that this transaction should be treated as highest priority and that lower priority transactions should block behind this one. Use is discouraged outside of low-level tools
+Option takes no parameter
+201 PRIORITY_BATCH None
+Specifies that this transaction should be treated as low priority and that default priority transactions will be processed first. Batch priority transactions will also be throttled at load levels smaller than for other types of transactions and may be fully cut off in the event of machine failures. Useful for doing batch work simultaneously with latency-sensitive work
+Option takes no parameter
+300 INITIALIZE_NEW_DATABASE None
+This is a write-only transaction which sets the initial configuration. This option is designed for use by database system tools only.
+Option takes no parameter
+301 ACCESS_SYSTEM_KEYS None
+Allows this transaction to read and modify system keys (those that start with the byte 0xFF). Implies raw_access.
+Option takes no parameter
+302 READ_SYSTEM_KEYS None
+Allows this transaction to read system keys (those that start with the byte 0xFF). Implies raw_access.
+Option takes no parameter
+303 RAW_ACCESS None
+Allows this transaction to access the raw key-space when tenant mode is on.
+Option takes no parameter
+304 BYPASS_STORAGE_QUOTA None
+Allows this transaction to bypass storage quota enforcement. Should only be used for transactions that directly or indirectly decrease the size of the tenant group's data.
+Option takes no parameter
+400 DEBUG_DUMP None
+
+Option takes no parameter
+401 DEBUG_RETRY_LOGGING String
+
+(String) Optional transaction name
+402 TRANSACTION_LOGGING_ENABLE String
+Deprecated
+(String) String identifier to be used in the logs when tracing this transaction. The identifier must not exceed 100 characters.
+403 DEBUG_TRANSACTION_IDENTIFIER String
+Sets a client provided identifier for the transaction that will be used in scenarios like tracing or profiling. Client trace logging or transaction profiling must be separately enabled.
+(String) String identifier to be used when tracing or profiling this transaction. The identifier must not exceed 100 characters.
+404 LOG_TRANSACTION None
+Enables tracing for this transaction and logs results to the client trace logs. The DEBUG_TRANSACTION_IDENTIFIER option must be set before using this option, and client trace logging must be enabled to get log output.
+Option takes no parameter
+405 TRANSACTION_LOGGING_MAX_FIELD_LENGTH Int
+Sets the maximum escaped length of key and value fields to be logged to the trace file via the LOG_TRANSACTION option, after which the field will be truncated. A negative value disables truncation.
+(Int) Maximum length of escaped key and value fields.
+406 SERVER_REQUEST_TRACING None
+Sets an identifier for server tracing of this transaction. When committed, this identifier triggers logging when each part of the transaction authority encounters it, which is helpful in diagnosing slowness in misbehaving clusters. The identifier is randomly generated. When there is also a debug_transaction_identifier, both IDs are logged together.
+Option takes no parameter
+500 TIMEOUT Int
+Set a timeout in milliseconds which, when elapsed, will cause the transaction automatically to be cancelled. Valid parameter values are ``[0, INT_MAX]``. If set to 0, will disable all timeouts. All pending and any future uses of the transaction will throw an exception. The transaction can be used again after it is reset. Prior to API version 610, like all other transaction options, the timeout must be reset after a call to ``onError``. If the API version is 610 or greater, the timeout is not reset after an ``onError`` call. This allows the user to specify a longer timeout on specific transactions than the default timeout specified through the ``transaction_timeout`` database option without the shorter database timeout cancelling transactions that encounter a retryable error. Note that at all API versions, it is safe and legal to set the timeout each time the transaction begins, so most code written assuming the older behavior can be upgraded to the newer behavior without requiring any modification, and the caller is not required to implement special logic in retry loops to only conditionally set this option.
+(Int) value in milliseconds of timeout
+501 RETRY_LIMIT Int
+Set a maximum number of retries after which additional calls to ``onError`` will throw the most recently seen error code. Valid parameter values are ``[-1, INT_MAX]``. If set to -1, will disable the retry limit. Prior to API version 610, like all other transaction options, the retry limit must be reset after a call to ``onError``. If the API version is 610 or greater, the retry limit is not reset after an ``onError`` call. Note that at all API versions, it is safe and legal to set the retry limit each time the transaction begins, so most code written assuming the older behavior can be upgraded to the newer behavior without requiring any modification, and the caller is not required to implement special logic in retry loops to only conditionally set this option.
+(Int) number of times to retry
+502 MAX_RETRY_DELAY Int
+Set the maximum amount of backoff delay incurred in the call to ``onError`` if the error is retryable. Defaults to 1000 ms. Valid parameter values are ``[0, INT_MAX]``. If the maximum retry delay is less than the current retry delay of the transaction, then the current retry delay will be clamped to the maximum retry delay. Prior to API version 610, like all other transaction options, the maximum retry delay must be reset after a call to ``onError``. If the API version is 610 or greater, the retry limit is not reset after an ``onError`` call. Note that at all API versions, it is safe and legal to set the maximum retry delay each time the transaction begins, so most code written assuming the older behavior can be upgraded to the newer behavior without requiring any modification, and the caller is not required to implement special logic in retry loops to only conditionally set this option.
+(Int) value in milliseconds of maximum delay
+503 SIZE_LIMIT Int
+Set the transaction size limit in bytes. The size is calculated by combining the sizes of all keys and values written or mutated, all key ranges cleared, and all read and write conflict ranges. (In other words, it includes the total size of all data included in the request to the cluster to commit the transaction.) Large transactions can cause performance problems on FoundationDB clusters, so setting this limit to a smaller value than the default can help prevent the client from accidentally degrading the cluster's performance. This value must be at least 32 and cannot be set to higher than 10,000,000, the default transaction size limit.
+(Int) value in bytes
+504 IDEMPOTENCY_ID String
+Associate this transaction with this ID for the purpose of checking whether or not this transaction has already committed. Must be at least 16 bytes and less than 256 bytes. This feature is in development and not ready for general use. Unless the automatic_idempotency option is set after this option, the client will not automatically attempt to remove this id from the cluster after a successful commit.
+(String) Unique ID
+505 AUTOMATIC_IDEMPOTENCY None
+Automatically assign a random 16 byte idempotency id for this transaction. Prevents commits from failing with ``commit_unknown_result``. WARNING: If you are also using the multiversion client or transaction timeouts, if either cluster_version_changed or transaction_timed_out was thrown during a commit, then that commit may have already succeeded or may succeed in the future. This feature is in development and not ready for general use.
+Option takes no parameter
+600 SNAPSHOT_RYW_ENABLE None
+Snapshot read operations will see the results of writes done in the same transaction. This is the default behavior.
+Option takes no parameter
+601 SNAPSHOT_RYW_DISABLE None
+Snapshot read operations will not see the results of writes done in the same transaction. This was the default behavior prior to API version 300.
+Option takes no parameter
+700 LOCK_AWARE None
+The transaction can read and write to locked databases, and is responsible for checking that it took the lock.
+Option takes no parameter
+701 USED_DURING_COMMIT_PROTECTION_DISABLE None
+By default, operations that are performed on a transaction while it is being committed will not only fail themselves, but they will attempt to fail other in-flight operations (such as the commit) as well. This behavior is intended to help developers discover situations where operations could be unintentionally executed after the transaction has been reset. Setting this option removes that protection, causing only the offending operation to fail.
+Option takes no parameter
+702 READ_LOCK_AWARE None
+The transaction can read from locked databases.
+Option takes no parameter
+710 FIRST_IN_BATCH None
+No other transactions will be applied before this transaction within the same commit version.
+Option takes no parameter
+711 USE_PROVISIONAL_PROXIES None
+This option should only be used by tools which change the database configuration.
+Option takes no parameter
+712 REPORT_CONFLICTING_KEYS None
+The transaction can retrieve keys that are conflicting with other transactions.
+Option takes no parameter
+713 SPECIAL_KEY_SPACE_RELAXED None
+By default, the special key space will only allow users to read from exactly one module (a subspace in the special key space). Use this option to allow reading from zero or more modules. Users who set this option should be prepared for new modules, which may have different behaviors than the modules they're currently reading. For example, a new module might block or return an error.
+Option takes no parameter
+714 SPECIAL_KEY_SPACE_ENABLE_WRITES None
+By default, users are not allowed to write to special keys. Enable this option will implicitly enable all options required to achieve the configuration change.
+Option takes no parameter
+800 TAG String
+Adds a tag to the transaction that can be used to apply manual targeted throttling. At most 5 tags can be set on a transaction.
+(String) String identifier used to associated this transaction with a throttling group. Must not exceed 16 characters.
+801 AUTO_THROTTLE_TAG String
+Adds a tag to the transaction that can be used to apply manual or automatic targeted throttling. At most 5 tags can be set on a transaction.
+(String) String identifier used to associated this transaction with a throttling group. Must not exceed 16 characters.
+900 SPAN_PARENT Bytes
+Adds a parent to the Span of this transaction. Used for transaction tracing. A span can be identified with any 16 bytes
+(Bytes) A byte string of length 16 used to associate the span of this transaction with a parent
+1000 EXPENSIVE_CLEAR_COST_ESTIMATION_ENABLE None
+Asks storage servers for how many bytes a clear key range contains. Otherwise uses the location cache to roughly estimate this.
+Option takes no parameter
+1100 BYPASS_UNREADABLE None
+Allows ``get`` operations to read from sections of keyspace that have become unreadable because of versionstamp operations. These reads will view versionstamp operations as if they were set operations that did not fill in the versionstamp.
+Option takes no parameter
+1101 USE_GRV_CACHE None
+Allows this transaction to use cached GRV from the database context. Defaults to off. Upon first usage, starts a background updater to periodically update the cache to avoid stale read versions. The disable_client_bypass option must also be set.
+Option takes no parameter
+1102 SKIP_GRV_CACHE None
+Specifically instruct this transaction to NOT use cached GRV. Primarily used for the read version cache's background updater to avoid attempting to read a cached entry in specific situations.
+Option takes no parameter
+2000 AUTHORIZATION_TOKEN String
+Attach given authorization token to the transaction such that subsequent tenant-aware requests are authorized
+(String) A JSON Web Token authorized to access data belonging to one or more tenants, indicated by 'tenants' claim of the token's payload.

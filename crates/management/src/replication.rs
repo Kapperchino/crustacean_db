@@ -7,7 +7,12 @@ use crustacean_core::key::KeyRange;
 use crustacean_runtime::{fault::Fault, host::Operation};
 use futures::{FutureExt, future::select_all, future::try_join_all};
 
-use crate::{mode::PREFIX, office::Office, staff::every};
+use crate::{
+    change::Revision,
+    mode::{PREFIX, Settings},
+    staff::{Staff, every},
+    survey::Usual,
+};
 
 const REPLICAS: &[u8] = b"\xff\x02/datacenterReplicas/";
 
@@ -26,8 +31,16 @@ pub struct Layout {
     pub team_size: i32,
 }
 
-pub trait Surveyor: Office {
+pub trait Surveyor: Staff + Clone + 'static {
     fn layout(&self, configuration: &[(Bytes, Bytes)]) -> Result<Layout, Fault>;
+    fn revision(
+        &self,
+        configuration: &[(Bytes, Bytes)],
+        changes: &Settings,
+    ) -> Result<Option<Revision>, Fault>;
+    fn usual(&self) -> Usual;
+    fn attribute(&self, listing: &[u8], name: &[u8]) -> Result<Option<Bytes>, Fault>;
+    fn restarted_wiggle(&self, stored: &[u8]) -> Result<Bytes, Fault>;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

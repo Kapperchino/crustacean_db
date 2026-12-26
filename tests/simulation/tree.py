@@ -8,7 +8,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 FIXES = HERE / "patches"
 COMPONENTS = HERE / "components"
-PORTED = ("fdbserver", "fdbclient", "fdbbackup", "fdbrpc", "flow", "metacluster")
+PORTED = ("fdbserver", "fdbclient", "fdbbackup", "fdbcli", "fdbrpc", "flow", "metacluster")
 
 
 def apply(folder, tree):

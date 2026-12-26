@@ -50,9 +50,13 @@ pub async fn owner(transaction: &impl Transaction) -> Result<Option<Uid>, Fault>
     stored.map(read).transpose()
 }
 
-pub fn seize(transaction: &impl Transaction, asker: Uid) -> Result<(), Fault> {
+pub fn sign(transaction: &impl Transaction, asker: Uid) -> Result<(), Fault> {
     let value = asker.write(Writer::starting_with(STAMP)).bytes(OFFSET);
-    transaction.stamp(DATABASE_LOCKED, &value.finish())?;
+    transaction.stamp(DATABASE_LOCKED, &value.finish())
+}
+
+pub fn seize(transaction: &impl Transaction, asker: Uid) -> Result<(), Fault> {
+    sign(transaction, asker)?;
     transaction.guard_writes(&KeyRange::until_key(NORMAL_END.into()))
 }
 

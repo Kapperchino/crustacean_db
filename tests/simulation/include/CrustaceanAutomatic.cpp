@@ -1,52 +1,10 @@
 #include "CrustaceanAutomatic.h"
+#include "CrustaceanManagement.h"
 #include "CrustaceanMarks.h"
+#include "fdbclient/json_spirit/json_spirit_writer_template.h"
 #include "fdbclient/Knobs.h"
 #include "flow/UnitTest.h"
 
-enum class CrustaceanAutomaticDuty : int32_t {
-	Unset,
-	Storage,
-	Transaction,
-	Log,
-	CommitProxy,
-	GrvProxy,
-	Resolution,
-	Stateless,
-	Tester,
-	Other
-};
-enum class CrustaceanAutomaticOrigin : int32_t { CommandLine, Automatic, Database, Unknown };
-enum class CrustaceanAutomaticPlacementKind : int32_t { Released, Transaction };
-
-struct CrustaceanAutomaticStaff {
-	CrustaceanKey machine;
-	CrustaceanAutomaticDuty duty;
-	CrustaceanAutomaticOrigin origin;
-};
-struct CrustaceanAutomaticWish {
-	int32_t isFixed;
-	int32_t count;
-};
-struct CrustaceanAutomaticFacts {
-	CrustaceanKey replication;
-	int32_t machines;
-	int32_t datacenters;
-	const CrustaceanAutomaticStaff* processes;
-	size_t processCount;
-	CrustaceanAutomaticWish resolvers;
-	CrustaceanAutomaticWish commitProxies;
-	CrustaceanAutomaticWish grvProxies;
-	CrustaceanAutomaticWish logs;
-};
-struct CrustaceanAutomaticPlacedProcess {
-	CrustaceanAutomaticPlacementKind kind;
-	int32_t index;
-};
-struct CrustaceanAutomaticPlan {
-	int32_t old;
-	int32_t automatic;
-	int32_t desired;
-};
 struct CrustaceanAutomaticExtent {
 	int32_t processes;
 	int32_t machines;
@@ -55,181 +13,58 @@ struct CrustaceanAutomaticSuggested {
 	CrustaceanAutomaticExtent cluster;
 	CrustaceanAutomaticExtent before;
 	CrustaceanAutomaticExtent after;
-	CrustaceanAutomaticPlan resolvers;
-	CrustaceanAutomaticPlan commitProxies;
-	CrustaceanAutomaticPlan grvProxies;
-	CrustaceanAutomaticPlan logs;
+	CrustaceanChangePlan resolvers;
+	CrustaceanChangePlan commitProxies;
+	CrustaceanChangePlan grvProxies;
+	CrustaceanChangePlan logs;
 };
 
-extern "C" int32_t crustacean_management_suggest(const CrustaceanAutomaticFacts*,
+extern "C" int32_t crustacean_management_suggest(CrustaceanKey status,
                                                  CrustaceanAutomaticSuggested*,
-                                                 CrustaceanCollector<CrustaceanKey> replication,
-                                                 CrustaceanCollector<CrustaceanAutomaticPlacedProcess> placements);
+                                                 CrustaceanCollector<CrustaceanKey> replications,
+                                                 CrustaceanCollector<CrustaceanChangeAssignment> assignments);
 
 namespace {
-struct Member {
-	std::string address;
-	std::string machine;
-	ProcessClass role;
-};
-
-struct Survey {
-	std::string replication;
-	int32_t machines = 0;
-	std::set<std::string> datacenters;
-	std::vector<Member> members;
-	CrustaceanAutomaticWish resolvers;
-	CrustaceanAutomaticWish commitProxies;
-	CrustaceanAutomaticWish grvProxies;
-	CrustaceanAutomaticWish logs;
-};
-
-CrustaceanAutomaticDuty dutyOf(ProcessClass const& role) {
-	switch (role.classType()) {
-	case ProcessClass::UnsetClass:
-		return CrustaceanAutomaticDuty::Unset;
-	case ProcessClass::StorageClass:
-		return CrustaceanAutomaticDuty::Storage;
-	case ProcessClass::TransactionClass:
-		return CrustaceanAutomaticDuty::Transaction;
-	case ProcessClass::LogClass:
-		return CrustaceanAutomaticDuty::Log;
-	case ProcessClass::CommitProxyClass:
-		return CrustaceanAutomaticDuty::CommitProxy;
-	case ProcessClass::GrvProxyClass:
-		return CrustaceanAutomaticDuty::GrvProxy;
-	case ProcessClass::ResolutionClass:
-		return CrustaceanAutomaticDuty::Resolution;
-	case ProcessClass::StatelessClass:
-		return CrustaceanAutomaticDuty::Stateless;
-	case ProcessClass::TesterClass:
-		return CrustaceanAutomaticDuty::Tester;
-	default:
-		return CrustaceanAutomaticDuty::Other;
-	}
+void keepText(void* texts, CrustaceanKey item) {
+	static_cast<std::vector<std::string>*>(texts)->push_back(toRef(item).toString());
 }
-CrustaceanAutomaticOrigin originOf(ProcessClass const& role) {
-	switch (role.classSource()) {
-	case ProcessClass::CommandLineSource:
-		return CrustaceanAutomaticOrigin::CommandLine;
-	case ProcessClass::AutoSource:
-		return CrustaceanAutomaticOrigin::Automatic;
-	case ProcessClass::DBSource:
-		return CrustaceanAutomaticOrigin::Database;
-	default:
-		return CrustaceanAutomaticOrigin::Unknown;
-	}
-}
-
-CrustaceanAutomaticWish wishFor(StatusObjectReader configuration, std::string const& name, int usual) {
-	int count = usual;
-	const bool isFixed = configuration.get(name, count);
-	if (!isFixed) {
-		configuration.get("auto_" + name, count);
-	}
-	return { isFixed, count };
-}
-
-bool readMember(StatusObjectReader process, std::vector<Member>& members) {
-	const bool isExcluded = process.has("excluded") && process.last().get_bool();
-	std::string address, source, type, machine;
-	const bool isComplete = isExcluded || (process.get("address", address) && process.get("class_source", source) &&
-	                                       process.get("class_type", type) && process.get("machine_id", machine));
-	if (isComplete && !isExcluded) {
-		members.push_back({ address, machine, ProcessClass(type, source) });
-	}
-	return isComplete;
-}
-
-Optional<Survey> surveyed(StatusObject const& status) {
-	Survey survey;
-	StatusObjectReader root(status), cluster, configuration, machines, processes;
-	const bool isDescribed = root.get("cluster", cluster) && cluster.get("configuration", configuration) &&
-	                         configuration.get("redundancy.factor", survey.replication) &&
-	                         cluster.get("machines", machines) && cluster.get("processes", processes);
-	if (!isDescribed) {
-		return {};
-	}
-	for (auto const& entry : machines.obj()) {
-		std::string datacenter;
-		if (StatusObjectReader(entry.second).get("datacenter_id", datacenter)) {
-			survey.datacenters.insert(datacenter);
-		}
-		survey.machines++;
-	}
-	const auto& known = processes.obj();
-	if (!std::all_of(known.begin(), known.end(), [&](auto const& entry) {
-		    return readMember(StatusObjectReader(entry.second), survey.members);
-	    })) {
-		return {};
-	}
-	survey.resolvers = wishFor(configuration, "resolvers", CLIENT_KNOBS->DEFAULT_AUTO_RESOLVERS);
-	survey.commitProxies = wishFor(configuration, "commit_proxies", CLIENT_KNOBS->DEFAULT_AUTO_COMMIT_PROXIES);
-	survey.grvProxies = wishFor(configuration, "grv_proxies", CLIENT_KNOBS->DEFAULT_AUTO_GRV_PROXIES);
-	survey.logs = wishFor(configuration, "logs", CLIENT_KNOBS->DEFAULT_AUTO_LOGS);
-	return survey;
-}
-
-void keepText(void* text, CrustaceanKey item) {
-	*static_cast<std::string*>(text) = toRef(item).toString();
-}
-void keepPlacement(void* placements, CrustaceanAutomaticPlacedProcess item) {
-	static_cast<std::vector<CrustaceanAutomaticPlacedProcess>*>(placements)->push_back(item);
-}
-
-ConfigureAutoResult suggestionFor(Survey const& survey) {
-	std::vector<CrustaceanAutomaticStaff> staff;
-	for (auto const& member : survey.members) {
-		staff.push_back({ toCrustacean(StringRef(member.machine)), dutyOf(member.role), originOf(member.role) });
-	}
-	const CrustaceanAutomaticFacts facts = { toCrustacean(StringRef(survey.replication)),
-		                            survey.machines,
-		                            int32_t(survey.datacenters.size()),
-		                            staff.data(),
-		                            staff.size(),
-		                            survey.resolvers,
-		                            survey.commitProxies,
-		                            survey.grvProxies,
-		                            survey.logs };
-	CrustaceanAutomaticSuggested found;
-	std::vector<CrustaceanAutomaticPlacedProcess> placements;
-	ConfigureAutoResult result;
-	if (!crustacean_management_suggest(
-	        &facts, &found, { &result.auto_replication, &keepText }, { &placements, &keepPlacement })) {
-		return ConfigureAutoResult();
-	}
-	result.old_replication = survey.replication;
-	result.processes = found.cluster.processes;
-	result.machines = found.cluster.machines;
-	result.old_processes_with_transaction = found.before.processes;
-	result.old_machines_with_transaction = found.before.machines;
-	result.auto_processes_with_transaction = found.after.processes;
-	result.auto_machines_with_transaction = found.after.machines;
-	result.old_resolvers = found.resolvers.old;
-	result.auto_resolvers = found.resolvers.automatic;
-	result.desired_resolvers = found.resolvers.desired;
-	result.old_commit_proxies = found.commitProxies.old;
-	result.auto_commit_proxies = found.commitProxies.automatic;
-	result.desired_commit_proxies = found.commitProxies.desired;
-	result.old_grv_proxies = found.grvProxies.old;
-	result.auto_grv_proxies = found.grvProxies.automatic;
-	result.desired_grv_proxies = found.grvProxies.desired;
-	result.old_logs = found.logs.old;
-	result.auto_logs = found.logs.automatic;
-	result.desired_logs = found.logs.desired;
-	for (auto const& placement : placements) {
-		result.address_class[NetworkAddress::parse(survey.members[placement.index].address)] =
-		    placement.kind == CrustaceanAutomaticPlacementKind::Released
-		        ? ProcessClass(ProcessClass::UnsetClass, ProcessClass::CommandLineSource)
-		        : ProcessClass(ProcessClass::TransactionClass, ProcessClass::AutoSource);
-	}
-	return result;
+void keepAssignment(void* roles, CrustaceanChangeAssignment item) {
+	(*static_cast<std::map<NetworkAddress, ProcessClass>*>(roles))[toNetworkAddress(item.address)] =
+	    ProcessClass(ProcessClass::ClassType(item.role.kind), ProcessClass::ClassSource(item.role.source));
 }
 } // namespace
 
 ConfigureAutoResult crustaceanSuggestion(StatusObject const& status) {
-	const Optional<Survey> survey = surveyed(status);
-	return survey.present() ? suggestionFor(survey.get()) : ConfigureAutoResult();
+	const std::string text = json_spirit::write_string(json_spirit::mValue(status));
+	CrustaceanAutomaticSuggested found;
+	std::vector<std::string> replications;
+	ConfigureAutoResult result;
+	if (crustacean_management_suggest(toCrustacean(StringRef(text)),
+	                                  &found,
+	                                  { &replications, &keepText },
+	                                  { &result.address_class, &keepAssignment })) {
+		result.old_replication = replications[0];
+		result.auto_replication = replications[1];
+		result.processes = found.cluster.processes;
+		result.machines = found.cluster.machines;
+		result.old_processes_with_transaction = found.before.processes;
+		result.old_machines_with_transaction = found.before.machines;
+		result.auto_processes_with_transaction = found.after.processes;
+		result.auto_machines_with_transaction = found.after.machines;
+		result.old_resolvers = found.resolvers.old;
+		result.auto_resolvers = found.resolvers.automatic;
+		result.desired_resolvers = found.resolvers.desired;
+		result.old_commit_proxies = found.commitProxies.old;
+		result.auto_commit_proxies = found.commitProxies.automatic;
+		result.desired_commit_proxies = found.commitProxies.desired;
+		result.old_grv_proxies = found.grvProxies.old;
+		result.auto_grv_proxies = found.grvProxies.automatic;
+		result.desired_grv_proxies = found.grvProxies.desired;
+		result.old_logs = found.logs.old;
+		result.auto_logs = found.logs.automatic;
+		result.desired_logs = found.logs.desired;
+	}
+	return result;
 }
 
 #ifdef CRUSTACEAN_SHADOW

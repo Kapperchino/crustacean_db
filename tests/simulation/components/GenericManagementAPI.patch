@@ -1,0 +1,23 @@
+--- x/fdbclient/include/fdbclient/GenericManagementAPI.actor.h
++++ x/fdbclient/include/fdbclient/GenericManagementAPI.actor.h
+@@ -136,6 +136,8 @@
+                                        bool creating);
+ bool isTenantModeModeConfigValid(DatabaseConfiguration oldConfiguration, DatabaseConfiguration newConfiguration);
+ 
++class DatabaseContext;
++
+ // Management API written in template code to support both IClientAPI and NativeAPI
+ namespace ManagementAPI {
+ 
+@@ -648,6 +650,11 @@
+ 	}
+ }
+ 
++Future<ConfigurationResult> changeConfig(Reference<DatabaseContext> const& db,
++                                         std::map<std::string, std::string> const& m,
++                                         bool const& force);
++Future<ConfigurationResult> autoConfig(Reference<DatabaseContext> const& db, ConfigureAutoResult const& conf);
++
+ // Accepts tokens separated by spaces in a single string
+ template <class DB>
+ Future<ConfigurationResult> changeConfig(Reference<DB> db, std::string const& modes, bool force) {

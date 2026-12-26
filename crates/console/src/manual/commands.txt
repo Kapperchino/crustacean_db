@@ -1,0 +1,518 @@
+@advanceversion
+advanceversion <VERSION>
+%%
+Force the cluster to recover at the specified version
+%%
+Forces the cluster to recover at the specified version. If the specified version is larger than the current version of the cluster, the cluster version is advanced to the specified version via a forced recovery.
+@audit_storage
+audit_storage <Type> [BeginKey EndKey] <EngineType>
+%%
+Start an audit storage
+%%
+Specify audit `Type' (only `ha' and `replica' and `locationmetadata' and `ssshard' `Type' are supported currently), and
+optionally a sub-range with `BeginKey' and `EndKey'.
+Specify audit `EngineType' when auditType is `ha' or `replica'
+(only `ssd-rocksdb-v1' and `ssd-sharded-rocksdb' and `ssd-2' are supported).
+If no EngineType is specified, every storage engine will be audited.
+For example, to audit the full key range: `audit_storage ha'
+To audit a sub-range only: `audit_storage ha \xa \xb'
+Returns an audit `ID'. See also `get_audit_status' command.
+Note that BeginKey should not equal to EndKey and EndKey is at most \xff.
+To cancel an audit: audit_storage cancel <Type> [ID]
+@begin
+begin
+%%
+begin a new transaction
+%%
+By default, the fdbcli operates in autocommit mode. All operations are performed in their own transaction, and are automatically committed for you. By explicitly beginning a transaction, successive operations are all performed as part of a single transaction.
+
+To commit the transaction, use the commit command. To discard the transaction, use the reset command.
+@blobkey
+blobkey history <key> [version]
+%%
+
+%%
+
+@blobrange
+blobrange <start|stop|check|purge|forcepurge|flush|compact> <startkey> <endkey> [version]
+%%
+
+%%
+
+@blobrestore
+blobrestore [version]
+%%
+
+%%
+
+@cache_range
+cache_range <set|clear> <BEGINKEY> <ENDKEY>
+%%
+Mark a key range to add to or remove from storage caches.
+%%
+Use the storage caches to assist in balancing hot read shards. Set the appropriate ranges when experiencing heavy load, and clear them when they are no longer necessary.
+@changefeed
+changefeed <register|destroy|stop|stream|pop|list> <RANGEID> <BEGIN> <END>
+%%
+
+%%
+
+@clear
+clear <KEY>
+%%
+clear a key from the database
+%%
+Clear succeeds even if the specified key is not present, but may fail because of conflicts.
+
+For information on escaping keys, type `help escaping'.
+@clearrange
+clearrange <BEGINKEY> <ENDKEY>
+%%
+clear a range of keys from the database
+%%
+All keys between BEGINKEY (inclusive) and ENDKEY (exclusive) are cleared from the database. This command will succeed even if the specified range is empty, but may fail because of conflicts.
+
+For information on escaping keys, type `help escaping'.
+@commit
+commit [description]
+%%
+commit the current transaction
+%%
+Any sets or clears executed after the start of the current transaction will be committed to the database. On success, the committed version number is displayed. If commit fails, the error is displayed and the transaction must be retried. The command optionally allows for a description in case the transaction targets the configuration database. If no description is provided in the command, a prompt will be shown asking for a relevant description of the configuration change
+@configure
+configure [new|tss]<single|double|triple|three_data_hall|three_datacenter|ssd|memory|memory-radixtree-beta|proxies=<PROXIES>|commit_proxies=<COMMIT_PROXIES>|grv_proxies=<GRV_PROXIES>|logs=<LOGS>|resolvers=<RESOLVERS>>*|count=<TSS_COUNT>|perpetual_storage_wiggle=<WIGGLE_SPEED>|perpetual_storage_wiggle_locality=<<LOCALITY_KEY>:<LOCALITY_VALUE>|0>|storage_migration_type={disabled|gradual|aggressive}|tenant_mode={disabled|optional_experimental|required_experimental}|blob_granules_enabled={0|1}|encryption_at_rest_mode={disabled|domain_aware|cluster_aware}|exclude=<ADDRESS...>
+%%
+change the database configuration
+%%
+The `new' option, if present, initializes a new database with the given configuration rather than changing the configuration of an existing one. When used, both a redundancy mode and a storage engine must be specified.
+
+tss: when enabled, configures the testing storage server for the cluster instead.When used with new to set up tss for the first time, it requires both a count and a storage engine.To disable the testing storage server, run "configure tss count=0"
+
+Redundancy mode:
+  single - one copy of the data.  Not fault tolerant.
+  double - two copies of data (survive one failure).
+  triple - three copies of data (survive two failures).
+  three_data_hall - See the Admin Guide.
+  three_datacenter - See the Admin Guide.
+
+Storage engine:
+  ssd - B-Tree storage engine optimized for solid state disks.
+  memory - Durable in-memory storage engine for small datasets.
+
+proxies=<PROXIES>: Sets the desired number of proxies in the cluster. The proxy role is being deprecated and split into GRV proxy and Commit proxy, now prefer configure 'grv_proxies' and 'commit_proxies' separately. Generally we should follow that 'commit_proxies' is three times of 'grv_proxies' and 'grv_proxies' should be not more than 4. If 'proxies' is specified, it will be converted to 'grv_proxies' and 'commit_proxies'. Must be at least 2 (1 GRV proxy, 1 Commit proxy), or set to -1 which restores the number of proxies to the default value.
+
+commit_proxies=<COMMIT_PROXIES>: Sets the desired number of commit proxies in the cluster. Must be at least 1, or set to -1 which restores the number of commit proxies to the default value.
+
+grv_proxies=<GRV_PROXIES>: Sets the desired number of GRV proxies in the cluster. Must be at least 1, or set to -1 which restores the number of GRV proxies to the default value.
+
+logs=<LOGS>: Sets the desired number of log servers in the cluster. Must be at least 1, or set to -1 which restores the number of logs to the default value.
+
+resolvers=<RESOLVERS>: Sets the desired number of resolvers in the cluster. Must be at least 1, or set to -1 which restores the number of resolvers to the default value.
+
+perpetual_storage_wiggle=<WIGGLE_SPEED>: Set the value speed (a.k.a., the number of processes that the Data Distributor should wiggle at a time). Currently, only 0 and 1 are supported. The value 0 means to disable the perpetual storage wiggle.
+
+perpetual_storage_wiggle_locality=<<LOCALITY_KEY>:<LOCALITY_VALUE>|0>: Set the process filter for wiggling. The processes that match the given locality key and locality value are only wiggled. The value 0 will disable the locality filter and matches all the processes for wiggling.
+
+tenant_mode=<disabled|optional_experimental|required_experimental>: Sets the tenant mode for the cluster. If optional, then transactions can be run with or without specifying tenants. If required, all data must be accessed using tenants.
+
+encryption_at_rest_mode=<disabled|domain_aware|cluster_aware>: Sets the cluster encryption data at-rest support for the database. The configuration can be updated ONLY at the time of database creation and once set can't be updated for the lifetime of the database.
+
+exclude=<ADDRESS...>: Sets the addresses in the format of IP1:port1,IP2:port2 pairs to be excluded during recruitment. Note this should be only used when the database is unavailable because of the faulty processes that are blocking the recovery from completion. The number of addresses should be less than the replication factor to avoid data loss.
+
+See the FoundationDB Administration Guide for more information.
+@consistencycheck
+consistencycheck [on|off]
+%%
+permits or prevents consistency checking
+%%
+Calling this command with `on' permits consistency check processes to run and `off' will halt their checking. Calling this command with no arguments will display if consistency checking is currently allowed.
+
+@consistencyscan
+consistencyscan <on|off> <restart 0|1> <maxRate val> <targetInterval val>
+%%
+enables or disables consistency scan
+%%
+Calling this command with `on' enables the consistency scan process to run the scan with given arguments and `off' will halt the scan. Calling this command with no arguments will display if consistency scan is currently enabled.
+
+@coordinators
+coordinators auto|<ADDRESS>+ [description=new_cluster_description]
+%%
+change cluster coordinators or description
+%%
+If 'auto' is specified, coordinator addresses will be choosen automatically to support the configured redundancy level. (If the current set of coordinators are healthy and already support the redundancy level, nothing will be changed.)
+
+Otherwise, sets the coordinators to the list of IP:port pairs specified by <ADDRESS>+. An fdbserver process must be running on each of the specified addresses.
+
+e.g. coordinators 10.0.0.1:4000 10.0.0.2:4000 10.0.0.3:4000
+
+If 'description=desc' is specified then the description field in the cluster
+file is changed to desc, which must match [A-Za-z0-9_]+.
+@defaulttenant
+defaulttenant
+%%
+configures transactions to not use a named tenant
+%%
+All commands that are used to read or write keys will be done without a tenant and will operate on the raw key-space. This is the default behavior. The tenant cannot be configured while a transaction started with `begin' is open.
+@exclude
+exclude [FORCE] [failed] [no_wait] [<ADDRESS...>] [locality_dcid:<excludedcid>]
+        [locality_zoneid:<excludezoneid>] [locality_machineid:<excludemachineid>]
+        [locality_processid:<excludeprocessid>] [locality_<KEY>:<localtyvalue>]
+%%
+exclude servers from the database by IP address or locality
+%%
+If no addresses or localities are specified, lists the set of excluded addresses and localities.
+
+For each IP address or IP:port pair in <ADDRESS...> and/or each locality attribute (like dcid, zoneid, machineid, processid), adds the address/locality to the set of exclusions and waits until all database state has been safely moved away from affected servers.
+
+If 'FORCE' is set, the command does not perform safety checks before excluding.
+
+If 'no_wait' is set, the command returns immediately without checking if the exclusions have completed successfully.
+
+If 'failed' is set, the cluster will immediately forget all data associated with the excluded processes. Doing so can be helpful if the process is not expected to recover, as it will allow the cluster to delete state that would be needed to catch the failed process up. Re-including a process excluded with 'failed' will result in it joining as an empty process.
+
+If a cluster has failed storage servers that result in all replicas of some data being permanently gone, 'exclude failed' can be used to clean up the affected key ranges by restoring them to empty.
+
+WARNING: use of 'exclude failed' can result in data loss. If an excluded server contains the last replica of some data, then using the 'failed' option will permanently remove that data from the cluster.
+@exit
+exit
+%%
+exit the CLI
+%%
+
+@fileconfigure
+fileconfigure [new] <FILENAME>
+%%
+change the database configuration from a file
+%%
+The `new' option, if present, initializes a new database with the given configuration rather than changing the configuration of an existing one. Load a JSON document from the provided file, and change the database configuration to match the contents of the JSON document. The format should be the same as the value of the "configuration" entry in status JSON without "excluded_servers" or "coordinators_count".
+@force_recovery_with_data_loss
+force_recovery_with_data_loss <DCID>
+%%
+Force the database to recover into DCID
+%%
+A forced recovery will cause the database to lose the most recently committed mutations. The amount of mutations that will be lost depends on how far behind the remote datacenter is. This command will change the region configuration to have a positive priority for the chosen DCID, and a negative priority for all other DCIDs. This command will set usable_regions to 1. If the database has already recovered, this command does nothing.
+
+@get
+get <KEY>
+%%
+fetch the value for a given key
+%%
+Displays the value of KEY in the database, or `not found' if KEY is not present.
+
+For information on escaping keys, type `help escaping'.
+@get_audit_status
+get_audit_status [ha|replica|locationmetadata|ssshard] [id|recent|phase|progress] [ARGs]
+%%
+Retrieve audit storage status
+%%
+To fetch audit status via ID: `get_audit_status [Type] id [ID]'
+To fetch status of most recent audit: `get_audit_status [Type] recent [Count]'
+Supported types include: 'ha', `replica`, `locationmetadata`, `ssshard` and `checkmigration`. If specified, `Count' is how many
+To fetch status of audits in a specific phase: `get_audit_status [Type] phase [running|complete|failed|error] count'
+To fetch audit progress via ID: `get_audit_status [Type] progress [ID]'
+Supported types include: 'ha', `replica`, `locationmetadata`, `ssshard`. 
+If specified, `Count' is how many rows to audit.
+If not specified, check all rows in audit.
+Phase can be `Invalid=0', `Running=1', `Complete=2', `Error=3', or `Failed=4'.
+See also `audit_storage' command.
+@getknob
+getknob <KEY> [CONFIG_CLASS]
+%%
+gets the value of the specified knob
+%%
+CONFIG_CLASS is optional.
+
+For information on escaping keys, type `help escaping'.
+@getrange
+getrange <BEGINKEY> [ENDKEY] [LIMIT]
+%%
+fetch key/value pairs in a range of keys
+%%
+Displays up to LIMIT keys and values for keys between BEGINKEY (inclusive) and ENDKEY (exclusive). If ENDKEY is omitted, then the range will include all keys starting with BEGINKEY. LIMIT defaults to 25 if omitted.
+
+For information on escaping keys, type `help escaping'.
+@getrangekeys
+getrangekeys <BEGINKEY> [ENDKEY] [LIMIT]
+%%
+fetch keys in a range of keys
+%%
+Displays up to LIMIT keys for keys between BEGINKEY (inclusive) and ENDKEY (exclusive). If ENDKEY is omitted, then the range will include all keys starting with BEGINKEY. LIMIT defaults to 25 if omitted.
+
+For information on escaping keys, type `help escaping'.
+@getversion
+getversion
+%%
+Fetch the current read version
+%%
+Displays the current read version of the database or currently running transaction.
+@help
+help [<topic>]
+%%
+get help about a topic or command
+%%
+
+@hotrange
+hotrange <IP:PORT> <bytes|readBytes|readOps> <begin> <end> <splitCount>
+%%
+Fetch read metrics from a given storage server to detect hot range
+%%
+If no arguments are specified, populates the list of storage processes that can be queried. <begin> <end> specify the range you are interested in, <bytes|readBytes|readOps> is the metric used to divide ranges, splitCount is the number of returned ranges divided by the given metric. The command will return an array of json object for each range with their metrics.Notice: the three metrics are sampled by a different way, so their values are not perfectly matched.
+
+@idempotencyids
+idempotencyids [status | clear <min_age_seconds>]
+%%
+View status of idempotency ids, or reclaim space used by idempotency ids older than the given age
+%%
+View status of idempotency ids currently in the cluster, or reclaim space by clearing all the idempotency ids older than min_age_seconds (which will expire all transaction versions older than this age)
+
+@include
+include all|[<ADDRESS...>] [locality_dcid:<excludedcid>] [locality_zoneid:<excludezoneid>] [locality_machineid:<excludemachineid>] [locality_processid:<excludeprocessid>] or any locality data
+%%
+permit previously-excluded servers and localities to rejoin the database
+%%
+If `all' is specified, the excluded servers and localities list is cleared.
+
+For each IP address or IP:port pair in <ADDRESS...> or any LocalityData (like dcid, zoneid, machineid, processid), removes any matching exclusions from the excluded servers and localities list. (A specified IP will match all IP:* exclusion entries)
+@kill
+kill all|list|<ADDRESS...>
+%%
+attempts to kill one or more processes in the cluster
+%%
+If no addresses are specified, populates the list of processes which can be killed. Processes cannot be killed before this list has been populated.
+
+If `all' is specified, attempts to kill all known processes.
+
+If `list' is specified, displays all known processes. This is only useful when the database is unresponsive.
+
+For each IP:port pair in <ADDRESS ...>, attempt to kill the specified process.
+@location_metadata
+location_metadata [physicalshards|resolve|servershards|listshards] [<id>|<begin>|<n>] [<end>|physical]
+%%
+Check location metadata
+%%
+To check number of physical shards: `location_metadata physicalshards'
+To check the location of a key: `location_metadata resolve <key>'
+To check the location of a keyrange: `location_metadata resolve <begin> <end>'
+To check shard assignments of a storage server: `location_metadata servershards <ssID>'
+To list <n> random physical shards: `location_metadata listshards <n> physical'
+To list <n> random non-physical shards: `location_metadata listshards <n>'
+
+@lock
+lock
+%%
+lock the database with a randomly generated lockUID
+%%
+Randomly generates a lockUID, prints this lockUID, and then uses the lockUID to lock the database.
+@maintenance
+maintenance [on|off] [ZONEID] [SECONDS]
+%%
+mark a zone for maintenance
+%%
+Calling this command with `on' prevents data distribution from moving data away from the processes with the specified ZONEID. Data distribution will automatically be turned back on for ZONEID after the specified SECONDS have elapsed, or after a storage server with a different ZONEID fails. Only one ZONEID can be marked for maintenance. Calling this command with no arguments will display any ongoing maintenance. Calling this command with `off' will disable maintenance.
+
+@metacluster
+metacluster <create_experimental|decommission|register|remove|restore|configure|list|get|status> [ARGS]
+%%
+view and manage a metacluster
+%%
+`create_experimental' and `decommission' set up or deconfigure a metacluster.
+`register' and `remove' add and remove data clusters from the metacluster.
+`configure' updates the configuration of a data cluster.
+`restore' is used to recover from lost management or data clusters.
+`list' prints a list of data clusters in the metacluster.
+`get' prints the metadata for a particular data cluster.
+`status' prints metacluster metadata.
+
+@option
+option <STATE> <OPTION> <ARG>
+%%
+enables or disables an option
+%%
+If STATE is `on', then the option OPTION will be enabled with optional parameter ARG, if required. If STATE is `off', then OPTION will be disabled.
+
+If there is no active transaction, then the option will be applied to all operations as well as all subsequently created transactions (using `begin').
+
+If there is an active transaction (one created with `begin'), then enabled options apply only to that transaction. Options cannot be disabled on an active transaction.
+
+Calling `option' with no parameters prints a list of all enabled options.
+
+For information about specific options that can be set, type `help options'.
+@profile
+profile <client|list> <action> <ARGS>
+%%
+namespace for all the profiling-related commands.
+%%
+Different types support different actions.  Run `profile` to get a list of types, and iteratively explore the help.
+
+@quit
+
+%%
+
+%%
+
+@quota
+quota
+%%
+quota [get <tag> [reserved_throughput|total_throughput|storage] | set <tag> [reserved_throughput|total_throughput|storage] <value> | clear <tag>]
+%%
+Get, modify, or clear the reserved/total throughput quota (in bytes/s) or storage quota (in bytes) for the specified tag.
+@rangeconfig
+rangeconfig <show> [includeDefault] | <update|set> <BEGINKEY> <ENDKEY> [default] [replication <N>] [teamID <N>]
+%%
+Show or change the per-keyrange configuration options.
+%%
+The `show' command will print the range configuration in JSON.  By default, ranges with no configured options are not shown, these are called 'default ranges' and can be shown with the `includeDefault' flag.
+
+The `update' command will apply the given options to the given key range.  Any option not explicitly given will remain at its present setting for the range in the configuration.
+
+The `set' command will change the given key range to be exactly given configuration, meaning that any option not explicitly given will be changed to unset for the range.
+
+Range Options:
+  default - Resets the configuration to apply to have no options set.  This can be used with `set' to explicitly clear all configured options for a range.
+
+  replication <N> - Set replication factor for the range.  Ranges set to a replication factor lower than the cluster's configured replication level will be treated as the same as the cluster's replication level.
+
+  teamID <N> - This provides a way to indicate that shards should be on different teams.  Ranges with different teamID settings should be assigned to different storage teams.  Shards with the same team ID can be assigned to the same storage team, but nothing enforces this.
+
+Note that key range configuration options do not alter the shard map directly, rather they are hints which DataDistribution should honor.
+
+For help with escaping BEGINKEY or ENDKEY, see `help escaping'.
+
+@reset
+reset
+%%
+reset the current transaction
+%%
+Any sets or clears executed after the start of the active transaction will be discarded.
+@rollback
+rollback
+%%
+rolls back the current transaction
+%%
+The active transaction will be discarded, including any sets or clears executed since the transaction was started.
+@set
+set <KEY> <VALUE>
+%%
+set a value for a given key
+%%
+If KEY is not already present in the database, it will be created.
+
+For information on escaping keys and values, type `help escaping'.
+@setclass
+setclass [<ADDRESS> <CLASS>]
+%%
+change the class of a process
+%%
+If no address and class are specified, lists the classes of all servers.
+
+Setting the class to `default' resets the process class to the class specified on the command line. The available classes are `unset', `storage', `transaction', `resolution', `commit_proxy', `grv_proxy', `master', `test', `stateless', `log', `router', `cluster_controller', `fast_restore', `data_distributor', `coordinator', `ratekeeper', `storage_cache', `backup', and `default'.
+@setknob
+setknob <KEY> <VALUE> [CONFIG_CLASS]
+%%
+updates a knob to specified value
+%%
+setknob will prompt for a descrption of the changes
+
+For information on escaping keys and values, type `help escaping'.
+@sleep
+sleep <SECONDS>
+%%
+sleep for a period of time
+%%
+
+@status
+status [minimal|details|json]
+%%
+get the status of a FoundationDB cluster
+%%
+If the cluster is down, this command will print a diagnostic which may be useful in figuring out what is wrong. If the cluster is running, this command will print cluster statistics.
+
+Specifying `minimal' will provide a minimal description of the status of your database.
+
+Specifying `details' will provide load information for individual workers.
+
+Specifying `json' will provide status information in a machine readable JSON format.
+@suspend
+suspend <SECONDS> <ADDRESS...>
+%%
+attempts to suspend one or more processes in the cluster
+%%
+If no parameters are specified, populates the list of processes which can be suspended. Processes cannot be suspended before this list has been populated.
+
+For each IP:port pair in <ADDRESS...>, attempt to suspend the processes for the specified SECONDS after which the process will die.
+@tenant
+tenant <create|delete|list|get|getId|configure|rename|lock|unlock> [ARGS]
+%%
+view and manage tenants in a cluster or metacluster
+%%
+`create' and `delete' add and remove tenants from the cluster.
+`list' prints a list of tenants in the cluster.
+`get' prints the metadata for a particular tenant.
+`configure' modifies the configuration for a tenant.
+`rename' changes the name of a tenant.
+`lock` locks a tenant.
+`unlock` unlocks a tenant.
+
+@tenantgroup
+tenantgroup <list|get> [ARGS]
+%%
+view tenant group information
+%%
+`list' prints a list of tenant groups in the cluster.
+`get' prints the metadata for a particular tenant group.
+
+@throttle
+throttle <on|off|enable auto|disable auto|list> [ARGS]
+%%
+view and control throttled tags
+%%
+Use `on' and `off' to manually throttle or unthrottle tags. Use `enable auto' or `disable auto' to enable or disable automatic tag throttling. Use `list' to print the list of throttled tags.
+
+@triggerddteaminfolog
+triggerddteaminfolog
+%%
+trigger the data distributor teams logging
+%%
+Trigger the data distributor to log detailed information about its teams.
+@tssq
+tssq start|stop <StorageUID>
+%%
+start/stop tss quarantine
+%%
+Toggles Quarantine mode for a Testing Storage Server. Quarantine will happen automatically if the TSS is detected to have incorrect data, but can also be initiated manually. You can also remove a TSS from quarantine once your investigation is finished, which will destroy the TSS process.
+@unlock
+unlock <UID>
+%%
+unlock the database with the provided lockUID
+%%
+Unlocks the database with the provided lockUID. This is a potentially dangerous operation, so the user will be asked to enter a passphrase to confirm their intent.
+@usetenant
+usetenant [NAME]
+%%
+prints or configures the tenant used for transactions
+%%
+If no name is given, prints the name of the current active tenant. Otherwise, all commands that are used to read or write keys are done inside the tenant with the specified NAME. By default, no tenant is configured and operations are performed on the raw key-space. The tenant cannot be configured while a transaction started with `begin' is open.
+@versionepoch
+versionepoch [<enable|commit|get|set|disable> [EPOCH]]
+%%
+Read or write the version epoch
+%%
+If no arguments are specified, reports the offset between the expected version and the actual version. Otherwise, enables, disables, or commits the version epoch. Setting the version epoch can be irreversible since it can cause a large verison jump. Thus, the version epoch must first by enabled with the enable or set command. This causes a recovery. Once the version epoch has been set, versions may be given out at a faster or slower rate to attempt to match the actual version to the expected version, based on the version epoch. After setting the version, run the commit command to perform a one time jump to the expected version. This is useful when there is a very large gap between the current version and the expected version. Note that once a version jump has occurred, it cannot be undone. Run this command without any arguments to see the current and expected version.
+@waitconnected
+
+%%
+
+%%
+
+@waitopen
+
+%%
+
+%%
+
+@writemode
+writemode <on|off>
+%%
+enables or disables sets and clears
+%%
+Setting or clearing keys from the CLI is not recommended.

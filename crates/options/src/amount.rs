@@ -43,8 +43,13 @@ impl Scanned {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ByteCount(pub u64);
 
-impl ByteCount {
-    pub fn parse(text: &str, default_unit: &str) -> Option<Self> {
+struct Measured<'a> {
+    number: u64,
+    unit: &'a str,
+}
+
+impl<'a> Measured<'a> {
+    fn read(text: &'a str, default_unit: &'a str) -> Option<Self> {
         let trimmed = text.trim_ascii_start();
         let end = Scanned::digits_end(trimmed);
         let number: i128 = trimmed[..end].parse().ok()?;
@@ -56,7 +61,18 @@ impl ByteCount {
             "" => default_unit,
             unit => unit,
         };
-        let factor = match unit {
+        Some(Self { number, unit })
+    }
+
+    fn scaled(&self, factor: u64) -> u64 {
+        self.number.wrapping_mul(factor)
+    }
+}
+
+impl ByteCount {
+    pub fn parse(text: &str, default_unit: &str) -> Option<Self> {
+        let measured = Measured::read(text, default_unit)?;
+        let factor = match measured.unit {
             "B" => Some(1),
             "KB" => Some(1_000),
             "KiB" => Some(1 << 10),
@@ -68,7 +84,24 @@ impl ByteCount {
             "TiB" => Some(1 << 40),
             _ => None,
         }?;
-        Some(Self(number.wrapping_mul(factor)))
+        Some(Self(measured.scaled(factor)))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Seconds(pub u64);
+
+impl Seconds {
+    pub fn parse(text: &str) -> Option<Self> {
+        let measured = Measured::read(text, "")?;
+        let factor = match measured.unit {
+            "s" => Some(1),
+            "m" => Some(60),
+            "h" => Some(60 * 60),
+            "d" => Some(24 * 60 * 60),
+            _ => None,
+        }?;
+        Some(Self(measured.scaled(factor)))
     }
 }
 

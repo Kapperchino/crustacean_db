@@ -6,7 +6,7 @@ use crustacean_backup::{
     wire::{Reader, Writer},
 };
 use crustacean_core::{address::Address, key::KeyRange};
-use crustacean_runtime::fault::Fault;
+use crustacean_runtime::{fault::Fault, host::Operation};
 use futures::try_join;
 
 use crate::{exclusion::Exclusion, office::Office};
@@ -60,15 +60,38 @@ impl Class {
     pub const TESTER: i16 = 4;
     pub const COORDINATOR: i16 = 13;
     pub const COMMAND_LINE: i16 = 0;
-    const AUTOMATIC: i16 = 1;
-    pub const DATABASE: i16 = 2;
-    const UNKNOWN: Self = Self {
+    pub const AUTOMATIC: i16 = 1;
+    const TRANSACTION: i16 = 2;
+    const UNKNOWN_SOURCE: i16 = -1;
+    pub const FREE: Self = Self {
         kind: Self::UNSET,
         source: Self::COMMAND_LINE,
     };
+    pub const DRAFTED: Self = Self {
+        kind: Self::TRANSACTION,
+        source: Self::AUTOMATIC,
+    };
+    pub const DATABASE: i16 = 2;
 
     pub fn assigned_by_name(office: &impl Office, name: &[u8]) -> Self {
-        let kind = match name == RETIRED {
+        Self {
+            kind: Self::kind_named(office, name),
+            source: Self::DATABASE,
+        }
+    }
+
+    pub fn described(office: &impl Office, name: &[u8], source: &[u8]) -> Self {
+        let source = [Self::COMMAND_LINE, Self::AUTOMATIC, Self::DATABASE]
+            .into_iter()
+            .find(|known| Self::name_of_source(*known).as_bytes() == source);
+        Self {
+            kind: Self::kind_named(office, name),
+            source: source.unwrap_or(Self::UNKNOWN_SOURCE),
+        }
+    }
+
+    fn kind_named(office: &impl Office, name: &[u8]) -> i16 {
+        match name == RETIRED {
             true => {
                 office.announce(RETIREMENT);
                 COMMIT_PROXY
@@ -77,10 +100,6 @@ impl Class {
                 .iter()
                 .position(|known| known.as_bytes() == name && *known != INVALID_NAME)
                 .map_or(Self::INVALID, |kind| kind as i16),
-        };
-        Self {
-            kind,
-            source: Self::DATABASE,
         }
     }
 
@@ -92,7 +111,11 @@ impl Class {
     }
 
     pub fn source_name(self) -> &'static str {
-        match self.source {
+        Self::name_of_source(self.source)
+    }
+
+    fn name_of_source(source: i16) -> &'static str {
+        match source {
             Self::COMMAND_LINE => "command_line",
             Self::AUTOMATIC => "configure_auto",
             Self::DATABASE => "set_class",
@@ -124,6 +147,7 @@ pub trait Worker: Clone {
     fn attribute(&self, name: &[u8]) -> Option<Bytes>;
     fn class(&self) -> Class;
     fn appoint(self, class: Class) -> Self;
+    fn suits_storage(&self) -> bool;
 }
 
 pub trait Staff: Office {
@@ -154,11 +178,15 @@ fn assigned<W: Worker>(worker: W, classes: &BTreeMap<Bytes, Class>) -> W {
     let class = worker
         .process()
         .and_then(|process| classes.get(&process).copied())
-        .unwrap_or(Class::UNKNOWN);
+        .unwrap_or(Class::FREE);
     match (class.source, worker.class().kind) {
         (Class::DATABASE, _) | (_, Class::UNSET) => worker.appoint(class),
         _ => worker,
     }
+}
+
+fn roster() -> [KeyRange; 2] {
+    [CLASSES, LISTINGS].map(|prefix| KeyRange::starting_with(prefix.into()))
 }
 
 pub async fn workers<S: Staff>(
@@ -166,8 +194,21 @@ pub async fn workers<S: Staff>(
     transaction: &impl Transaction,
 ) -> Result<Vec<S::Worker>, Fault> {
     let rows = staff.limits().rows;
-    let classes = transaction.scan(&KeyRange::starting_with(CLASSES.into()), rows);
-    let listings = transaction.scan(&KeyRange::starting_with(LISTINGS.into()), rows);
+    enlist(staff, roster().map(|range| transaction.scan(&range, rows))).await
+}
+
+pub async fn worker_properties<S: Staff>(
+    staff: &S,
+    transaction: &impl Transaction,
+) -> Result<Vec<S::Worker>, Fault> {
+    let rows = staff.limits().rows;
+    enlist(staff, transaction.paired_properties(&roster(), rows)).await
+}
+
+async fn enlist<S: Staff>(
+    staff: &S,
+    [classes, listings]: [Operation<Rows>; 2],
+) -> Result<Vec<S::Worker>, Fault> {
     let (classes, listings) = try_join!(classes, listings)?;
     let classes = every(staff, classes)?
         .into_iter()
@@ -204,11 +245,27 @@ fn assign(transaction: &impl Transaction, worker: &impl Worker, class: Class) ->
     let process = worker
         .process()
         .ok_or_else(|| Fault::violated("a listed worker has a process id"))?;
-    let key = class_key(&process);
     match class.kind {
-        Class::INVALID => transaction.clear(&KeyRange::single(key)),
-        _ => transaction.set(&key, &class.write()),
+        Class::INVALID => forget_class(transaction, &process),
+        _ => set_class(transaction, &process, class),
     }
+}
+
+pub fn forget_class(transaction: &impl Transaction, process: &[u8]) -> Result<(), Fault> {
+    transaction.clear(&KeyRange::single(class_key(process)))
+}
+
+pub fn set_class(
+    transaction: &impl Transaction,
+    process: &[u8],
+    class: Class,
+) -> Result<(), Fault> {
+    transaction.set(&class_key(process), &class.write())
+}
+
+pub fn renew_classes(staff: &impl Staff, transaction: &impl Transaction) -> Result<(), Fault> {
+    let change = staff.unique_id().to_string();
+    transaction.set(CLASS_CHANGE, change.as_bytes())
 }
 
 pub fn appoint<S: Staff>(
@@ -227,10 +284,7 @@ pub fn appoint<S: Staff>(
         .try_for_each(|worker| assign(transaction, *worker, class))?;
     match concerned.is_empty() {
         true => Ok(()),
-        false => {
-            let change = staff.unique_id().to_string();
-            transaction.set(CLASS_CHANGE, change.as_bytes())
-        }
+        false => renew_classes(staff, transaction),
     }
 }
 

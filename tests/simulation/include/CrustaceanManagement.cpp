@@ -5,7 +5,9 @@
 #include "fdbclient/Knobs.h"
 #include "fdbclient/MonitorLeader.h"
 #include "fdbclient/StatusClient.h"
+#include "fdbclient/IdempotencyId.actor.h"
 #include "fdbclient/StorageServerInterface.h"
+#include "fdbclient/StorageWiggleMetrics.actor.h"
 #include "fdbclient/SystemData.h"
 #include "fdbrpc/simulator.h"
 
@@ -18,6 +20,19 @@ struct CrustaceanManagementProxyLimits {
 };
 struct CrustaceanManagementSizes {
 	int32_t usableRegions, teamSize;
+};
+struct CrustaceanManagementUsual {
+	int32_t resolvers, commitProxies, grvProxies, logs;
+};
+struct CrustaceanChangeBlueprintRegion {
+	CrustaceanKey datacenter;
+	int32_t priority, satelliteLogs;
+	CrustaceanManagementNames satellites;
+};
+struct CrustaceanChangeBlueprint {
+	const CrustaceanChangeBlueprintRegion* regions;
+	size_t regionCount;
+	int32_t usableRegions, replicas, spansDatacenters, engine, migration, wiggleSpeed, tenancy;
 };
 struct CrustaceanManagementWorkers {
 	ProcessData* const* first;
@@ -39,6 +54,48 @@ int32_t managementCode(Work work) {
 	} catch (Error& error) {
 		return error.code();
 	}
+}
+
+DatabaseConfiguration configurationOf(CrustaceanManagementSettings rows) {
+	std::vector<KeyValueRef> settings;
+	std::transform(
+	    rows.first, rows.first + rows.count, std::back_inserter(settings), [](const CrustaceanManagementSetting& row) {
+		    return KeyValueRef(toRef(row.key), toRef(row.value));
+	    });
+	DatabaseConfiguration configuration;
+	configuration.fromKeyValues(VectorRef<KeyValueRef>(settings.data(), int(settings.size())));
+	return configuration;
+}
+
+void describe(DatabaseConfiguration const& configuration, CrustaceanCollector<const CrustaceanChangeBlueprint*> blueprints) {
+	std::vector<std::vector<CrustaceanKey>> satellites;
+	for (const auto& region : configuration.regions) {
+		satellites.emplace_back();
+		for (const auto& satellite : region.satellites) {
+			satellites.back().push_back(toCrustacean(satellite.dcId));
+		}
+	}
+	std::vector<CrustaceanChangeBlueprintRegion> regions;
+	for (const auto& region : configuration.regions) {
+		const auto& places = satellites[regions.size()];
+		regions.push_back({ toCrustacean(region.dcId),
+		                    region.priority,
+		                    region.satelliteTLogReplicationFactor,
+		                    { places.data(), places.size() } });
+	}
+	const bool spansDatacenters =
+	    configuration.tLogPolicy && configuration.tLogPolicy->attributeKeys().count("dcid") != 0;
+	const CrustaceanChangeBlueprint blueprint = { regions.data(),
+		                                    regions.size(),
+		                                    configuration.usableRegions,
+		                                    std::max(configuration.storageTeamSize,
+		                                             configuration.tLogReplicationFactor),
+		                                    spansDatacenters,
+		                                    int32_t(configuration.storageServerStoreType.storeType()),
+		                                    int32_t(configuration.storageMigrationType.type),
+		                                    configuration.perpetualStorageWiggleSpeed,
+		                                    int32_t(configuration.tenantMode.mode) };
+	blueprints(&blueprint);
 }
 
 } // namespace
@@ -161,20 +218,62 @@ int32_t crustacean_management_layout(CrustaceanManagementSettings rows,
                                      CrustaceanManagementSizes* sizes,
                                      CrustaceanCollector<CrustaceanKey> datacenters) {
 	return managementCode([&] {
-		std::vector<KeyValueRef> settings;
-		std::transform(rows.first,
-		               rows.first + rows.count,
-		               std::back_inserter(settings),
-		               [](const CrustaceanManagementSetting& row) {
-			               return KeyValueRef(toRef(row.key), toRef(row.value));
-		               });
-		DatabaseConfiguration configuration;
-		configuration.fromKeyValues(VectorRef<KeyValueRef>(settings.data(), int(settings.size())));
+		const DatabaseConfiguration configuration = configurationOf(rows);
 		*sizes = { configuration.usableRegions, configuration.storageTeamSize };
 		for (const auto& region : configuration.regions) {
 			datacenters(toCrustacean(region.dcId));
 		}
 	});
+}
+int32_t crustacean_management_revision(CrustaceanManagementSettings rows,
+                                       CrustaceanManagementSettings changes,
+                                       CrustaceanCollector<const CrustaceanChangeBlueprint*> blueprints) {
+	return managementCode([&] {
+		const DatabaseConfiguration old = configurationOf(rows);
+		DatabaseConfiguration next = old;
+		std::map<std::string, std::string> asked;
+		std::for_each(changes.first, changes.first + changes.count, [&](const CrustaceanManagementSetting& change) {
+			next.set(toRef(change.key), toRef(change.value));
+			crustaceanKeepSetting(&asked, change);
+		});
+		if (next.isValid() && isEncryptionAtRestModeConfigValid(old, asked, false) &&
+		    isTenantModeModeConfigValid(old, next)) {
+			describe(old, blueprints);
+			describe(next, blueprints);
+		}
+	});
+}
+CrustaceanOutcome crustacean_management_expired(CrustaceanKey stored, int64_t* version, int64_t* time) {
+	return attempted([&] {
+		const auto expired = ObjectReader::fromStringRef<IdempotencyIdsExpiredVersion>(toRef(stored), Unversioned());
+		*version = expired.expired;
+		*time = expired.expiredTime;
+	});
+}
+CrustaceanOutcome crustacean_management_expired_record(int64_t version, int64_t time) {
+	return attempted([&] {
+		return toKeptText(
+		    Value(ObjectWriter::toValue(IdempotencyIdsExpiredVersion{ version, time }, Unversioned())));
+	});
+}
+CrustaceanManagementUsual crustacean_management_usual() {
+	return { CLIENT_KNOBS->DEFAULT_AUTO_RESOLVERS,
+		     CLIENT_KNOBS->DEFAULT_AUTO_COMMIT_PROXIES,
+		     CLIENT_KNOBS->DEFAULT_AUTO_GRV_PROXIES,
+		     CLIENT_KNOBS->DEFAULT_AUTO_LOGS };
+}
+CrustaceanOutcome crustacean_management_attribute(CrustaceanKey listing, CrustaceanKey name) {
+	return attempted([&] { return toKeptText(decodeServerListValue(toRef(listing)).locality.get(toRef(name))); });
+}
+CrustaceanOutcome crustacean_management_restarted_wiggle(CrustaceanKey stored) {
+	return attempted([&] {
+		auto metrics = ObjectReader::fromStringRef<StorageWiggleMetrics>(toRef(stored), IncludeVersion());
+		metrics.reset();
+		return toKeptText(Value(ObjectWriter::toValue(metrics, IncludeVersion())));
+	});
+}
+int32_t crustacean_management_worker_stores(ProcessData* worker) {
+	return worker->processClass.machineClassFitness(ProcessClass::Storage) <= ProcessClass::WorstFit;
 }
 CrustaceanOutcome crustacean_management_worker(CrustaceanKey listing) {
 	return attempted([&] { return new ProcessData(decodeWorkerListValue(toRef(listing))); });

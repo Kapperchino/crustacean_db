@@ -120,6 +120,10 @@ fn version_of(text: &str) -> Version {
 }
 
 impl Search {
+    pub fn container(&self) -> &str {
+        self.inspection.text(Choice::Container)
+    }
+
     pub fn receive(
         terminal: &impl Terminal,
         build: &str,

@@ -1,0 +1,16 @@
+[package]
+name = "crustacean-console"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+bytes.workspace = true
+crustacean-backup.workspace = true
+crustacean-core.workspace = true
+crustacean-encryption.workspace = true
+crustacean-management.workspace = true
+crustacean-options.workspace = true
+crustacean-ratekeeper.workspace = true
+crustacean-runtime.workspace = true
+crustacean-status.workspace = true
+futures.workspace = true

@@ -13,6 +13,16 @@ use crate::{
 pub struct Uid(pub [u64; 2]);
 
 impl Uid {
+    const DIGITS: usize = 32;
+
+    pub fn parse(text: &[u8]) -> Option<Self> {
+        let digits = std::str::from_utf8(text).ok()?;
+        let is_id = text.len() == Self::DIGITS && text.iter().all(u8::is_ascii_hexdigit);
+        let halves = is_id.then(|| digits.split_at(Self::DIGITS / 2))?;
+        let half = |digits| u64::from_str_radix(digits, 16).ok();
+        Some(Self([half(halves.0)?, half(halves.1)?]))
+    }
+
     pub fn read(reader: &mut Reader) -> std::result::Result<Self, Fault> {
         Ok(Self([reader.u64()?, reader.u64()?]))
     }

@@ -127,6 +127,11 @@ impl Exclusion {
         })
     }
 
+    pub fn of_server(text: &[u8]) -> Option<Self> {
+        let text = text.strip_suffix(b"(fromHostname)").unwrap_or(text);
+        Self::read(text.strip_suffix(b":tls").unwrap_or(text)).ok()
+    }
+
     pub fn is_valid(&self) -> bool {
         let known = match self.ip {
             Ip::Four(bits) => bits != 0,

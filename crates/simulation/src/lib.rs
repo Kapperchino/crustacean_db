@@ -19,6 +19,7 @@ mod commit;
 mod condition;
 mod configuration;
 mod conflict;
+mod console;
 mod container;
 mod coordination;
 mod coordinators;

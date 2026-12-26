@@ -2,8 +2,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use bytes::Bytes;
 
+use crate::staff;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(i32)]
 pub enum Duty {
     Unset,
     Storage,
@@ -36,7 +37,6 @@ impl Duty {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(i32)]
 pub enum Origin {
     CommandLine,
     Automatic,
@@ -48,6 +48,30 @@ pub enum Origin {
 pub struct Class {
     pub duty: Duty,
     pub origin: Origin,
+}
+
+impl From<staff::Class> for Class {
+    fn from(class: staff::Class) -> Self {
+        let duty = match class.name() {
+            "unset" => Duty::Unset,
+            "storage" => Duty::Storage,
+            "transaction" => Duty::Transaction,
+            "log" => Duty::Log,
+            "commit_proxy" => Duty::CommitProxy,
+            "grv_proxy" => Duty::GrvProxy,
+            "resolution" => Duty::Resolution,
+            "stateless" => Duty::Stateless,
+            "test" => Duty::Tester,
+            _ => Duty::Other,
+        };
+        let origin = match class.source {
+            staff::Class::COMMAND_LINE => Origin::CommandLine,
+            staff::Class::AUTOMATIC => Origin::Automatic,
+            staff::Class::DATABASE => Origin::Database,
+            _ => Origin::Unknown,
+        };
+        Self { duty, origin }
+    }
 }
 
 impl Class {

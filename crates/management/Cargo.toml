@@ -7,6 +7,7 @@ edition = "2024"
 bytes.workspace = true
 crustacean-backup.workspace = true
 crustacean-core.workspace = true
+crustacean-encryption.workspace = true
 crustacean-log-system.workspace = true
 crustacean-runtime.workspace = true
 futures.workspace = true
