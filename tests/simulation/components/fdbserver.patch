@@ -1,0 +1,79 @@
+--- x/fdbserver/fdbserver.actor.cpp
++++ x/fdbserver/fdbserver.actor.cpp
+@@ -109,6 +109,7 @@
+ 
+ using namespace std::literals;
+ 
++#if !defined(CRUSTACEAN) || defined(CRUSTACEAN_SHADOW)
+ // clang-format off
+ enum {
+ 	OPT_CONNFILE, OPT_SEEDCONNFILE, OPT_SEEDCONNSTRING, OPT_ROLE, OPT_LISTEN, OPT_PUBLICADDR, OPT_DATAFOLDER, OPT_LOGFOLDER, OPT_PARENTPID, OPT_TRACER, OPT_NEWCONSOLE,
+@@ -229,6 +230,7 @@
+ };
+ 
+ // clang-format on
++#endif
+ 
+ extern void dsltest();
+ extern void pingtest();
+@@ -276,6 +278,7 @@
+ }
+ #endif
+ 
++#if !defined(CRUSTACEAN) || defined(CRUSTACEAN_SHADOW)
+ class WorldReadablePermissions {
+ public:
+ 	WorldReadablePermissions() {
+@@ -359,6 +362,7 @@
+ 	}
+ #endif
+ }
++#endif
+ 
+ ACTOR void failAfter(Future<Void> trigger, ISimulator::ProcessInfo* m = g_simulator->getCurrentProcess()) {
+ 	wait(trigger);
+@@ -373,6 +377,7 @@
+ 		failAfter(trigger, g_simulator->getProcess(e));
+ }
+ 
++#if !defined(CRUSTACEAN) || defined(CRUSTACEAN_SHADOW)
+ ACTOR Future<Void> histogramReport() {
+ 	loop {
+ 		wait(delay(SERVER_KNOBS->HISTOGRAM_REPORT_INTERVAL));
+@@ -380,6 +385,7 @@
+ 		GetHistogramRegistry().logReport();
+ 	}
+ }
++#endif
+ 
+ void testSerializationSpeed() {
+ 	double tstart;
+@@ -521,6 +527,7 @@
+ 
+ void testIndexedSet();
+ 
++#if !defined(CRUSTACEAN) || defined(CRUSTACEAN_SHADOW)
+ #ifdef _WIN32
+ void parentWatcher(void* parentHandle) {
+ 	HANDLE parent = (HANDLE)parentHandle;
+@@ -772,6 +779,7 @@
+ 	       "SIZE parameters may use one of the multiplicative suffixes B=1, KB=10^3,\n"
+ 	       "KiB=2^10, MB=10^6, MiB=2^20, GB=10^9, GiB=2^30, TB=10^12, or TiB=2^40.\n");
+ }
++#endif
+ 
+ extern bool g_crashOnError;
+ 
+@@ -824,6 +832,7 @@
+ }
+ #endif
+ 
++#if !defined(CRUSTACEAN) || defined(CRUSTACEAN_SHADOW)
+ Optional<bool> checkBuggifyOverride(const char* testFile) {
+ 	std::ifstream ifs;
+ 	ifs.open(testFile, std::ifstream::in);
+@@ -2604,3 +2613,4 @@
+ 	static_assert(LBLocalityData<TLogInterface>::Present, "TLog interface should be load balanced");
+ 	static_assert(!LBLocalityData<MasterInterface>::Present, "Master interface should not be load balanced");
+ }
++#endif

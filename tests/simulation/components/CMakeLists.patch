@@ -62,7 +62,7 @@
    if(GENERATE_DEBUG_PACKAGES)
 --- x/fdbcli/CMakeLists.txt
 +++ x/fdbcli/CMakeLists.txt
-@@ -1,9 +1,22 @@
+@@ -1,9 +1,27 @@
  include(AddFdbTest)
  fdb_find_sources(FDBCLI_SRCS)
 +if(CRUSTACEAN_LIBRARY AND NOT CRUSTACEAN_SHADOW)
@@ -76,6 +76,11 @@
 +  target_sources(fdbcli PRIVATE $<TARGET_OBJECTS:crustacean_client>)
 +  target_link_libraries(fdbcli PRIVATE ${CRUSTACEAN_LIBRARY})
 +  target_link_options(fdbcli PRIVATE -Wl,-dead_strip)
++  foreach(command Metacluster Tenant TenantGroup)
++    set_source_files_properties(${CMAKE_CURRENT_BINARY_DIR}/${command}Commands.actor.g.cpp PROPERTIES
++      INCLUDE_DIRECTORIES ${CRUSTACEAN_INCLUDE}
++      COMPILE_DEFINITIONS "CRUSTACEAN;$<$<BOOL:${CRUSTACEAN_SHADOW}>:CRUSTACEAN_SHADOW>")
++  endforeach()
 +endif()
 +if(CRUSTACEAN_LIBRARY AND NOT CRUSTACEAN_SHADOW)
 +  target_sources(fdbcli PRIVATE ${CRUSTACEAN_INCLUDE}/programs/cli.cpp)
@@ -95,7 +100,7 @@
 +  set(CRUSTACEAN_CLIENT_BRIDGE)
 +  foreach(name Admission Automatic BackupTool BlobRanges Cipher ClientFeed Commit Connection Container Council
 +               Database Departures Entrance FeedStreams FileBackup Flow Folder GranuleReads Layers Lifetime Management
-+               Measuring Monitoring NativeClient Profiling RangeStream ReadVersions ReadYourWrites Replica Rounds
++               Measuring Metacluster Monitoring NativeClient Profiling RangeStream ReadVersions ReadYourWrites Replica Rounds
 +               Schema SpecialKeys SpecialRegistry Splits StatusClient Submission Succession TaskBucket Twins Upheaval Upkeep
 +               ValueReads Watching Wishes)
 +    list(APPEND CRUSTACEAN_CLIENT_BRIDGE ${CRUSTACEAN_INCLUDE}/Crustacean${name}.cpp)
@@ -127,7 +132,7 @@
 +  list(REMOVE_ITEM CRUSTACEAN_SRCS ${CRUSTACEAN_CLIENT_BRIDGE})
 +  set(CRUSTACEAN_PORTED ${CRUSTACEAN_SRCS})
 +  foreach(source ${FDBSERVER_SRCS})
-+    file(STRINGS ${source} markers REGEX "CRUSTACEAN" LIMIT_COUNT 1)
++    file(STRINGS ${source} markers REGEX "CRUSTACEAN|metacluster/" LIMIT_COUNT 1)
 +    if(markers)
 +      string(REGEX REPLACE "^(.*)\\.actor\\.cpp$" "${CMAKE_CURRENT_BINARY_DIR}/\\1.actor.g.cpp" compiled ${source})
 +      list(APPEND CRUSTACEAN_PORTED ${compiled})

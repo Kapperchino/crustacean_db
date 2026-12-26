@@ -24,10 +24,13 @@ crustacean-encryption = { path = "crates/encryption" }
 crustacean-exported = { path = "crates/exported" }
 crustacean-grv-proxy = { path = "crates/grv_proxy" }
 crustacean-inspection = { path = "crates/inspection" }
+crustacean-launch = { path = "crates/launch" }
 crustacean-log = { path = "crates/log" }
 crustacean-log-cursor = { path = "crates/log_cursor" }
 crustacean-log-system = { path = "crates/log_system" }
 crustacean-management = { path = "crates/management" }
+crustacean-monitor = { path = "crates/monitor" }
+crustacean-metacluster = { path = "crates/metacluster" }
 crustacean-old-log = { path = "crates/old_log" }
 crustacean-ratekeeper = { path = "crates/ratekeeper" }
 crustacean-native-client = { path = "crates/native_client" }

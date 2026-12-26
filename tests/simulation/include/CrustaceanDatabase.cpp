@@ -4,6 +4,12 @@
 #include "flow/ThreadHelper.actor.h"
 #include "flow/actorcompiler.h"
 
+class CrustaceanDeferred {
+public:
+	virtual ~CrustaceanDeferred() {}
+	virtual Future<Optional<Value>> claim() = 0;
+};
+
 class CrustaceanBackupTransaction {
 public:
 	virtual ~CrustaceanBackupTransaction() {}
@@ -14,6 +20,9 @@ public:
 	virtual void debugTransaction(UID) = 0;
 	virtual Future<Optional<Value>> get(const Key&) = 0;
 	virtual Future<Optional<Value>> glance(const Key&) = 0;
+	virtual Future<Optional<Value>> property(const Key&) = 0;
+	virtual Future<RangeResult> properties(const KeyRange&, int limit) = 0;
+	virtual CrustaceanDeferred* defer(const Key&) = 0;
 	virtual Future<RangeResult> getRange(const KeyRange&, int limit) = 0;
 	virtual Future<RangeResult> getRange(const KeySelector& begin,
 	                                     const KeySelector& end,
@@ -32,6 +41,7 @@ public:
 	virtual void addReadConflictRange(KeyRangeRef) = 0;
 	virtual void addWriteConflictRange(KeyRangeRef) = 0;
 	virtual Future<Void> commit() = 0;
+	virtual Future<Void> commitWith(bool deceptive) = 0;
 	virtual Version getCommittedVersion() = 0;
 	virtual Future<Void> onError(const Error&) = 0;
 	virtual void reset() = 0;
@@ -73,6 +83,33 @@ ReadYourWritesTransaction* readYourWritesOf(ReadYourWritesTransaction& transacti
 	return &transaction;
 }
 
+Optional<Value> copied(const Optional<Value>& value) {
+	return value.present() ? Optional<Value>(Value(value.get().contents())) : Optional<Value>();
+}
+
+RangeResult copiedRows(const RangeResult& rows) {
+	return RangeResult(static_cast<const RangeResultRef&>(rows));
+}
+
+Key copiedKey(const Key& key) {
+	return Key(key.contents());
+}
+
+template <class T, class Stored>
+Future<T> kept(Stored stored, T (*copy)(const T&)) {
+	return holdWhile(stored, map(safeThreadFutureToFuture(stored), copy));
+}
+
+template <class Stored>
+class Deferred final : public CrustaceanDeferred {
+public:
+	explicit Deferred(Stored stored) : stored(stored) {}
+	Future<Optional<Value>> claim() override { return kept<Optional<Value>>(stored, &copied); }
+
+private:
+	Stored stored;
+};
+
 template <class Owner>
 class Begun final : public CrustaceanBackupTransaction {
 public:
@@ -86,6 +123,15 @@ public:
 	void debugTransaction(UID id) override { transaction->debugTransaction(id); }
 	Future<Optional<Value>> get(const Key& key) override { return transaction->get(key); }
 	Future<Optional<Value>> glance(const Key& key) override { return transaction->get(key, Snapshot::True); }
+	Future<Optional<Value>> property(const Key& key) override {
+		return kept<Optional<Value>>(transaction->get(key), &copied);
+	}
+	Future<RangeResult> properties(const KeyRange& range, int limit) override {
+		return kept<RangeResult>(transaction->getRange(range, limit), &copiedRows);
+	}
+	CrustaceanDeferred* defer(const Key& key) override {
+		return new Deferred<Future<Optional<Value>>>(transaction->get(key));
+	}
 	Future<RangeResult> getRange(const KeyRange& range, int limit) override {
 		return transaction->getRange(range, limit);
 	}
@@ -115,6 +161,7 @@ public:
 	void addReadConflictRange(KeyRangeRef range) override { transaction->addReadConflictRange(range); }
 	void addWriteConflictRange(KeyRangeRef range) override { transaction->addWriteConflictRange(range); }
 	Future<Void> commit() override { return transaction->commit(); }
+	Future<Void> commitWith(bool deceptive) override { return buggifiedCommit(&*transaction, deceptive); }
 	Version getCommittedVersion() override { return transaction->getCommittedVersion(); }
 	Future<Void> onError(const Error& error) override { return transaction->onError(error); }
 	void reset() override { transaction->reset(); }
@@ -124,23 +171,6 @@ public:
 private:
 	Owner transaction;
 };
-
-Optional<Value> copied(const Optional<Value>& value) {
-	return value.present() ? Optional<Value>(Value(value.get().contents())) : Optional<Value>();
-}
-
-RangeResult copiedRows(const RangeResult& rows) {
-	return RangeResult(static_cast<const RangeResultRef&>(rows));
-}
-
-Key copiedKey(const Key& key) {
-	return Key(key.contents());
-}
-
-template <class T>
-Future<T> kept(ThreadFuture<T> stored, T (*copy)(const T&)) {
-	return holdWhile(stored, map(safeThreadFutureToFuture(stored), copy));
-}
 
 class Threaded final : public CrustaceanBackupTransaction {
 public:
@@ -153,20 +183,25 @@ public:
 		transaction->setOption(option, value);
 	}
 	void debugTransaction(UID) override { UNREACHABLE(); }
-	Future<Optional<Value>> get(const Key& key) override { return kept(transaction->get(key, false), &copied); }
-	Future<Optional<Value>> glance(const Key& key) override { return kept(transaction->get(key, true), &copied); }
+	Future<Optional<Value>> get(const Key& key) override { return kept<Optional<Value>>(transaction->get(key, false), &copied); }
+	Future<Optional<Value>> glance(const Key& key) override { return kept<Optional<Value>>(transaction->get(key, true), &copied); }
+	Future<Optional<Value>> property(const Key& key) override { return get(key); }
+	Future<RangeResult> properties(const KeyRange& range, int limit) override { return getRange(range, limit); }
+	CrustaceanDeferred* defer(const Key& key) override {
+		return new Deferred<ThreadFuture<Optional<Value>>>(transaction->get(key, false));
+	}
 	Future<RangeResult> getRange(const KeyRange& range, int limit) override {
-		return kept(transaction->getRange(range, limit), &copiedRows);
+		return kept<RangeResult>(transaction->getRange(range, limit), &copiedRows);
 	}
 	Future<RangeResult> getRange(const KeySelector& begin,
 	                             const KeySelector& end,
 	                             GetRangeLimits limits,
 	                             Snapshot snapshot,
 	                             Reverse reverse) override {
-		return kept(transaction->getRange(begin, end, limits, snapshot, reverse), &copiedRows);
+		return kept<RangeResult>(transaction->getRange(begin, end, limits, snapshot, reverse), &copiedRows);
 	}
 	Future<Key> getKey(const KeySelector& selector, Snapshot snapshot) override {
-		return kept(transaction->getKey(selector, snapshot), &copiedKey);
+		return kept<Key>(transaction->getKey(selector, snapshot), &copiedKey);
 	}
 	Future<Version> getReadVersion() override { return safeThreadFutureToFuture(transaction->getReadVersion()); }
 	Future<int64_t> estimatedBytes(const KeyRange& range) override {
@@ -183,6 +218,7 @@ public:
 	void addReadConflictRange(KeyRangeRef range) override { transaction->addReadConflictRange(range); }
 	void addWriteConflictRange(KeyRangeRef range) override { transaction->addWriteConflictRange(range); }
 	Future<Void> commit() override { return safeThreadFutureToFuture(transaction->commit()); }
+	Future<Void> commitWith(bool deceptive) override { return buggifiedCommit(transaction, deceptive); }
 	Version getCommittedVersion() override { return transaction->getCommittedVersion(); }
 	Future<Void> onError(const Error& error) override { return safeThreadFutureToFuture(transaction->onError(error)); }
 	void reset() override { transaction->reset(); }
@@ -315,10 +351,19 @@ CrustaceanOperation* crustacean_transaction_glance(CrustaceanBackupTransaction* 
 	return toOperation(guarded([&] { return transaction->glance(Key(toRef(key))); }));
 }
 CrustaceanOperation* crustacean_transaction_property(CrustaceanBackupTransaction* transaction, CrustaceanKey key) {
-	return toOperation(guarded([&] {
-		Future<Optional<Value>> stored = transaction->get(Key(toRef(key)));
-		return holdWhile(stored, map(safeThreadFutureToFuture(stored), &copied));
-	}));
+	return toOperation(guarded([&] { return transaction->property(Key(toRef(key))); }));
+}
+CrustaceanDeferred* crustacean_transaction_defer(CrustaceanBackupTransaction* transaction, CrustaceanKey key) {
+	return transaction->defer(Key(toRef(key)));
+}
+CrustaceanOperation* crustacean_deferred_claim(CrustaceanDeferred* deferred) {
+	return toOperation(guarded([&] { return deferred->claim(); }));
+}
+void crustacean_deferred_drop(CrustaceanDeferred* deferred) {
+	delete deferred;
+}
+CrustaceanOperation* crustacean_transaction_commit_with(CrustaceanBackupTransaction* transaction, int32_t deceptive) {
+	return toOperation(guarded([&] { return transaction->commitWith(deceptive); }));
 }
 CrustaceanOperation* crustacean_transaction_scan(CrustaceanBackupTransaction* transaction, CrustaceanSpan span, int32_t rows) {
 	return toOperation(guarded([&] { return transaction->getRange(toRange(span), rows); }));
@@ -326,10 +371,7 @@ CrustaceanOperation* crustacean_transaction_scan(CrustaceanBackupTransaction* tr
 CrustaceanOperation* crustacean_transaction_properties(CrustaceanBackupTransaction* transaction,
                                                        CrustaceanSpan span,
                                                        int32_t rows) {
-	return toOperation(guarded([&] {
-		Future<RangeResult> stored = transaction->getRange(toRange(span), rows);
-		return holdWhile(stored, map(safeThreadFutureToFuture(stored), &copiedRows));
-	}));
+	return toOperation(guarded([&] { return transaction->properties(toRange(span), rows); }));
 }
 CrustaceanOperationPair crustacean_transaction_paired_properties(CrustaceanBackupTransaction* transaction,
                                                                  CrustaceanSpan first,

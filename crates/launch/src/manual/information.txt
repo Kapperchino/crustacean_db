@@ -1,0 +1,4 @@
+@-v, --version
+Print version information and exit.
+@-h, -?, --help
+Display this help and exit.

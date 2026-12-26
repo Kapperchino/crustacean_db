@@ -73,6 +73,11 @@ impl Class {
     };
     pub const DATABASE: i16 = 2;
 
+    pub fn is_known(name: &[u8]) -> bool {
+        let mut known = NAMES.iter().filter(|known| **known != INVALID_NAME);
+        name == RETIRED || known.any(|known| known.as_bytes() == name)
+    }
+
     pub fn assigned_by_name(office: &impl Office, name: &[u8]) -> Self {
         Self {
             kind: Self::kind_named(office, name),

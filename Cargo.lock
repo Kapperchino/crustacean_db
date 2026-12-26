@@ -462,6 +462,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "crustacean-launch"
+version = "0.1.0"
+dependencies = [
+ "crustacean-core",
+ "crustacean-management",
+ "crustacean-options",
+ "crustacean-runtime",
+]
+
+[[package]]
 name = "crustacean-log"
 version = "0.1.0"
 dependencies = [
@@ -507,6 +517,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "crustacean-metacluster"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bytes",
+ "crustacean-backup",
+ "crustacean-core",
+ "crustacean-runtime",
+ "crustacean-wire",
+ "futures",
+]
+
+[[package]]
+name = "crustacean-monitor"
+version = "0.1.0"
+dependencies = [
+ "crustacean-options",
+ "libc",
+]
+
+[[package]]
 name = "crustacean-native-client"
 version = "0.1.0"
 dependencies = [
@@ -535,6 +566,7 @@ name = "crustacean-options"
 version = "0.1.0"
 dependencies = [
  "bytes",
+ "libc",
 ]
 
 [[package]]
@@ -672,10 +704,12 @@ dependencies = [
  "crustacean-exported",
  "crustacean-grv-proxy",
  "crustacean-inspection",
+ "crustacean-launch",
  "crustacean-log",
  "crustacean-log-cursor",
  "crustacean-log-system",
  "crustacean-management",
+ "crustacean-metacluster",
  "crustacean-native-client",
  "crustacean-old-log",
  "crustacean-ratekeeper",

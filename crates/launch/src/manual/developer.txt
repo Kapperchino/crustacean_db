@@ -1,0 +1,48 @@
+@-r ROLE, --role ROLE
+Server role (valid options are fdbd, test, multitest, simulation, networktestclient, networktestserver, restore consistencycheck, consistencycheckurgent, kvfileintegritycheck, kvfilegeneratesums, kvfiledump, unittests). The default is `fdbd'.
+@-f TESTFILE, --testfile
+Testfile to run, defaults to `tests/default.txt'. If role is `unittests', specifies which unit tests to run as a search prefix.
+@-R, --restarting
+Restart a previous simulation that was cleanly shut down.
+@-s SEED, --seed SEED
+Random seed.
+@-k KEY, --key KEY
+Target key for search role.
+@--kvfile FILE
+Input file (SQLite database file) for use by the 'kvfilegeneratesums', 'kvfileintegritycheck' and 'kvfiledump' roles.
+@-b [on,off], --buggify [on,off]
+Sets Buggify system state, defaults to `off'.
+@-fi [on,off], --fault-injection [on,off]
+Sets fault injection, defaults to `on'.
+@--crash
+Crash on serious errors instead of continuing.
+@-N NETWORKIMPL, --network NETWORKIMPL
+Select network implementation, `net2' (default), `net2-threadpool'.
+@--unbufferedout
+Do not buffer stdout and stderr.
+@--bufferedout
+Buffer stdout and stderr.
+@--traceclock CLOCKIMPL
+Select clock source for trace files, `now' (default) or `realtime'.
+@--num-testers NUM
+A multitester will wait for NUM testers before starting (defaults to 1).
+@--test-PARAMNAME PARAMVALUE
+Set a UnitTest named parameter to the given value. Names are case sensitive.
+@linux --rsssize SIZE
+Turns on automatic heap profiling when RSS memory size exceeds the given threshold. fdbserver needs to be compiled with USE_GPERFTOOLS flag in order to use this feature.
+@--testservers ADDRESSES
+The addresses of networktestservers specified as ADDRESS:PORT,ADDRESS:PORT...
+@--testonservers
+Testers are recruited on servers.
+@--metrics-cluster CONNFILE
+The cluster file designating where this process will store its metric data. By default metrics will be stored in the same database the process is participating in.
+@--metrics-prefix PREFIX
+The prefix where this process will store its metric data. Must be specified if using a different database for metrics.
+@--knob-KNOBNAME KNOBVALUE
+Changes a database knob. KNOBNAME should be lowercase.
+@--io-trust-seconds SECONDS
+Sets the time in seconds that a read or write operation is allowed to take before timing out with an error. If an operation times out, all future operations on that file will fail with an error as well. Only has an effect when using AsyncFileKAIO in Linux.
+@--io-trust-warn-only
+Instead of failing when an I/O operation exceeds io_trust_seconds, just log a warning to the trace log. Has no effect if io_trust_seconds is unspecified.
+@--use-future-protocol-version [true,false]
+Run the process with a simulated future protocol version. This option can be used testing purposes only!

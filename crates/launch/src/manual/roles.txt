@@ -1,0 +1,14 @@
+
+The 'kvfiledump' role dump all key-values from kvfile to stdout in binary format:
+{key length}{key binary}{value length}{value binary}, length is 4 bytes int
+(little endianness). This role takes 3 environment variables as parameters:
+ - FDB_DUMP_STARTKEY: start key for the dump, default is empty
+ - FDB_DUMP_ENDKEY: end key for the dump, default is "\xff\xff"
+ - FDB_DUMP_DEBUG: print key-values to stderr in escaped format
+
+The 'changedescription' role replaces the old cluster key in all coordinators' data file to the specified new cluster key,
+which is passed in by '--new-cluster-key'. In particular, cluster key means '[description]:[id]'.
+'--datadir' is supposed to point to the top level directory of FDB's data, where subdirectories are for each process's data.
+The given cluster file passed in by '-C, --cluster-file' is considered to contain the old cluster key.
+It is used before restoring a snapshotted cluster to let the cluster have a different cluster key.
+Please make sure run it on every host in the cluster with the same '--new-cluster-key'.

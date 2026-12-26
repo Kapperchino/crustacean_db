@@ -13,6 +13,7 @@ use crustacean_core::{
     version::Version,
 };
 use crustacean_management::idempotency::Estimating;
+use crustacean_metacluster::office::{Candour, Deed, Deferred};
 use crustacean_runtime::{fault::Fault, host::Operation};
 use futures::{FutureExt, TryFutureExt};
 
@@ -24,6 +25,7 @@ use crate::{
 pub type RawDatabase = c_void;
 pub type RawTransaction = c_void;
 type RawRows = c_void;
+type RawDeferred = c_void;
 
 #[repr(C)]
 pub struct RawRow {
@@ -195,6 +197,16 @@ unsafe extern "C-unwind" {
     fn crustacean_transaction_guard_writes(transaction: *mut RawTransaction, span: Span)
     -> Outcome;
     fn crustacean_transaction_commit(transaction: *mut RawTransaction) -> *mut RawOperation;
+    fn crustacean_transaction_commit_with(
+        transaction: *mut RawTransaction,
+        candour: Candour,
+    ) -> *mut RawOperation;
+    fn crustacean_transaction_defer(
+        transaction: *mut RawTransaction,
+        key: Items<u8>,
+    ) -> *mut RawDeferred;
+    fn crustacean_deferred_claim(deferred: *mut RawDeferred) -> *mut RawOperation;
+    fn crustacean_deferred_drop(deferred: *mut RawDeferred);
     fn crustacean_transaction_committed_version(transaction: *mut RawTransaction) -> i64;
     fn crustacean_transaction_recover(
         transaction: *mut RawTransaction,
@@ -277,6 +289,34 @@ impl Estimating for FlowTransaction {
         started(unsafe { crustacean_transaction_estimate(self.raw(), range.into()) })
             .map_ok(|bytes| bytes as i64)
             .boxed_local()
+    }
+}
+
+struct Unclaimed(*mut RawDeferred);
+
+impl Unclaimed {
+    fn claim(self) -> Operation<Option<Bytes>> {
+        sought(unsafe { crustacean_deferred_claim(self.0) })
+            .map_ok(|value| value.map(Bytes::from))
+            .boxed_local()
+    }
+}
+
+impl Drop for Unclaimed {
+    fn drop(&mut self) {
+        unsafe { crustacean_deferred_drop(self.0) };
+    }
+}
+
+impl Deed for FlowTransaction {
+    fn defer(&self, key: &[u8]) -> Deferred<Option<Bytes>> {
+        let deferred = unsafe { crustacean_transaction_defer(self.raw(), key.into()) };
+        let unclaimed = Unclaimed(deferred);
+        Box::new(move || unclaimed.claim())
+    }
+
+    fn commit_with(&self, candour: Candour) -> Operation<()> {
+        finished(unsafe { crustacean_transaction_commit_with(self.raw(), candour) })
     }
 }
 

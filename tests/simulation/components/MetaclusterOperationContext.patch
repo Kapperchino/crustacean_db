@@ -1,0 +1,256 @@
+--- x/metacluster/include/metacluster/MetaclusterOperationContext.actor.h
++++ x/metacluster/include/metacluster/MetaclusterOperationContext.actor.h
+@@ -40,6 +40,12 @@
+ #include "metacluster/MetaclusterTypes.h"
+ #include "metacluster/MetaclusterUtil.actor.h"
+ 
++#ifdef CRUSTACEAN
++#include "CrustaceanMetacluster.h"
++#include <memory>
++#include <vector>
++#endif
++
+ #include "flow/actorcompiler.h" // has to be last include
+ 
+ FDB_BOOLEAN_PARAM(RunOnDisconnectedCluster);
+@@ -47,7 +53,16 @@
+ 
+ namespace metacluster {
+ 
++#ifdef CRUSTACEAN
+ template <class DB>
++class MetaclusterContextDesk;
++template <class DB, class Function>
++class MetaclusterManagementWork;
++template <class DB, class Function>
++class MetaclusterDataWork;
++#endif
++
++template <class DB>
+ struct MetaclusterOperationContext {
+ 	Reference<DB> managementDb;
+ 	Reference<IDatabase> dataClusterDb;
+@@ -66,6 +81,7 @@
+ 	  : managementDb(managementDb), clusterName(clusterName),
+ 	    extraSupportedDataClusterStates(extraSupportedDataClusterStates) {}
+ 
++#ifndef CRUSTACEAN
+ 	void checkClusterState() {
+ 		DataClusterState clusterState =
+ 		    dataClusterMetadata.present() ? dataClusterMetadata.get().entry.clusterState : DataClusterState::READY;
+@@ -168,12 +184,19 @@
+ 		}
+ 	}
+ 
++#endif
++
+ 	template <class Function>
+ 	Future<decltype(std::declval<Function>()(Reference<typename DB::TransactionT>()).getValue())>
+ 	runManagementTransaction(Function func) {
++#ifdef CRUSTACEAN
++		return MetaclusterManagementWork<DB, Function>::run(this, func);
++#else
+ 		return runManagementTransaction(this, func);
++#endif
+ 	}
+ 
++#ifndef CRUSTACEAN
+ 	// Runs a transaction on the data cluster. This requires that a cluster name be set and that a transaction has
+ 	// already been run on the management cluster to populate the needed metadata. This verifies that the data
+ 	// cluster has the expected ID and is part of the metacluster that previous transactions have run on.
+@@ -237,14 +260,22 @@
+ 		}
+ 	}
+ 
++#endif
++
+ 	template <class Function>
+ 	Future<decltype(std::declval<Function>()(Reference<ITransaction>()).getValue())> runDataClusterTransaction(
+ 	    Function func,
+ 	    RunOnDisconnectedCluster runOnDisconnectedCluster = RunOnDisconnectedCluster::False,
+ 	    RunOnMismatchedCluster runOnMismatchedCluster = RunOnMismatchedCluster::False) {
++#ifdef CRUSTACEAN
++		return MetaclusterDataWork<DB, Function>::run(
++		    this, func, runOnDisconnectedCluster, runOnMismatchedCluster);
++#else
+ 		return runDataClusterTransaction(this, func, runOnDisconnectedCluster, runOnMismatchedCluster);
++#endif
+ 	}
+ 
++#ifndef CRUSTACEAN
+ 	ACTOR static Future<Void> updateClusterName(MetaclusterOperationContext* self,
+ 	                                            Reference<typename DB::TransactionT> tr) {
+ 		state DataClusterMetadata currentDataClusterMetadata = wait(getClusterTransaction(tr, self->clusterName.get()));
+@@ -262,19 +293,28 @@
+ 		return Void();
+ 	}
+ 
++#endif
++
+ 	// Sets the cluster used in this context. This must be called from a management cluster transaction, and it
+ 	// will load the cluster metadata and connect to the cluster.
+ 	Future<Void> setCluster(Reference<typename DB::TransactionT> tr, ClusterName clusterName) {
++#ifdef CRUSTACEAN
++		return crustaceanChoose(new MetaclusterContextDesk<DB>(this), toBackupTransaction(tr), clusterName);
++#else
+ 		ASSERT(!this->clusterName.present());
+ 		ASSERT(!dataClusterMetadata.present());
+ 		ASSERT(metaclusterRegistration.get().clusterType == ClusterType::METACLUSTER_MANAGEMENT);
+ 		this->clusterName = clusterName;
+ 		return updateClusterName(this, tr);
++#endif
+ 	}
+ 
+ 	// Clears the chosen cluster for this context. This is useful if we are retrying a transaction that expects an
+ 	// uninitialized cluster.
+ 	void clearCluster() {
++#ifdef CRUSTACEAN
++		crustaceanLeave(new MetaclusterContextDesk<DB>(this));
++#else
+ 		clusterName = {};
+ 		dataClusterMetadata = {};
+ 		dataClusterDb = {};
+@@ -282,8 +322,143 @@
+ 		    metaclusterRegistration.get().clusterType == ClusterType::METACLUSTER_DATA) {
+ 			metaclusterRegistration = metaclusterRegistration.get().toManagementClusterRegistration();
+ 		}
++#endif
+ 	}
+ };
++
++#ifdef CRUSTACEAN
++template <class DB>
++class MetaclusterContextDesk : public CrustaceanMetaclusterDesk {
++public:
++	explicit MetaclusterContextDesk(MetaclusterOperationContext<DB>* context) : context(context) {}
++
++	CrustaceanBackupTransaction* begin(CrustaceanMetaclusterSide) override { UNREACHABLE(); }
++	Future<Void> work() override { UNREACHABLE(); }
++	CrustaceanMetaclusterStanding standing() override {
++		CrustaceanMetaclusterStanding standing{};
++		if (context->clusterName.present()) {
++			standing.clusterName = kept(0, context->clusterName.get());
++		}
++		if (context->metaclusterRegistration.present()) {
++			standing.registration = kept(1, context->metaclusterRegistration.get().encode());
++		}
++		if (context->dataClusterMetadata.present()) {
++			standing.entry = kept(2, context->dataClusterMetadata.get().entry.encode());
++			standing.connection =
++			    kept(3, StringRef(context->dataClusterMetadata.get().connectionString.toString()));
++		}
++		tolerated.clear();
++		for (DataClusterState state : context->extraSupportedDataClusterStates) {
++			tolerated.push_back(int32_t(state));
++		}
++		standing.tolerated = { tolerated.data(), tolerated.size() };
++		standing.open = bool(context->dataClusterDb);
++		standing.registered = context->dataClusterIsRegistered;
++		return standing;
++	}
++	void keep(const CrustaceanMetaclusterStanding& standing) override {
++		context->clusterName =
++		    standing.clusterName ? Optional<ClusterName>(toRef(*standing.clusterName)) : Optional<ClusterName>();
++		context->metaclusterRegistration =
++		    standing.registration ? Optional<MetaclusterRegistrationEntry>(
++		                                MetaclusterRegistrationEntry::decode(toRef(*standing.registration)))
++		                          : Optional<MetaclusterRegistrationEntry>();
++		context->dataClusterMetadata =
++		    standing.entry ? Optional<DataClusterMetadata>(
++		                         DataClusterMetadata(DataClusterEntry::decode(toRef(*standing.entry)),
++		                                             ClusterConnectionString(toRef(*standing.connection).toString())))
++		                   : Optional<DataClusterMetadata>();
++		if (!standing.open) {
++			context->dataClusterDb = Reference<IDatabase>();
++		}
++		context->dataClusterIsRegistered = standing.registered;
++	}
++	Future<Void> open() override {
++		return store(context->dataClusterDb, util::openDatabase(context->dataClusterMetadata.get().connectionString));
++	}
++
++protected:
++	MetaclusterOperationContext<DB>* const context;
++
++private:
++	const CrustaceanKey* kept(int index, const Value& text) {
++		texts[index] = text;
++		keys[index] = toCrustacean(texts[index]);
++		return &keys[index];
++	}
++
++	std::vector<int32_t> tolerated;
++	Value texts[4];
++	CrustaceanKey keys[4];
++};
++
++template <class DB, class Function>
++class MetaclusterManagementWork final : public MetaclusterContextDesk<DB> {
++public:
++	using Result = decltype(std::declval<Function>()(Reference<typename DB::TransactionT>()).getValue());
++
++	static Future<Result> run(MetaclusterOperationContext<DB>* context, Function function) {
++		auto* desk = new MetaclusterManagementWork(context, function);
++		return map(crustaceanManage(desk), [result = desk->result](const Void&) { return result->get(); });
++	}
++
++	CrustaceanBackupTransaction* begin(CrustaceanMetaclusterSide) override {
++		transaction = this->context->managementDb->createTransaction();
++		return toBackupTransaction(transaction);
++	}
++	Future<Void> work() override {
++		return map(function(transaction), [result = result](const Result& value) {
++			*result = value;
++			return Void();
++		});
++	}
++
++private:
++	MetaclusterManagementWork(MetaclusterOperationContext<DB>* context, Function function)
++	  : MetaclusterContextDesk<DB>(context), function(function), result(std::make_shared<Optional<Result>>()) {}
++
++	Function function;
++	const std::shared_ptr<Optional<Result>> result;
++	Reference<typename DB::TransactionT> transaction;
++};
++
++template <class DB, class Function>
++class MetaclusterDataWork final : public MetaclusterContextDesk<DB> {
++public:
++	using Result = decltype(std::declval<Function>()(Reference<ITransaction>()).getValue());
++
++	static Future<Result> run(MetaclusterOperationContext<DB>* context,
++	                          Function function,
++	                          RunOnDisconnectedCluster disconnected,
++	                          RunOnMismatchedCluster mismatched) {
++		auto* desk = new MetaclusterDataWork(context, function);
++		return map(crustaceanReach(desk,
++		                           disconnected ? CrustaceanMetaclusterReception::Accepted : CrustaceanMetaclusterReception::Refused,
++		                           mismatched ? CrustaceanMetaclusterReception::Accepted : CrustaceanMetaclusterReception::Refused),
++		           [result = desk->result](const Void&) { return result->get(); });
++	}
++
++	CrustaceanBackupTransaction* begin(CrustaceanMetaclusterSide) override {
++		transaction = this->context->dataClusterDb->createTransaction();
++		return toBackupTransaction(transaction);
++	}
++	Future<Void> work() override {
++		return map(function(transaction), [result = result](const Result& value) {
++			*result = value;
++			return Void();
++		});
++	}
++
++private:
++	MetaclusterDataWork(MetaclusterOperationContext<DB>* context, Function function)
++	  : MetaclusterContextDesk<DB>(context), function(function), result(std::make_shared<Optional<Result>>()) {}
++
++	Function function;
++	const std::shared_ptr<Optional<Result>> result;
++	Reference<ITransaction> transaction;
++};
++#endif
++
+ } // namespace metacluster
+ 
+ #include "flow/unactorcompiler.h"

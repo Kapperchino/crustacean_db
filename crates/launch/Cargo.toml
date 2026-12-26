@@ -1,0 +1,10 @@
+[package]
+name = "crustacean-launch"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+crustacean-core.workspace = true
+crustacean-management.workspace = true
+crustacean-options.workspace = true
+crustacean-runtime.workspace = true

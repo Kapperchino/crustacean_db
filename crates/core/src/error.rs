@@ -145,10 +145,16 @@ impl ErrorCode {
     pub const TENANT_NOT_EMPTY: Self = Self(2133);
     pub const INVALID_TENANT_NAME: Self = Self(2134);
     pub const TENANT_PREFIX_ALLOCATOR_CONFLICT: Self = Self(2135);
+    pub const TENANTS_DISABLED: Self = Self(2136);
     pub const ILLEGAL_TENANT_ACCESS: Self = Self(2138);
     pub const INVALID_TENANT_CONFIGURATION: Self = Self(2140);
     pub const TENANT_REMOVED: Self = Self(2142);
     pub const TENANT_LOCKED: Self = Self(2144);
+    pub const INVALID_METACLUSTER_OPERATION: Self = Self(2161);
+    pub const CLUSTER_NOT_FOUND: Self = Self(2163);
+    pub const CLUSTER_REMOVED: Self = Self(2169);
+    pub const CLUSTER_RESTORING: Self = Self(2170);
+    pub const METACLUSTER_MISMATCH: Self = Self(2172);
     pub const INVALID_TUPLE_TYPE: Self = Self(2250);
     pub const KEY_NOT_FOUND: Self = Self(2400);
     pub const SNAP_PATH_NOT_WHITELISTED: Self = Self(2505);

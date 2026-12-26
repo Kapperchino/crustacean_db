@@ -6,6 +6,7 @@ use std::{
     str::FromStr,
 };
 
+pub const PRIVATE: u16 = 1;
 pub const ENCRYPTED: u16 = 2;
 const ENCRYPTED_ENDING: &str = ":tls";
 const HOSTNAME_ENDING: &str = "(fromHostname)";
@@ -39,6 +40,12 @@ pub struct Address {
     pub origin: Origin,
 }
 
+impl Address {
+    pub fn is_encrypted(&self) -> bool {
+        self.flags & ENCRYPTED != 0
+    }
+}
+
 impl Ord for Address {
     fn cmp(&self, other: &Self) -> Ordering {
         (self.flags, self.ip, self.port).cmp(&(other.flags, other.ip, other.port))
@@ -61,9 +68,9 @@ impl Eq for Address {}
 
 impl Display for Address {
     fn fmt(&self, formatter: &mut Formatter) -> Result {
-        let encryption = match self.flags & ENCRYPTED {
-            0 => "",
-            _ => ENCRYPTED_ENDING,
+        let encryption = match self.is_encrypted() {
+            false => "",
+            true => ENCRYPTED_ENDING,
         };
         let origin = match self.origin {
             Origin::Literal => "",
