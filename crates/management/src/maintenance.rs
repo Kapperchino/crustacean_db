@@ -52,7 +52,7 @@ impl Maintenance {
         stored.as_deref().map(Self::decode).transpose()
     }
 
-    fn decode(stored: &[u8]) -> Result<Self, Fault> {
+    pub fn decode(stored: &[u8]) -> Result<Self, Fault> {
         let mut reader = Reader::versioned(stored)?;
         let length = reader.i32()?;
         Ok(Self {

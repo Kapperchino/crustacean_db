@@ -21,6 +21,7 @@ pub enum Privilege {
     RiskyWrites,
     RawAccess,
     SpecialWrites,
+    RiskyReads,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

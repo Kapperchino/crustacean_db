@@ -3102,16 +3102,3 @@
  			throw;
  		}
  		db->changeFeedCache.erase(rangeID);
---- x/fdbclient/include/fdbclient/DatabaseContext.h
-+++ x/fdbclient/include/fdbclient/DatabaseContext.h
-@@ -542,8 +542,8 @@
- 
- 	// Cache of location information
- 	int locationCacheSize;
--	CoalescedKeyRangeMap<Reference<LocationInfo>> locationCache;
--	std::unordered_map<Endpoint, EndpointFailureInfo> failedEndpointsOnHealthyServersInfo;
-+	struct LocationCache;
-+	std::unique_ptr<LocationCache> locations;
- 
- 	std::map<UID, StorageServerInfo*> server_interf;
- 	std::map<UID, BlobWorkerInterface> blobWorker_interf; // blob workers don't change endpoints for the same ID

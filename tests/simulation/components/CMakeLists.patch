@@ -1,20 +1,54 @@
+--- x/fdbbackup/CMakeLists.txt
++++ x/fdbbackup/CMakeLists.txt
+@@ -6,6 +6,11 @@
+ add_flow_target(EXECUTABLE NAME fdbbackup SRCS ${FDBBACKUP_SRCS})
+ target_include_directories(fdbbackup PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_BINARY_DIR}/include")
+ target_link_libraries(fdbbackup PRIVATE fdbclient)
++if(CRUSTACEAN_LIBRARY)
++  target_sources(fdbbackup PRIVATE $<TARGET_OBJECTS:crustacean_client>)
++  target_link_libraries(fdbbackup PRIVATE ${CRUSTACEAN_LIBRARY})
++  target_link_options(fdbbackup PRIVATE -Wl,-dead_strip)
++endif()
+ 
+ set(FDBCONVERT_SRCS
+ 	FileConverter.actor.cpp)
+--- x/fdbclient/CMakeLists.txt
++++ x/fdbclient/CMakeLists.txt
+@@ -99,3 +99,25 @@
+   target_link_libraries(fdbclient_sampling PUBLIC awssdk_target)
+ endif()
+ 
++if(CRUSTACEAN_LIBRARY)
++  set(CRUSTACEAN_CLIENT_BRIDGE)
++  foreach(name Cipher Commit Connection Container Council Database FileBackup Flow Folder Layers Management
++               NativeClient ReadYourWrites Replica SpecialKeys Splits StatusClient TaskBucket)
++    list(APPEND CRUSTACEAN_CLIENT_BRIDGE ${CRUSTACEAN_INCLUDE}/Crustacean${name}.cpp)
++  endforeach()
++  set(CRUSTACEAN_CLIENT_BRIDGE ${CRUSTACEAN_CLIENT_BRIDGE} PARENT_SCOPE)
++  set(CRUSTACEAN_CLIENT_SRCS ${CRUSTACEAN_CLIENT_BRIDGE})
++  file(GLOB CRUSTACEAN_CANDIDATES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/*.cpp)
++  foreach(source ${CRUSTACEAN_CANDIDATES})
++    file(STRINGS ${source} markers REGEX "CRUSTACEAN" LIMIT_COUNT 1)
++    if(markers)
++      string(REGEX REPLACE "^.*/([^/]*)\\.actor\\.cpp$" "${CMAKE_CURRENT_BINARY_DIR}/\\1.actor.g.cpp" compiled ${source})
++      list(APPEND CRUSTACEAN_CLIENT_SRCS ${compiled})
++    endif()
++  endforeach()
++  add_library(crustacean_client OBJECT ${CRUSTACEAN_CLIENT_SRCS})
++  add_dependencies(crustacean_client fdbclient)
++  target_include_directories(crustacean_client PRIVATE ${CRUSTACEAN_INCLUDE})
++  target_compile_definitions(crustacean_client PRIVATE CRUSTACEAN $<$<BOOL:${CRUSTACEAN_SHADOW}>:CRUSTACEAN_SHADOW>)
++  target_link_libraries(crustacean_client PRIVATE fdbclient rapidxml)
++endif()
 --- x/fdbserver/CMakeLists.txt
 +++ x/fdbserver/CMakeLists.txt
-@@ -47,6 +47,31 @@
+@@ -47,6 +47,23 @@
  endif()
  
  target_link_libraries(fdbserver PRIVATE toml11_target rapidjson)
 +if(CRUSTACEAN_LIBRARY)
 +  file(GLOB CRUSTACEAN_SRCS CONFIGURE_DEPENDS ${CRUSTACEAN_INCLUDE}/*.cpp)
-+  file(GLOB CRUSTACEAN_CLIENT_SRCS CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/fdbclient/*.cpp)
-+  foreach(source ${CRUSTACEAN_CLIENT_SRCS})
-+    file(STRINGS ${source} markers REGEX "CRUSTACEAN" LIMIT_COUNT 1)
-+    if(markers)
-+      string(REGEX REPLACE "^.*/([^/]*)\\.actor\\.cpp$" "${CMAKE_BINARY_DIR}/fdbclient/\\1.actor.g.cpp" compiled ${source})
-+      set_source_files_properties(${compiled} PROPERTIES GENERATED TRUE)
-+      list(APPEND CRUSTACEAN_SRCS ${compiled})
-+    endif()
-+  endforeach()
++  list(REMOVE_ITEM CRUSTACEAN_SRCS ${CRUSTACEAN_CLIENT_BRIDGE})
 +  set(CRUSTACEAN_PORTED ${CRUSTACEAN_SRCS})
 +  foreach(source ${FDBSERVER_SRCS})
 +    file(STRINGS ${source} markers REGEX "CRUSTACEAN" LIMIT_COUNT 1)
@@ -26,7 +60,7 @@
 +  set_source_files_properties(${CRUSTACEAN_PORTED} PROPERTIES
 +    INCLUDE_DIRECTORIES ${CRUSTACEAN_INCLUDE}
 +    COMPILE_DEFINITIONS "CRUSTACEAN;$<$<BOOL:${CRUSTACEAN_SHADOW}>:CRUSTACEAN_SHADOW>")
-+  target_sources(fdbserver PRIVATE ${CRUSTACEAN_SRCS})
++  target_sources(fdbserver PRIVATE ${CRUSTACEAN_SRCS} $<TARGET_OBJECTS:crustacean_client>)
 +  target_link_libraries(fdbserver PRIVATE ${CRUSTACEAN_LIBRARY})
 +endif()
  if(WITH_ROCKSDB_EXPERIMENTAL)

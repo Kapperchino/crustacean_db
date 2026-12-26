@@ -22,6 +22,12 @@ pub enum Repair {
     Refresh,
 }
 
+#[derive(Clone, Copy)]
+enum Coverage {
+    Partial,
+    Whole,
+}
+
 pub struct Survey {
     keys: Shard,
     limits: Limits,
@@ -83,9 +89,9 @@ impl Survey {
             (false, true, 0) => Err(Fault::violated("a reply that has more has a row")),
             (false, true, _) => {
                 self.narrow(&reply.last);
-                Ok(self.after_shard(self.shard().begin == self.shard().end))
+                Ok(self.after_shard(self.coverage()))
             }
-            (false, false, _) => Ok(self.after_shard(true)),
+            (false, false, _) => Ok(self.after_shard(Coverage::Whole)),
         }?;
         Ok(match leg {
             Leg::Ask if self.limits.has_satisfied_least_rows() && self.rows > 0 => {
@@ -103,14 +109,21 @@ impl Survey {
         }
     }
 
-    fn after_shard(&mut self, is_finished: bool) -> Leg {
-        match (is_finished, self.current + 1 == self.shards.len()) {
-            (false, _) => Leg::Ask,
-            (true, false) => {
+    fn coverage(&self) -> Coverage {
+        match self.shard().begin == self.shard().end {
+            true => Coverage::Whole,
+            false => Coverage::Partial,
+        }
+    }
+
+    fn after_shard(&mut self, coverage: Coverage) -> Leg {
+        match (coverage, self.current + 1 == self.shards.len()) {
+            (Coverage::Partial, _) => Leg::Ask,
+            (Coverage::Whole, false) => {
                 self.current += 1;
                 Leg::Ask
             }
-            (true, true) => {
+            (Coverage::Whole, true) => {
                 let left = self.beyond();
                 match left.begin >= left.end {
                     true => Leg::Finish(Rest::Nothing),

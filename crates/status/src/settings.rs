@@ -1,18 +1,12 @@
 use std::collections::BTreeSet;
 
 use bytes::Bytes;
-use crustacean_runtime::coded;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Redundancy {
     pub team: i32,
     pub usable_regions: i32,
 }
-
-coded!(Redundancy {
-    team,
-    usable_regions
-});
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Replicas {
@@ -49,11 +43,6 @@ pub struct Clock {
     pub per_second: i64,
 }
 
-coded!(Clock {
-    version,
-    per_second
-});
-
 impl Clock {
     pub fn seconds_left(&self, until: i64) -> Option<i64> {
         (until > self.version).then(|| (until - self.version) / self.per_second)
@@ -66,20 +55,12 @@ pub struct Destination {
     pub second: u64,
 }
 
-coded!(Destination { first, second });
-
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct LogRange {
     pub begin: Bytes,
     pub end: Bytes,
     pub destination: Destination,
 }
-
-coded!(LogRange {
-    begin,
-    end,
-    destination
-});
 
 pub fn separate_stream(logged: &[LogRange], shared: &[LogRange]) -> Option<usize> {
     let logged: BTreeSet<_> = logged.iter().collect();

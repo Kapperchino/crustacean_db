@@ -17,9 +17,6 @@ void crustacean_status_rates(CrustaceanKey question, int32_t loud, CrustaceanCol
 void crustacean_status_reads(CrustaceanKey question, int32_t loud, CrustaceanCollector<CrustaceanKey>);
 void crustacean_status_manifest(CrustaceanKey question, int32_t loud, CrustaceanCollector<CrustaceanKey>);
 void crustacean_status_granule_workers(CrustaceanKey question, int32_t loud, CrustaceanCollector<CrustaceanKey>);
-int32_t crustacean_status_fully_replicated(CrustaceanKey question);
-int64_t crustacean_status_exemption(CrustaceanKey question);
-int32_t crustacean_status_separate_stream(CrustaceanKey question);
 void crustacean_status_hit_rate(CrustaceanKey question, int32_t loud, CrustaceanCollector<CrustaceanKey>);
 void crustacean_status_machines(CrustaceanKey question, int32_t loud, CrustaceanCollector<CrustaceanKey>);
 void* crustacean_survey_open(CrustaceanKey question);
@@ -344,39 +341,6 @@ CrustaceanParts crustaceanManifest(const TraceEventFields& manager) {
 
 CrustaceanParts crustaceanGranuleWorkers(const std::vector<TraceEventFields>& workers) {
 	return StatusQuestion().add(workers).parts(crustacean_status_granule_workers);
-}
-
-int crustaceanFullyReplicated(const std::vector<Optional<int>>& regions, int team, int usableRegions) {
-	StatusQuestion question;
-	question.add(int32_t(team)).add(int32_t(usableRegions));
-	question.each(regions, [&](const Optional<int>& copies) {
-		question.add(copies.present());
-		if (copies.present()) {
-			question.add(int32_t(copies.get()));
-		}
-	});
-	Value asked = question.toValue();
-	return crustacean_status_fully_replicated(toCrustacean(asked));
-}
-
-int64_t crustaceanExemption(Version until, Version readVersion) {
-	Value asked = StatusQuestion()
-	                  .add(int64_t(readVersion))
-	                  .add(int64_t(CLIENT_KNOBS->CORE_VERSIONSPERSECOND))
-	                  .add(int64_t(until))
-	                  .toValue();
-	return crustacean_status_exemption(toCrustacean(asked));
-}
-
-int crustaceanSeparateStream(const std::vector<CrustaceanLogStream>& logged,
-                             const std::vector<CrustaceanLogStream>& shared) {
-	StatusQuestion question;
-	auto describe = [&](const CrustaceanLogStream& stream) {
-		question.add(stream.range.begin).add(stream.range.end);
-		question.add(stream.destination.first()).add(stream.destination.second());
-	};
-	Value asked = question.each(logged, describe).each(shared, describe).toValue();
-	return crustacean_status_separate_stream(toCrustacean(asked));
 }
 
 CrustaceanParts crustaceanHitRate(const std::string& name, const std::vector<TraceEventFields>& processes) {

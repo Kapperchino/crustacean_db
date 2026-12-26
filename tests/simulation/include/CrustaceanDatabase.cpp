@@ -163,6 +163,9 @@ CrustaceanBackupTransaction* toBackupTransaction(const Reference<ReadYourWritesT
 Transaction& nativeTransaction(CrustaceanBackupTransaction* transaction) {
 	return transaction->native();
 }
+Transaction& toNative(CrustaceanBackupTransaction* transaction) {
+	return transaction->native();
+}
 Reference<ReadYourWritesTransaction> toReadYourWrites(CrustaceanBackupTransaction* transaction) {
 	return Reference<ReadYourWritesTransaction>::addRef(transaction->readYourWrites());
 }
@@ -179,7 +182,8 @@ FDBTransactionOptions::Option crustaceanOption(int32_t privilege) {
 		                                                  FDBTransactionOptions::USE_PROVISIONAL_PROXIES,
 		                                                  FDBTransactionOptions::CAUSAL_WRITE_RISKY,
 		                                                  FDBTransactionOptions::RAW_ACCESS,
-		                                                  FDBTransactionOptions::SPECIAL_KEY_SPACE_ENABLE_WRITES };
+		                                                  FDBTransactionOptions::SPECIAL_KEY_SPACE_ENABLE_WRITES,
+		                                                  FDBTransactionOptions::CAUSAL_READ_RISKY };
 	return options[privilege];
 }
 

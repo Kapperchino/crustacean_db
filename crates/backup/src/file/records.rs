@@ -20,6 +20,7 @@ pub const BACKUP_AGENT: &[u8] = b"\xff\x02/backup-agent/";
 pub const RESTORE_AGENT: &[u8] = b"\xff\x02/restore-agent/";
 pub const JOB: Parameter<Uid> = Parameter::named("uid");
 
+const LAST_RESTORABLE: &[u8] = b"last_restorable";
 const UNKNOWN_TAG: Fault = Fault::genuine(crustacean_core::error::ErrorCode(2301));
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -108,6 +109,12 @@ impl Stored for Slice {
 
 pub fn claims_of(agency: &[u8]) -> Directory<Bytes, Claim> {
     Directory::at([agency, b"tag->uid/"].concat().into())
+}
+
+pub fn last_restorable_of(tag: Bytes) -> Bytes {
+    Subspace::starting_with(Bytes::from_static(BACKUP_AGENT))
+        .within(LAST_RESTORABLE)
+        .pack(Element::Text(tag))
 }
 
 pub fn claim_of(agency: &[u8], tag: &Bytes) -> Property<Claim> {

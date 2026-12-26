@@ -222,12 +222,16 @@ impl RestoreRecords {
         self.0.property("restoreVersion")
     }
 
+    pub fn source_address(&self) -> Property<Bytes> {
+        self.0.property("sourceContainer")
+    }
+
     pub fn first_consistent(&self) -> Property<Version> {
         self.0.property("firstConsistentVersion")
     }
 
     pub fn container(&self) -> Bytes {
-        self.0.property::<Bytes>("sourceContainer").key
+        self.source_address().key
     }
 
     pub fn bytes_written(&self) -> Tally {

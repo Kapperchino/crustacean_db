@@ -36,14 +36,14 @@ enum Progress {
     Replicated,
 }
 
-fn replicas_key(datacenter: &[u8]) -> Bytes {
+pub fn replicas_key(datacenter: &[u8]) -> Bytes {
     Writer::starting_with(REPLICAS)
         .bytes(&[PRESENT])
         .text(datacenter)
         .finish()
 }
 
-fn replicas(stored: &[u8]) -> Result<i32, Fault> {
+pub fn replicas(stored: &[u8]) -> Result<i32, Fault> {
     Reader::versioned(stored)?.i32()
 }
 

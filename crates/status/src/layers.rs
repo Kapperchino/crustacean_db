@@ -43,6 +43,15 @@ pub struct Entry {
 
 coded!(Entry { name, value });
 
+impl Value {
+    pub fn into_tree(self) -> Option<Tree> {
+        match self {
+            Self::Tree(tree) => Some(tree),
+            _ => None,
+        }
+    }
+}
+
 impl Coded for Value {
     fn write(&self, output: &mut Vec<u8>) {
         match self {

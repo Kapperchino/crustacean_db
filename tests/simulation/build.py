@@ -14,6 +14,7 @@ VARIANTS = {
     "shadow": {"CRUSTACEAN_LIBRARY": LIBRARY, "CRUSTACEAN_SHADOW": "ON"},
     "rust": {"CRUSTACEAN_LIBRARY": LIBRARY, "CRUSTACEAN_SHADOW": "OFF"},
 }
+PROGRAMS = {"fdbserver": "", "fdbbackup": "-backup"}
 BUILDS = {"control": "build-control", "shadow": "build", "rust": "build-rust"}
 OPTIONS = {
     "CMAKE_BUILD_TYPE": "Release",
@@ -46,15 +47,16 @@ def compiled(name, tree, work, environment, jobs, extra):
     flags = [f"-D{key}={value}" for key, value in settings.items()]
     log = work / f"{name}.txt"
     with log.open("w") as output:
-        for command in (["cmake", "-G", "Ninja", *flags, str(tree)], ["ninja", "-k", "0", "-j", str(jobs), "fdbserver", "c_workloads"]):
+        for command in (["cmake", "-G", "Ninja", *flags, str(tree)], ["ninja", "-k", "0", "-j", str(jobs), *PROGRAMS, "c_workloads"]):
             subprocess.run(command, cwd=build, env=environment, stdout=output, stderr=output, check=True)
-    binary = work / "bin" / name
-    binary.parent.mkdir(exist_ok=True)
-    fresh = binary.with_suffix(".new")
-    shutil.copy2(build / "bin/fdbserver", fresh)
-    fresh.replace(binary)
+    (work / "bin").mkdir(exist_ok=True)
+    for program, suffix in PROGRAMS.items():
+        binary = work / "bin" / f"{name}{suffix}"
+        fresh = binary.with_suffix(".new")
+        shutil.copy2(build / "bin" / program, fresh)
+        fresh.replace(binary)
     shutil.copytree(build / "share", work / "share", dirs_exist_ok=True)
-    print(f"{name}: {binary}")
+    print(f"{name}: {work / 'bin' / name}")
 
 
 def main():

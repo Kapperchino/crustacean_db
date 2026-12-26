@@ -189,9 +189,6 @@ void crustacean_arena_drop(Arena* arena) {
 BackupContainerReference* crustacean_container_clone(const BackupContainerReference* container) {
 	return new BackupContainerReference(*container);
 }
-void crustacean_container_drop(BackupContainerReference* container) {
-	delete container;
-}
 CrustaceanOperation* crustacean_container_create_log(const BackupContainerReference* container,
                                                      int64_t begin,
                                                      int64_t end,
@@ -200,21 +197,5 @@ CrustaceanOperation* crustacean_container_create_log(const BackupContainerRefere
                                                      int32_t workers) {
 	return toOperation(
 	    guarded([&] { return (*container)->writeTaggedLogFile(begin, end, blockBytes, worker, workers); }));
-}
-
-void crustacean_backup_file_drop(BackupFileReference* file) {
-	delete file;
-}
-Standalone<StringRef>* crustacean_backup_file_name(const BackupFileReference* file) {
-	return new Standalone<StringRef>((*file)->getFileName());
-}
-int64_t crustacean_backup_file_size(const BackupFileReference* file) {
-	return (*file)->size();
-}
-CrustaceanOperation* crustacean_backup_file_append(const BackupFileReference* file, CrustaceanKey contents) {
-	return toOperation(guarded([&] { return (*file)->append(contents.first, contents.count); }));
-}
-CrustaceanOperation* crustacean_backup_file_finish(const BackupFileReference* file) {
-	return toOperation(guarded([&] { return (*file)->finish(); }));
 }
 }

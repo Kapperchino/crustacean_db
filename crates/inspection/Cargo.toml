@@ -1,0 +1,14 @@
+[package]
+name = "crustacean-inspection"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+bytes.workspace = true
+crustacean-backup.workspace = true
+crustacean-consistency.workspace = true
+crustacean-core.workspace = true
+crustacean-management.workspace = true
+crustacean-runtime.workspace = true
+crustacean-status.workspace = true
+futures.workspace = true

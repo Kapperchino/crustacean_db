@@ -716,7 +716,6 @@ CrustaceanPopulation CrustaceanPopulation::sound() {
 	people.commitTraffic = several(0, 4, commitTrafficEvent);
 	people.granuleWorkers = several(0, 4, granuleWorkerEvent);
 	people.manifest = manifestEvent();
-	people.replicated = several(0, 4, []() { return rarely() ? Optional<int>() : Optional<int>(chance().randomInt(0, 5)); });
 	return people;
 }
 

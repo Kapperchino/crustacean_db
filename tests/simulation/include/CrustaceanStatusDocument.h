@@ -72,16 +72,6 @@ CrustaceanParts crustaceanReads(const std::vector<TraceEventFields>& storage);
 CrustaceanParts crustaceanHitRate(const std::string& name, const std::vector<TraceEventFields>& processes);
 CrustaceanParts crustaceanManifest(const TraceEventFields& manager);
 CrustaceanParts crustaceanGranuleWorkers(const std::vector<TraceEventFields>& workers);
-
-struct CrustaceanLogStream {
-	KeyRange range;
-	UID destination;
-};
-
-int crustaceanFullyReplicated(const std::vector<Optional<int>>& regions, int team, int usableRegions);
-int64_t crustaceanExemption(Version until, Version readVersion);
-int crustaceanSeparateStream(const std::vector<CrustaceanLogStream>& logged,
-                             const std::vector<CrustaceanLogStream>& shared);
 JsonBuilderObject crustaceanMachines(const std::map<NetworkAddress, TraceEventFields>& events,
                                      const std::vector<WorkerDetails>&,
                                      const Optional<DatabaseConfiguration>&,

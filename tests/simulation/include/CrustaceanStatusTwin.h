@@ -41,7 +41,6 @@ struct CrustaceanPopulation {
 	ErrorOr<Version> readVersion;
 	std::vector<TraceEventFields> grvTraffic, commitTraffic, granuleWorkers;
 	TraceEventFields manifest;
-	std::vector<Optional<int>> replicated;
 
 	static CrustaceanPopulation sound();
 	static CrustaceanPopulation damaged();

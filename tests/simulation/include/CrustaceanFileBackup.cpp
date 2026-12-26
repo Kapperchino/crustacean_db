@@ -7,10 +7,6 @@
 #include "flow/genericactors.actor.h"
 #include "flow/actorcompiler.h"
 
-using BackupContainerReference = Reference<IBackupContainer>;
-
-using BackupFileReference = Reference<IBackupFile>;
-
 extern Optional<std::string> fileBackupAgentProxy;
 
 static uint64_t encode(const BackupFileReference& file) {
@@ -55,6 +51,9 @@ static CrustaceanFileEncryption toCrustacean(const EncryptionAtRestMode& mode) {
 }
 
 extern "C" {
+CrustaceanProxyUid crustacean_unique_id() {
+	return toCrustacean(deterministicRandom()->randomUniqueID());
+}
 CrustaceanFileKnobs crustacean_file_knobs() {
 	return { CLIENT_KNOBS->CORE_VERSIONSPERSECOND,
 		     CLIENT_KNOBS->VERSIONS_PER_SECOND,

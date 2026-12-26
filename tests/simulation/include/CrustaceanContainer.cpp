@@ -281,6 +281,24 @@ CrustaceanOperation* crustacean_reading_rows(CrustaceanReading* reading,
 		           });
 	}));
 }
+void crustacean_container_drop(BackupContainerReference* container) {
+	delete container;
+}
+void crustacean_backup_file_drop(BackupFileReference* file) {
+	delete file;
+}
+Standalone<StringRef>* crustacean_backup_file_name(const BackupFileReference* file) {
+	return new Standalone<StringRef>((*file)->getFileName());
+}
+int64_t crustacean_backup_file_size(const BackupFileReference* file) {
+	return (*file)->size();
+}
+CrustaceanOperation* crustacean_backup_file_append(const BackupFileReference* file, CrustaceanKey contents) {
+	return toOperation(guarded([&] { return (*file)->append(contents.first, contents.count); }));
+}
+CrustaceanOperation* crustacean_backup_file_finish(const BackupFileReference* file) {
+	return toOperation(guarded([&] { return (*file)->finish(); }));
+}
 void crustacean_reading_drop(CrustaceanReading* reading) {
 	delete reading;
 }

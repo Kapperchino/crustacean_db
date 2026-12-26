@@ -15,7 +15,7 @@ use crate::{
         records::{Mishap, RESTORE_AGENT, claim_of},
         restoring::records::{RestoreRecords, RestoreState},
     },
-    trace::unsigned,
+    trace::{Printable, unsigned},
 };
 
 const LOOK_SECONDS: f64 = 1.0;
@@ -188,5 +188,34 @@ pub async fn progress<D: Depot>(
          BlocksInProgress: {waiting}  Files: {files}  BytesWritten: {bytes}  \
          CurrentVersion: {current} FirstConsistentVersion: {consistent}  \
          ApplyVersionLag: {lag}  LastError: {error}"
+    ))
+}
+
+pub async fn full_status<D: Depot>(
+    shop: &Shop<D>,
+    transaction: &impl Transaction,
+    records: &RestoreRecords,
+) -> Result<String, Fault> {
+    claim(transaction, &ACCESS)?;
+    let (ranges, added, removed, address, version, progress) = futures::try_join!(
+        records.ranges(shop, transaction),
+        records.added_prefix().get(transaction),
+        records.removed_prefix().get(transaction),
+        records.source_address().get(transaction),
+        records.version().get(transaction),
+        progress(shop, transaction, records),
+    )?;
+    let [added, removed, address] = [added, removed, address].map(Option::unwrap_or_default);
+    let address = String::from_utf8_lossy(&address);
+    let ranges = ranges.iter().map(|range| {
+        let [begin, end] = [range.begin(), range.end()].map(|key| Printable(key));
+        format!("  Range: '{begin}'-'{end}'")
+    });
+    let ranges = String::from_iter(ranges);
+    let [added, removed] = [&added, &removed].map(|prefix| Printable(prefix));
+    let Version(version) = version.unwrap_or_default();
+    Ok(format!(
+        "{progress}  URL: {address}{ranges}  \
+         AddPrefix: '{added}'  RemovePrefix: '{removed}'  Version: {version}"
     ))
 }

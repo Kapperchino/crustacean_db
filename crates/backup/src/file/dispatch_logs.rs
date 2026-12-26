@@ -13,12 +13,10 @@ use crate::{
         depot::{ACCESS, Completion, Depot, Errand, SCHEDULED_AT, Shop, Trade},
         log_range::LogRange,
         logs::Erasure,
-        records::{BACKUP_AGENT, BackupRecords},
+        records::{BackupRecords, last_restorable_of},
         schema::Parameter,
         status::BackupState,
     },
-    packed::Element,
-    subspace::Subspace,
     task_bucket::{milestone::Milestone, task::Priority, workshop::TransactionOf},
     trace::unsigned,
 };
@@ -29,7 +27,6 @@ pub const TRADE: Trade = Trade {
 };
 const PREVIOUS: Parameter<Version> = Parameter::named("prevBeginVersion");
 const BEGIN: Parameter<Version> = Parameter::named("beginVersion");
-const LAST_RESTORABLE: &[u8] = b"last_restorable";
 
 pub struct LogDispatch {
     pub priority: Priority,
@@ -76,9 +73,7 @@ pub fn note_restorable<D: Depot>(
             ACCESS
                 .iter()
                 .try_for_each(|privilege| transaction.claim(*privilege))?;
-            let agency = Bytes::from_static(BACKUP_AGENT);
-            let latest = Subspace::starting_with(agency).within(LAST_RESTORABLE);
-            transaction.set(&latest.pack(Element::Text(tag)), &restorable.to_le_bytes())
+            transaction.set(&last_restorable_of(tag), &restorable.to_le_bytes())
         }
         _ => Ok(()),
     }

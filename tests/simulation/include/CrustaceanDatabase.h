@@ -16,6 +16,7 @@ CrustaceanBackupTransaction* toBackupTransaction(const Reference<ReadYourWritesT
 FDBTransactionOptions::Option crustaceanOption(int32_t privilege);
 Transaction& nativeTransaction(CrustaceanBackupTransaction*);
 Reference<ReadYourWritesTransaction> toReadYourWrites(CrustaceanBackupTransaction*);
+Transaction& toNative(CrustaceanBackupTransaction*);
 
 inline uint64_t encode(const RangeResult& rows) {
 	return reinterpret_cast<uint64_t>(new RangeResult(rows));

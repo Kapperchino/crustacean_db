@@ -119,6 +119,11 @@ Value crustaceanWire(const json_spirit::mObject& document) {
 	return writer.toValue();
 }
 
+json_spirit::mObject crustaceanUnwire(StringRef wire) {
+	BinaryReader reader(wire, AssumeVersion(defaultProtocolVersion));
+	return readValue(reader).get_obj();
+}
+
 json_spirit::mObject crustaceanMerged(const json_spirit::mObject& target, const json_spirit::mObject& source) {
 	BinaryWriter writer(AssumeVersion(defaultProtocolVersion));
 	writeObject(writer, target);

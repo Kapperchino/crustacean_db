@@ -7,19 +7,19 @@ use crate::{
     database::{Attempt, Database, Dialect, Isolation, Privilege, Transaction, persevere},
     file::{
         depot::{ACCESS, Archive, Depot, Shop},
-        records::{BACKUP_AGENT, BackupRecords, Mishap, RESTORE_AGENT, claim_of, claims_of},
-        restoring::{records::RestoreRecords, watching::progress},
-        schema::Stored,
+        records::{
+            BACKUP_AGENT, BackupRecords, Mishap, RESTORE_AGENT, claim_of, claims_of,
+            last_restorable_of,
+        },
+        restoring::{records::RestoreRecords, watching::full_status},
         status::BackupState,
         timekeeping::epochs_of,
     },
-    packed::Element,
-    subspace::Subspace,
     task_bucket::workshop::TransactionOf,
     uid::Uid,
+    wire::Reader,
 };
 
-const LAST_RESTORABLE: &[u8] = b"last_restorable";
 const UNKNOWN: &str = "N/A";
 const MINUTE: i64 = 60;
 const HOUR: i64 = 60 * MINUTE;
@@ -139,14 +139,14 @@ pub async fn last_restorable(
     ACCESS
         .iter()
         .try_for_each(|privilege| transaction.claim(*privilege))?;
-    let key = Subspace::starting_with(Bytes::from_static(BACKUP_AGENT))
-        .within(LAST_RESTORABLE)
-        .pack(Element::Text(tag.clone()));
+    let key = last_restorable_of(tag.clone());
     let version = match isolation {
         Isolation::Serializable => transaction.get(&key).await?,
         Isolation::Snapshot => transaction.glance(&key).await?,
     };
-    version.as_ref().map(Version::unpacked).transpose()
+    version
+        .map(|value| Reader::new(&value).version())
+        .transpose()
 }
 
 pub async fn describe_restores<D: Depot>(
@@ -163,7 +163,7 @@ pub async fn describe_restores<D: Depot>(
     for tag in &tags {
         let claim = claim_of(RESTORE_AGENT, tag).get(transaction).await?;
         let job = claim.map_or(Uid::default(), |claim| claim.job);
-        text += &progress(shop, transaction, &RestoreRecords::of(job)).await?;
+        text += &full_status(shop, transaction, &RestoreRecords::of(job)).await?;
         text += "\n\n";
     }
     Ok(text)

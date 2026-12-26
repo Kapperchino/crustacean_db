@@ -22,6 +22,7 @@ crustacean-options = { path = "crates/options" }
 crustacean-encryption = { path = "crates/encryption" }
 crustacean-exported = { path = "crates/exported" }
 crustacean-grv-proxy = { path = "crates/grv_proxy" }
+crustacean-inspection = { path = "crates/inspection" }
 crustacean-log = { path = "crates/log" }
 crustacean-log-cursor = { path = "crates/log_cursor" }
 crustacean-log-system = { path = "crates/log_system" }

@@ -431,6 +431,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "crustacean-inspection"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "crustacean-backup",
+ "crustacean-consistency",
+ "crustacean-core",
+ "crustacean-management",
+ "crustacean-runtime",
+ "crustacean-status",
+ "futures",
+]
+
+[[package]]
 name = "crustacean-log"
 version = "0.1.0"
 dependencies = [
@@ -637,6 +651,7 @@ dependencies = [
  "crustacean-encryption",
  "crustacean-exported",
  "crustacean-grv-proxy",
+ "crustacean-inspection",
  "crustacean-log",
  "crustacean-log-cursor",
  "crustacean-log-system",

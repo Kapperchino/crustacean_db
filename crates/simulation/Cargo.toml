@@ -23,6 +23,7 @@ crustacean-exported.workspace = true
 crustacean-grv-proxy.workspace = true
 crustacean-log-cursor.workspace = true
 crustacean-log-system.workspace = true
+crustacean-inspection.workspace = true
 crustacean-log.workspace = true
 crustacean-management.workspace = true
 crustacean-old-log.workspace = true

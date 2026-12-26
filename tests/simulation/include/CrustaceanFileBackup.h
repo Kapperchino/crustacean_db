@@ -1,10 +1,11 @@
 #pragma once
-#include "CrustaceanMetadata.h"
+#include "CrustaceanMarks.h"
 #include "CrustaceanTaskBucket.h"
 #include "fdbclient/BackupContainer.h"
 #include "fdbclient/TenantEntryCache.actor.h"
 
-
+using BackupContainerReference = Reference<IBackupContainer>;
+using BackupFileReference = Reference<IBackupFile>;
 using CrustaceanTenants = Reference<TenantEntryCache<Void>>;
 
 enum class CrustaceanFileEncryption : int32_t { Off, ClusterAware, DomainAware };

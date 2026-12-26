@@ -98,7 +98,4 @@ CrustaceanOutcome crustacean_restore_worker_enlist(CrustaceanRoster* roster, Cru
 const char* crustacean_restore_explain(int32_t code) {
 	return Error::fromCode(code).what();
 }
-CrustaceanBackupUid crustacean_unique_id() {
-	return toCrustacean(deterministicRandom()->randomUniqueID());
-}
 }
