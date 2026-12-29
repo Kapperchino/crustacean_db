@@ -4,6 +4,7 @@ use crustacean_runtime::{
     event::{Event, Severity},
     fault::Fault,
     host::{Host, Setting},
+    witness::witnessed,
 };
 
 use crate::{
@@ -144,22 +145,23 @@ impl<'a, O: Office> Registry<'a, O> {
         self.office.report(started.about(Id::NONE));
         let transaction = self.office.database().begin(Dialect::Native);
         let enrolled = persist(&transaction, async |transaction| {
-            let enrolled = self.enrol(transaction, draft, &chosen).await;
-            let failed = c"AuditUtilPersistedNewAuditStateError";
-            let enrolled = enrolled.inspect_err(|fault| {
-                self.office
-                    .report(event(Severity::Debug, failed).because(*fault));
-            })?;
+            let failed = |fault| {
+                let failed = event(Severity::Debug, c"AuditUtilPersistedNewAuditStateError");
+                self.office.report(failed.because(fault));
+            };
+            let enrolled = witnessed(failed, self.enrol(transaction, draft, &chosen)).await?;
             if enrolled != Enrolment::Kept(chosen.get()) {
                 let kept = c"AuditUtilPersistedNewAuditState";
                 self.office.report(event(Severity::Debug, kept));
             }
             Ok(chosen.get())
         });
-        enrolled.await.map_err(|fault| {
-            let failed = c"AuditUtilPersistedNewAuditStateUnretriableError";
+        let failed = |fault| {
+            let kind = c"AuditUtilPersistedNewAuditStateUnretriableError";
             self.office
-                .report(event(Severity::Warning, failed).because(fault));
+                .report(event(Severity::Warning, kind).because(fault));
+        };
+        witnessed(failed, enrolled).await.map_err(|fault| {
             match (
                 is_cancelled(fault),
                 is_conflict(fault.code),
@@ -225,12 +227,11 @@ impl<'a, O: Office> Registry<'a, O> {
         };
         let transaction = self.office.database().begin(Dialect::Native);
         let saved = persist(&transaction, async |transaction| {
-            let saved = self.replace(transaction, record).await;
-            let failed = c"AuditUtilPersistAuditStateError";
-            saved.inspect_err(|fault| {
-                self.office
-                    .report(event(Severity::Warning, failed).because(*fault));
-            })
+            let failed = |fault| {
+                let failed = event(Severity::Warning, c"AuditUtilPersistAuditStateError");
+                self.office.report(failed.because(fault));
+            };
+            witnessed(failed, self.replace(transaction, record)).await
         });
         saved.await?;
         let kept = c"AuditUtilPersistAuditState";

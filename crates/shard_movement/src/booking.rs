@@ -189,7 +189,7 @@ impl<M: Mover> Clerk<M> {
         let mover = self.mover.clone();
         let whole_range = self.keys().clone();
         self.twins
-            .load(&mover, transaction, Dialect::ReadsItsWrites)
+            .load(&mover, transaction, Dialect::Native)
             .await?;
         let team = self.order.shipment.team.clone();
         let listed = listings(transaction, team.iter().copied()).await?;

@@ -14,6 +14,7 @@ use crustacean_runtime::{
     priority::Priority,
     promise::Promise,
 };
+use futures::FutureExt;
 
 use crate::{
     identity::Id,
@@ -36,7 +37,6 @@ use crate::{
         servers::ServerSurvey,
         subject::{Sphere, Subject},
         undertaking::{Audit, Fact, Finding, History, Occasion},
-        workforce::Workforce,
     },
 };
 
@@ -127,7 +127,6 @@ struct Room<O: Office> {
     office: O,
     ongoing: RefCell<BTreeMap<Kind, BTreeMap<Id, Rc<Audit>>>>,
     turns: BTreeMap<Kind, Rc<Permits<O>>>,
-    pruning: Workforce,
     resumed: Promise<()>,
     opening: Cell<Opening>,
 }
@@ -147,7 +146,6 @@ impl<O: Office> Desk<O> {
             office,
             ongoing: RefCell::default(),
             turns: BTreeMap::from(turns),
-            pruning: Workforce::default(),
             resumed: Promise::default(),
             opening: Cell::new(Opening::Closed),
         }))
@@ -358,7 +356,7 @@ impl<O: Office> Desk<O> {
                 let archive = archive(office);
                 let covered = |keys| {
                     let subject = audit.record.subject();
-                    archive.coverage(subject, Sphere::Everywhere, keys)
+                    archive.coverage(subject, Sphere::Everywhere, keys, || {})
                 };
                 let (coverage, reason) = match audit.record.kind {
                     Kind::Regions | Kind::Replicas => {
@@ -557,11 +555,12 @@ impl<O: Office> Desk<O> {
 
     fn prune(&self, kind: Kind, latest: Id) {
         let office = self.0.office.clone();
-        self.0.pruning.add(async move {
+        let pruned = async move {
             let kept = office.rules().kept;
             archive(&office).prune(kind, latest, kept).await;
             Ok(())
-        });
+        };
+        self.0.office.employ(pruned.boxed_local());
     }
 
     async fn begin(&self, order: &Order, lease: Lease) -> Result<Id, Fault> {

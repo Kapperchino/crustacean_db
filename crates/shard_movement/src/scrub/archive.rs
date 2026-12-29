@@ -7,6 +7,7 @@ use crustacean_runtime::{
     fault::Fault,
     host::Host,
     priority::Priority,
+    witness::witnessed,
 };
 use crustacean_wire::greeting::ProtocolVersion;
 
@@ -141,8 +142,8 @@ impl<H: Host, D: Database> Archive<'_, H, D> {
     ) -> Result<R, Fault> {
         let transaction = self.database.begin(Dialect::Native);
         persist(&transaction, async |transaction| {
-            let outcome = attempt(transaction).await;
-            outcome.inspect_err(|fault| self.host.report(failed().because(*fault)))
+            let report = |fault| self.host.report(failed().because(fault));
+            witnessed(report, attempt(transaction)).await
         })
         .await
     }
@@ -271,16 +272,19 @@ impl<H: Host, D: Database> Archive<'_, H, D> {
             transaction.commit().await?;
             Ok(discarded.len())
         });
-        self.host.report(match pruned.await {
-            Ok(count) => self
-                .debug(c"AuditUtilClearAuditMetadataForTypeEnd")
-                .detail(c"AuditType", kind)
-                .detail(c"NumCleanedFinishAudits", count),
-            Err(fault) => Event::info(c"AuditUtilClearAuditMetadataForTypeError")
-                .unnamed()
-                .detail(c"AuditType", kind)
-                .because(fault),
-        });
+        let failed = |fault| {
+            let event = Event::info(c"AuditUtilClearAuditMetadataForTypeError").unnamed();
+            self.host
+                .report(event.detail(c"AuditType", kind).because(fault));
+        };
+        if let Ok(count) = witnessed(failed, pruned).await {
+            let ended = self.debug(c"AuditUtilClearAuditMetadataForTypeEnd");
+            self.host.report(
+                ended
+                    .detail(c"AuditType", kind)
+                    .detail(c"NumCleanedFinishAudits", count),
+            );
+        }
     }
 
     pub async fn note(&self, noted: &Stored, sphere: Sphere) -> Result<(), Fault> {
@@ -343,6 +347,7 @@ impl<H: Host, D: Database> Archive<'_, H, D> {
         subject: Subject,
         sphere: Sphere,
         keys: &KeyRange,
+        settled: impl Fn(),
     ) -> Result<Coverage, Fault> {
         let event = |severity, kind| {
             let event = Event::new(severity, kind).unnamed();
@@ -368,6 +373,7 @@ impl<H: Host, D: Database> Archive<'_, H, D> {
                             let unfinished = event(Severity::Warning, kind);
                             self.host
                                 .report(unfinished.detail(c"UnfinishedRange", &stretch.keys));
+                            settled();
                             coverage = Coverage::Partial;
                         }
                         None => {
@@ -380,6 +386,7 @@ impl<H: Host, D: Database> Archive<'_, H, D> {
                 Err(_) if attempts == MOST_ATTEMPTS => {
                     let kind = c"AuditUtilCheckAuditProgressFailed";
                     self.host.report(event(Severity::Warning, kind));
+                    settled();
                     Err(Fault::genuine(AUDIT_FAILED))?;
                 }
                 Err(_) => {
@@ -389,6 +396,7 @@ impl<H: Host, D: Database> Archive<'_, H, D> {
             }
         }
         if coverage == Coverage::Complete {
+            settled();
             let kind = c"AuditUtilCheckAuditProgressFinish";
             self.host.report(event(Severity::Info, kind));
         }

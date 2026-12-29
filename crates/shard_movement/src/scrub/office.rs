@@ -116,6 +116,7 @@ pub trait Office: Hosted {
 
     fn is_enabled(&self) -> bool;
     fn random_id(&self) -> Id;
+    fn employ(&self, work: Operation<()>);
 
     fn servers(&self) -> Operation<Vec<Self::Server>>;
     fn places(&self, keys: &KeyRange) -> Operation<Vec<Place<Self::Server>>>;

@@ -8,15 +8,15 @@
  struct MetricsRule {
  	MetricsRule(bool enabled = false, int minLevel = 0, StringRef const& name = StringRef())
  	  : namePattern(name), enabled(enabled), minLevel(minLevel) {}
-@@ -419,6 +420,8 @@
+@@ -418,6 +419,8 @@
+ 	}
  	return Void();
  }
- 
-+#endif
 +
++#endif
+ 
  ACTOR Future<Void> startMetricsSimulationServer(MetricsDataModel model) {
  	if (model == MetricsDataModel::NONE) {
- 		return Void{};
 @@ -458,6 +461,7 @@
  	}
  }
@@ -25,12 +25,12 @@
  ACTOR Future<Void> runMetrics() {
  	state MetricCollection* metrics = nullptr;
  	MetricsDataModel model = knobToMetricModel(FLOW_KNOBS->METRICS_DATA_MODEL);
-@@ -478,6 +482,8 @@
- 		wait(delay(FLOW_KNOBS->METRICS_EMISSION_INTERVAL));
+@@ -479,6 +483,8 @@
  	}
  }
-+
-+#endif
  
++#endif
++
  TEST_CASE("/fdbserver/metrics/TraceEvents") {
  	auto getenv2 = [](const char* s) -> const char* {
+ 		s = getenv(s);

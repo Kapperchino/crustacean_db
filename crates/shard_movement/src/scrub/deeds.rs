@@ -1,11 +1,12 @@
-use std::{collections::BTreeMap, ffi::CStr};
+use std::ffi::CStr;
 
 use bytes::Bytes;
-use crustacean_core::{key::KeyRange, version::Version};
+use crustacean_core::{chained::ChainedMap, key::KeyRange, version::Version};
 use crustacean_runtime::{
     event::{Event, Severity},
     fault::Fault,
     host::{Host, Setting},
+    witness::witnessed,
 };
 use futures::{FutureExt, try_join};
 
@@ -64,12 +65,12 @@ impl<H: Host, X: Transaction> Deeds<'_, H, X> {
     }
 
     pub async fn property(&self, server: Id, keys: &KeyRange) -> Result<Property, Fault> {
-        let property = self.assigned(server, keys).await;
-        property.inspect_err(|fault| {
+        let failed = |fault| {
             let event = Event::new(Severity::Debug, c"AuditUtilGetThisServerKeysError");
-            let event = event.about(server).because(*fault);
+            let event = event.about(server).because(fault);
             self.host.report(event.detail(c"AduitServerID", server));
-        })
+        };
+        witnessed(failed, self.assigned(server, keys)).await
     }
 
     async fn assigned(&self, server: Id, keys: &KeyRange) -> Result<Property, Fault> {
@@ -110,22 +111,21 @@ impl<H: Host, X: Transaction> Deeds<'_, H, X> {
     }
 
     pub async fn census(&self, observer: Id, keys: &KeyRange) -> Result<Census, Fault> {
-        let census = self.placed(observer, keys).await;
-        census.inspect_err(|fault| {
+        let failed = |fault| {
             let kind = c"AuditUtilGetThisServerKeysFromKeyServersError";
             let event = Event::new(Severity::Debug, kind).about(observer);
-            let event = event.because(*fault);
+            let event = event.because(fault);
             self.host.report(event.detail(c"AuditServerId", observer));
-        })
+        };
+        witnessed(failed, self.placed(observer, keys)).await
     }
 
     async fn placed(&self, observer: Id, keys: &KeyRange) -> Result<Census, Fault> {
         let map = RegionMap::key_servers();
         let tags = everything(SERVER_TAGS, Isolation::Serializable);
-        let (regions, tags) = try_join!(
-            map.read(self.transaction, keys, self.portion),
-            self.transaction.select(&tags),
-        )?;
+        let (regions, tags) = try_join!(map.read(self.transaction, keys, self.portion), async {
+            self.transaction.select(&tags).await
+        },)?;
         let book = match tags {
             Rows::Complete(rows) => Ok(TagBook::new(Naming::Servers, &rows)),
             Rows::Limited(_) => {
@@ -140,14 +140,20 @@ impl<H: Host, X: Transaction> Deeds<'_, H, X> {
         }?;
         let unversioned = Event::new(Severity::Alarm, c"AuditUtilReadKeyServersGRVError");
         let extent = self.extent(keys, &regions, unversioned.about(observer))?;
-        let mut held: BTreeMap<Id, Vec<KeyRange>> = BTreeMap::new();
+        let mut held: ChainedMap<Id, Vec<KeyRange>> = ChainedMap::default();
         let mut anonymous = 0_i64;
         for region in &regions {
             let placement = book.decode(&region.value)?;
             anonymous += i64::from(placement.source_move == Id::ANONYMOUS_MOVE);
-            placement.servers().into_iter().for_each(|server| {
-                held.entry(server).or_default().push(region.keys.clone());
-            });
+            placement
+                .servers()
+                .into_iter()
+                .for_each(|server| match held.get_mut(&server) {
+                    Some(keys) => keys.push(region.keys.clone()),
+                    None => {
+                        held.insert(server, vec![region.keys.clone()]);
+                    }
+                });
         }
         self.host.report(
             Event::info(c"AuditUtilGetThisServerKeysFromKeyServersEnd")
@@ -158,12 +164,13 @@ impl<H: Host, X: Transaction> Deeds<'_, H, X> {
                 .detail(c"ShardsInAnonymousPhysicalShardCount", anonymous)
                 .detail(c"TotalShardsCount", regions.len()),
         );
-        let holdings = held.into_iter();
+        let holdings = held.iter().map(|(server, keys)| Holding {
+            server: *server,
+            keys: keys.clone(),
+        });
         Ok(Census {
             extent,
-            holdings: holdings
-                .map(|(server, keys)| Holding { server, keys })
-                .collect(),
+            holdings: holdings.collect(),
         })
     }
 }

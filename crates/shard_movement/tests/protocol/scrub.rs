@@ -221,6 +221,9 @@ impl Office for FakeOffice {
         self.0.mover.is_enabled()
     }
 
+    fn employ(&self, work: Operation<()>) {
+        self.spawn(work.map(drop).boxed_local());
+    }
     fn random_id(&self) -> Id {
         self.0.mover.random_id()
     }
@@ -691,7 +694,7 @@ fn progress_is_refused_once_the_audit_has_changed_hands() {
             worked(&office, async move |office| {
                 let archive = archive(office);
                 archive
-                    .coverage(subject, Sphere::Everywhere, &whole())
+                    .coverage(subject, Sphere::Everywhere, &whole(), || {})
                     .await
             })
         };

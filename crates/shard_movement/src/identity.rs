@@ -1,5 +1,6 @@
 use std::fmt;
 
+use crustacean_core::chained::Scatter;
 use crustacean_runtime::event::Value;
 
 use crate::reports::NOTHING;
@@ -10,6 +11,12 @@ pub struct Id(pub [u64; 2]);
 
 const ARCHIVE: u64 = 869_199;
 const EMPTY_MOVE: u64 = 0x222_2222;
+
+impl Scatter for Id {
+    fn scatter(&self) -> u64 {
+        self.first()
+    }
+}
 
 impl Id {
     pub const NONE: Self = Self([0, 0]);

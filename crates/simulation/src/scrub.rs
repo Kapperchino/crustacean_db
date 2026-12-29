@@ -58,6 +58,7 @@ unsafe extern "C-unwind" {
     fn crustacean_office_id(office: *mut RawOffice) -> Id;
     fn crustacean_office_database(office: *mut RawOffice) -> NonNull<RawDatabase>;
     fn crustacean_office_is_enabled(office: *mut RawOffice) -> i32;
+    fn crustacean_office_employ(office: *mut RawOffice, work: *mut c_void);
     fn crustacean_random_id() -> Id;
     fn crustacean_office_servers(office: *mut RawOffice) -> *mut RawOperation;
     fn crustacean_office_places(office: *mut RawOffice, keys: Span) -> *mut RawOperation;
@@ -196,6 +197,10 @@ impl Office for FlowOffice {
 
     fn random_id(&self) -> Id {
         unsafe { crustacean_random_id() }
+    }
+
+    fn employ(&self, work: Operation<()>) {
+        unsafe { crustacean_office_employ(self.raw(), Box::into_raw(Box::new(work)).cast()) };
     }
 
     fn servers(&self) -> Operation<Vec<FlowServer>> {

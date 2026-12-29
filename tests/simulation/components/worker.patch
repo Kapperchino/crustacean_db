@@ -79,10 +79,13 @@
  
  // Improve simulation code coverage by sometimes deferring the destruction of workerInterface (and therefore "endpoint
  // not found" responses to clients
-@@ -330,6 +374,62 @@
- 	}
- }
- 
+@@ -327,9 +371,65 @@
+ 		rep.payload = (pong.loadReply ? payloadBack : ""_sr);
+ 		rep.id = pong.id;
+ 		pong.reply.send(rep);
++	}
++}
++
 +#ifdef CRUSTACEAN
 +StringRef testingStoragePrefix = "testingstorage-"_sr;
 +StringRef tlogQueueExtension = "fdq"_sr;
@@ -122,10 +125,10 @@
 +		return DiskStore::TLogData;
 +	case CrustaceanWorkerComponent::BlobWorker:
 +		return DiskStore::BlobWorker;
-+	}
+ 	}
 +	UNREACHABLE();
-+}
-+
+ }
+ 
 +std::vector<DiskStore> getDiskStores(std::string folder) {
 +	std::vector<DiskStore> result;
 +	for (const auto& found : crustaceanWorkerStores(folder)) {
@@ -142,11 +145,11 @@
  StringRef fileStoragePrefix = "storage-"_sr;
  StringRef testingStoragePrefix = "testingstorage-"_sr;
  StringRef fileLogDataPrefix = "log-"_sr;
-@@ -578,7 +678,164 @@
+@@ -577,8 +677,165 @@
+ 	    getDiskStores(folder, shardedRocksdbSuffix.suffix, shardedRocksdbSuffix.type, shardedRocksdbSuffix.check);
  	result.insert(result.end(), result6.begin(), result6.end());
  	return result;
- }
--
++}
 +#endif
 +
 +#ifdef CRUSTACEAN
@@ -160,8 +163,8 @@
 +
 +std::string blobWorkerFileName(std::string folder, KeyValueStoreType type, UID id) {
 +	return joinPath(folder, crustaceanWorkerStoreFile(CrustaceanWorkerComponent::BlobWorker, type, id));
-+}
-+
+ }
+ 
 +std::string logFileName(std::string folder, TLogOptions options, KeyValueStoreType type, UID id) {
 +	return joinPath(folder, crustaceanWorkerLogFile(options, type, id));
 +}
@@ -308,12 +311,12 @@
  // Register the worker interf to cluster controller (cc) and
  // re-register the worker when key roles interface, e.g., cc, dd, ratekeeper, change.
  ACTOR Future<Void> registrationClient(
-@@ -741,8 +998,80 @@
+@@ -741,9 +998,81 @@
  		}
  	}
  }
 +#endif
-+
+ 
 +#ifdef CRUSTACEAN
 +Future<Void> receiveDBInfo(UpdateServerDBInfoRequest req,
 +                           const ServerDBInfo& localInfo,
@@ -379,16 +382,17 @@
 +	}
 +}
 +#endif
- 
++
  // Returns true if `address` is used in the db (indicated by `dbInfo`) transaction system and in the db's primary DC.
 +#ifdef CRUSTACEAN
-+bool addressInDbAndPrimaryDc(const NetworkAddress& address, Reference<AsyncVar<ServerDBInfo> const> dbInfo) {
+ bool addressInDbAndPrimaryDc(const NetworkAddress& address, Reference<AsyncVar<ServerDBInfo> const> dbInfo) {
 +	return crustaceanWorkerLivesIn(CrustaceanWorkerQuarter::Primary, address, dbInfo->get());
 +}
 +#else
- bool addressInDbAndPrimaryDc(const NetworkAddress& address, Reference<AsyncVar<ServerDBInfo> const> dbInfo) {
++bool addressInDbAndPrimaryDc(const NetworkAddress& address, Reference<AsyncVar<ServerDBInfo> const> dbInfo) {
  	const auto& dbi = dbInfo->get();
  
+ 	if (dbi.master.addresses().contains(address)) {
 @@ -819,6 +1148,7 @@
  	return addressInDbAndPrimaryDc(addresses.address, dbInfo) ||
  	       (addresses.secondaryAddress.present() && addressInDbAndPrimaryDc(addresses.secondaryAddress.get(), dbInfo));
@@ -397,18 +401,19 @@
  
  namespace {
  
-@@ -880,6 +1210,11 @@
+@@ -880,7 +1210,12 @@
  
  // Returns true if `address` is used in the db (indicated by `dbInfo`) transaction system and in the db's primary
  // satellite DC.
 +#ifdef CRUSTACEAN
-+bool addressInDbAndPrimarySatelliteDc(const NetworkAddress& address, Reference<AsyncVar<ServerDBInfo> const> dbInfo) {
+ bool addressInDbAndPrimarySatelliteDc(const NetworkAddress& address, Reference<AsyncVar<ServerDBInfo> const> dbInfo) {
 +	return crustaceanWorkerLivesIn(CrustaceanWorkerQuarter::Satellite, address, dbInfo->get());
 +}
 +#else
- bool addressInDbAndPrimarySatelliteDc(const NetworkAddress& address, Reference<AsyncVar<ServerDBInfo> const> dbInfo) {
++bool addressInDbAndPrimarySatelliteDc(const NetworkAddress& address, Reference<AsyncVar<ServerDBInfo> const> dbInfo) {
  	for (const auto& logSet : dbInfo->get().logSystemConfig.tLogs) {
  		if (logSet.isLocal && logSet.locality == tagLocalitySatellite) {
+ 			for (const auto& tlog : logSet.tLogs) {
 @@ -900,6 +1235,7 @@
  	       (addresses.secondaryAddress.present() &&
  	        addressInDbAndPrimarySatelliteDc(addresses.secondaryAddress.get(), dbInfo));
@@ -417,18 +422,19 @@
  
  namespace {
  
-@@ -954,6 +1290,11 @@
+@@ -954,7 +1290,12 @@
  
  } // namespace
  
 +#ifdef CRUSTACEAN
-+bool addressInDbAndRemoteDc(const NetworkAddress& address, Reference<AsyncVar<ServerDBInfo> const> dbInfo) {
+ bool addressInDbAndRemoteDc(const NetworkAddress& address, Reference<AsyncVar<ServerDBInfo> const> dbInfo) {
 +	return crustaceanWorkerLivesIn(CrustaceanWorkerQuarter::Remote, address, dbInfo->get());
 +}
 +#else
- bool addressInDbAndRemoteDc(const NetworkAddress& address, Reference<AsyncVar<ServerDBInfo> const> dbInfo) {
++bool addressInDbAndRemoteDc(const NetworkAddress& address, Reference<AsyncVar<ServerDBInfo> const> dbInfo) {
  	const auto& dbi = dbInfo->get();
  
+ 	for (const auto& logSet : dbi.logSystemConfig.tLogs) {
 @@ -981,6 +1322,7 @@
  	return addressInDbAndRemoteDc(addresses.address, dbInfo) ||
  	       (addresses.secondaryAddress.present() && addressInDbAndRemoteDc(addresses.secondaryAddress.get(), dbInfo));
@@ -437,18 +443,19 @@
  
  namespace {
  
-@@ -1036,6 +1378,11 @@
+@@ -1036,7 +1378,12 @@
  
  } // namespace
  
 +#ifdef CRUSTACEAN
-+bool addressIsRemoteLogRouter(const NetworkAddress& address, Reference<AsyncVar<ServerDBInfo> const> dbInfo) {
+ bool addressIsRemoteLogRouter(const NetworkAddress& address, Reference<AsyncVar<ServerDBInfo> const> dbInfo) {
 +	return crustaceanWorkerLivesIn(CrustaceanWorkerQuarter::RemoteRouters, address, dbInfo->get());
 +}
 +#else
- bool addressIsRemoteLogRouter(const NetworkAddress& address, Reference<AsyncVar<ServerDBInfo> const> dbInfo) {
++bool addressIsRemoteLogRouter(const NetworkAddress& address, Reference<AsyncVar<ServerDBInfo> const> dbInfo) {
  	const auto& dbi = dbInfo->get();
  
+ 	for (const auto& logSet : dbi.logSystemConfig.tLogs) {
 @@ -1051,6 +1398,7 @@
  
  	return false;
@@ -538,7 +545,6 @@
 +#ifndef CRUSTACEAN
  // FIXME:  This will not work correctly in simulation as all workers would share the same roles map
  std::set<std::pair<std::string, std::string>> g_roles;
--
 +#endif
 +
 +#ifdef CRUSTACEAN
@@ -560,7 +566,7 @@
 +	crustaceanWorkerRoleBegins(role, roleId, workerId, details, origination);
 +	publishRoles();
 +}
-+
+ 
 +void endRole(const Role& role, UID id, std::string reason, bool ok, Error e) {
 +	crustaceanWorkerRoleEnds(role, id, reason, ok, e);
 +	latestEventCache.clear(id.shortString());
@@ -689,10 +695,12 @@
  
  // Updates this processes cluster ID based off the cluster ID received in the
  // ServerDBInfo. Persists the cluster ID to disk if it does not already exist.
-@@ -1992,6 +2498,23 @@
+@@ -1990,8 +2496,25 @@
+ 		clusterId->set(ccClusterId);
+ 	}
  	return Void();
- }
- 
++}
++
 +#ifdef CRUSTACEAN
 +Future<Void> deleteStorageFile(KeyValueStoreType storeType,
 +                               std::string filename,
@@ -700,8 +708,8 @@
 +                               int64_t memoryLimit,
 +                               Reference<AsyncVar<ServerDBInfo>> dbInfo) {
 +	return crustaceanWorkerDeleteStore(storeType, filename, storeID, memoryLimit, dbInfo);
-+}
-+
+ }
+ 
 +Future<Void> cleanupStaleStorageDisk(Reference<AsyncVar<ServerDBInfo>> dbInfo,
 +                                     CrustaceanWorkerCleaners* cleaners,
 +                                     UID storeID,
@@ -721,10 +729,12 @@
  
  // Delete storage server data files if it's not alive anymore
  void cleanupStorageDisks(Reference<AsyncVar<ServerDBInfo>> dbInfo,
-@@ -2058,6 +2582,281 @@
+@@ -2056,8 +2580,283 @@
+ 			cleaner.second.future =
+ 			    cleanupStaleStorageDisk(dbInfo, &storageCleaners, cleaner.first, cleaner.second, memoryLimit);
  		}
- 	}
- }
++	}
++}
 +
 +#ifdef CRUSTACEAN
 +void startStorage(const CrustaceanWorkerStorageRequest& asked,
@@ -997,8 +1007,8 @@
 +			reply.sendError(recruitment_failed());
 +			return Void();
 +		}));
-+	}
-+}
+ 	}
+ }
 +#endif
  
  ACTOR Future<Void> workerServer(Reference<IClusterConnectionRecord> connRecord,

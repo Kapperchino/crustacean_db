@@ -155,7 +155,7 @@ extern "C" {
 uint64_t crustacean_meters_keep(CrustaceanMeters*, CrustaceanKey space, CrustaceanCompletion);
 uint64_t crustacean_metrics_emit(CrustaceanMetricLine*, CrustaceanCompletion);
 
-void crustacean_meters_close(CrustaceanMeters* meters) {
+void crustacean_telemetry_close(CrustaceanMeters* meters) {
 	delete meters;
 }
 void crustacean_meters_address(CrustaceanMeters* meters, CrustaceanCollector<CrustaceanKey> visit) {
@@ -338,7 +338,7 @@ void crustacean_metric_line_forget(CrustaceanMetricLedger ledger) {
 
 namespace {
 
-CrustaceanMetricLine* openMetricLine(MetricsDataModel model) {
+std::unique_ptr<CrustaceanMetricLine> openMetricLine(MetricsDataModel model) {
 	const bool isStatsd = model == MetricsDataModel::STATSD;
 	const std::string& address = isStatsd ? FLOW_KNOBS->STATSD_UDP_EMISSION_ADDR : FLOW_KNOBS->OTEL_UDP_EMISSION_ADDR;
 	const int port = isStatsd ? FLOW_KNOBS->STATSD_UDP_EMISSION_PORT : FLOW_KNOBS->OTEL_UDP_EMISSION_PORT;
@@ -346,8 +346,7 @@ CrustaceanMetricLine* openMetricLine(MetricsDataModel model) {
 	line->model = isStatsd ? CrustaceanMetricModel::Statsd : CrustaceanMetricModel::Otlp;
 	line->socket =
 	    INetworkConnections::net()->createUDPSocket(NetworkAddress::parse(address + ":" + std::to_string(port)));
-	line->receiver = g_network->isSimulated() ? startMetricsSimulationServer(model) : Future<Void>(Void());
-	return line.release();
+	return line;
 }
 
 } // namespace
@@ -361,11 +360,12 @@ Future<Void> runMetrics(Future<Database> const& database, Key const& prefix) {
 Future<Void> runMetrics() {
 	return guarded([]() -> Future<Void> {
 		const MetricsDataModel model = knobToMetricModel(FLOW_KNOBS->METRICS_DATA_MODEL);
+		std::unique_ptr<CrustaceanMetricLine> line = openMetricLine(model);
 		if (model == MetricsDataModel::NONE) {
 			return Void();
 		}
-		CrustaceanMetricLine* line = openMetricLine(model);
+		line->receiver = g_network->isSimulated() ? startMetricsSimulationServer(model) : Future<Void>(Void());
 		return CrustaceanActor<Void>::run(
-		    [&](CrustaceanCompletion completion) { return crustacean_metrics_emit(line, completion); });
+		    [&](CrustaceanCompletion completion) { return crustacean_metrics_emit(line.release(), completion); });
 	});
 }

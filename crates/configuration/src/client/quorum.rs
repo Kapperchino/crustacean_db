@@ -103,10 +103,13 @@ impl<D: Directory> QuorumTransaction<D> {
 
     async fn look_up(self: Rc<Self>, name: Bytes) -> Result<Option<Bytes>, Fault> {
         let key = self.directory.key(&name)?;
+        let latest = RefCell::default();
         let found = self
             .persevere(DISTURBED, async || {
                 let generation = self.generation().await?;
-                let readers = self.readers(generation, Errand::Value).await?;
+                let readers = Rc::new(self.readers(generation, Errand::Value).await?);
+                let replaced = latest.replace(Some(readers.clone()));
+                drop(replaced);
                 readers.value(generation, &key).await
             })
             .await?;
@@ -115,9 +118,12 @@ impl<D: Directory> QuorumTransaction<D> {
 
     async fn list(self: Rc<Self>, begin: Bytes, end: Bytes) -> Result<Vec<Bytes>, Fault> {
         let catalogue = Catalogue::listed_in(&begin, &end)?;
+        let latest = RefCell::default();
         self.persevere(RELOCATED, async || {
             let generation = self.generation().await?;
-            let readers = self.readers(generation, Errand::from(&catalogue)).await?;
+            let readers = Rc::new(self.readers(generation, Errand::from(&catalogue)).await?);
+            let replaced = latest.replace(Some(readers.clone()));
+            drop(replaced);
             readers.names(generation, &catalogue).await
         })
         .await

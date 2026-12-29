@@ -31,7 +31,7 @@ type RawLine = c_void;
 const HOST: FlowHost = FlowHost { id: [0; 2] };
 
 unsafe extern "C-unwind" {
-    fn crustacean_meters_close(meters: *mut RawMeters);
+    fn crustacean_telemetry_close(meters: *mut RawMeters);
     fn crustacean_meters_address(meters: *mut RawMeters, address: Collector<Items<u8>>);
     fn crustacean_meters_opened(meters: *mut RawMeters) -> *mut RawOperation;
     fn crustacean_meters_begin(meters: *mut RawMeters, dialect: Dialect) -> *mut RawTransaction;
@@ -233,7 +233,7 @@ struct OpenMeters(*mut RawMeters);
 
 impl Drop for OpenMeters {
     fn drop(&mut self) {
-        unsafe { crustacean_meters_close(self.0) };
+        unsafe { crustacean_telemetry_close(self.0) };
     }
 }
 

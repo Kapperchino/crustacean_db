@@ -54,6 +54,11 @@ DatabaseContext* crustacean_office_database(CrustaceanMoveOffice* office) {
 int32_t crustacean_office_is_enabled(CrustaceanMoveOffice* office) {
 	return office->context->isDDEnabled();
 }
+uint64_t crustacean_work_start(struct CrustaceanWork*, CrustaceanCompletion);
+void crustacean_office_employ(CrustaceanMoveOffice* office, CrustaceanWork* work) {
+	office->background.send(CrustaceanActor<Void>::run(
+	    [&](CrustaceanCompletion completion) { return crustacean_work_start(work, completion); }));
+}
 CrustaceanOperation* crustacean_office_servers(CrustaceanMoveOffice* office) {
 	return toOperation(getStorageServers(office->cx));
 }

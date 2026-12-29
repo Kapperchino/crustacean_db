@@ -1,5 +1,6 @@
 use std::{cell::Cell, rc::Rc};
 
+use crustacean_core::chained::ChainedMap;
 use crustacean_runtime::{
     assertion::asserting,
     event::{Event, Severity},
@@ -10,7 +11,6 @@ use futures::future::try_join_all;
 
 use crate::{
     database::{Blank, Database},
-    identity::Id,
     jobs::Job,
     queue::whole,
     reasons::{AUDIT_CANCELLED, AUDIT_FAILED, AUDIT_MISMATCH, NOT_IMPLEMENTED},
@@ -163,7 +163,7 @@ impl<O: Office> ServerSurvey<O> {
                 .detail(c"TotalSS", servers.len())
                 .detail(c"InitBudget", i64::from(budget.left())),
         );
-        let mut checks = Vec::with_capacity(servers.len());
+        let mut checks = ChainedMap::default();
         for server in servers {
             let id = server.id();
             let known = audit.examined.borrow().contains(&id);
@@ -181,24 +181,20 @@ impl<O: Office> ServerSurvey<O> {
                     );
                     let (office, budget) = (office.clone(), budget.clone());
                     let subject = audit.record.subject();
-                    checks.push(Check {
-                        server: id,
-                        coverage: Job::start(async move {
-                            let keys = whole();
-                            let coverage = archive(&office)
-                                .coverage(subject, Sphere::On(id), &keys)
-                                .await;
-                            budget.give_back();
-                            coverage
-                        }),
+                    let check = Job::start(async move {
+                        let settled = || budget.give_back();
+                        archive(&office)
+                            .coverage(subject, Sphere::On(id), &whole(), settled)
+                            .await
                     });
+                    checks.insert(id, check);
                 }
             }
         }
         let mut whole = Coverage::Complete;
-        let outcomes = checks.iter().map(|check| check.coverage.outcome());
+        let outcomes = checks.iter().map(|(_, check)| check.outcome());
         let coverages = try_join_all(outcomes).await?;
-        for (Check { server, .. }, coverage) in checks.iter().zip(coverages) {
+        for (server, coverage) in checks.keys().zip(coverages) {
             office.report(
                 event(c"CheckAuditProgressCompleteForSSShardRes")
                     .detail(c"AuditState", audit.state().to_string())
@@ -214,11 +210,6 @@ impl<O: Office> ServerSurvey<O> {
         }
         Ok(whole)
     }
-}
-
-struct Check {
-    server: Id,
-    coverage: Job<Coverage>,
 }
 
 fn is_storage<S: Examinee>(server: &S) -> bool {

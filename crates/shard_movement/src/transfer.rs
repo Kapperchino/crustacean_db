@@ -207,7 +207,9 @@ impl<M: Mover> Launch<M> {
         let (mover, order) = (&self.mover, &self.order);
         start_attempt(transaction);
         order.lease.hold(mover, transaction, Intent::Change).await?;
-        twins.load(mover, transaction, Dialect::Native).await?;
+        twins
+            .load(mover, transaction, Dialect::ReadsItsWrites)
+            .await?;
         let listed = listings(transaction, order.team.iter().copied()).await?;
         listed
             .iter()
