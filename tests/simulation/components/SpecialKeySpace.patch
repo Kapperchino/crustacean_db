@@ -759,7 +759,33 @@
  }
  
  void ClientProfilingImpl::clear(ReadYourWritesTransaction* ryw, const KeyRangeRef& range) {
-@@ -2557,6 +2743,7 @@
+@@ -2247,6 +2433,7 @@
+ 
+ ActorLineageImpl::ActorLineageImpl(KeyRangeRef kr) : SpecialKeyRangeReadImpl(kr) {}
+ 
++#ifndef CRUSTACEAN
+ void parse(StringRef& val, int& i) {
+ 	i = std::stoi(val.toString());
+ }
+@@ -2476,11 +2663,17 @@
+ 
+ 	return result;
+ }
++
++#endif
+ 
+ Future<RangeResult> ActorLineageImpl::getRange(ReadYourWritesTransaction* ryw,
+                                                KeyRangeRef kr,
+                                                GetRangeLimits limitsHint) const {
++#ifdef CRUSTACEAN
++	return crustaceanModuleRange(CrustaceanSpecialModule::Lineage, ryw, kr);
++#else
+ 	return actorLineageGetRangeActor(ryw, getKeyRange().begin, kr);
++#endif
+ }
+ 
+ namespace {
+@@ -2557,6 +2750,7 @@
  // we will calculate the remaining time(truncated to integer, the same as fdbcli) and return back as the value
  // If the zoneId is the special one `ignoreSSFailuresZoneString`,
  // value will be 0 (same as fdbcli)
@@ -767,7 +793,7 @@
  ACTOR static Future<RangeResult> MaintenanceGetRangeActor(ReadYourWritesTransaction* ryw,
                                                            KeyRef prefix,
                                                            KeyRangeRef kr) {
-@@ -2582,11 +2769,16 @@
+@@ -2582,11 +2776,16 @@
  	}
  	return rywGetRange(ryw, kr, result);
  }
@@ -784,7 +810,7 @@
  }
  
  // Commit the change to healthZoneKey
-@@ -2594,6 +2786,7 @@
+@@ -2594,6 +2793,7 @@
  // In addition, if the zoneId now is 'ignoreSSFailuresZoneString',
  // which means the data distribution is disabled for storage failures.
  // Only clear this specific key is allowed, any other operations will throw error
@@ -792,7 +818,7 @@
  ACTOR static Future<Optional<std::string>> maintenanceCommitActor(ReadYourWritesTransaction* ryw, KeyRangeRef kr) {
  	// read
  	ryw->getTransaction().setOption(FDBTransactionOptions::LOCK_AWARE);
-@@ -2647,14 +2840,20 @@
+@@ -2647,14 +2847,20 @@
  	}
  	return Optional<std::string>();
  }
@@ -813,7 +839,7 @@
  ACTOR static Future<RangeResult> DataDistributionGetRangeActor(ReadYourWritesTransaction* ryw,
                                                                 KeyRef prefix,
                                                                 KeyRangeRef kr) {
-@@ -2688,14 +2887,22 @@
+@@ -2688,14 +2894,22 @@
  	}
  	return rywGetRange(ryw, kr, result);
  }
@@ -836,7 +862,7 @@
  	// there are two valid keys in the range
  	// <prefix>/mode -> dataDistributionModeKey, the value is only allowed to be set as "0"(disable) or "1"(enable)
  	// <prefix>/rebalance_ignored -> rebalanceDDIgnoreKey, value is unused thus empty
-@@ -2766,9 +2973,11 @@
+@@ -2766,9 +2980,11 @@
  		}
  	}
  	return msg;
@@ -848,7 +874,7 @@
  void includeLocalities(ReadYourWritesTransaction* ryw) {
  	ryw->setOption(FDBTransactionOptions::PRIORITY_SYSTEM_IMMEDIATE);
  	ryw->setOption(FDBTransactionOptions::LOCK_AWARE);
-@@ -2802,9 +3011,11 @@
+@@ -2802,9 +3018,11 @@
  		}
  	}
  }
@@ -860,7 +886,7 @@
  bool parseLocalitiesFromKeys(ReadYourWritesTransaction* ryw,
                               bool failed,
                               std::unordered_set<std::string>& localities,
-@@ -2836,9 +3047,11 @@
+@@ -2836,9 +3054,11 @@
  	}
  	return true;
  }
@@ -872,7 +898,7 @@
  ACTOR Future<Optional<std::string>> excludeLocalityCommitActor(ReadYourWritesTransaction* ryw, bool failed) {
  	state Optional<std::string> result;
  	state std::unordered_set<std::string> localities;
-@@ -2870,14 +3083,19 @@
+@@ -2870,14 +3090,19 @@
  
  	return result;
  }
@@ -892,7 +918,7 @@
  }
  
  void ExcludedLocalitiesRangeImpl::set(ReadYourWritesTransaction* ryw, const KeyRef& key, const ValueRef& value) {
-@@ -2896,8 +3114,12 @@
+@@ -2896,8 +3121,12 @@
  }
  
  Future<Optional<std::string>> ExcludedLocalitiesRangeImpl::commit(ReadYourWritesTransaction* ryw) {
@@ -905,7 +931,7 @@
  }
  
  FailedLocalitiesRangeImpl::FailedLocalitiesRangeImpl(KeyRangeRef kr) : SpecialKeyRangeRWImpl(kr) {}
-@@ -2905,8 +3127,12 @@
+@@ -2905,8 +3134,12 @@
  Future<RangeResult> FailedLocalitiesRangeImpl::getRange(ReadYourWritesTransaction* ryw,
                                                          KeyRangeRef kr,
                                                          GetRangeLimits limitsHint) const {
@@ -918,7 +944,7 @@
  }
  
  void FailedLocalitiesRangeImpl::set(ReadYourWritesTransaction* ryw, const KeyRef& key, const ValueRef& value) {
-@@ -2925,8 +3151,12 @@
+@@ -2925,10 +3158,15 @@
  }
  
  Future<Optional<std::string>> FailedLocalitiesRangeImpl::commit(ReadYourWritesTransaction* ryw) {
@@ -930,4 +956,26 @@
 +#endif
  }
  
++#ifndef CRUSTACEAN
  // Defined in ReadYourWrites.actor.cpp
+ ACTOR Future<RangeResult> getWorkerInterfaces(Reference<IClusterConnectionRecord> clusterRecord);
+ // Defined in NativeAPI.actor.cpp
+@@ -2979,12 +3217,18 @@
+ 	return result;
+ }
+ 
++#endif
++
+ WorkerInterfacesSpecialKeyImpl::WorkerInterfacesSpecialKeyImpl(KeyRangeRef kr) : SpecialKeyRangeReadImpl(kr) {}
+ 
+ Future<RangeResult> WorkerInterfacesSpecialKeyImpl::getRange(ReadYourWritesTransaction* ryw,
+                                                              KeyRangeRef kr,
+                                                              GetRangeLimits limitsHint) const {
++#ifdef CRUSTACEAN
++	return crustaceanModuleRange(CrustaceanSpecialModule::Workers, ryw, kr);
++#else
+ 	return workerInterfacesImplGetRangeActor(ryw, getKeyRange().begin, kr);
++#endif
+ }
+ 
+ ACTOR Future<Void> validateSpecialSubrangeRead(ReadYourWritesTransaction* ryw,

@@ -1,0 +1,37 @@
+--- x/metacluster/include/metacluster/RegisterCluster.actor.h
++++ x/metacluster/include/metacluster/RegisterCluster.actor.h
+@@ -34,10 +34,15 @@
+ #include "metacluster/MetaclusterUtil.actor.h"
+ #include "metacluster/RemoveCluster.actor.h"
+ 
++#ifdef CRUSTACEAN
++#include "CrustaceanMembership.h"
++#include "CrustaceanMetaclusterLand.h"
++#endif
+ #include "flow/actorcompiler.h" // has to be last include
+ 
+ namespace metacluster {
+ 
++#ifndef CRUSTACEAN
+ namespace internal {
+ template <class DB>
+ struct RegisterClusterImpl {
+@@ -257,7 +262,18 @@
+ 	state internal::RegisterClusterImpl<DB> impl(db, name, connectionString, entry);
+ 	wait(impl.run());
+ 	return Void();
++}
++
++#else
++template <class DB>
++Future<Void> registerCluster(Reference<DB> db,
++                             ClusterName name,
++                             ClusterConnectionString connectionString,
++                             DataClusterEntry entry) {
++	return crustaceanRegisterCluster(
++	    new CrustaceanMetaclusterLand<DB>(db), name, connectionString.toString(), entry.capacity.numTenantGroups);
+ }
++#endif
+ 
+ } // namespace metacluster
+ 

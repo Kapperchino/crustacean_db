@@ -1,0 +1,41 @@
+--- x/metacluster/include/metacluster/ListTenantGroups.actor.h
++++ x/metacluster/include/metacluster/ListTenantGroups.actor.h
+@@ -31,10 +31,14 @@
+ 
+ #include "metacluster/MetaclusterTypes.h"
+ 
++#ifdef CRUSTACEAN
++#include "CrustaceanClusters.h"
++#endif
+ #include "flow/actorcompiler.h" // has to be last include
+ 
+ namespace metacluster {
+ 
++#ifndef CRUSTACEAN
+ ACTOR template <class Transaction>
+ Future<std::vector<std::pair<TenantGroupName, MetaclusterTenantGroupEntry>>>
+ listTenantGroupsTransaction(Transaction tr, TenantGroupName begin, TenantGroupName end, int limit) {
+@@ -65,7 +69,23 @@
+ 		}
+ 	}
+ }
++#else
++template <class Transaction>
++Future<std::vector<std::pair<TenantGroupName, MetaclusterTenantGroupEntry>>>
++listTenantGroupsTransaction(Transaction tr, TenantGroupName begin, TenantGroupName end, int limit) {
++	return crustaceanAssignedGroups(toBackupTransaction(tr), begin, end, limit, CrustaceanTenancyManner::Within);
++}
+ 
++template <class DB>
++Future<std::vector<std::pair<TenantGroupName, MetaclusterTenantGroupEntry>>> listTenantGroups(Reference<DB> db,
++                                                                                              TenantGroupName begin,
++                                                                                              TenantGroupName end,
++                                                                                              int limit) {
++	return crustaceanAssignedGroups(
++	    toBackupTransaction(db->createTransaction()), begin, end, limit, CrustaceanTenancyManner::Persistent);
++}
++#endif
++
+ } // namespace metacluster
+ 
+ #include "flow/unactorcompiler.h"

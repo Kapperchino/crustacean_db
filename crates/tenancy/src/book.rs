@@ -1,7 +1,7 @@
 use std::marker::PhantomData;
 
 use bytes::Bytes;
-use crustacean_backup::database::{Privilege, Selection};
+use crustacean_backup::database::{Privilege, Row, Rows, Selection};
 use crustacean_core::{
     error::ErrorCode,
     key::{KeyRange, successor},
@@ -62,6 +62,12 @@ pub struct Span {
     pub begin: Bytes,
     pub end: Bytes,
     pub rows: usize,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Stretch<T> {
+    pub tenants: Vec<T>,
+    pub next: Option<i64>,
 }
 
 fn failed<T: 'static>(fault: Fault) -> Operation<T> {
@@ -216,9 +222,19 @@ impl<X: Deed, R: Realm> Book<X, R> {
         self.transaction.erase(&Self::member_key(group, id))
     }
 
+    fn membership(group: &[u8]) -> [Bytes; 2] {
+        [group, &successor(group)]
+            .map(|name| Self::key(b"tenantGroup/tenantIndex/", &tuple::bytes(name)))
+    }
+
+    pub fn forget_members(&self, group: &[u8]) -> Result<(), Fault> {
+        let [begin, end] = Self::membership(group);
+        self.transaction
+            .clear(&KeyRange::new(begin, end).map_err(Fault::genuine)?)
+    }
+
     pub fn members(&self, group: &[u8], rows: usize) -> Operation<Vec<i64>> {
-        let [begin, end] = [group, &successor(group)]
-            .map(|name| Self::key(b"tenantGroup/tenantIndex/", &tuple::bytes(name)));
+        let [begin, end] = Self::membership(group);
         self.listed(&Span { begin, end, rows }, |key, _| {
             let place = Self::key(b"tenantGroup/tenantIndex/", b"").len();
             let member = elements(key.slice(place..))?;
@@ -232,7 +248,7 @@ impl<X: Deed, R: Realm> Book<X, R> {
         span: &Span,
         parse: impl Fn(Bytes, Bytes) -> Result<T, Fault> + 'static,
     ) -> Operation<Vec<T>> {
-        match KeyRange::new(span.begin.clone(), span.end.clone()) {
+        match self.transaction.span(span.begin.clone(), span.end.clone()) {
             Ok(range) => self
                 .transaction
                 .properties(&range, span.rows)
@@ -241,7 +257,45 @@ impl<X: Deed, R: Realm> Book<X, R> {
                     rows.map(|row| parse(row.key, row.value)).collect()
                 })
                 .boxed_local(),
-            Err(code) => failed(Fault::genuine(code)),
+            Err(fault) => failed(fault),
+        }
+    }
+
+    pub fn entries(&self, rows: usize) -> Operation<Vec<R::Tenant>> {
+        let entries = KeyRange::starting_with(Self::key(b"map/", b""));
+        let span = Span {
+            begin: entries.begin().clone(),
+            end: entries.end().clone(),
+            rows,
+        };
+        self.listed(&span, |_, value| stored(&value))
+    }
+
+    pub fn stretch(&self, first: i64, rows: usize) -> Operation<Stretch<R::Tenant>> {
+        let entries = KeyRange::starting_with(Self::key(b"map/", b""));
+        let first = Self::entry_key(first);
+        match self.transaction.span(first, entries.end().clone()) {
+            Ok(range) => self
+                .transaction
+                .properties(&range, rows)
+                .map(|rows| {
+                    let parsed = |rows: Vec<Row>| -> Result<Vec<R::Tenant>, Fault> {
+                        rows.iter().map(|row| stored(&row.value)).collect()
+                    };
+                    match rows? {
+                        Rows::Complete(rows) => Ok(Stretch {
+                            tenants: parsed(rows)?,
+                            next: None,
+                        }),
+                        Rows::Limited(rows) => {
+                            let tenants = parsed(rows)?;
+                            let next = tenants.last().map(|tenant| tenant.id() + 1);
+                            Ok(Stretch { tenants, next })
+                        }
+                    }
+                })
+                .boxed_local(),
+            Err(fault) => failed(fault),
         }
     }
 
@@ -331,6 +385,23 @@ impl<X: Deed, R: Realm> Book<X, R> {
                     .transpose()
             })
             .boxed_local()
+    }
+
+    pub fn forget_burials(&self) -> Result<(), Fault> {
+        let tombstones = KeyRange::starting_with(Self::key(b"tombstones/", b""));
+        self.transaction.clear(&tombstones)?;
+        self.transaction.erase(&Self::key(b"tombstoneCleanup", b""))
+    }
+
+    pub fn forget_last_id(&self) -> Result<(), Fault> {
+        self.transaction.erase(&Self::key(b"lastId", b""))
+    }
+
+    pub fn forget_history(&self) -> Result<(), Fault> {
+        self.transaction.erase(&Self::key(b"count", b""))?;
+        self.forget_last_id()?;
+        self.forget_burials()?;
+        self.transaction.erase(&Self::key(b"lastModification", b""))
     }
 
     pub fn clear_tombstones_through(&self, id: i64) -> Result<(), Fault> {

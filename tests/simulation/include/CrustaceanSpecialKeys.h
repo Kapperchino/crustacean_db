@@ -22,6 +22,9 @@ enum class CrustaceanSpecialModule : int32_t {
 	ShardMetrics = 16,
 	GlobalConfiguration = 17,
 	Profiling = 18,
+	Workers = 19,
+	Lineage = 20,
+	Health = 21,
 };
 
 Future<RangeResult> crustaceanSpecialRange(SpecialKeySpace* space,
@@ -45,4 +48,6 @@ RangeResult crustaceanSpecialOverlay(ReadYourWritesTransaction* ryw, const KeyRa
 Future<RangeResult> crustaceanModuleRange(CrustaceanSpecialModule module,
                                           ReadYourWritesTransaction* ryw,
                                           const KeyRangeRef& range);
+Future<RangeResult> crustaceanTenantRange(ReadYourWritesTransaction* ryw, const KeyRangeRef& range, int rows);
+Future<Optional<std::string>> crustaceanTenantCommit(ReadYourWritesTransaction* ryw, const KeyRangeRef& range);
 Future<Optional<std::string>> crustaceanModuleCommit(CrustaceanSpecialModule module, ReadYourWritesTransaction* ryw);

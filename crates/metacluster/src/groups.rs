@@ -46,6 +46,33 @@ fn reallocated<X: Deed>(
     Ok(DataCluster { entry, ..cluster })
 }
 
+pub fn seat<X: Deed>(
+    transaction: &X,
+    tenant: &AssignedTenant,
+    quarters: Quarters,
+) -> Result<(), Fault> {
+    match &tenant.group {
+        Some(group) if group.starts_with(RESERVED) => {
+            Err(Fault::genuine(ErrorCode::INVALID_TENANT_GROUP_NAME))
+        }
+        Some(group) => {
+            let book = Book::<X, Global>::of(transaction);
+            match quarters {
+                Quarters::Fresh => {
+                    let home = AssignedGroup {
+                        cluster: tenant.cluster.clone(),
+                    };
+                    book.write_group(group, &home)?;
+                    Ledger(transaction).admit_group(&tenant.cluster, group)
+                }
+                Quarters::Shared => Ok(()),
+            }?;
+            book.join(group, tenant.id)
+        }
+        None => Ok(()),
+    }
+}
+
 pub fn enroll<X: Deed>(
     transaction: &X,
     tenant: &AssignedTenant,
@@ -53,23 +80,7 @@ pub fn enroll<X: Deed>(
     quarters: Quarters,
     rule: CapacityRule,
 ) -> Result<DataCluster, Fault> {
-    if let Some(group) = &tenant.group {
-        (!group.starts_with(RESERVED))
-            .then_some(())
-            .ok_or(Fault::genuine(ErrorCode::INVALID_TENANT_GROUP_NAME))?;
-        let book = Book::<X, Global>::of(transaction);
-        match quarters {
-            Quarters::Fresh => {
-                let home = AssignedGroup {
-                    cluster: tenant.cluster.clone(),
-                };
-                book.write_group(group, &home)?;
-                Ledger(transaction).admit_group(&tenant.cluster, group)
-            }
-            Quarters::Shared => Ok(()),
-        }?;
-        book.join(group, tenant.id)?;
-    }
+    seat(transaction, tenant, quarters)?;
     match (quarters, rule.allows(&cluster)) {
         (Quarters::Shared, _) => Ok(cluster),
         (Quarters::Fresh, true) => reallocated(transaction, &tenant.cluster, cluster, 1),

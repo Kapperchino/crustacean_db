@@ -12,20 +12,33 @@ pub const REGISTRATION: &[u8] = b"\xff/metacluster/clusterRegistration";
 const TENANT_MODE: &[u8] = b"\xff/conf/tenant_mode";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Tenancy {
+pub enum TenantMode {
     Disabled,
-    Enabled,
+    Optional,
+    Required,
 }
 
-impl Tenancy {
-    const MODES: i32 = 3;
+impl TenantMode {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Disabled => "disabled",
+            Self::Optional => "optional_experimental",
+            Self::Required => "required_experimental",
+        }
+    }
+
+    pub async fn configured<X: Deed>(transaction: X) -> Result<Self, Fault> {
+        let mode = transaction.property(TENANT_MODE).await?;
+        Ok(Self::stored(mode.as_ref()))
+    }
 
     fn stored(value: Option<&Bytes>) -> Self {
         let number = value
             .and_then(|value| std::str::from_utf8(value).ok())
             .and_then(|text| text.trim_ascii_start().parse::<i32>().ok());
         match number {
-            Some(mode) if (1..Self::MODES).contains(&mode) => Self::Enabled,
+            Some(1) => Self::Optional,
+            Some(2) => Self::Required,
             _ => Self::Disabled,
         }
     }
@@ -47,10 +60,10 @@ pub async fn kind_of<X: Deed>(transaction: &X) -> Result<ClusterKind, Fault> {
 pub async fn confirm_kind<X: Deed>(transaction: X, expected: ClusterKind) -> Result<(), Fault> {
     let mode = transaction.defer(TENANT_MODE);
     let kind = kind_of(&transaction).await?;
-    let tenancy = Tenancy::stored(mode().await?.as_ref());
-    match (kind == expected, kind, tenancy) {
+    let mode = TenantMode::stored(mode().await?.as_ref());
+    match (kind == expected, kind, mode) {
         (false, ..) => Err(ErrorCode::INVALID_METACLUSTER_OPERATION),
-        (true, ClusterKind::Standalone, Tenancy::Disabled) => Err(ErrorCode::TENANTS_DISABLED),
+        (true, ClusterKind::Standalone, TenantMode::Disabled) => Err(ErrorCode::TENANTS_DISABLED),
         (true, ..) => Ok(()),
     }
     .map_err(Fault::genuine)

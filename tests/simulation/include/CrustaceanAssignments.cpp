@@ -22,7 +22,7 @@ struct CrustaceanAssignmentSetting {
 	CrustaceanKey name;
 	const CrustaceanKey* value;
 };
-struct CrustaceanAssignmentLock {
+struct CrustaceanAssignmentId {
 	uint64_t part[2];
 };
 
@@ -40,7 +40,7 @@ uint64_t crustacean_assignments_configure(CrustaceanAssignmentDesk*,
 uint64_t crustacean_assignments_lock(CrustaceanAssignmentDesk*,
                                      CrustaceanKey name,
                                      uint8_t latch,
-                                     CrustaceanAssignmentLock,
+                                     CrustaceanAssignmentId,
                                      CrustaceanCompletion);
 uint64_t crustacean_assignments_rename(CrustaceanAssignmentDesk*,
                                        CrustaceanAssignmentRenaming,
@@ -67,6 +67,10 @@ CrustaceanBackupTransaction* crustacean_assignments_begin(CrustaceanAssignmentDe
 }
 CrustaceanNeighbor* crustacean_assignments_neighbor(CrustaceanAssignmentDesk* desk, CrustaceanKey connectionString) {
 	return desk->neighbor(toRef(connectionString));
+}
+CrustaceanAssignmentId crustacean_assignments_unique_id() {
+	const UID drawn = deterministicRandom()->randomUniqueID();
+	return { { drawn.first(), drawn.second() } };
 }
 void crustacean_neighbor_drop(CrustaceanNeighbor* neighbor) {
 	delete neighbor;

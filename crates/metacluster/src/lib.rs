@@ -1,7 +1,14 @@
 pub mod cluster;
+pub mod cluster_realignment;
+pub mod cluster_registration;
+pub mod cluster_removal;
+pub mod cluster_repopulation;
+pub mod cluster_restore;
 pub mod configuration;
 pub mod context;
 pub mod creation;
+pub mod directory;
+pub mod foundation;
 pub mod groups;
 pub mod ledger;
 pub mod metadata;

@@ -1,5 +1,5 @@
 use bytes::Bytes;
-use crustacean_backup::database::Privilege;
+use crustacean_backup::database::{Privilege, persevere};
 use crustacean_core::error::ErrorCode;
 use crustacean_runtime::{crew::Crew, fault::Fault};
 use crustacean_tenancy::{
@@ -34,4 +34,16 @@ pub async fn cluster<X: Deed>(transaction: X, name: Bytes) -> Result<DataCluster
     perhaps_cluster(transaction, name)
         .await?
         .ok_or(Fault::genuine(ErrorCode::CLUSTER_NOT_FOUND))
+}
+
+pub async fn find_cluster<X: Deed>(
+    transaction: X,
+    name: Bytes,
+) -> Result<Option<DataCluster>, Fault> {
+    persevere(
+        &transaction,
+        &[Privilege::ReadSystemKeys],
+        async |transaction| perhaps_cluster(transaction.clone(), name.clone()).await,
+    )
+    .await
 }

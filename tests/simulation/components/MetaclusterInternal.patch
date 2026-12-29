@@ -1,0 +1,19 @@
+--- x/metacluster/include/metacluster/MetaclusterInternal.actor.h
++++ x/metacluster/include/metacluster/MetaclusterInternal.actor.h
+@@ -40,6 +40,7 @@
+ 
+ #include "flow/actorcompiler.h" // has to be last include
+ 
++#ifndef CRUSTACEAN
+ // This provides internal Metacluster APIs that are not meant to be consumed outside the metacluster project
+ namespace metacluster::internal {
+ 
+@@ -80,6 +81,7 @@
+ }
+ 
+ } // namespace metacluster::internal
++#endif
+ 
+ #include "flow/unactorcompiler.h"
+ #endif
+\ No newline at end of file

@@ -27,7 +27,7 @@ use crustacean_tenancy::{
 use crustacean_wire::uid::Uid;
 use futures::{
     FutureExt,
-    future::{LocalBoxFuture, ready},
+    future::{LocalBoxFuture, pending, ready},
 };
 
 pub const fn id(number: u64) -> Uid {
@@ -48,10 +48,12 @@ pub fn done<T: 'static>(outcome: Result<T, Fault>) -> Operation<T> {
 #[derive(Default)]
 struct State {
     refusals: Cell<u32>,
+    doubts: Cell<u32>,
     mischief: Cell<u32>,
     candour: RefCell<Vec<Candour>>,
     version: Cell<i64>,
     events: RefCell<Vec<String>>,
+    pauses: RefCell<Vec<f64>>,
 }
 
 #[derive(Clone, Default)]
@@ -60,6 +62,10 @@ pub struct Fate(Rc<State>);
 impl Fate {
     pub fn refuse_commits(&self, count: u32) {
         self.0.refusals.set(count);
+    }
+
+    pub fn doubt_commits(&self, count: u32) {
+        self.0.doubts.set(count);
     }
 
     pub fn misbehave(&self, times: u32) {
@@ -74,31 +80,58 @@ impl Fate {
         self.0.version.set(self.0.version.get() + versions);
     }
 
+    pub fn pauses(&self) -> Vec<f64> {
+        self.0.pauses.take()
+    }
+
     pub fn events(&self) -> Vec<String> {
         self.0.events.take()
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Voice {
+    #[default]
+    Answering,
+    Silent,
+}
+
+impl Voice {
+    fn say<T: 'static>(self, answer: Operation<T>) -> Operation<T> {
+        match self {
+            Self::Answering => answer,
+            Self::Silent => pending().boxed_local(),
+        }
+    }
+}
+
 #[derive(Clone, Default)]
-pub struct Shelf(Rc<RefCell<BTreeMap<Bytes, Bytes>>>);
+pub struct Shelf {
+    rows: Rc<RefCell<BTreeMap<Bytes, Bytes>>>,
+    voice: Rc<Cell<Voice>>,
+}
 
 impl Shelf {
+    pub fn silence(&self) {
+        self.voice.set(Voice::Silent);
+    }
+
     pub fn put(&self, key: &[u8], value: Bytes) {
-        self.0
+        self.rows
             .borrow_mut()
             .insert(Bytes::copy_from_slice(key), value);
     }
 
     pub fn remove(&self, key: &[u8]) {
-        self.0.borrow_mut().remove(key);
+        self.rows.borrow_mut().remove(key);
     }
 
     pub fn row(&self, key: &[u8]) -> Option<Bytes> {
-        self.0.borrow().get(key).cloned()
+        self.rows.borrow().get(key).cloned()
     }
 
     pub fn keys(&self) -> Vec<Bytes> {
-        self.0.borrow().keys().cloned().collect()
+        self.rows.borrow().keys().cloned().collect()
     }
 
     pub fn register(&self, registration: Registration) {
@@ -112,7 +145,7 @@ impl Shelf {
         Draft {
             fate: fate.clone(),
             shelf: self.clone(),
-            view: Rc::new(RefCell::new(self.0.borrow().clone())),
+            view: Rc::new(RefCell::new(self.rows.borrow().clone())),
         }
     }
 }
@@ -126,20 +159,27 @@ pub struct Draft {
 
 impl Draft {
     fn start_over(&self) {
-        self.view.replace(self.shelf.0.borrow().clone());
+        self.view.replace(self.shelf.rows.borrow().clone());
     }
 
     fn finish(&self) -> Operation<()> {
         let state = &self.fate.0;
-        let refusals = state.refusals.get();
-        state.refusals.set(refusals.saturating_sub(1));
-        done(match refusals {
-            0 => {
-                self.shelf.0.replace(self.view.borrow().clone());
-                Ok(())
+        let (refusals, doubts) = (state.refusals.get(), state.doubts.get());
+        match (self.shelf.voice.get(), refusals) {
+            (Voice::Silent, _) => pending().boxed_local(),
+            (Voice::Answering, 0) => {
+                self.shelf.rows.replace(self.view.borrow().clone());
+                state.doubts.set(doubts.saturating_sub(1));
+                done(match doubts {
+                    0 => Ok(()),
+                    _ => Err(Fault::genuine(ErrorCode::COMMIT_UNKNOWN_RESULT)),
+                })
             }
-            _ => Err(Fault::genuine(ErrorCode::NOT_COMMITTED)),
-        })
+            (Voice::Answering, _) => {
+                state.refusals.set(refusals - 1);
+                done(Err(Fault::genuine(ErrorCode::NOT_COMMITTED)))
+            }
+        }
     }
 
     fn rows(&self, range: &KeyRange) -> Vec<Row> {
@@ -158,7 +198,8 @@ impl Transaction for Draft {
         Ok(())
     }
     fn get(&self, key: &[u8]) -> Operation<Option<Bytes>> {
-        done(Ok(self.view.borrow().get(key).cloned()))
+        let found = self.view.borrow().get(key).cloned();
+        self.shelf.voice.get().say(done(Ok(found)))
     }
     fn property(&self, key: &[u8]) -> Operation<Option<Bytes>> {
         self.get(key)
@@ -167,8 +208,14 @@ impl Transaction for Draft {
         self.get(key)
     }
     fn scan(&self, range: &KeyRange, rows: usize) -> Operation<Rows> {
-        let found = self.rows(range).into_iter().take(rows);
-        done(Ok(Rows::Complete(found.collect())))
+        let mut found = self.rows(range);
+        let is_limited = found.len() >= rows;
+        found.truncate(rows);
+        let found = match is_limited {
+            true => Rows::Limited(found),
+            false => Rows::Complete(found),
+        };
+        self.shelf.voice.get().say(done(Ok(found)))
     }
     fn select(&self, selection: &Selection) -> Operation<Rows> {
         let range = KeyRange::new(selection.begin.key.clone(), selection.end.key.clone());
@@ -223,7 +270,7 @@ impl Transaction for Draft {
     fn recover(&self, fault: Fault) -> Operation<()> {
         self.start_over();
         done(match fault.code {
-            ErrorCode::NOT_COMMITTED => Ok(()),
+            ErrorCode::NOT_COMMITTED | ErrorCode::COMMIT_UNKNOWN_RESULT => Ok(()),
             _ => Err(fault),
         })
     }
@@ -237,8 +284,20 @@ impl Transaction for Draft {
 }
 
 impl Deed for Draft {
+    fn span(&self, begin: Bytes, end: Bytes) -> Result<KeyRange, Fault> {
+        KeyRange::new(begin, end).map_err(|code| {
+            self.fate.report(Event::info(c"InvertedRange"));
+            Fault::genuine(code)
+        })
+    }
+
     fn defer(&self, key: &[u8]) -> Deferred<Option<Bytes>> {
         let found = self.get(key);
+        Box::new(move || found)
+    }
+
+    fn defer_rows(&self, range: &KeyRange, rows: usize) -> Deferred<Rows> {
+        let found = self.scan(range, rows);
         Box::new(move || found)
     }
 
@@ -265,7 +324,8 @@ impl Host for Fate {
         Priority::DEFAULT_DELAY
     }
     fn set_priority(&self, _priority: Priority) {}
-    fn pause(&self, _seconds: f64, _priority: Priority) -> Operation<()> {
+    fn pause(&self, seconds: f64, _priority: Priority) -> Operation<()> {
+        self.0.pauses.borrow_mut().push(seconds);
         done(Ok(()))
     }
     fn pause_about(&self, _seconds: f64, _priority: Priority) -> Operation<()> {

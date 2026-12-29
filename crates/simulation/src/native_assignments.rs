@@ -38,13 +38,14 @@ unsafe extern "C-unwind" {
     fn crustacean_assignments_drop(desk: *mut RawDesk);
     fn crustacean_assignments_begin(desk: *mut RawDesk) -> *mut RawTransaction;
     fn crustacean_assignments_neighbor(desk: *mut RawDesk, connection: Items<u8>) -> *mut RawDesk;
+    fn crustacean_assignments_unique_id() -> Uid;
     fn crustacean_neighbor_drop(neighbor: *mut RawDesk);
     fn crustacean_neighbor_open(neighbor: *mut RawDesk) -> *mut RawOperation;
     fn crustacean_neighbor_begin(neighbor: *mut RawDesk) -> *mut RawTransaction;
 }
 
 #[derive(Clone)]
-struct FlowNeighbor(Seat);
+pub struct FlowNeighbor(Seat);
 
 impl Neighbor for FlowNeighbor {
     type Transaction = FlowTransaction;
@@ -65,13 +66,13 @@ struct Residence {
 }
 
 #[derive(Clone)]
-struct FlowTerritory {
+pub struct FlowTerritory {
     residence: Rc<Residence>,
     desk: Seat,
 }
 
 impl FlowTerritory {
-    fn received(desk: *mut RawDesk) -> Self {
+    pub fn received(desk: *mut RawDesk) -> Self {
         Self {
             residence: Rc::default(),
             desk: Seat::taken(desk, crustacean_assignments_drop),
@@ -121,8 +122,7 @@ impl Office for FlowTerritory {
             let cluster = cluster.ok_or_else(|| Fault::violated("a data cluster is known"))?;
             let home = territory.neighbor(&cluster.connection);
             home.open().await?;
-            territory.residence.home.replace(Some(home));
-            territory.residence.standing.borrow_mut().link = Link::Open;
+            territory.adopt(home);
             Ok(())
         }
         .boxed_local()
@@ -136,6 +136,23 @@ impl Territory for FlowTerritory {
         let connection = connection.as_ref().into();
         let neighbor = unsafe { crustacean_assignments_neighbor(self.desk.raw(), connection) };
         FlowNeighbor(Seat::taken(neighbor, crustacean_neighbor_drop))
+    }
+
+    fn adopt(&self, neighbor: FlowNeighbor) {
+        drop(self.residence.home.replace(Some(neighbor)));
+        self.residence.standing.borrow_mut().link = Link::Open;
+    }
+
+    fn apart(&self) -> Self {
+        Self {
+            residence: Rc::default(),
+            desk: self.desk.clone(),
+        }
+    }
+
+    fn unique_id(&self) -> crustacean_wire::uid::Uid {
+        let Uid([first, second]) = unsafe { crustacean_assignments_unique_id() };
+        crustacean_wire::uid::Uid { first, second }
     }
 }
 

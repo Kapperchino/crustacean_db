@@ -1,10 +1,13 @@
+use std::ffi::c_void;
+
 use crustacean_core::error::ErrorCode;
 use crustacean_exported::exported;
 use crustacean_native_client::{
-    admission::{Addressing, Atomic, Limits, Writer},
+    admission::{Addressing, Atomic, Limits, Operation, Writer},
     multi_version::EnvironmentNumber,
     network_wishes::{NetworkGrant, Progress, Setup, Versions},
     own_wishes::{Denial, History, OwnGrant},
+    version_ring::Ring,
 };
 use crustacean_runtime::fault::Fault;
 
@@ -59,6 +62,35 @@ pub unsafe extern "C-unwind" fn crustacean_admission_set(
 ) -> Outcome {
     let (key, value) = unsafe { (key.as_slice(), value.as_slice()) };
     outcome(limits.admit(key, value, addressing))
+}
+
+#[exported]
+pub extern "C-unwind" fn crustacean_admission_operation(code: u32, api_version: i32) -> u32 {
+    Operation::try_from(code).map_or(code, |operation| operation.current(api_version) as u32)
+}
+
+#[exported]
+pub unsafe extern "C-unwind" fn crustacean_admission_longest(
+    limits: Limits,
+    addressing: Addressing,
+    key: Items<u8>,
+) -> usize {
+    limits.longest(unsafe { key.as_slice() }, addressing)
+}
+
+const NOWHERE: usize = usize::MAX;
+
+#[exported]
+pub unsafe extern "C-unwind" fn crustacean_version_ring_find(
+    ring: *const c_void,
+    held: unsafe extern "C-unwind" fn(*const c_void, usize) -> i64,
+    newest: usize,
+    length: usize,
+    version: i64,
+) -> usize {
+    Ring { newest, length }
+        .find(version, |place| unsafe { held(ring, place) })
+        .unwrap_or(NOWHERE)
 }
 
 fn refused(denial: Denial, used: ErrorCode) -> ErrorCode {

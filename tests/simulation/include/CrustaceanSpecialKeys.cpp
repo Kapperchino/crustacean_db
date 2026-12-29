@@ -1,6 +1,8 @@
 #include "CrustaceanSpecialKeys.h"
 #include "CrustaceanMarks.h"
 #include "fdbclient/GlobalConfig.actor.h"
+#include "fdbclient/ProcessInterface.h"
+#include "fdbrpc/WellKnownEndpoints.h"
 #include "fdbclient/Knobs.h"
 #include "fdbclient/StatusClient.h"
 #include "fdbclient/json_spirit/json_spirit_writer_template.h"
@@ -35,6 +37,11 @@ struct CrustaceanSpecialSetting {
 	int64_t integer;
 	double real;
 };
+struct CrustaceanLineageQuestion {
+	CrustaceanAddress host;
+	int32_t states[2];
+	int64_t moments[2];
+};
 struct CrustaceanSpecialSelector {
 	CrustaceanKey key;
 	int32_t offset;
@@ -55,6 +62,9 @@ struct CrustaceanSpecialRead {
 	CrustaceanSpecialLimits limits;
 	int32_t relaxed, tenant, reverse;
 };
+struct CrustaceanSpecialTenantLimits {
+	int64_t tenants, tombstoneVersions;
+};
 struct CrustaceanSpecialWriting {
 	CrustaceanSpecialItems<CrustaceanSpecialRegion> regions;
 	int32_t tenant, permitted;
@@ -70,6 +80,9 @@ struct CrustaceanDecoded<Optional<std::string>> {
 		return value ? crustaceanTakeResult<std::string>(value) : Optional<std::string>();
 	}
 };
+
+Future<RangeResult> getWorkerInterfaces(Reference<IClusterConnectionRecord> const& clusterRecord);
+Future<bool> verifyInterfaceActor(Reference<FlowLock> const& connectLock, ClientWorkerInterface const& workerInterf);
 
 extern "C" {
 uint64_t crustacean_special_range_read(ReadYourWritesTransaction*, const CrustaceanSpecialRead*, CrustaceanCompletion);
@@ -95,6 +108,12 @@ uint64_t crustacean_special_module_read(CrustaceanSpecialModule,
                                         CrustaceanSpan,
                                         CrustaceanCompletion);
 uint64_t crustacean_special_module_commit(CrustaceanSpecialModule, ReadYourWritesTransaction*, CrustaceanCompletion);
+uint64_t crustacean_special_tenants_read(ReadYourWritesTransaction*, CrustaceanSpan, int32_t rows, CrustaceanCompletion);
+uint64_t crustacean_special_tenants_commit(ReadYourWritesTransaction*,
+                                           CrustaceanSpan,
+                                           CrustaceanSpecialTenantLimits,
+                                           int32_t mostRemoved,
+                                           CrustaceanCompletion);
 RangeResult* crustacean_special_overlay(ReadYourWritesTransaction*,
                                         CrustaceanSpan,
                                         CrustaceanSpecialItems<CrustaceanSpecialRow>);
@@ -165,6 +184,57 @@ CrustaceanSpecialSetting toSetting(const KeyRef& name, const std::any& value) {
 	}
 	ASSERT(value.type() == typeid(double));
 	return { key, 3, {}, 0, std::any_cast<double>(value) };
+}
+
+Value packedHealth(const HealthMetrics& metrics) {
+	if (CLIENT_BUGGIFY) {
+		return Value();
+	}
+	BinaryWriter writer(Unversioned());
+	writer << int32_t(metrics.batchLimited) << metrics.tpsLimit << metrics.worstStorageDurabilityLag
+	       << metrics.limitingStorageDurabilityLag << metrics.worstStorageQueue << metrics.limitingStorageQueue
+	       << metrics.worstTLogQueue << int32_t(metrics.tLogQueue.size());
+	for (const auto& [id, queue] : metrics.tLogQueue) {
+		writer << id.first() << id.second() << queue;
+	}
+	writer << int32_t(metrics.storageStats.size());
+	for (const auto& [id, storage] : metrics.storageStats) {
+		writer << id.first() << id.second() << storage.storageDurabilityLag << storage.storageQueue << storage.cpuUsage
+		       << storage.diskUsage;
+	}
+	return writer.toValue();
+}
+
+Value packedReplies(const std::vector<bool>& replies) {
+	std::string packed;
+	std::transform(replies.begin(), replies.end(), std::back_inserter(packed), [](bool reply) { return char(reply); });
+	return Value(StringRef(packed));
+}
+
+Value packedSamples(const ActorLineageReply& reply) {
+	BinaryWriter writer(Unversioned());
+	writer << int32_t(reply.samples.size());
+	for (const SerializedSample& sample : reply.samples) {
+		writer << sample.time << int32_t(sample.data.size());
+		for (const auto& [state, data] : sample.data) {
+			writer << int32_t(state) << StringRef(data);
+		}
+	}
+	return writer.toValue();
+}
+
+Future<Value> sampledLineage(const CrustaceanLineageQuestion& question) {
+	RequestStream<GetProcessInterfaceRequest> greeting(
+	    Endpoint::wellKnown({ toNetworkAddress(question.host) }, WLTOKEN_PROCESS));
+	ActorLineageRequest request;
+	request.waitStateStart = WaitState(question.states[0]);
+	request.waitStateEnd = WaitState(question.states[1]);
+	request.timeStart = question.moments[0];
+	request.timeEnd = question.moments[1];
+	return mapAsync(retryBrokenPromise(greeting, GetProcessInterfaceRequest{}),
+	                [request](const ProcessInterface& process) {
+		                return map(holdWhile(process, process.actorLineage.getReply(request)), &packedSamples);
+	                });
 }
 
 } // namespace
@@ -240,6 +310,32 @@ void crustacean_session_take_shards(Standalone<VectorRef<DDMetricsRef>>* found,
 	for (const DDMetricsRef& shard : *owned) {
 		shards({ toCrustacean(shard.beginKey), shard.shardBytes, shard.shardBytesPerKSecond });
 	}
+}
+CrustaceanOperation* crustacean_session_health(ReadYourWritesTransaction* session, int32_t extent) {
+	return toOperation(
+	    guarded([&] { return map(session->getDatabase()->getHealthMetrics(extent != 0), &packedHealth); }));
+}
+CrustaceanOperation* crustacean_session_workers(ReadYourWritesTransaction* session) {
+	return toOperation(guarded([&]() -> Future<RangeResult> {
+		const Database database = session->getDatabase();
+		return database.getPtr() && database->getConnectionRecord()
+		           ? getWorkerInterfaces(database->getConnectionRecord())
+		           : Future<RangeResult>(RangeResult());
+	}));
+}
+CrustaceanOperation* crustacean_session_knock(CrustaceanSpecialItems<CrustaceanKey> listings) {
+	return toOperation(guarded([&] {
+		const auto connectLock = makeReference<FlowLock>(CLIENT_KNOBS->CLI_CONNECT_PARALLELISM);
+		std::vector<Future<bool>> replies;
+		std::for_each(listings.first, listings.first + listings.count, [&](const CrustaceanKey& listing) {
+			replies.push_back(verifyInterfaceActor(
+			    connectLock, BinaryReader::fromStringRef<ClientWorkerInterface>(toRef(listing), IncludeVersion())));
+		});
+		return map(getAll(replies), &packedReplies);
+	}));
+}
+CrustaceanOperation* crustacean_session_lineage(CrustaceanLineageQuestion question) {
+	return toOperation(guarded([&] { return sampledLineage(question); }));
 }
 void crustacean_session_settings(ReadYourWritesTransaction* session,
                                  CrustaceanCollector<CrustaceanSpecialSetting> settings) {
@@ -389,4 +485,15 @@ Future<RangeResult> crustaceanModuleRange(CrustaceanSpecialModule module,
 }
 Future<Optional<std::string>> crustaceanModuleCommit(CrustaceanSpecialModule module, ReadYourWritesTransaction* ryw) {
 	return crustaceanManaged<Optional<std::string>>(crustacean_special_module_commit, module, ryw);
+}
+
+Future<RangeResult> crustaceanTenantRange(ReadYourWritesTransaction* ryw, const KeyRangeRef& range, int rows) {
+	return crustaceanManaged<RangeResult>(crustacean_special_tenants_read, ryw, toManagementSpan(range), rows);
+}
+Future<Optional<std::string>> crustaceanTenantCommit(ReadYourWritesTransaction* ryw, const KeyRangeRef& range) {
+	const CrustaceanSpecialTenantLimits limits{ CLIENT_KNOBS->MAX_TENANTS_PER_CLUSTER,
+		                                        CLIENT_KNOBS->TENANT_TOMBSTONE_CLEANUP_INTERVAL *
+		                                            CLIENT_KNOBS->VERSIONS_PER_SECOND };
+	return crustaceanManaged<Optional<std::string>>(
+	    crustacean_special_tenants_commit, ryw, toManagementSpan(range), limits, CLIENT_KNOBS->TOO_MANY);
 }

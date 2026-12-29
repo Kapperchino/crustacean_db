@@ -14,15 +14,19 @@ use crustacean_runtime::{fault::Fault, host::Operation};
 use crustacean_special_keys::{
     atlas::{Atlas, Module as Shelf, Region, Source, Tenancy},
     draft::{Change, Draft, overlay},
+    health::{Aggregate, Batches, Extent, Health, LogHealth, StorageHealth, Strain},
     limits::Limits,
+    lineage::{Portion, Question, Sample, WaitState},
     metrics::Shard,
     module::{Module, commit, read},
     reading::Reader,
     refusal::{Refusal, Remedy},
     session::{Clerk, Session, View},
     settings::{Named, Revision, Setting},
+    workers::Reply,
     writing::{Permission, Writer, Writing},
 };
+use crustacean_wire::uid::Uid;
 use futures::{FutureExt, executor::block_on, future::ready};
 use town::{Town, Union, address};
 
@@ -119,6 +123,47 @@ impl Session for Visit {
         };
         ready(Ok(vec![shard])).boxed_local()
     }
+    fn health(&self, extent: Extent) -> Operation<Option<Health>> {
+        let health = health(self.status.len() as i64);
+        let known = match extent {
+            Extent::EveryProcess => health,
+            Extent::Aggregate => Health {
+                logs: Vec::new(),
+                storages: Vec::new(),
+                ..health
+            },
+        };
+        ready(Ok(Some(known))).boxed_local()
+    }
+    fn workers(&self) -> Operation<Vec<Row>> {
+        let worker = |key: &'static str, value: &'static str| Row {
+            key: key.into(),
+            value: value.into(),
+        };
+        let workers = vec![worker("2", "silent"), worker("1", "speaking")];
+        ready(Ok(workers)).boxed_local()
+    }
+    fn knock(&self, listings: &[Bytes]) -> Operation<Vec<Reply>> {
+        let reply = |listing: &Bytes| match &listing[..] {
+            b"speaking" => Reply::Received,
+            _ => Reply::Missing,
+        };
+        ready(Ok(listings.iter().map(reply).collect())).boxed_local()
+    }
+    fn lineage(&self, question: Question) -> Operation<Vec<Sample>> {
+        assert_eq!(question.host, address(7, 4500));
+        let sample = |moment, portions| Sample { moment, portions };
+        let portion = Portion {
+            state: WaitState::Disk,
+            packed: Bytes::from_static(&[0x81, 0xa1, b'a', 1]),
+        };
+        let samples = vec![
+            sample(question.moments[0] as f64, vec![portion.clone()]),
+            sample(question.moments[0] as f64, vec![portion]),
+            sample(question.moments[0] as f64, Vec::new()),
+        ];
+        ready(Ok(samples)).boxed_local()
+    }
     fn settings(&self) -> Vec<Named> {
         let named = |name: &'static str, setting| Named {
             name: name.into(),
@@ -212,6 +257,107 @@ impl Visit {
             .map(|row| (shown(&row.key), shown(&row.value)))
             .collect()
     }
+}
+
+fn health(worst_lag: i64) -> Health {
+    let id = Uid {
+        first: 1,
+        second: 2,
+    };
+    Health {
+        aggregate: Aggregate {
+            batches: Batches::Limited,
+            rate_limit: 0.5,
+            durability_lag: Strain {
+                worst: worst_lag,
+                limiting: 1,
+            },
+            storage_queue: Strain {
+                worst: 3,
+                limiting: 2,
+            },
+            worst_log_queue: 4,
+        },
+        logs: vec![LogHealth { id, queue: 5 }],
+        storages: vec![StorageHealth {
+            id,
+            durability_lag: 6,
+            queue: 7,
+            processor_usage: 8.0,
+            disk_usage: 0.1,
+        }],
+    }
+}
+
+#[test]
+fn health_is_told_in_total_and_for_each_process() {
+    let town = Town::with(&[]);
+    let id = "00000000000000010000000000000002";
+    let total = r#"{"batch_limited":true,"limiting_storage_durability_lag":1,"limiting_storage_queue":2,"tps_limit":0.5,"worst_log_queue":4,"worst_storage_durability_lag":2,"worst_storage_queue":3}"#;
+    let log = format!("~~/metrics/health/log/{id}");
+    let storage = format!("~~/metrics/health/storage/{id}");
+    let expected = [
+        ("~~/metrics/health/aggregate", total),
+        (&log, r#"{"log_queue":5}"#),
+        (
+            &storage,
+            r#"{"cpu_usage":8,"disk_usage":0.10000000000000001,"storage_durability_lag":6,"storage_queue":7}"#,
+        ),
+    ];
+    let visit = Visit::to(&town);
+    let place = b"\xff\xff/metrics/health/";
+    assert_eq!(visit.read(Module::Health, place), pairs(&expected));
+    let total_only = visit.read(Module::Health, b"\xff\xff/metrics/health/aggregate");
+    assert_eq!(total_only, pairs(&expected[..1]));
+    let calm = visit.with_status("").read(Module::Health, place);
+    assert_eq!(calm, pairs(&expected[1..]));
+}
+
+#[test]
+fn only_answering_workers_are_listed_on_demand() {
+    let town = Town::with(&[]);
+    let place = b"\xff\xff/worker_interfaces/";
+    let every = [
+        ("~~/worker_interfaces/1", "speaking"),
+        ("~~/worker_interfaces/2", "silent"),
+    ];
+    let visit = Visit::to(&town);
+    assert_eq!(visit.read(Module::Workers, place), pairs(&every));
+    let option = b"\xff\xff/management/options/worker_interfaces/verify";
+    let visit = visit.set(option, "");
+    assert_eq!(visit.read(Module::Workers, place), pairs(&every[..1]));
+}
+
+#[test]
+fn lineage_samples_of_one_host_are_numbered_by_second() {
+    let town = Town::with(&[]);
+    let read = |begin: &str, end: &str| {
+        let key = |place: &str| {
+            [b"\xff\xff/actor_lineage/", place.as_bytes()]
+                .concat()
+                .into()
+        };
+        let range = KeyRange::new(key(begin), key(end)).unwrap();
+        block_on(read(Module::Lineage, Visit::to(&town), range))
+    };
+    let moment = "2020-02-03T04:05:06+0000";
+    let rows = read(
+        &format!("time/7/{moment}/disk/1"),
+        "time/7/9999-01-01T00:00:00+0000",
+    );
+    let rows = rows.unwrap();
+    assert_eq!(rows.len(), 2);
+    assert!(rows[0].key.ends_with(b"/Disk/1") && rows[1].key.ends_with(b"/Running/2"));
+    assert_eq!(rows[0].value, r#"{"a":1}"#);
+    assert_eq!(rows[1].value, "{}");
+    let complaint = |begin, end| {
+        assert!(read(begin, end).is_err());
+        String::from_utf8(town.row(b"complaint").unwrap().to_vec()).unwrap()
+    };
+    assert!(complaint("state/", "state0").contains("missing required"));
+    assert!(complaint("other/7", "other/8").contains("invalid index"));
+    assert!(complaint("state/x", "state/y").contains("failed to parse"));
+    assert!(complaint("state/7", "state/8").contains("must remain the same"));
 }
 
 fn refusal(command: &str, message: &str) -> Result<Option<Refusal>, Fault> {

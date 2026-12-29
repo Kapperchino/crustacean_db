@@ -4,6 +4,7 @@ use crustacean_runtime::{
     host::{Hosted, Operation},
 };
 use crustacean_tenancy::{deed::Deed, registration::Registration};
+use crustacean_wire::uid::Uid;
 
 use crate::cluster::{ClusterState, DataCluster};
 
@@ -77,4 +78,7 @@ pub trait Territory: Office {
     type Neighbor: Neighbor<Transaction = Self::Transaction>;
 
     fn neighbor(&self, connection: &Bytes) -> Self::Neighbor;
+    fn adopt(&self, neighbor: Self::Neighbor);
+    fn apart(&self) -> Self;
+    fn unique_id(&self) -> Uid;
 }

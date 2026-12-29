@@ -33,7 +33,10 @@ impl TenantState {
     ];
 
     fn of_bytes(bytes: [u8; 4]) -> anyhow::Result<Self> {
-        let number = i32::from_le_bytes(bytes);
+        Self::of_number(i32::from_le_bytes(bytes))
+    }
+
+    pub fn of_number(number: i32) -> anyhow::Result<Self> {
         let known = Self::ALL.into_iter().find(|state| *state as i32 == number);
         anyhow::Context::context(known, "a tenant is in an unknown state")
     }
@@ -87,6 +90,25 @@ impl AssignedTenant {
             group: self.group.clone(),
             revision: self.revision,
         }
+    }
+
+    pub fn adopted(tenant: TenantEntry, cluster: Bytes) -> Self {
+        Self {
+            id: tenant.id,
+            name: tenant.name,
+            state: TenantState::Ready,
+            latch: tenant.latch,
+            holder: tenant.holder,
+            group: tenant.group,
+            cluster,
+            revision: tenant.revision,
+            destination: None,
+            error: Bytes::new(),
+        }
+    }
+
+    pub fn agrees_with(&self, local: &TenantEntry) -> bool {
+        self.group == local.group && self.latch == local.latch && self.holder == local.holder
     }
 
     pub fn is_configured_like(&self, other: &Self) -> bool {

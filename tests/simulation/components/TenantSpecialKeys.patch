@@ -1,0 +1,52 @@
+--- x/fdbclient/include/fdbclient/TenantSpecialKeys.actor.h
++++ x/fdbclient/include/fdbclient/TenantSpecialKeys.actor.h
+@@ -34,9 +34,13 @@
+ #include "fdbclient/Tuple.h"
+ #include "flow/Arena.h"
+ #include "flow/UnitTest.h"
++#ifdef CRUSTACEAN
++#include "CrustaceanSpecialKeys.h"
++#endif
+ #include "flow/actorcompiler.h" // This must be the last #include.
+ 
+ class TenantRangeImpl : public SpecialKeyRangeRWImpl {
++#ifndef CRUSTACEAN
+ private:
+ 	static KeyRangeRef removePrefix(KeyRangeRef range, KeyRef prefix, KeyRef defaultEnd) {
+ 		KeyRef begin = range.begin.removePrefix(prefix);
+@@ -249,6 +253,8 @@
+ 		return Void();
+ 	}
+ 
++#endif
++
+ public:
+ 	const inline static KeyRangeRef submoduleRange = KeyRangeRef("tenant/"_sr, "tenant0"_sr);
+ 	const inline static KeyRangeRef mapSubRange = KeyRangeRef("map/"_sr, "map0"_sr);
+@@ -260,9 +266,14 @@
+ 	Future<RangeResult> getRange(ReadYourWritesTransaction* ryw,
+ 	                             KeyRangeRef kr,
+ 	                             GetRangeLimits limitsHint) const override {
++#ifdef CRUSTACEAN
++		return crustaceanTenantRange(ryw, kr, limitsHint.rows);
++#else
+ 		return getTenantRange(ryw, kr, limitsHint);
++#endif
+ 	}
+ 
++#ifndef CRUSTACEAN
+ 	ACTOR static Future<Optional<std::string>> commitImpl(TenantRangeImpl* self, ReadYourWritesTransaction* ryw) {
+ 		state std::vector<Future<Void>> tenantManagementFutures;
+ 
+@@ -396,6 +407,11 @@
+ 	}
+ 
+ 	Future<Optional<std::string>> commit(ReadYourWritesTransaction* ryw) override { return commitImpl(this, ryw); }
++#else
++	Future<Optional<std::string>> commit(ReadYourWritesTransaction* ryw) override {
++		return crustaceanTenantCommit(ryw, range);
++	}
++#endif
+ };
+ 
+ #include "flow/unactorcompiler.h"

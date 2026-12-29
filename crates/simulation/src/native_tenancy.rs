@@ -46,7 +46,7 @@ pub struct RawSpan {
 }
 
 impl RawSpan {
-    unsafe fn span(&self) -> Span {
+    pub unsafe fn span(&self) -> Span {
         Span {
             begin: unsafe { self.begin.to_bytes() },
             end: unsafe { self.end.to_bytes() },
@@ -74,11 +74,17 @@ unsafe fn entry(encoded: Items<u8>) -> Result<TenantEntry, Fault> {
     stored(&unsafe { encoded.to_bytes() })
 }
 
-fn sized(text: &[u8]) -> Vec<u8> {
+pub fn sized(text: &[u8]) -> Vec<u8> {
     let mut sized = Vec::with_capacity(size_of::<i32>() + text.len());
     sized.put_i32_le(text.len() as i32);
     sized.put_slice(text);
     sized
+}
+
+pub fn named(listed: Vec<Listed>) -> Vec<u8> {
+    let rows = listed.iter();
+    rows.flat_map(|tenant| [sized(&tenant.name), tenant.id.to_le_bytes().to_vec()].concat())
+        .collect()
 }
 
 #[exported]
@@ -269,12 +275,7 @@ pub unsafe extern "C-unwind" fn crustacean_tenancy_names(
             Manner::Within => Book::<_, Local>::of(&transaction).names(&span).await,
             Manner::Persistent => list_names(transaction, span).await,
         };
-        let packed = |listed: Vec<Listed>| -> Vec<u8> {
-            let rows = listed.iter();
-            rows.flat_map(|tenant| [sized(&tenant.name), tenant.id.to_le_bytes().to_vec()].concat())
-                .collect()
-        };
-        listed.map(packed)
+        listed.map(named)
     })
 }
 
@@ -332,7 +333,7 @@ pub unsafe extern "C-unwind" fn crustacean_tenancy_groups(
     completion.run(async move {
         let listed = match manner {
             Manner::Within => Book::<_, Local>::of(&transaction).groups(&span).await,
-            Manner::Persistent => list_groups(transaction, span).await,
+            Manner::Persistent => list_groups::<_, Local>(transaction, span).await,
         };
         listed.map(|groups| -> Vec<u8> {
             let groups = groups.iter();

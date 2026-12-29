@@ -6,10 +6,10 @@ use crustacean_runtime::fault::Fault;
 use crate::{
     classes, coordinators, distribution,
     exclusions::{self, Kind},
-    locks, maintenance, metrics, options, progress,
+    health, lineage, locks, maintenance, metrics, options, progress,
     refusal::Verdict,
     session::Session,
-    settings, versions,
+    settings, versions, workers,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,6 +34,9 @@ pub enum Module {
     ShardMetrics = 16,
     GlobalConfiguration = 17,
     Profiling = 18,
+    Workers = 19,
+    Lineage = 20,
+    Health = 21,
 }
 
 pub async fn read(
@@ -62,6 +65,9 @@ pub async fn read(
         Module::ShardMetrics => metrics::read(session, range).await,
         Module::GlobalConfiguration => settings::read(session, range),
         Module::Profiling => settings::read_profiling(session, range),
+        Module::Workers => workers::read(session, range).await,
+        Module::Lineage => lineage::read(session, range).await,
+        Module::Health => health::read(session, range).await,
     }
 }
 
@@ -92,6 +98,9 @@ pub async fn commit(module: Module, session: impl Session) -> Verdict {
         Module::ExclusionInProgress
         | Module::ProcessClassSource
         | Module::AutomaticCoordinators
-        | Module::ShardMetrics => Err(Fault::violated("a module without writes commits nothing")),
+        | Module::ShardMetrics
+        | Module::Workers
+        | Module::Lineage
+        | Module::Health => Err(Fault::violated("a module without writes commits nothing")),
     }
 }

@@ -62,7 +62,7 @@
    if(GENERATE_DEBUG_PACKAGES)
 --- x/fdbcli/CMakeLists.txt
 +++ x/fdbcli/CMakeLists.txt
-@@ -1,9 +1,27 @@
+@@ -1,9 +1,28 @@
  include(AddFdbTest)
  fdb_find_sources(FDBCLI_SRCS)
 +if(CRUSTACEAN_LIBRARY AND NOT CRUSTACEAN_SHADOW)
@@ -83,9 +83,10 @@
 +  endforeach()
 +endif()
 +if(CRUSTACEAN_LIBRARY AND NOT CRUSTACEAN_SHADOW)
-+  target_sources(fdbcli PRIVATE ${CRUSTACEAN_INCLUDE}/programs/cli.cpp)
++  target_sources(fdbcli PRIVATE ${CRUSTACEAN_INCLUDE}/programs/cli.cpp ${CRUSTACEAN_INCLUDE}/CrustaceanClusters.cpp)
 +  target_include_directories(fdbcli PRIVATE ${CRUSTACEAN_INCLUDE})
-+  set_source_files_properties(${CRUSTACEAN_INCLUDE}/programs/cli.cpp PROPERTIES COMPILE_DEFINITIONS CRUSTACEAN)
++  set_source_files_properties(${CRUSTACEAN_INCLUDE}/programs/cli.cpp ${CRUSTACEAN_INCLUDE}/CrustaceanClusters.cpp
++    PROPERTIES COMPILE_DEFINITIONS CRUSTACEAN)
 +endif()
  if (USE_UBSAN)
    # The intent is to put typeinfo symbols in the dynamic symbol table so that
@@ -99,8 +100,8 @@
 +if(CRUSTACEAN_LIBRARY)
 +  set(CRUSTACEAN_CLIENT_BRIDGE)
 +  foreach(name Admission Assignments Automatic BackupTool BlobRanges Cipher ClientFeed Commit ConfigTransaction Connection Container Council
-+               Database Departures Entrance FeedStreams FileBackup Flow Folder GranuleReads Layers Lifetime Management
-+               Measuring Metacluster Monitoring NativeClient Profiling RangeStream ReadVersions ReadYourWrites Replica Rounds
++               Database Departures Entrance FeedStreams FileBackup Flow Folder GranuleReads Layers Libraries Lifetime Management
++               Measuring Membership Metacluster Monitoring NativeClient Profiling RangeStream ReadVersions ReadYourWrites Replica Rounds
 +               Schema Settings SpecialKeys SpecialRegistry Splits StatusClient Submission Succession TaskBucket TenantBook Twins Upheaval Upkeep
 +               ValueReads Watching Wishes)
 +    list(APPEND CRUSTACEAN_CLIENT_BRIDGE ${CRUSTACEAN_INCLUDE}/Crustacean${name}.cpp)
@@ -155,3 +156,13 @@
  if(WITH_ROCKSDB_EXPERIMENTAL)
    target_compile_definitions(fdbserver PRIVATE SSD_ROCKSDB_EXPERIMENTAL)
  endif()
+--- x/metacluster/CMakeLists.txt
++++ x/metacluster/CMakeLists.txt
+@@ -1,4 +1,7 @@
+ fdb_find_sources(METACLUSTER_SRCS)
++if(CRUSTACEAN_LIBRARY)
++  list(FILTER METACLUSTER_SRCS EXCLUDE REGEX "MetaclusterMetrics")
++endif()
+ 
+ make_directory(${CMAKE_CURRENT_BINARY_DIR}/include/metacluster/)
+ 

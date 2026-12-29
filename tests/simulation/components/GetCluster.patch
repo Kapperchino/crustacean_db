@@ -1,0 +1,55 @@
+--- x/metacluster/include/metacluster/GetCluster.actor.h
++++ x/metacluster/include/metacluster/GetCluster.actor.h
+@@ -31,10 +31,14 @@
+ 
+ #include "metacluster/MetaclusterTypes.h"
+ 
++#ifdef CRUSTACEAN
++#include "CrustaceanClusters.h"
++#endif
+ #include "flow/actorcompiler.h" // has to be last include
+ 
+ namespace metacluster {
+ 
++#ifndef CRUSTACEAN
+ ACTOR template <class Transaction>
+ Future<Optional<DataClusterMetadata>> tryGetClusterTransaction(Transaction tr, ClusterName name) {
+ 	tr->setOption(FDBTransactionOptions::RAW_ACCESS);
+@@ -93,7 +97,37 @@
+ 
+ 	return metadata.get();
+ }
++#else
++template <class Transaction>
++Future<Optional<DataClusterMetadata>> tryGetClusterTransaction(Transaction tr, ClusterName name) {
++	return crustaceanCluster(toBackupTransaction(tr), name, CrustaceanTenancyManner::Within);
++}
+ 
++template <class DB>
++Future<Optional<DataClusterMetadata>> tryGetCluster(Reference<DB> db, ClusterName name) {
++	return crustaceanCluster(toBackupTransaction(db->createTransaction()), name, CrustaceanTenancyManner::Persistent);
++}
++
++inline Future<DataClusterMetadata> crustaceanKnownCluster(Future<Optional<DataClusterMetadata>> found) {
++	return map(found, [](const Optional<DataClusterMetadata>& found) {
++		if (!found.present()) {
++			throw cluster_not_found();
++		}
++		return found.get();
++	});
++}
++
++template <class Transaction>
++Future<DataClusterMetadata> getClusterTransaction(Transaction tr, ClusterNameRef name) {
++	return crustaceanKnownCluster(tryGetClusterTransaction(tr, name));
++}
++
++template <class DB>
++Future<DataClusterMetadata> getCluster(Reference<DB> db, ClusterName name) {
++	return crustaceanKnownCluster(tryGetCluster(db, name));
++}
++#endif
++
+ } // namespace metacluster
+ 
+ #include "flow/unactorcompiler.h"

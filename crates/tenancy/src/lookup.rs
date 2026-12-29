@@ -4,7 +4,7 @@ use crustacean_runtime::{fault::Fault, host::Operation};
 use crate::{
     book::{Book, Handle, Listed, Local, Named, Realm, Span},
     deed::Deed,
-    entry::{GroupEntry, TenantEntry},
+    entry::TenantEntry,
 };
 
 const PATIENT: [Privilege; 2] = [Privilege::ReadSystemKeys, Privilege::ReadLockAware];
@@ -43,11 +43,11 @@ pub async fn find_group<X: Deed, R: Realm>(
     look_up(transaction, |book: &Book<X, R>| book.known_group(name)).await
 }
 
-pub async fn list_groups<X: Deed>(
+pub async fn list_groups<X: Deed, R: Realm>(
     transaction: X,
     span: Span,
-) -> Result<Vec<Named<GroupEntry>>, Fault> {
-    look_up(transaction, |book: &Book<X, Local>| book.groups(&span)).await
+) -> Result<Vec<Named<R::Group>>, Fault> {
+    look_up(transaction, |book: &Book<X, R>| book.groups(&span)).await
 }
 
 pub async fn list_names<X: Deed>(transaction: X, span: Span) -> Result<Vec<Listed>, Fault> {

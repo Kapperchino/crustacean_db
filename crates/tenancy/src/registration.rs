@@ -1,4 +1,5 @@
 use bytes::Bytes;
+use crustacean_core::tuple::printable;
 use crustacean_runtime::fault::Fault;
 use crustacean_wire::{table, uid::Uid};
 
@@ -58,6 +59,22 @@ impl Registration {
         match self.kind {
             ClusterKind::Data => Self::of_management(self.metacluster_name, self.metacluster_id),
             ClusterKind::Standalone | ClusterKind::Management => self,
+        }
+    }
+
+    pub fn description(&self) -> String {
+        let metacluster = format!(
+            "metacluster name: {}, metacluster id: {}",
+            printable(&self.metacluster_name),
+            self.metacluster_id.abbreviated()
+        );
+        match self.kind {
+            ClusterKind::Management => metacluster,
+            ClusterKind::Standalone | ClusterKind::Data => format!(
+                "{metacluster}, data cluster name: {}, data cluster id: {}",
+                printable(&self.name),
+                self.id.abbreviated()
+            ),
         }
     }
 

@@ -48,6 +48,15 @@ impl LocalTime {
         Some(Self(epochs + fields.tm_gmtoff - zone.seconds_east))
     }
 
+    pub fn with_zone(text: &str, pattern: &CStr) -> Option<Self> {
+        let text = CString::new(text).ok()?;
+        let mut fields: tm = unsafe { MaybeUninit::zeroed().assume_init() };
+        let rest = unsafe { libc::strptime(text.as_ptr(), pattern.as_ptr(), &mut fields) };
+        let seconds_east = fields.tm_gmtoff;
+        let epochs = unsafe { libc::timegm(&mut fields) };
+        (!rest.is_null() && epochs != -1).then(|| Self(epochs - seconds_east))
+    }
+
     pub fn formatted(self, pattern: &CStr) -> Option<String> {
         let mut fields: tm = unsafe { MaybeUninit::zeroed().assume_init() };
         let mut text = [0_u8; LONGEST];

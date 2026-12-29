@@ -93,7 +93,7 @@ impl TryFrom<u32> for Operation {
 }
 
 impl Operation {
-    fn current(self, api_version: i32) -> Self {
+    pub fn current(self, api_version: i32) -> Self {
         match (self, api_version >= FIRST_API_WITH_NEW_OPERATIONS) {
             (Self::LegacyMin, true) => Self::Min,
             (Self::LegacyAnd, true) => Self::And,

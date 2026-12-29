@@ -1,13 +1,16 @@
 use bytes::Bytes;
-use crustacean_backup::database::{Database, Privilege};
+use crustacean_backup::database::{Database, Privilege, Row};
 use crustacean_core::{address::Address, key::KeyRange};
 use crustacean_management::{exclusion::Exclusion, quorum::Council};
 use crustacean_runtime::{fault::Fault, host::Operation};
 
 use crate::{
     draft::{Change, Draft},
+    health::{Extent, Health},
+    lineage::{Question, Sample},
     metrics::Shard,
     settings::{Named, Revision},
+    workers::Reply,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,6 +50,10 @@ pub trait Session: Clone + 'static {
     fn status(&self) -> Operation<Bytes>;
     fn deems_safe(&self, servers: &[Exclusion]) -> Operation<bool>;
     fn shards(&self, range: &KeyRange) -> Operation<Vec<Shard>>;
+    fn health(&self, extent: Extent) -> Operation<Option<Health>>;
+    fn workers(&self) -> Operation<Vec<Row>>;
+    fn knock(&self, listings: &[Bytes]) -> Operation<Vec<Reply>>;
+    fn lineage(&self, question: Question) -> Operation<Vec<Sample>>;
     fn settings(&self) -> Vec<Named>;
     fn revise(&self, revision: &Revision) -> Result<(), Fault>;
     fn address(&self, text: &[u8]) -> Result<Address, Fault>;

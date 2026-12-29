@@ -366,6 +366,75 @@ fn a_lock_reaches_both_sides() {
 }
 
 #[test]
+fn a_lock_already_held_changes_nothing() {
+    let country = Country::founded();
+    country
+        .create(wanted("a", None), Placement::Automatic)
+        .unwrap();
+    country.lock("a", Latch::ReadOnly, 4).unwrap();
+    let held = country.known("a").unwrap();
+    assert_eq!((held.latch, held.revision), (Latch::ReadOnly, 1));
+    country.lock("a", Latch::ReadOnly, 4).unwrap();
+    assert_eq!(country.known("a").unwrap(), held);
+    country.lock("a", Latch::Locked, 4).unwrap();
+    let tightened = country.known("a").unwrap();
+    assert_eq!((tightened.latch, tightened.revision), (Latch::Locked, 2));
+    assert_eq!(country.settled("a").unwrap().latch, Latch::Locked);
+}
+
+#[test]
+fn a_tenant_locked_by_another_stays_as_it_is() {
+    let country = Country::founded();
+    country
+        .create(wanted("a", None), Placement::Automatic)
+        .unwrap();
+    country.lock("a", Latch::ReadOnly, 4).unwrap();
+    let held = country.known("a").unwrap();
+    let refused = [Latch::ReadOnly, Latch::Locked, Latch::Unlocked]
+        .map(|latch| code(country.lock("a", latch, 5)));
+    assert_eq!(refused, [ErrorCode::TENANT_LOCKED; 3]);
+    assert_eq!(country.known("a").unwrap(), held);
+    assert_eq!(
+        code(country.lock("b", Latch::Locked, 4)),
+        ErrorCode::TENANT_NOT_FOUND
+    );
+}
+
+#[test]
+fn only_an_open_tenant_is_locked() {
+    let country = Country::founded();
+    country
+        .create(wanted("a", None), Placement::Automatic)
+        .unwrap();
+    let known = country.known("a").unwrap();
+    let closed = [
+        TenantState::Registering,
+        TenantState::Removing,
+        TenantState::Renaming,
+        TenantState::Failed,
+    ];
+    let refused = closed.map(|state| {
+        country.rewrite(&known.clone().in_state(state));
+        code(country.lock("a", Latch::Locked, 4))
+    });
+    assert_eq!(refused, [ErrorCode::INVALID_TENANT_STATE; 4]);
+    country.rewrite(&known.in_state(TenantState::UpdatingConfiguration));
+    country.lock("a", Latch::Locked, 4).unwrap();
+    assert_eq!(country.known("a").unwrap().state, TenantState::Ready);
+}
+
+#[test]
+fn a_silent_cluster_is_given_up_after_the_timeout() {
+    let country = Country::founded();
+    country.0.data().silence();
+    let refused = country.create(wanted("a", None), Placement::Automatic);
+    assert_eq!(code(refused), ErrorCode::TRANSACTION_TOO_OLD);
+    assert_eq!(country.0.fate().pauses(), [1.0, 10.0]);
+    assert_eq!(country.known("a"), None);
+    assert_eq!(country.tenants(), 0);
+}
+
+#[test]
 fn a_tenant_is_renamed_on_both_sides() {
     let country = Country::founded();
     country

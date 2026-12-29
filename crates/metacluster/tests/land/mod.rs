@@ -25,17 +25,15 @@ pub use shelf::{Draft, Fate, Shelf, done, id, text};
 pub const METACLUSTER: Uid = id(7);
 pub const EAST: Uid = id(8);
 
-#[derive(Default)]
-struct State {
+#[derive(Clone, Default)]
+pub struct Land {
     management: Shelf,
     data: Shelf,
-    standing: RefCell<Standing>,
-    opened: Cell<u32>,
+    standing: Rc<RefCell<Standing>>,
+    opened: Rc<Cell<u32>>,
+    ids: Rc<Cell<u64>>,
     fate: Fate,
 }
-
-#[derive(Clone, Default)]
-pub struct Land(Rc<State>);
 
 impl Land {
     pub fn founded() -> Self {
@@ -51,19 +49,27 @@ impl Land {
     }
 
     pub fn fate(&self) -> &Fate {
-        &self.0.fate
+        &self.fate
     }
 
     pub fn depart(&self) {
-        self.0.standing.take();
+        self.standing.take();
+    }
+
+    pub fn reversed(&self) -> Self {
+        Self {
+            management: self.data.clone(),
+            data: self.management.clone(),
+            ..self.clone()
+        }
     }
 
     pub fn management(&self) -> &Shelf {
-        &self.0.management
+        &self.management
     }
 
     pub fn data(&self) -> &Shelf {
-        &self.0.data
+        &self.data
     }
 
     pub fn store_cluster(&self, id: Uid, state: ClusterState) {
@@ -78,27 +84,27 @@ impl Land {
     }
 
     pub fn aim(&self, name: &'static str) {
-        self.0.standing.borrow_mut().cluster_name = Some(text(name));
+        self.standing.borrow_mut().cluster_name = Some(text(name));
     }
 
     pub fn tolerate(&self, state: ClusterState) {
-        self.0.standing.borrow_mut().tolerated.push(state);
+        self.standing.borrow_mut().tolerated.push(state);
     }
 
     pub fn refuse_commits(&self, count: u32) {
-        self.0.fate.refuse_commits(count);
+        self.fate.refuse_commits(count);
     }
 
     pub fn misbehave(&self, times: u32) {
-        self.0.fate.misbehave(times);
+        self.fate.misbehave(times);
     }
 
     pub fn opened(&self) -> u32 {
-        self.0.opened.get()
+        self.opened.get()
     }
 
     pub fn candour(&self) -> Vec<Candour> {
-        self.0.fate.candour()
+        self.fate.candour()
     }
 }
 
@@ -110,20 +116,20 @@ impl Office for Land {
             Side::Management => self.management(),
             Side::Data => self.data(),
         };
-        shelf.draft(&self.0.fate)
+        shelf.draft(&self.fate)
     }
 
     fn standing(&self) -> Result<Standing, Fault> {
-        Ok(self.0.standing.borrow().clone())
+        Ok(self.standing.borrow().clone())
     }
 
     fn keep(&self, standing: &Standing) {
-        self.0.standing.replace(standing.clone());
+        self.standing.replace(standing.clone());
     }
 
     fn open(&self) -> Operation<()> {
-        self.0.opened.set(self.0.opened.get() + 1);
-        self.0.standing.borrow_mut().link = Link::Open;
+        self.opened.set(self.opened.get() + 1);
+        self.standing.borrow_mut().link = Link::Open;
         done(Ok(()))
     }
 }
@@ -152,8 +158,24 @@ impl Territory for Land {
     fn neighbor(&self, _connection: &Bytes) -> Beside {
         Beside {
             shelf: self.data().clone(),
-            fate: self.0.fate.clone(),
+            fate: self.fate.clone(),
         }
+    }
+
+    fn adopt(&self, _neighbor: Beside) {
+        self.standing.borrow_mut().link = Link::Open;
+    }
+
+    fn apart(&self) -> Self {
+        Self {
+            standing: Rc::default(),
+            ..self.clone()
+        }
+    }
+
+    fn unique_id(&self) -> Uid {
+        self.ids.set(self.ids.get() + 1);
+        id(100 + self.ids.get())
     }
 }
 
@@ -161,6 +183,6 @@ impl Hosted for Land {
     type Host = Fate;
 
     fn host(&self) -> &Fate {
-        &self.0.fate
+        &self.fate
     }
 }

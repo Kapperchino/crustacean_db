@@ -76,6 +76,16 @@ CrustaceanKeyLimits crustaceanKeyLimits();
 CrustaceanAtomic crustaceanAdmittedAtomic(const CrustaceanWriter&, uint32_t operation, KeyRef key, ValueRef operand);
 void crustaceanAdmitSet(KeyRef key, ValueRef value, CrustaceanAddressing);
 KeyRangeRef crustaceanShortened(KeyRangeRef keys);
+size_t crustaceanLongestKey(KeyRef key, CrustaceanAddressing);
+
+extern "C" {
+uint32_t crustacean_admission_operation(uint32_t operation, int32_t apiVersion);
+size_t crustacean_version_ring_find(const void* ring,
+                                    int64_t (*held)(const void* ring, size_t place),
+                                    size_t newest,
+                                    size_t length,
+                                    int64_t version);
+}
 CrustaceanOwnGrant crustaceanOwnGranted(int option, const Optional<StringRef>& value, bool isUsed);
 CrustaceanNetworkGrant crustaceanNetworkGranted(int option,
                                                 const Optional<StringRef>& value,

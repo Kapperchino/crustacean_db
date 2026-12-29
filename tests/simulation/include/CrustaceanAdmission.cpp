@@ -18,6 +18,7 @@ CrustaceanOutcome crustacean_admission_set(CrustaceanKeyLimits,
                                            CrustaceanAddressing,
                                            CrustaceanKey key,
                                            CrustaceanKey value);
+size_t crustacean_admission_longest(CrustaceanKeyLimits, CrustaceanAddressing, CrustaceanKey key);
 CrustaceanKeyExtent crustacean_admission_shortened(CrustaceanKeyLimits, CrustaceanKey begin, CrustaceanKey end);
 CrustaceanOutcome crustacean_own_wish_granted(int32_t option, CrustaceanWishValue, int32_t isUsed, CrustaceanOwnGrant*);
 CrustaceanOutcome crustacean_environment_number(CrustaceanKey text, int64_t* number, bool* isReadable);
@@ -73,6 +74,10 @@ KeyRangeRef crustaceanShortened(KeyRangeRef keys) {
 	    crustacean_admission_shortened(crustaceanKeyLimits(), toCrustacean(keys.begin), toCrustacean(keys.end));
 	return extent.isPresent ? KeyRangeRef(keys.begin.substr(0, extent.begin), keys.end.substr(0, extent.end))
 	                        : KeyRangeRef();
+}
+
+size_t crustaceanLongestKey(KeyRef key, CrustaceanAddressing addressing) {
+	return crustacean_admission_longest(crustaceanKeyLimits(), addressing, toCrustacean(key));
 }
 
 CrustaceanOwnGrant crustaceanOwnGranted(int option, const Optional<StringRef>& value, bool isUsed) {

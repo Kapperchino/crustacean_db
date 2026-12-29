@@ -548,6 +548,12 @@ impl Delivery for Workers {
     }
 }
 
+#[exported]
+pub unsafe extern "C-unwind" fn crustacean_exclusion_parsed(text: Items<u8>) -> RawAddress {
+    let exclusion = Exclusion::parse(OFFICE.host(), unsafe { text.as_slice() });
+    exclusion.address().into()
+}
+
 struct Exclusions(BTreeSet<Exclusion>);
 
 impl Delivery for Exclusions {

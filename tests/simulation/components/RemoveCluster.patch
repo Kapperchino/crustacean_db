@@ -1,0 +1,43 @@
+--- x/metacluster/include/metacluster/RemoveCluster.actor.h
++++ x/metacluster/include/metacluster/RemoveCluster.actor.h
+@@ -34,12 +34,17 @@
+ #include "metacluster/MetaclusterOperationContext.actor.h"
+ #include "metacluster/MetaclusterTypes.h"
+ 
++#ifdef CRUSTACEAN
++#include "CrustaceanMembership.h"
++#include "CrustaceanMetaclusterLand.h"
++#endif
+ #include "flow/actorcompiler.h" // has to be last include
+ 
+ namespace metacluster {
+ 
+ FDB_BOOLEAN_PARAM(ForceRemove);
+ 
++#ifndef CRUSTACEAN
+ namespace internal {
+ template <class DB>
+ struct RemoveClusterImpl {
+@@ -400,6 +405,22 @@
+ 	return impl.dataClusterUpdated;
+ }
+ 
++#else
++template <class DB>
++Future<bool> removeCluster(Reference<DB> db,
++                           ClusterName name,
++                           ClusterType clusterType,
++                           ForceRemove forceRemove,
++                           double dataClusterTimeout = 0) {
++	return crustaceanRemoveCluster(new CrustaceanMetaclusterLand<DB>(db),
++	                               name,
++	                               clusterType == ClusterType::METACLUSTER_DATA ? CrustaceanVantage::Data
++	                                                                            : CrustaceanVantage::Management,
++	                               forceRemove ? CrustaceanRigor::Forced : CrustaceanRigor::Careful,
++	                               dataClusterTimeout);
++}
++#endif
++
+ } // namespace metacluster
+ 
+ #include "flow/unactorcompiler.h"

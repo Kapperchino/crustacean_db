@@ -1,0 +1,48 @@
+--- x/metacluster/include/metacluster/RestoreCluster.actor.h
++++ x/metacluster/include/metacluster/RestoreCluster.actor.h
+@@ -37,6 +37,10 @@
+ #include "metacluster/MetaclusterUtil.actor.h"
+ #include "metacluster/UpdateTenantGroups.actor.h"
+ 
++#ifdef CRUSTACEAN
++#include "CrustaceanMembership.h"
++#include "CrustaceanMetaclusterLand.h"
++#endif
+ #include "flow/actorcompiler.h" // has to be last include
+ 
+ namespace metacluster {
+@@ -46,6 +50,7 @@
+ FDB_BOOLEAN_PARAM(ForceJoin);
+ FDB_BOOLEAN_PARAM(ForceReuseTenantIdPrefix);
+ 
++#ifndef CRUSTACEAN
+ namespace internal {
+ template <class DB>
+ struct RestoreClusterImpl {
+@@ -1066,6 +1071,26 @@
+ 	wait(impl.run());
+ 	return Void();
+ }
++#else
++template <class DB>
++Future<Void> restoreCluster(Reference<DB> db,
++                            ClusterName name,
++                            ClusterConnectionString connectionString,
++                            ApplyManagementClusterUpdates applyManagementClusterUpdates,
++                            RestoreDryRun restoreDryRun,
++                            ForceJoin forceJoin,
++                            ForceReuseTenantIdPrefix forceReuseTenantIdPrefix,
++                            std::vector<std::string>* messages) {
++	const CrustaceanRestoreManner manner{
++		applyManagementClusterUpdates ? CrustaceanRestoreAuthority::ManagementCluster : CrustaceanRestoreAuthority::DataCluster,
++		restoreDryRun ? CrustaceanRestoreEffect::Rehearsed : CrustaceanRestoreEffect::Applied,
++		forceJoin ? CrustaceanRestoreInsistence::Forced : CrustaceanRestoreInsistence::Absent,
++		forceReuseTenantIdPrefix ? CrustaceanRestoreInsistence::Forced : CrustaceanRestoreInsistence::Absent
++	};
++	return crustaceanRestoreCluster(
++	    new CrustaceanMetaclusterLand<DB>(db), name, connectionString.toString(), manner, messages);
++}
++#endif
+ 
+ } // namespace metacluster
+ 

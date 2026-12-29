@@ -1,7 +1,10 @@
 use std::{ffi::c_void, ptr::NonNull};
 
 use bytes::Bytes;
-use crustacean_backup::database::{Privilege, Row};
+use crustacean_backup::{
+    database::{Privilege, Row},
+    wire::Reader as Unpacking,
+};
 use crustacean_core::{address::Address, error::ErrorCode, key::KeyRange, protocol::Direction};
 use crustacean_exported::exported;
 use crustacean_management::exclusion::Exclusion;
@@ -12,7 +15,9 @@ use crustacean_runtime::{
 use crustacean_special_keys::{
     atlas::{Atlas, Module as Shelf, Region, Source, Tenancy},
     draft::{Change, Draft, overlay},
+    health::{Aggregate, Batches, Extent, Health, LogHealth, StorageHealth, Strain},
     limits::Limits,
+    lineage::{Portion, Question, Sample, WaitState},
     metrics::Shard,
     module::{self, Module},
     page::{Edge, Page, Remainder},
@@ -20,14 +25,19 @@ use crustacean_special_keys::{
     refusal::Refusal,
     session::{Session, View},
     settings::{Named, Revision, Setting},
+    tenants::{self, Bounds, Petitioner},
+    workers::Reply,
     writing::{Attempt, Permission, Writer, Writing},
 };
+use crustacean_tenancy::creation::Limits as TenantLimits;
+use crustacean_wire::uid::Uid;
 use futures::{FutureExt, TryFutureExt, select_biased};
 
 use crate::{
     council::{COUNCIL, FlowConnection, FlowCouncil, RawConnection},
     database::{FlowDatabase, FlowTransaction, RawDatabase, RawRow, RawTransaction, scanned},
-    flow::{Delivery, Outcome, RawCompletion, RawOperation, finished, started},
+    flow::{Delivery, Outcome, RawCompletion, RawOperation, fetched, finished, started},
+    host::FlowHost,
     management::{OFFICE, Text, database},
     memory::{Collector, Items, Span, collected, decoded, flagged},
     warden::RawAddress,
@@ -106,6 +116,13 @@ struct RawNamed {
 }
 
 #[repr(C)]
+struct RawQuestion {
+    host: RawAddress,
+    states: [WaitState; 2],
+    moments: [i64; 2],
+}
+
+#[repr(C)]
 pub struct RawSelector {
     key: Items<u8>,
     offset: i32,
@@ -152,6 +169,10 @@ unsafe extern "C-unwind" {
     ) -> *mut RawOperation;
     fn crustacean_session_shards(session: *mut RawSession, span: Span) -> *mut RawOperation;
     fn crustacean_session_take_shards(found: *mut RawResult, shards: Collector<RawShard>);
+    fn crustacean_session_health(session: *mut RawSession, extent: Extent) -> *mut RawOperation;
+    fn crustacean_session_workers(session: *mut RawSession) -> *mut RawOperation;
+    fn crustacean_session_knock(listings: Items<Items<u8>>) -> *mut RawOperation;
+    fn crustacean_session_lineage(question: RawQuestion) -> *mut RawOperation;
     fn crustacean_session_settings(session: *mut RawSession, settings: Collector<RawNamed>);
     fn crustacean_session_revise(
         session: *mut RawSession,
@@ -230,6 +251,89 @@ impl From<RawNamed> for Configured {
             setting,
         })
     }
+}
+
+fn numbers<const N: usize>(reader: &mut Unpacking<'_>) -> Result<[i64; N], Fault> {
+    let mut numbers = [0; N];
+    for number in &mut numbers {
+        *number = reader.u64()? as i64;
+    }
+    Ok(numbers)
+}
+
+fn identity(reader: &mut Unpacking<'_>) -> Result<Uid, Fault> {
+    Ok(Uid {
+        first: reader.u64()?,
+        second: reader.u64()?,
+    })
+}
+
+fn listed<'a, T>(
+    reader: &mut Unpacking<'a>,
+    item: impl Fn(&mut Unpacking<'a>) -> Result<T, Fault>,
+) -> Result<Vec<T>, Fault> {
+    let count = reader.i32()?;
+    (0..count).map(|_| item(reader)).collect()
+}
+
+fn health(packed: &[u8]) -> Result<Health, Fault> {
+    let mut reader = Unpacking::new(packed);
+    let batches = flagged(reader.i32()?, Batches::Limited, Batches::Unlimited);
+    let rate_limit = f64::from_bits(reader.u64()?);
+    let [
+        worst_lag,
+        limiting_lag,
+        worst_queue,
+        limiting_queue,
+        worst_log_queue,
+    ] = numbers(&mut reader)?;
+    let logs = listed(&mut reader, |reader| {
+        let id = identity(reader)?;
+        let [queue] = numbers(reader)?;
+        Ok(LogHealth { id, queue })
+    })?;
+    let storages = listed(&mut reader, |reader| {
+        let id = identity(reader)?;
+        let [durability_lag, queue] = numbers(reader)?;
+        Ok(StorageHealth {
+            id,
+            durability_lag,
+            queue,
+            processor_usage: f64::from_bits(reader.u64()?),
+            disk_usage: f64::from_bits(reader.u64()?),
+        })
+    })?;
+    Ok(Health {
+        aggregate: Aggregate {
+            batches,
+            rate_limit,
+            durability_lag: Strain {
+                worst: worst_lag,
+                limiting: limiting_lag,
+            },
+            storage_queue: Strain {
+                worst: worst_queue,
+                limiting: limiting_queue,
+            },
+            worst_log_queue,
+        },
+        logs,
+        storages,
+    })
+}
+
+fn samples(packed: &[u8]) -> Result<Vec<Sample>, Fault> {
+    listed(&mut Unpacking::new(packed), |reader| {
+        Ok(Sample {
+            moment: f64::from_bits(reader.u64()?),
+            portions: listed(reader, |reader| {
+                let state = WaitState::of_number(reader.i32()?)
+                    .ok_or_else(|| Fault::violated("a sampled actor waits in a known way"))?;
+                let packed = Bytes::copy_from_slice(reader.text()?);
+                Ok(Portion { state, packed })
+            })?,
+        })
+    })
 }
 
 fn only(texts: Vec<Text>) -> Option<Bytes> {
@@ -313,6 +417,38 @@ impl Session for FlowSession {
                 });
                 shards.into_iter().map(|Counted(shard)| shard).collect()
             })
+            .boxed_local()
+    }
+    fn health(&self, extent: Extent) -> Operation<Option<Health>> {
+        fetched(unsafe { crustacean_session_health(self.raw(), extent) })
+            .map(|packed| {
+                let packed = Some(packed?).filter(|packed| !packed.is_empty());
+                packed.map(|packed| health(&packed)).transpose()
+            })
+            .boxed_local()
+    }
+    fn workers(&self) -> Operation<Vec<Row>> {
+        scanned(unsafe { crustacean_session_workers(self.raw()) })
+            .map_ok(|rows| rows.every())
+            .boxed_local()
+    }
+    fn knock(&self, listings: &[Bytes]) -> Operation<Vec<Reply>> {
+        let listings: Vec<Items<u8>> = listings.iter().map(|text| text[..].into()).collect();
+        fetched(unsafe { crustacean_session_knock(Items::from(&listings[..])) })
+            .map_ok(|replies| {
+                let reply = |reply| flagged(i32::from(reply), Reply::Received, Reply::Missing);
+                replies.into_iter().map(reply).collect()
+            })
+            .boxed_local()
+    }
+    fn lineage(&self, question: Question) -> Operation<Vec<Sample>> {
+        let question = RawQuestion {
+            host: RawAddress::from(question.host),
+            states: question.states,
+            moments: question.moments,
+        };
+        fetched(unsafe { crustacean_session_lineage(question) })
+            .map(|packed| samples(&packed?))
             .boxed_local()
     }
     fn settings(&self) -> Vec<Named> {
@@ -615,6 +751,55 @@ pub unsafe extern "C-unwind" fn crustacean_special_module_commit(
     completion: RawCompletion,
 ) -> u64 {
     completion.run(module::commit(module, FlowSession::received(session)).map_ok(Judged))
+}
+
+#[derive(Clone)]
+struct FlowPetitioner(FlowSession);
+
+impl Hosted for FlowPetitioner {
+    type Host = FlowHost;
+
+    fn host(&self) -> &FlowHost {
+        OFFICE.host()
+    }
+}
+
+impl Petitioner for FlowPetitioner {
+    fn complain(&self, refusal: &[u8]) {
+        self.0.complain(refusal);
+    }
+}
+
+#[exported]
+pub unsafe extern "C-unwind" fn crustacean_special_tenants_read(
+    session: *mut RawSession,
+    span: Span,
+    rows: i32,
+    completion: RawCompletion,
+) -> u64 {
+    let transaction = FlowSession::received(session).transaction();
+    let range = unsafe { span.to_range() };
+    let read = tenants::read(transaction, range, rows as usize);
+    completion.run(read.map_ok(Delivered::from))
+}
+
+#[exported]
+pub unsafe extern "C-unwind" fn crustacean_special_tenants_commit(
+    session: *mut RawSession,
+    span: Span,
+    limits: TenantLimits,
+    most_removed: i32,
+    completion: RawCompletion,
+) -> u64 {
+    let session = FlowSession::received(session);
+    let drafts = session.drafts(&unsafe { span.to_range() });
+    let bounds = Bounds {
+        tenants: limits,
+        most_removed: most_removed as usize,
+    };
+    let petitioner = FlowPetitioner(session);
+    let committed = tenants::commit(petitioner, session.transaction(), drafts, bounds);
+    completion.run(committed.map_ok(|()| Judged(None)))
 }
 
 #[exported]

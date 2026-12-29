@@ -1,0 +1,32 @@
+--- x/metacluster/include/metacluster/DecommissionMetacluster.actor.h
++++ x/metacluster/include/metacluster/DecommissionMetacluster.actor.h
+@@ -32,10 +32,15 @@
+ #include "metacluster/MetaclusterInternal.actor.h"
+ #include "metacluster/MetaclusterTypes.h"
+ 
++#ifdef CRUSTACEAN
++#include "CrustaceanMembership.h"
++#include "CrustaceanMetaclusterLand.h"
++#endif
+ #include "flow/actorcompiler.h" // has to be last include
+ 
+ namespace metacluster {
+ 
++#ifndef CRUSTACEAN
+ ACTOR template <class DB>
+ Future<Void> decommissionMetacluster(Reference<DB> db) {
+ 	state Reference<typename DB::TransactionT> tr = db->createTransaction();
+@@ -76,6 +81,13 @@
+ 	return Void();
+ }
+ 
++#else
++template <class DB>
++Future<Void> decommissionMetacluster(Reference<DB> db) {
++	return crustaceanDecommissionMetacluster(new CrustaceanMetaclusterLand<DB>(db));
++}
++#endif
++
+ } // namespace metacluster
+ 
+ #include "flow/unactorcompiler.h"

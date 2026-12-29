@@ -1,0 +1,39 @@
+--- x/metacluster/include/metacluster/CreateMetacluster.actor.h
++++ x/metacluster/include/metacluster/CreateMetacluster.actor.h
+@@ -33,8 +33,13 @@
+ #include "metacluster/MetaclusterInternal.actor.h"
+ #include "metacluster/MetaclusterTypes.h"
+ 
++#ifdef CRUSTACEAN
++#include "CrustaceanMembership.h"
++#include "CrustaceanMetaclusterLand.h"
++#endif
+ #include "flow/actorcompiler.h" // has to be last include
+ 
++#ifndef CRUSTACEAN
+ namespace metacluster::internal {
+ 
+ ACTOR template <class Transaction>
+@@ -115,6 +120,21 @@
+ 	return Optional<std::string>();
+ }
+ } // namespace metacluster
++#else
++namespace metacluster {
++template <class DB>
++Future<Optional<std::string>> createMetacluster(Reference<DB> db,
++                                                ClusterName name,
++                                                int64_t tenantIdPrefix,
++                                                bool enableTenantModeCheck) {
++	return crustaceanCreateMetacluster(new CrustaceanMetaclusterLand<DB>(db),
++	                                   name,
++	                                   tenantIdPrefix,
++	                                   enableTenantModeCheck ? CrustaceanModeCheck::Required
++	                                                         : CrustaceanModeCheck::Omitted);
++}
++} // namespace metacluster
++#endif
+ 
+ #include "flow/unactorcompiler.h"
+ #endif
+\ No newline at end of file

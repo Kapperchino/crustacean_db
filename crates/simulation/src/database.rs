@@ -13,13 +13,18 @@ use crustacean_core::{
     version::Version,
 };
 use crustacean_management::idempotency::Estimating;
-use crustacean_runtime::{fault::Fault, host::Operation};
+use crustacean_runtime::{
+    event::{Event, Reporter},
+    fault::Fault,
+    host::{Host, Operation},
+};
 use crustacean_telemetry::logbook::Appending;
 use crustacean_tenancy::deed::{Candour, Deed, Deferred};
 use futures::{FutureExt, TryFutureExt};
 
 use crate::{
     flow::{Outcome, RawOperation, fetched, finished, sought, started},
+    host::FlowHost,
     memory::{Items, Span},
 };
 
@@ -27,6 +32,7 @@ pub type RawDatabase = c_void;
 pub type RawTransaction = c_void;
 type RawRows = c_void;
 type RawDeferred = c_void;
+type RawDeferredRows = c_void;
 
 #[repr(C)]
 pub struct RawRow {
@@ -213,6 +219,13 @@ unsafe extern "C-unwind" {
     ) -> *mut RawDeferred;
     fn crustacean_deferred_claim(deferred: *mut RawDeferred) -> *mut RawOperation;
     fn crustacean_deferred_drop(deferred: *mut RawDeferred);
+    fn crustacean_transaction_defer_rows(
+        transaction: *mut RawTransaction,
+        span: Span,
+        rows: i32,
+    ) -> *mut RawDeferredRows;
+    fn crustacean_deferred_rows_claim(deferred: *mut RawDeferredRows) -> *mut RawOperation;
+    fn crustacean_deferred_rows_drop(deferred: *mut RawDeferredRows);
     fn crustacean_transaction_committed_version(transaction: *mut RawTransaction) -> i64;
     fn crustacean_transaction_recover(
         transaction: *mut RawTransaction,
@@ -324,10 +337,40 @@ impl Drop for Unclaimed {
     }
 }
 
+struct UnclaimedRows(*mut RawDeferredRows);
+
+impl UnclaimedRows {
+    fn claim(self) -> Operation<Rows> {
+        scanned(unsafe { crustacean_deferred_rows_claim(self.0) })
+    }
+}
+
+impl Drop for UnclaimedRows {
+    fn drop(&mut self) {
+        unsafe { crustacean_deferred_rows_drop(self.0) };
+    }
+}
+
 impl Deed for FlowTransaction {
+    fn span(&self, begin: Bytes, end: Bytes) -> Result<KeyRange, Fault> {
+        KeyRange::new(begin.clone(), end.clone()).map_err(|code| {
+            let inverted = Event::info(c"InvertedRange").by(Reporter::Nobody);
+            let inverted = inverted.detail(c"Begin", &begin).detail(c"End", &end);
+            FlowHost { id: [0; 2] }.report(inverted);
+            Fault::genuine(code)
+        })
+    }
+
     fn defer(&self, key: &[u8]) -> Deferred<Option<Bytes>> {
         let deferred = unsafe { crustacean_transaction_defer(self.raw(), key.into()) };
         let unclaimed = Unclaimed(deferred);
+        Box::new(move || unclaimed.claim())
+    }
+
+    fn defer_rows(&self, range: &KeyRange, rows: usize) -> Deferred<Rows> {
+        let deferred =
+            unsafe { crustacean_transaction_defer_rows(self.raw(), range.into(), rows as i32) };
+        let unclaimed = UnclaimedRows(deferred);
         Box::new(move || unclaimed.claim())
     }
 

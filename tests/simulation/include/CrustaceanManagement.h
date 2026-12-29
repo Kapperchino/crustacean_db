@@ -218,6 +218,7 @@ Future<T> crustaceanExcludedPlaces(Start start,
 }
 
 AddressExclusion toExclusion(const CrustaceanAddress&);
+extern "C" CrustaceanAddress crustacean_exclusion_parsed(CrustaceanKey text);
 NetworkAddress toNetworkAddress(const CrustaceanAddress&);
 
 void crustaceanKeepSetting(void* settings, CrustaceanManagementSetting);

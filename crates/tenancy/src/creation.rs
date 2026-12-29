@@ -1,7 +1,7 @@
 use std::cell::{Cell, RefCell};
 
 use crustacean_backup::database::{Privilege, persevere};
-use crustacean_core::{error::ErrorCode, key::KeyRange};
+use crustacean_core::{error::ErrorCode, key::KeyRange, tuple};
 use crustacean_runtime::{
     event::{Event, Severity},
     eventual::Eventual,
@@ -70,6 +70,32 @@ enum Numbering {
 enum Scrutiny {
     Due,
     Settled,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IdPrefix(i64);
+
+impl IdPrefix {
+    const LARGEST: i64 = i16::MAX as i64;
+
+    pub fn new(prefix: i64) -> Result<Self, Fault> {
+        (0..=Self::LARGEST)
+            .contains(&prefix)
+            .then_some(Self(prefix))
+            .ok_or_else(|| Fault::violated("a tenant id prefix has fifteen bits"))
+    }
+
+    pub fn of_id(id: i64) -> Self {
+        Self(id >> PREFIX_SHIFT)
+    }
+
+    pub fn number(self) -> i64 {
+        self.0
+    }
+
+    pub fn write<X: Deed>(self, transaction: &X) -> Result<(), Fault> {
+        transaction.set(ID_PREFIX, &tuple::of_integer(self.0))
+    }
 }
 
 pub fn first_id(prefix: i64) -> i64 {

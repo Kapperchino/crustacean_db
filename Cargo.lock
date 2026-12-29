@@ -548,6 +548,7 @@ dependencies = [
  "crustacean-ratekeeper",
  "crustacean-runtime",
  "futures",
+ "libc",
 ]
 
 [[package]]
@@ -726,12 +727,15 @@ dependencies = [
 name = "crustacean-special-keys"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "bytes",
  "crustacean-backup",
  "crustacean-core",
  "crustacean-encryption",
  "crustacean-management",
  "crustacean-runtime",
+ "crustacean-tenancy",
+ "crustacean-wire",
  "futures",
 ]
 

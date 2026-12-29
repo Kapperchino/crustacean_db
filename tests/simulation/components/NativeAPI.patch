@@ -1,11 +1,13 @@
 --- x/fdbclient/NativeAPI.actor.cpp
 +++ x/fdbclient/NativeAPI.actor.cpp
-@@ -110,7 +110,43 @@
+@@ -110,8 +110,47 @@
  #else
  #include <time.h>
  #endif
 +#ifdef CRUSTACEAN
 +#include "CrustaceanNativeClient.h"
++#include "CrustaceanAdmission.h"
++#include "CrustaceanClientSettings.h"
 +#include "CrustaceanIncoming.h"
 +#include "CrustaceanBlobRanges.h"
 +#include "CrustaceanDepartures.h"
@@ -15,6 +17,7 @@
 +#include "CrustaceanRangeStream.h"
 +#include "CrustaceanProfiling.h"
 +#include "CrustaceanReadVersions.h"
++#include "CrustaceanSpecialKeys.h"
 +#include "CrustaceanSpecialRegistry.h"
 +#include "CrustaceanTwins.h"
 +#include "CrustaceanRounds.h"
@@ -36,34 +39,32 @@
 +struct DatabaseContext::LocationCache {
 +	int size() const { return ranges.size(); }
 +	void clear() { ranges.insert(allKeys, Reference<LocationInfo>()); }
-+
+ 
 +	CoalescedKeyRangeMap<Reference<LocationInfo>> ranges;
 +	std::unordered_map<Endpoint, EndpointFailureInfo> failedEndpoints;
 +};
 +#endif
- 
++
  template class RequestStream<OpenDatabaseRequest, false>;
  template struct NetNotifiedQueue<OpenDatabaseRequest, false>;
-@@ -361,9 +397,18 @@
+ 
+@@ -361,6 +400,15 @@
  }
  
  void DatabaseContext::updateCachedReadVersion(double t, Version v) {
 +#ifdef CRUSTACEAN
- 	if (sharedStatePtr) {
- 		return updateCachedReadVersionShared(t, v, sharedStatePtr);
- 	}
++	if (sharedStatePtr) {
++		return updateCachedReadVersionShared(t, v, sharedStatePtr);
++	}
 +	CrustaceanKnownVersion known{ cachedReadVersion, lastGrvTime };
 +	crustacean_known_version_learn(&known, v, t);
 +	cachedReadVersion = known.version;
 +	lastGrvTime = known.confirmed;
 +#else
-+	if (sharedStatePtr) {
-+		return updateCachedReadVersionShared(t, v, sharedStatePtr);
-+	}
- 	if (v >= cachedReadVersion) {
- 		//TraceEvent(SevDebug, "CachedReadVersionUpdate")
- 		//    .detail("Version", v)
-@@ -379,6 +424,7 @@
+ 	if (sharedStatePtr) {
+ 		return updateCachedReadVersionShared(t, v, sharedStatePtr);
+ 	}
+@@ -379,6 +427,7 @@
  			lastGrvTime = t;
  		}
  	}
@@ -71,7 +72,7 @@
  }
  
  Version DatabaseContext::getCachedReadVersion() {
-@@ -607,6 +653,54 @@
+@@ -607,6 +656,54 @@
  	}
  }
  
@@ -126,7 +127,7 @@
  ACTOR Future<Void> tssLogger(DatabaseContext* cx) {
  	state double lastLogged = 0;
  	loop {
-@@ -650,7 +744,102 @@
+@@ -650,7 +747,102 @@
  		lastLogged = now();
  	}
  }
@@ -229,7 +230,7 @@
  ACTOR Future<Void> databaseLogger(DatabaseContext* cx) {
  	state double lastLogged = 0;
  	loop {
-@@ -669,7 +858,7 @@
+@@ -669,7 +861,7 @@
  
  			cx->cc.logToTraceEvent(ev);
  
@@ -238,7 +239,7 @@
  			ev.detail("MeanLatency", cx->latencies.mean())
  			    .detail("MedianLatency", cx->latencies.median())
  			    .detail("Latency90", cx->latencies.percentile(0.90))
-@@ -690,7 +879,7 @@
+@@ -690,7 +882,7 @@
  			    .detail("MeanBytesPerCommit", cx->bytesPerCommit.mean())
  			    .detail("MedianBytesPerCommit", cx->bytesPerCommit.median())
  			    .detail("MaxBytesPerCommit", cx->bytesPerCommit.max())
@@ -247,7 +248,7 @@
  		}
  
  		if (cx->usedAnyChangeFeeds && logTraces) {
-@@ -740,12 +929,14 @@
+@@ -740,12 +932,14 @@
  		lastLogged = now();
  	}
  }
@@ -262,7 +263,7 @@
  ACTOR static Future<Void> transactionInfoCommitActor(Transaction* tr, std::vector<TrInfoChunk>* chunks) {
  	state const Key clientLatencyAtomicCtr = CLIENT_LATENCY_INFO_CTR_PREFIX.withPrefix(fdbClientInfoPrefixRange.begin);
  	state int retryCount = 0;
-@@ -772,7 +963,9 @@
+@@ -772,7 +966,9 @@
  		}
  	}
  }
@@ -272,7 +273,7 @@
  ACTOR static Future<Void> delExcessClntTxnEntriesActor(Transaction* tr, int64_t clientTxInfoSizeLimit) {
  	state const Key clientLatencyName = CLIENT_LATENCY_INFO_PREFIX.withPrefix(fdbClientInfoPrefixRange.begin);
  	state const Key clientLatencyAtomicCtr = CLIENT_LATENCY_INFO_CTR_PREFIX.withPrefix(fdbClientInfoPrefixRange.begin);
-@@ -821,6 +1014,7 @@
+@@ -821,6 +1017,7 @@
  		}
  	}
  }
@@ -280,7 +281,7 @@
  
  // Delref and addref self to give self a chance to get destroyed.
  ACTOR static Future<Void> refreshTransaction(DatabaseContext* self, Transaction* tr) {
-@@ -833,6 +1027,115 @@
+@@ -833,6 +1030,115 @@
  // The reason for getting a pointer to DatabaseContext instead of a reference counted object is because reference
  // counting will increment reference count for DatabaseContext which holds the future of this actor. This creates a
  // cyclic reference and hence this actor and Database object will not be destroyed at all.
@@ -396,7 +397,7 @@
  ACTOR static Future<Void> clientStatusUpdateActor(DatabaseContext* cx) {
  	state const std::string clientLatencyName =
  	    CLIENT_LATENCY_INFO_PREFIX.withPrefix(fdbClientInfoPrefixRange.begin).toString();
-@@ -938,6 +1241,7 @@
+@@ -938,6 +1244,7 @@
  		}
  	}
  }
@@ -404,7 +405,7 @@
  
  ACTOR Future<Void> assertFailure(GrvProxyInterface remote, Future<ErrorOr<GetReadVersionReply>> reply) {
  	try {
-@@ -984,7 +1288,54 @@
+@@ -984,7 +1291,54 @@
  	}
  	return waitForAll(replies);
  }
@@ -459,7 +460,7 @@
  ACTOR static Future<Void> monitorClientDBInfoChange(DatabaseContext* cx,
                                                      Reference<AsyncVar<ClientDBInfo> const> clientDBInfo,
                                                      AsyncTrigger* proxiesChangeTrigger) {
-@@ -1024,12 +1375,32 @@
+@@ -1024,12 +1378,32 @@
  		}
  	}
  }
@@ -493,7 +494,7 @@
  	for (auto iter = ranges.begin(); iter != ranges.end(); ++iter) {
  		if (iter->value() && iter->value()->hasCaches) {
  			auto& val = iter->value();
-@@ -1047,6 +1418,7 @@
+@@ -1047,6 +1421,7 @@
  			iter->value() = makeReference<LocationInfo>(interfaces, true);
  		}
  	}
@@ -501,7 +502,7 @@
  }
  
  Reference<LocationInfo> addCaches(const Reference<LocationInfo>& loc,
-@@ -1060,6 +1432,106 @@
+@@ -1060,6 +1435,106 @@
  	return makeReference<LocationInfo>(interfaces, true);
  }
  
@@ -608,7 +609,7 @@
  ACTOR Future<Void> updateCachedRanges(DatabaseContext* self, std::map<UID, StorageServerInterface>* cacheServers) {
  	state Transaction tr;
  	state Value trueValue = storageCacheValue(std::vector<uint16_t>{ 0 });
-@@ -1095,7 +1567,7 @@
+@@ -1095,7 +1570,7 @@
  						currCached = false;
  						end = kv.key.substr(storageCacheKeys.begin.size());
  						KeyRangeRef cachedRange{ begin, end };
@@ -617,7 +618,7 @@
  						KeyRef containedRangesBegin, containedRangesEnd, prevKey;
  						if (!ranges.empty()) {
  							containedRangesBegin = ranges.begin().range().begin;
-@@ -1106,21 +1578,21 @@
+@@ -1106,21 +1581,21 @@
  								iter->value() = addCaches(iter->value(), cacheInterfaces);
  							}
  						}
@@ -644,7 +645,7 @@
  							                           addCaches(iter->value(), cacheInterfaces));
  						}
  					}
-@@ -1136,10 +1608,69 @@
+@@ -1136,10 +1611,69 @@
  		throw;
  	}
  }
@@ -714,7 +715,7 @@
  ACTOR Future<Void> monitorCacheList(DatabaseContext* self) {
  	state Transaction tr;
  	state std::map<UID, StorageServerInterface> cacheServerMap;
-@@ -1193,7 +1724,75 @@
+@@ -1193,7 +1727,75 @@
  		throw;
  	}
  }
@@ -790,7 +791,7 @@
  ACTOR static Future<Void> handleTssMismatches(DatabaseContext* cx) {
  	state Reference<ReadYourWritesTransaction> tr;
  	state KeyBackedMap<UID, UID> tssMapDB = KeyBackedMap<UID, UID>(tssMappingKeys.begin);
-@@ -1260,7 +1859,65 @@
+@@ -1260,7 +1862,65 @@
  		}
  	}
  }
@@ -821,7 +822,7 @@
 +		tr.setOption(FDBTransactionOptions::SKIP_GRV_CACHE);
 +		return success(tr.getReadVersion());
 +	}
-+
+ 
 +	void renewed(double asked, double grvDelay) override {
 +		cx->lastProxyRequestTime = asked;
 +		TraceEvent(SevDebug, "BackgroundGrvUpdaterSuccess")
@@ -830,7 +831,7 @@
 +		    .detail("CachedTime", cx->getLastGrvTime());
 +		backoff = Backoff();
 +	}
- 
++
 +	void lament(const Error& error) override {
 +		TraceEvent(SevInfo, "BackgroundGrvUpdaterTxnError").errorUnsuppressed(error);
 +	}
@@ -856,7 +857,7 @@
  ACTOR static Future<Void> backgroundGrvUpdater(DatabaseContext* cx) {
  	state Transaction tr;
  	state double grvDelay = 0.001;
-@@ -1310,7 +1967,56 @@
+@@ -1310,7 +1970,56 @@
  		throw;
  	}
  }
@@ -913,7 +914,7 @@
  ACTOR static Future<HealthMetrics> getHealthMetricsActor(DatabaseContext* cx, bool detailed, bool sendDetailedRequest) {
  	loop {
  		choose {
-@@ -1333,6 +2039,7 @@
+@@ -1333,6 +2042,7 @@
  		}
  	}
  }
@@ -921,7 +922,34 @@
  
  Future<HealthMetrics> DatabaseContext::getHealthMetrics(bool detailed = false) {
  	if (now() - healthMetricsLastUpdated < CLIENT_KNOBS->AGGREGATE_HEALTH_METRICS_MAX_STALENESS) {
-@@ -1505,7 +2212,122 @@
+@@ -1411,6 +2121,7 @@
+ 	                             GetRangeLimits limitsHint) const override;
+ };
+ 
++#ifndef CRUSTACEAN
+ static RangeResult healthMetricsToKVPairs(const HealthMetrics& metrics, KeyRangeRef kr) {
+ 	RangeResult result;
+ 	if (CLIENT_BUGGIFY)
+@@ -1487,12 +2198,18 @@
+ 	return healthMetricsToKVPairs(metrics, kr);
+ }
+ 
++#endif
++
+ HealthMetricsRangeImpl::HealthMetricsRangeImpl(KeyRangeRef kr) : SpecialKeyRangeAsyncImpl(kr) {}
+ 
+ Future<RangeResult> HealthMetricsRangeImpl::getRange(ReadYourWritesTransaction* ryw,
+                                                      KeyRangeRef kr,
+                                                      GetRangeLimits limitsHint) const {
++#ifdef CRUSTACEAN
++	return crustaceanModuleRange(CrustaceanSpecialModule::Health, ryw, kr);
++#else
+ 	return healthMetricsGetRangeActor(ryw, kr);
++#endif
+ }
+ 
+ ACTOR Future<UID> getClusterId(Database db) {
+@@ -1505,7 +2222,122 @@
  void DatabaseContext::initializeSpecialCounters() {
  	specialCounter(cc, "OutstandingWatches", [this] { return outstandingWatches; });
  	specialCounter(cc, "WatchMapSize", [this] { return watchMap.size(); });
@@ -1044,7 +1072,7 @@
  
  DatabaseContext::DatabaseContext(Reference<AsyncVar<Reference<IClusterConnectionRecord>>> connectionRecord,
                                   Reference<AsyncVar<ClientDBInfo>> clientInfo,
-@@ -1581,6 +2403,7 @@
+@@ -1581,6 +2413,7 @@
  	metadataVersionCache.resize(CLIENT_KNOBS->METADATA_VERSION_CACHE_SIZE);
  	maxOutstandingWatches = CLIENT_KNOBS->DEFAULT_MAX_OUTSTANDING_WATCHES;
  
@@ -1052,7 +1080,7 @@
  	snapshotRywEnabled = apiVersion.hasSnapshotRYW() ? 1 : 0;
  
  	logger = databaseLogger(this) && tssLogger(this);
-@@ -1598,6 +2421,11 @@
+@@ -1598,6 +2431,11 @@
  	smoothMidShardSize.reset(CLIENT_KNOBS->INIT_MID_SHARD_BYTES);
  	globalConfig = std::make_unique<GlobalConfig>(this);
  
@@ -1064,7 +1092,7 @@
  	if (apiVersion.version() >= 700) {
  		registerSpecialKeysImpl(SpecialKeySpace::MODULE::ERRORMSG,
  		                        SpecialKeySpace::IMPLTYPE::READONLY,
-@@ -1816,6 +2644,7 @@
+@@ -1816,6 +2654,7 @@
  		    SpecialKeySpace::IMPLTYPE::READWRITE,
  		    std::make_unique<TenantRangeImpl>(SpecialKeySpace::getManagementApiCommandRange("tenant")));
  	}
@@ -1072,7 +1100,7 @@
  	throttleExpirer = recurring([this]() { expireThrottles(); }, CLIENT_KNOBS->TAG_THROTTLE_EXPIRATION_INTERVAL);
  
  	if (BUGGIFY) {
-@@ -1871,6 +2700,7 @@
+@@ -1871,6 +2710,7 @@
      mutationsPerCommit(), bytesPerCommit(), sharedStatePtr(nullptr), transactionTracingSample(false),
      smoothMidShardSize(CLIENT_KNOBS->SHARD_STAT_SMOOTH_AMOUNT),
      connectToDatabaseEventCacheHolder(format("ConnectToDatabase/%s", dbId.toString().c_str())), outstandingWatches(0) {
@@ -1080,7 +1108,7 @@
  	initializeSpecialCounters();
  }
  
-@@ -1911,7 +2741,7 @@
+@@ -1911,7 +2751,7 @@
  	for (auto it = server_interf.begin(); it != server_interf.end(); it = server_interf.erase(it))
  		it->second->notifyContextDestroyed();
  	ASSERT_ABORT(server_interf.empty());
@@ -1089,20 +1117,18 @@
  	for (auto& it : notAtLatestChangeFeeds) {
  		it.second->context = nullptr;
  	}
-@@ -1920,8 +2750,54 @@
- 	}
- 
+@@ -1922,9 +2762,55 @@
  	TraceEvent("DatabaseContextDestructed", dbId).backtrace();
-+}
-+
+ }
+ 
 +#ifdef CRUSTACEAN
 +static KeyRef prefixOf(const TenantInfo& tenant) {
 +	return tenant.hasTenant() ? KeyRef(tenant.prefix.get()) : KeyRef();
 +}
 +
-+Optional<KeyRangeLocationInfo> DatabaseContext::getCachedLocation(const TenantInfo& tenant,
-+                                                                  const KeyRef& key,
-+                                                                  Reverse isBackward) {
+ Optional<KeyRangeLocationInfo> DatabaseContext::getCachedLocation(const TenantInfo& tenant,
+                                                                   const KeyRef& key,
+                                                                   Reverse isBackward) {
 +	return locations->find(prefixOf(tenant), key, isBackward);
 +}
 +
@@ -1131,8 +1157,8 @@
 +	}
 +	locations->insert(absoluteKeys, loc);
 +	return loc;
- }
- 
++}
++
 +void DatabaseContext::invalidateCache(const Optional<KeyRef>& tenantPrefix, const KeyRef& key, Reverse isBackward) {
 +	locations->forget(tenantPrefix.orDefault(KeyRef()), key, isBackward);
 +}
@@ -1141,10 +1167,13 @@
 +	locations->forget(tenantPrefix.orDefault(KeyRef()), keys);
 +}
 +#else
- Optional<KeyRangeLocationInfo> DatabaseContext::getCachedLocation(const TenantInfo& tenant,
-                                                                   const KeyRef& key,
-                                                                   Reverse isBackward) {
-@@ -1933,7 +2809,7 @@
++Optional<KeyRangeLocationInfo> DatabaseContext::getCachedLocation(const TenantInfo& tenant,
++                                                                  const KeyRef& key,
++                                                                  Reverse isBackward) {
+ 	Arena arena;
+ 	KeyRef resolvedKey = key;
+ 
+@@ -1933,7 +2819,7 @@
  	}
  
  	auto range =
@@ -1153,7 +1182,7 @@
  	if (range->value()) {
  		return KeyRangeLocationInfo(toPrefixRelativeRange(range->range(), tenant.prefix), range->value());
  	}
-@@ -1955,8 +2831,8 @@
+@@ -1955,8 +2841,8 @@
  		resolvedRange = resolvedRange.withPrefix(tenant.prefix.get(), arena);
  	}
  
@@ -1164,7 +1193,7 @@
  
  	loop {
  		auto r = reverse ? end : begin;
-@@ -1989,14 +2865,14 @@
+@@ -1989,14 +2875,14 @@
  
  	int maxEvictionAttempts = 100, attempts = 0;
  	auto loc = makeReference<LocationInfo>(serverRefs);
@@ -1183,7 +1212,7 @@
  	return loc;
  }
  
-@@ -2008,9 +2884,9 @@
+@@ -2008,9 +2894,9 @@
  	}
  
  	if (isBackward) {
@@ -1195,7 +1224,7 @@
  	}
  }
  
-@@ -2021,37 +2897,38 @@
+@@ -2021,37 +2907,38 @@
  		resolvedKeys = resolvedKeys.withPrefix(tenantPrefix.get(), arena);
  	}
  
@@ -1243,7 +1272,7 @@
  
  Future<Void> DatabaseContext::onProxiesChanged() {
  	backoffDelay = 0.0;
-@@ -2071,6 +2948,9 @@
+@@ -2071,6 +2958,9 @@
  }
  
  int64_t extractIntOption(Optional<StringRef> value, int64_t minValue, int64_t maxValue) {
@@ -1253,7 +1282,7 @@
  	validateOptionValuePresent(value);
  	if (value.get().size() != 8) {
  		throw invalid_option_value();
-@@ -2082,6 +2962,7 @@
+@@ -2082,6 +2972,7 @@
  	}
  
  	return passed;
@@ -1261,7 +1290,7 @@
  }
  
  uint64_t extractHexOption(StringRef value) {
-@@ -2114,7 +2995,7 @@
+@@ -2114,7 +3005,7 @@
  			if (clientInfo->get().grvProxies.size())
  				grvProxies = makeReference<GrvProxyInfo>(clientInfo->get().grvProxies, BalanceOnRequests::True);
  			server_interf.clear();
@@ -1270,7 +1299,7 @@
  			break;
  		case FDBDatabaseOptions::MAX_WATCHES:
  			maxOutstandingWatches = (int)extractIntOption(value, 0, CLIENT_KNOBS->ABSOLUTE_MAX_WATCHES);
-@@ -2130,7 +3011,7 @@
+@@ -2130,7 +3021,7 @@
  			if (clientInfo->get().grvProxies.size())
  				grvProxies = makeReference<GrvProxyInfo>(clientInfo->get().grvProxies, BalanceOnRequests::True);
  			server_interf.clear();
@@ -1279,7 +1308,7 @@
  			break;
  		case FDBDatabaseOptions::SNAPSHOT_RYW_ENABLE:
  			validateOptionValueNotPresent(value);
-@@ -2168,7 +3049,68 @@
+@@ -2168,7 +3059,68 @@
  Future<Void> DatabaseContext::onConnected() const {
  	return connected;
  }
@@ -1348,7 +1377,7 @@
  ACTOR static Future<Void> switchConnectionRecordImpl(Reference<IClusterConnectionRecord> connRecord,
                                                       DatabaseContext* self) {
  	CODE_PROBE(true, "Switch connection file");
-@@ -2210,6 +3152,7 @@
+@@ -2210,6 +3162,7 @@
  		}
  	}
  }
@@ -1356,37 +1385,265 @@
  
  Reference<IClusterConnectionRecord> DatabaseContext::getConnectionRecord() {
  	if (connectionRecord) {
-@@ -2625,25 +3568,53 @@
+@@ -2255,20 +3208,84 @@
+ // when opening a database. All tracing events from this point are annotated with the local IP
+ //
+ // If tracing initialization is completed, further calls to initializeClientTracing are ignored
+-void initializeClientTracing(Reference<IClusterConnectionRecord> connRecord, Optional<int> apiVersion) {
+-	if (!networkOptions.traceDirectory.present()) {
+-		return;
+-	}
+-
+-	bool initialized = traceFileIsOpen();
+-	if (initialized && (isTraceLocalAddressSet() || !connRecord)) {
+-		// Tracing initialization is completed
+-		return;
+-	}
+-
+-	// Network must be created before initializing tracing
++#ifdef CRUSTACEAN
++static void announceClient(const Optional<int>& apiVersion) {
++	const platform::ImageInfo imageInfo = platform::getImageInfo();
++	TraceEvent("ClientStart")
++	    .detail("SourceVersion", getSourceVersion())
++	    .detail("Version", FDB_VT_VERSION)
++	    .detail("PackageName", FDB_VT_PACKAGE_NAME)
++	    .detailf("ActualTime", "%lld", DEBUG_DETERMINISM ? 0 : time(nullptr))
++	    .detail("ApiVersion", apiVersion)
++	    .detail("ClientLibrary", imageInfo.fileName)
++	    .detailf("ImageOffset", "%p", imageInfo.offset)
++	    .detail("Primary", networkOptions.primaryClient)
++	    .trackLatest("ClientStart");
++}
++
++static void openClientTraces(const Optional<NetworkAddress>& localAddress) {
++	selectTraceFormatter(networkOptions.traceFormat);
++	selectTraceClockSource(networkOptions.traceClockSource);
++	addUniversalTraceField("ClientDescription",
++	                       format("%s-%s-%" PRIu64,
++	                              networkOptions.primaryClient ? "primary" : "external",
++	                              FDB_VT_VERSION,
++	                              deterministicRandom()->randomUInt64()));
++	openTraceFile(localAddress,
++	              networkOptions.traceRollSize,
++	              networkOptions.traceMaxLogsSize,
++	              networkOptions.traceDirectory.get(),
++	              "trace",
++	              networkOptions.traceLogGroup,
++	              networkOptions.traceFileIdentifier,
++	              networkOptions.tracePartialFileSuffix,
++	              InitializeTraceMetrics::True);
++}
++
++static Optional<NetworkAddress> localAddressBeside(const Reference<IClusterConnectionRecord>& connRecord) {
++	return connRecord ? Optional<NetworkAddress>(NetworkAddress(
++	                        connRecord->getConnectionString().determineLocalSourceIP(), ::getpid()))
++	                  : Optional<NetworkAddress>();
++}
++
++void initializeClientTracing(Reference<IClusterConnectionRecord> connRecord, Optional<int> apiVersion) {
++	const CrustaceanTraceStep step = crustacean_client_trace_step(
++	    networkOptions.traceDirectory.present(), traceFileIsOpen(), isTraceLocalAddressSet(), bool(connRecord));
++	if (step == CrustaceanTraceStep::Nothing) {
++		return;
++	}
+ 	ASSERT(g_network);
++	const Optional<NetworkAddress> localAddress = localAddressBeside(connRecord);
++	if (step == CrustaceanTraceStep::AddAddress) {
++		setTraceLocalAddress(localAddress.get());
++		announceClient(apiVersion);
++	} else {
++		openClientTraces(localAddress);
++		announceClient(apiVersion);
++		g_network->initMetrics();
++		FlowTransport::transport().initMetrics();
++	}
++	if (localAddress.present()) {
++		initializeSystemMonitorMachineState(SystemMonitorMachineState(IPAddress(localAddress.get().ip)));
++		systemMonitor();
++		uncancellable(recurring(&systemMonitor, CLIENT_KNOBS->SYSTEM_MONITOR_INTERVAL, TaskPriority::FlushTrace));
++	}
++}
++#else
++void initializeClientTracing(Reference<IClusterConnectionRecord> connRecord, Optional<int> apiVersion) {
++	if (!networkOptions.traceDirectory.present()) {
++		return;
++	}
+ 
++	bool initialized = traceFileIsOpen();
++	if (initialized && (isTraceLocalAddressSet() || !connRecord)) {
++		// Tracing initialization is completed
++		return;
++	}
++
++	// Network must be created before initializing tracing
++	ASSERT(g_network);
++
+ 	Optional<NetworkAddress> localAddress;
+ 	if (connRecord) {
+ 		auto publicIP = connRecord->getConnectionString().determineLocalSourceIP();
+@@ -2332,6 +3349,7 @@
+ 		uncancellable(recurring(&systemMonitor, CLIENT_KNOBS->SYSTEM_MONITOR_INTERVAL, TaskPriority::FlushTrace));
+ 	}
+ }
++#endif
+ 
+ // Creates a database object that represents a connection to a cluster
+ // This constructor uses a preallocated DatabaseContext that may have been created
+@@ -2426,6 +3444,133 @@
+ 	return db->transactionDefaults;
  }
  
++#ifdef CRUSTACEAN
++static void applyKnob(const std::string& name, const std::string& value) {
++	try {
++		const auto knobValue = IKnobCollection::parseKnobValue(name, value, IKnobCollection::Type::CLIENT);
++		if (g_network) {
++			IKnobCollection::getMutableGlobalKnobCollection().setKnob(name, knobValue);
++		} else {
++			networkOptions.knobs[name] = knobValue;
++		}
++	} catch (Error& e) {
++		TraceEvent(SevWarnAlways, "UnrecognizedKnob").detail("Knob", name.c_str());
++		fprintf(stderr, "FoundationDB client ignoring unrecognized knob option '%s'\n", name.c_str());
++	}
++}
++
++static void applySupportedVersions(StringRef versions) {
++	ASSERT(g_network);
++	Standalone<VectorRef<ClientVersionRef>> supportedVersions;
++	for (StringRef version : versions.splitAny(";"_sr)) {
++		supportedVersions.push_back_deep(supportedVersions.arena(), ClientVersionRef(version));
++	}
++	ASSERT(supportedVersions.size() > 0);
++	networkOptions.supportedVersions->set(supportedVersions);
++}
++
++static void applyLogGroup(const std::string& group) {
++	if (traceFileIsOpen()) {
++		setTraceLogGroup(group);
++	} else {
++		networkOptions.traceLogGroup = group;
++	}
++}
++
++void setNetworkOption(FDBNetworkOptions::Option option, Optional<StringRef> value) {
++	CrustaceanClientSetting setting;
++	demand(crustacean_client_setting_asked(
++	    option, toWishValue(value), CLIENT_KNOBS->TRACE_LOG_FILE_IDENTIFIER_MAX_LENGTH, &setting));
++	const std::string text = toRef(setting.text).toString();
++	switch (setting.aspect) {
++	case CrustaceanAspect::Nothing:
++		break;
++	case CrustaceanAspect::TraceDirectory:
++		networkOptions.traceDirectory = text;
++		break;
++	case CrustaceanAspect::TraceRollSize:
++		networkOptions.traceRollSize = setting.number;
++		break;
++	case CrustaceanAspect::TraceLogsSize:
++		networkOptions.traceMaxLogsSize = setting.number;
++		break;
++	case CrustaceanAspect::TraceFormat:
++		networkOptions.traceFormat = text;
++		break;
++	case CrustaceanAspect::TraceIdentifier:
++		networkOptions.traceFileIdentifier = text;
++		break;
++	case CrustaceanAspect::TraceLogGroup:
++		applyLogGroup(text);
++		break;
++	case CrustaceanAspect::TraceClock:
++		networkOptions.traceClockSource = text;
++		break;
++	case CrustaceanAspect::TraceSuffix:
++		networkOptions.tracePartialFileSuffix = text;
++		break;
++	case CrustaceanAspect::TraceFromSetup:
++		networkOptions.traceInitializeOnSetup = true;
++		break;
++	case CrustaceanAspect::Knob:
++		applyKnob(text, toRef(setting.value).toString());
++		break;
++	case CrustaceanAspect::CertificatePath:
++		tlsConfig.setCertificatePath(text);
++		break;
++	case CrustaceanAspect::CertificateBytes:
++		tlsConfig.setCertificateBytes(text);
++		break;
++	case CrustaceanAspect::AuthorityPath:
++		tlsConfig.setCAPath(text);
++		break;
++	case CrustaceanAspect::AuthorityBytes:
++		tlsConfig.setCABytes(text);
++		break;
++	case CrustaceanAspect::KeyPassword:
++		tlsConfig.setPassword(text);
++		break;
++	case CrustaceanAspect::KeyPath:
++		tlsConfig.setKeyPath(text);
++		break;
++	case CrustaceanAspect::KeyBytes:
++		tlsConfig.setKeyBytes(text);
++		break;
++	case CrustaceanAspect::PeerRules:
++		tlsConfig.clearVerifyPeers();
++		tlsConfig.addVerifyPeers(text);
++		break;
++	case CrustaceanAspect::FaultInjection:
++		enableBuggify(true, BuggifyType::Client);
++		break;
++	case CrustaceanAspect::FaultlessRun:
++		enableBuggify(false, BuggifyType::Client);
++		break;
++	case CrustaceanAspect::SectionActivation:
++		clearBuggifySections(BuggifyType::Client);
++		P_BUGGIFIED_SECTION_ACTIVATED[int(BuggifyType::Client)] = double(setting.number) / 100.0;
++		break;
++	case CrustaceanAspect::SectionFiring:
++		P_BUGGIFIED_SECTION_FIRES[int(BuggifyType::Client)] = double(setting.number) / 100.0;
++		break;
++	case CrustaceanAspect::Statistics:
++		networkOptions.logClientInfo = false;
++		break;
++	case CrustaceanAspect::SupportedVersions:
++		applySupportedVersions(toRef(setting.text));
++		break;
++	case CrustaceanAspect::RunLoopProfiling:
++		networkOptions.runLoopProfilingEnabled = true;
++		break;
++	case CrustaceanAspect::Tracer:
++		openTracer(TracerType(setting.number));
++		break;
++	case CrustaceanAspect::SecondaryClient:
++		networkOptions.primaryClient = false;
++		break;
++	}
++}
++#else
+ void setNetworkOption(FDBNetworkOptions::Option option, Optional<StringRef> value) {
+ 	std::regex identifierRegex("^[a-zA-Z0-9_]*$");
+ 	switch (option) {
+@@ -2624,7 +3769,37 @@
+ 	}
+ }
+ 
++#endif
++
  // update the network busyness on a 1s cadence
--ACTOR Future<Void> monitorNetworkBusyness() {
--	state double prevTime = now();
--	loop {
--		wait(delay(CLIENT_KNOBS->NETWORK_BUSYNESS_MONITOR_INTERVAL, TaskPriority::FlushTrace));
--		double elapsed = now() - prevTime; // get elapsed time from last execution
--		prevTime = now();
--		struct NetworkMetrics::PriorityStats& tracker = g_network->networkInfo.metrics.starvationTrackerNetworkBusyness;
--
--		if (tracker.active) { // update metrics
 +#ifdef CRUSTACEAN
 +class BusynessGaugeDesk final : public CrustaceanRoundsGaugeDesk {
 +public:
 +	CrustaceanSpell spell() override {
 +		auto& tracker = g_network->networkInfo.metrics.starvationTrackerNetworkBusyness;
 +		if (tracker.active) {
- 			tracker.duration += now() - tracker.windowedTimer;
- 			tracker.maxDuration = std::max(tracker.maxDuration, now() - tracker.timer);
- 			tracker.windowedTimer = now();
- 		}
++			tracker.duration += now() - tracker.windowedTimer;
++			tracker.maxDuration = std::max(tracker.maxDuration, now() - tracker.timer);
++			tracker.windowedTimer = now();
++		}
 +		return CrustaceanSpell{ tracker.duration, tracker.maxDuration };
 +	}
- 
--		double busyFraction = std::min(elapsed, tracker.duration) / elapsed;
--
--		// The burstiness score is an indicator of the maximum busyness spike over the measurement interval.
--		// It scales linearly from 0 to 1 as the largest burst goes from the start to the saturation threshold.
--		// This allows us to account for saturation that happens in smaller bursts than the measurement interval.
++
 +	void settle(double busyness) override {
 +		auto& tracker = g_network->networkInfo.metrics.starvationTrackerNetworkBusyness;
 +		g_network->networkInfo.metrics.networkBusyness = busyness;
@@ -1402,29 +1659,10 @@
 +	                                 CLIENT_KNOBS->BUSYNESS_SPIKE_SATURATED_THRESHOLD);
 +}
 +#else
-+ACTOR Future<Void> monitorNetworkBusyness() {
-+	state double prevTime = now();
-+	loop {
-+		wait(delay(CLIENT_KNOBS->NETWORK_BUSYNESS_MONITOR_INTERVAL, TaskPriority::FlushTrace));
-+		double elapsed = now() - prevTime; // get elapsed time from last execution
-+		prevTime = now();
-+		struct NetworkMetrics::PriorityStats& tracker = g_network->networkInfo.metrics.starvationTrackerNetworkBusyness;
-+
-+		if (tracker.active) { // update metrics
-+			tracker.duration += now() - tracker.windowedTimer;
-+			tracker.maxDuration = std::max(tracker.maxDuration, now() - tracker.timer);
-+			tracker.windowedTimer = now();
-+		}
-+
-+		double busyFraction = std::min(elapsed, tracker.duration) / elapsed;
-+
-+		// The burstiness score is an indicator of the maximum busyness spike over the measurement interval.
-+		// It scales linearly from 0 to 1 as the largest burst goes from the start to the saturation threshold.
-+		// This allows us to account for saturation that happens in smaller bursts than the measurement interval.
- 		//
- 		// Burstiness will not be calculated if the saturation threshold is smaller than the start threshold or
- 		// if either value is negative.
-@@ -2663,6 +3634,7 @@
+ ACTOR Future<Void> monitorNetworkBusyness() {
+ 	state double prevTime = now();
+ 	loop {
+@@ -2663,6 +3838,7 @@
  		tracker.maxDuration = 0;
  	}
  }
@@ -1432,7 +1670,28 @@
  
  static void setupGlobalKnobs() {
  	IKnobCollection::setGlobalKnobCollection(IKnobCollection::Type::CLIENT, Randomize::False, IsSimulated::False);
-@@ -2986,6 +3958,142 @@
+@@ -2857,7 +4033,12 @@
+ 	return hasByteLimit() && minRows == 0;
+ }
+ 
++#ifdef CRUSTACEAN
+ AddressExclusion AddressExclusion::parse(StringRef const& key) {
++	return toExclusion(crustacean_exclusion_parsed(toCrustacean(key)));
++}
++#else
++AddressExclusion AddressExclusion::parse(StringRef const& key) {
+ 	// Must not change: serialized to the database!
+ 	auto parsedIp = IPAddress::parse(key.toString());
+ 	if (parsedIp.present()) {
+@@ -2879,6 +4060,7 @@
+ 		return AddressExclusion();
+ 	}
+ }
++#endif
+ 
+ Tenant::Tenant(Database cx, TenantName name) : idFuture(cx->lookupTenant(name)), name(name) {}
+ Tenant::Tenant(int64_t id) : idFuture(id) {}
+@@ -2986,6 +4168,142 @@
  
  // If isBackward == true, returns the shard containing the key before 'key' (an infinitely long, inexpressible key).
  // Otherwise returns the shard containing key
@@ -1575,7 +1834,7 @@
  ACTOR Future<KeyRangeLocationInfo> getKeyLocation_internal(Database cx,
                                                             TenantInfo tenant,
                                                             Key key,
-@@ -3044,10 +4152,14 @@
+@@ -3044,10 +4362,14 @@
  		}
  	}
  }
@@ -1590,7 +1849,7 @@
  	if (IFailureMonitor::failureMonitor().onlyEndpointFailed(endpoint)) {
  		// This endpoint is failed, but the server is still healthy. There are two cases this can happen:
  		//    - There is a recent bounce in the cluster where the endpoints in SSes get updated.
-@@ -3072,6 +4184,7 @@
+@@ -3072,6 +4394,7 @@
  		cx->clearFailedEndpointOnHealthyServer(endpoint);
  	}
  	return false;
@@ -1598,7 +1857,7 @@
  }
  
  template <class F>
-@@ -3128,7 +4241,17 @@
+@@ -3128,7 +4451,17 @@
  	                          : latestVersion);
  }
  
@@ -1616,7 +1875,7 @@
  	switch (err.code()) {
  	case error_code_success:
  		backoffDelay = backoffDelay / CLIENT_KNOBS->BACKOFF_GROWTH_RATE;
-@@ -3151,7 +4274,84 @@
+@@ -3151,7 +4484,84 @@
  		ASSERT_WE_THINK(false);
  	}
  }
@@ -1701,7 +1960,7 @@
  ACTOR Future<std::vector<KeyRangeLocationInfo>> getKeyRangeLocations_internal(
      Database cx,
      TenantInfo tenant,
-@@ -3214,6 +4414,7 @@
+@@ -3214,6 +4624,7 @@
  		}
  	}
  }
@@ -1709,11 +1968,10 @@
  
  // Get the SS locations for each shard in the 'keys' key-range;
  // Returned vector size is the number of shards in the input keys key-range.
-@@ -3285,7 +4486,119 @@
- 	                                ? trState->readVersion()
+@@ -3286,6 +4697,118 @@
  	                                : latestVersion);
  }
-+
+ 
 +#ifdef CRUSTACEAN
 +using GranuleMapping = std::vector<std::pair<KeyRange, UID>>;
 +
@@ -1771,7 +2029,7 @@
 +		}
 +		return list;
 +	}
- 
++
 +	void keep(size_t granule, KeyRangeRef range) override {
 +		kept->emplace_back(KeyRange(range), rep.results[granule].second);
 +	}
@@ -1829,7 +2087,7 @@
  ACTOR Future<std::vector<std::pair<KeyRange, UID>>> getBlobGranuleLocations_internal(
      Database cx,
      TenantInfo tenant,
-@@ -3349,6 +4662,7 @@
+@@ -3349,6 +4872,7 @@
  		}
  	}
  }
@@ -1837,11 +2095,10 @@
  
  // Get the Blob Worker locations for each granule in the 'keys' key-range, similar to getKeyRangeLocations
  Future<std::vector<std::pair<KeyRange, UID>>> getBlobGranuleLocations(Database const& cx,
-@@ -3391,7 +4705,55 @@
- 	                                                                                 : latestVersion,
+@@ -3392,6 +4916,54 @@
  	    more);
  }
-+
+ 
 +#ifdef CRUSTACEAN
 +class GrvWarmingDesk final : public CrustaceanGrvWarmingDesk {
 +public:
@@ -1862,7 +2119,7 @@
 +		                 trState->useProvisionalProxies,
 +		                 trState->readVersion()));
 +	}
- 
++
 +	bool remainder() override { return !locations.empty() && locations.back().range.end < keys.end; }
 +	int64_t mostRanges() override { return trState->cx->locationCacheSize; }
 +	void advance() override {
@@ -1893,7 +2150,7 @@
  ACTOR Future<Void> warmRange_impl(Reference<TransactionState> trState, KeyRange keys) {
  	state int totalRanges = 0;
  	state int totalRequests = 0;
-@@ -3435,6 +4797,7 @@
+@@ -3435,6 +5007,7 @@
  
  	return Void();
  }
@@ -1901,10 +2158,11 @@
  
  SpanContext generateSpanID(bool transactionTracingSample, SpanContext parentContext = SpanContext()) {
  	if (parentContext.isValid()) {
-@@ -3451,6 +4814,54 @@
+@@ -3450,7 +5023,55 @@
+ 	return SpanContext(
  	    deterministicRandom()->randomUniqueID(), deterministicRandom()->randomUInt64(), TraceFlags::unsampled);
  }
- 
++
 +#ifdef CRUSTACEAN
 +class TenantLocatingDesk final : public CrustaceanGrvLocatingDesk {
 +public:
@@ -1914,7 +2172,7 @@
 +	Future<Void> backOff() override { return cx->getBackoff(); }
 +	void countRequest() override { ++cx->transactionTenantLookupRequests; }
 +	Future<Void> proxiesChanged() override { return cx->onProxiesChanged(); }
-+
+ 
 +	Future<Void> ask() override {
 +		return store(rep,
 +		             basicLoadBalance(cx->getCommitProxies(UseProvisionalProxies::False),
@@ -1956,7 +2214,7 @@
  ACTOR Future<int64_t> lookupTenantImpl(DatabaseContext* cx, TenantName tenant) {
  	loop {
  		try {
-@@ -3480,6 +4891,7 @@
+@@ -3480,6 +5101,7 @@
  		}
  	}
  }
@@ -1964,10 +2222,11 @@
  
  Future<int64_t> DatabaseContext::lookupTenant(TenantName tenant) {
  	return lookupTenantImpl(this, tenant);
-@@ -3595,6 +5007,157 @@
+@@ -3594,7 +5216,158 @@
+ Future<Void> Transaction::warmRange(KeyRange keys) {
  	return warmRange_impl(trState, keys);
  }
- 
++
 +#ifdef CRUSTACEAN
 +class ValueReadDesk final : public CrustaceanValueReadDesk {
 +public:
@@ -2060,7 +2319,7 @@
 +		++trState->cx->transactionKeysRead;
 +		*found = reply.value;
 +	}
-+
+ 
 +	void mourn() override {
 +		logLatency();
 +		trace("NativeAPI.getValue.Error");
@@ -2122,35 +2381,22 @@
  ACTOR Future<Optional<Value>> getValue(Reference<TransactionState> trState,
                                         Key key,
                                         UseTenant useTenant,
-@@ -3733,7 +5296,108 @@
+@@ -3733,7 +5506,9 @@
  		}
  	}
  }
 +#endif
-+
+ 
 +#ifdef CRUSTACEAN
-+ACTOR Future<Key> getKey(Reference<TransactionState> trState, KeySelector k, UseTenant useTenant = UseTenant::True) {
-+	wait(trState->startTransaction());
-+
-+	state Optional<UID> getKeyID;
-+	state Optional<ReadOptions> readOptions = trState->readOptions;
-+
-+	state Span span("NAPI:getKey"_loc, trState->spanContext);
-+	if (trState->readOptions.present() && trState->readOptions.get().debugID.present()) {
-+		getKeyID = nondeterministicRandom()->randomUniqueID();
-+		readOptions.get().debugID = getKeyID;
-+
-+		g_traceBatch.addAttach(
-+		    "GetKeyAttachID", trState->readOptions.get().debugID.get().first(), getKeyID.get().first());
-+		g_traceBatch.addEvent(
-+		    "GetKeyDebug",
-+		    getKeyID.get().first(),
-+		    "NativeAPI.getKey.AfterVersion"); //.detail("StartKey",
-+		                                      // k.getKey()).detail("Offset",k.offset).detail("OrEqual",k.orEqual);
-+	}
+ ACTOR Future<Key> getKey(Reference<TransactionState> trState, KeySelector k, UseTenant useTenant = UseTenant::True) {
+ 	wait(trState->startTransaction());
+ 
+@@ -3754,7 +5529,106 @@
+ 		                                      // k.getKey()).detail("Offset",k.offset).detail("OrEqual",k.orEqual);
+ 	}
  
 +	state bool replied = false;
-+	loop {
+ 	loop {
 +		CrustaceanClientPursuit pursuit = crustaceanPursue(k, replied);
 +		if (pursuit.found) {
 +			return pursuit.selector.getKey();
@@ -2228,10 +2474,31 @@
 +	}
 +}
 +#else
- ACTOR Future<Key> getKey(Reference<TransactionState> trState, KeySelector k, UseTenant useTenant = UseTenant::True) {
- 	wait(trState->startTransaction());
- 
-@@ -3836,7 +5500,62 @@
++ACTOR Future<Key> getKey(Reference<TransactionState> trState, KeySelector k, UseTenant useTenant = UseTenant::True) {
++	wait(trState->startTransaction());
++
++	state Optional<UID> getKeyID;
++	state Optional<ReadOptions> readOptions = trState->readOptions;
++
++	state Span span("NAPI:getKey"_loc, trState->spanContext);
++	if (trState->readOptions.present() && trState->readOptions.get().debugID.present()) {
++		getKeyID = nondeterministicRandom()->randomUniqueID();
++		readOptions.get().debugID = getKeyID;
++
++		g_traceBatch.addAttach(
++		    "GetKeyAttachID", trState->readOptions.get().debugID.get().first(), getKeyID.get().first());
++		g_traceBatch.addEvent(
++		    "GetKeyDebug",
++		    getKeyID.get().first(),
++		    "NativeAPI.getKey.AfterVersion"); //.detail("StartKey",
++		                                      // k.getKey()).detail("Offset",k.offset).detail("OrEqual",k.orEqual);
++	}
++
++	loop {
+ 		if (k.getKey() == allKeys.end) {
+ 			if (k.offset > 0) {
+ 				return allKeys.end;
+@@ -3836,7 +5710,62 @@
  		}
  	}
  }
@@ -2294,18 +2561,49 @@
  ACTOR Future<Version> waitForCommittedVersion(Database cx, Version version, SpanContext spanContext) {
  	state Span span("NAPI:waitForCommittedVersion"_loc, spanContext);
  	loop {
-@@ -3878,7 +5597,53 @@
+@@ -3878,39 +5807,181 @@
  		}
  	}
  }
 +#endif
  
+-ACTOR Future<Version> getRawVersion(Reference<TransactionState> trState) {
+-	state Span span("NAPI:getRawVersion"_loc, trState->spanContext);
+-	loop {
+-		choose {
+-			when(wait(trState->cx->onProxiesChanged())) {}
+-			when(GetReadVersionReply v =
+-			         wait(basicLoadBalance(trState->cx->getGrvProxies(UseProvisionalProxies::False),
+-			                               &GrvProxyInterface::getConsistentReadVersion,
+-			                               GetReadVersionRequest(trState->spanContext,
+-			                                                     0,
+-			                                                     TransactionPriority::IMMEDIATE,
+-			                                                     trState->cx->ssVersionVectorCache.getMaxVersion()),
+-			                               trState->cx->taskID))) {
+-				if (trState->cx->versionVectorCacheActive(v.ssVersionVectorDelta)) {
+-					if (trState->cx->isCurrentGrvProxy(v.proxyId)) {
+-						trState->cx->ssVersionVectorCache.applyDelta(v.ssVersionVectorDelta);
+-					} else {
+-						trState->cx->ssVersionVectorCache.clear();
+-					}
+-				}
+-				return v.version;
+-			}
+-		}
+-	}
+-}
 +#ifdef CRUSTACEAN
 +class GrvRawDesk final : public CrustaceanGrvConsultingDesk {
 +public:
 +	GrvRawDesk(Reference<TransactionState> trState, std::shared_ptr<GetReadVersionReply> found)
 +	  : trState(trState), found(found), span("NAPI:getRawVersion"_loc, trState->spanContext) {}
-+
+ 
+-ACTOR Future<Void> readVersionBatcher(
+-    DatabaseContext* cx,
+-    FutureStream<std::pair<Promise<GetReadVersionReply>, Optional<UID>>> versionStream,
+-    uint32_t flags);
+-
+-ACTOR Future<Version> watchValue(Database cx, Reference<const WatchParameters> parameters) {
 +	void begin() override {}
 +	void prepare() override {}
 +	Future<Void> proxiesChanged() override { return trState->cx->onProxiesChanged(); }
@@ -2345,19 +2643,37 @@
 +	return map(crustaceanConsult(new GrvRawDesk(trState, found), false), [found](const Void&) { return found->version; });
 +}
 +#else
- ACTOR Future<Version> getRawVersion(Reference<TransactionState> trState) {
- 	state Span span("NAPI:getRawVersion"_loc, trState->spanContext);
- 	loop {
-@@ -3904,12 +5669,108 @@
- 		}
- 	}
- }
++ACTOR Future<Version> getRawVersion(Reference<TransactionState> trState) {
++	state Span span("NAPI:getRawVersion"_loc, trState->spanContext);
++	loop {
++		choose {
++			when(wait(trState->cx->onProxiesChanged())) {}
++			when(GetReadVersionReply v =
++			         wait(basicLoadBalance(trState->cx->getGrvProxies(UseProvisionalProxies::False),
++			                               &GrvProxyInterface::getConsistentReadVersion,
++			                               GetReadVersionRequest(trState->spanContext,
++			                                                     0,
++			                                                     TransactionPriority::IMMEDIATE,
++			                                                     trState->cx->ssVersionVectorCache.getMaxVersion()),
++			                               trState->cx->taskID))) {
++				if (trState->cx->versionVectorCacheActive(v.ssVersionVectorDelta)) {
++					if (trState->cx->isCurrentGrvProxy(v.proxyId)) {
++						trState->cx->ssVersionVectorCache.applyDelta(v.ssVersionVectorDelta);
++					} else {
++						trState->cx->ssVersionVectorCache.clear();
++					}
++				}
++				return v.version;
++			}
++		}
++	}
++}
 +#endif
- 
- ACTOR Future<Void> readVersionBatcher(
-     DatabaseContext* cx,
-     FutureStream<std::pair<Promise<GetReadVersionReply>, Optional<UID>>> versionStream,
-     uint32_t flags);
++
++ACTOR Future<Void> readVersionBatcher(
++    DatabaseContext* cx,
++    FutureStream<std::pair<Promise<GetReadVersionReply>, Optional<UID>>> versionStream,
++    uint32_t flags);
 +
 +#ifdef CRUSTACEAN
 +class ValueWatchingDesk final : public CrustaceanValueWatchingDesk {
@@ -2431,7 +2747,7 @@
 +		           probe::decoration::rare);
 +		CODE_PROBE(e.code() == error_code_timed_out, "A watch timed out");
 +	}
- 
++
 +	void settle(Version version) override { *found = version; }
 +
 +private:
@@ -2454,10 +2770,11 @@
 +	           [found](const Void&) { return *found; });
 +}
 +#else
- ACTOR Future<Version> watchValue(Database cx, Reference<const WatchParameters> parameters) {
++ACTOR Future<Version> watchValue(Database cx, Reference<const WatchParameters> parameters) {
  	state Span span("NAPI:watchValue"_loc, parameters->spanContext);
  	state Version ver = parameters->version;
-@@ -3994,7 +5855,9 @@
+ 	cx->validateVersion(parameters->version);
+@@ -3994,7 +6065,9 @@
  		}
  	}
  }
@@ -2467,7 +2784,7 @@
  ACTOR Future<Void> watchStorageServerResp(int64_t tenantId, Key key, Database cx) {
  	loop {
  		try {
-@@ -4008,6 +5871,53 @@
+@@ -4008,6 +6081,53 @@
  			if (!metadata.isValid())
  				return Void();
  
@@ -2521,7 +2838,7 @@
  			// case 1: version_1 (SS) >= version_2 (map)
  			if (watchVersion >= metadata->parameters->version) {
  				cx->deleteWatchMetadata(tenantId, key);
-@@ -4044,6 +5954,7 @@
+@@ -4044,6 +6164,7 @@
  		}
  	}
  }
@@ -2529,7 +2846,7 @@
  
  ACTOR Future<Void> sameVersionDiffValue(Database cx, Reference<WatchParameters> parameters) {
  	state ReadYourWritesTransaction tr(cx,
-@@ -4090,8 +6001,40 @@
+@@ -4090,8 +6211,40 @@
  	}
  }
  
@@ -2570,7 +2887,7 @@
  
  	// case 1: key not in map
  	if (!metadata.isValid()) {
-@@ -4136,6 +6079,7 @@
+@@ -4136,6 +6289,7 @@
  	// case 4: val_1 != val_2 && version_2 < version_1
  	return Void();
  }
@@ -2578,7 +2895,7 @@
  
  namespace {
  
-@@ -4232,6 +6176,7 @@
+@@ -4232,6 +6386,7 @@
  	}
  }
  
@@ -2586,7 +2903,7 @@
  ACTOR template <class GetKeyValuesFamilyRequest, class GetKeyValuesFamilyReply, class RangeResultFamily>
  Future<RangeResultFamily> getExactRange(Reference<TransactionState> trState,
                                          KeyRange keys,
-@@ -4242,6 +6187,7 @@
+@@ -4242,6 +6397,7 @@
  	state RangeResultFamily output;
  	// TODO - ljoswiak parent or link?
  	state Span span("NAPI:getExactRange"_loc, trState->spanContext);
@@ -2594,106 +2911,18 @@
  
  	if (useTenant && trState->tenant().present()) {
  		span.addAttribute("tenant"_sr,
-@@ -4252,15 +6198,14 @@
+@@ -4252,6 +6408,125 @@
  	loop {
  		state std::vector<KeyRangeLocationInfo> locations =
  		    wait(getKeyRangeLocations(trState,
--		                              keys,
 +		                              read.keys(),
- 		                              CLIENT_KNOBS->GET_RANGE_SHARD_LIMIT,
- 		                              reverse,
- 		                              getRangeRequestStream<GetKeyValuesFamilyRequest>(),
- 		                              useTenant));
--		ASSERT(locations.size());
--		state int shard = 0;
-+		read.enter(locations);
- 		loop {
--			const KeyRangeRef& range = locations[shard].range;
-+			state int shard = read.current();
- 
- 			GetKeyValuesFamilyRequest req;
- 			req.mapper = mapper;
-@@ -4268,16 +6213,11 @@
- 
- 			req.tenantInfo = useTenant ? trState->getTenantInfo() : TenantInfo();
- 			req.version = trState->readVersion();
--			req.begin = firstGreaterOrEqual(range.begin);
--			req.end = firstGreaterOrEqual(range.end);
-+			read.ask().fill(req);
- 
- 			req.spanContext = span.context;
- 			trState->cx->getLatestCommitVersions(locations[shard].locations, trState, req.ssLatestCommitVersions);
- 
--			// keep shard's arena around in case of async tss comparison
--			req.arena.dependsOn(locations[shard].range.arena());
--
--			transformRangeLimits(limits, reverse, req);
- 			ASSERT(req.limitBytes > 0 && req.limit != 0 && req.limit < 0 == reverse);
- 
- 			// FIXME: buggify byte limits on internal functions that use them, instead of globally
-@@ -4329,8 +6269,133 @@
- 				output.arena().dependsOn(rep.arena);
- 				output.append(output.arena(), rep.data.begin(), rep.data.size());
- 
--				if (limits.hasRowLimit() && rep.data.size() > limits.rows) {
--					TraceEvent(SevError, "GetExactRangeTooManyRows")
-+				const auto leg = read.digest(CrustaceanRangeReply(rep.data, rep.more));
-+				if (leg == CrustaceanExactRead::Leg::Locate) {
-+					break;
-+				}
-+				if (leg != CrustaceanExactRead::Leg::Ask) {
-+					output.more = leg == CrustaceanExactRead::Leg::FinishWithMore;
-+					return output;
-+				}
-+			} catch (Error& e) {
-+				if (read.repairs(e)) {
-+					trState->cx->invalidateCache(
-+					    useTenant ? trState->tenant().mapRef(&Tenant::prefix) : Optional<KeyRef>(), read.keys());
-+
-+					wait(delay(CLIENT_KNOBS->WRONG_SHARD_SERVER_DELAY, trState->taskID));
-+					break;
-+				} else {
-+					TraceEvent(SevInfo, "GetExactRangeError")
-+					    .error(e)
-+					    .detail("Tenant", trState->tenant())
-+					    .detail("ShardBegin", read.shard().begin)
-+					    .detail("ShardEnd", read.shard().end);
-+					throw;
-+				}
-+			}
-+		}
-+	}
-+}
-+#else
-+ACTOR template <class GetKeyValuesFamilyRequest, class GetKeyValuesFamilyReply, class RangeResultFamily>
-+Future<RangeResultFamily> getExactRange(Reference<TransactionState> trState,
-+                                        KeyRange keys,
-+                                        Key mapper,
-+                                        GetRangeLimits limits,
-+                                        Reverse reverse,
-+                                        UseTenant useTenant) {
-+	state RangeResultFamily output;
-+	// TODO - ljoswiak parent or link?
-+	state Span span("NAPI:getExactRange"_loc, trState->spanContext);
-+
-+	if (useTenant && trState->tenant().present()) {
-+		span.addAttribute("tenant"_sr,
-+		                  trState->tenant().get()->name.castTo<TenantNameRef>().orDefault("<unspecified>"_sr));
-+	}
-+
-+	// printf("getExactRange( '%s', '%s' )\n", keys.begin.toString().c_str(), keys.end.toString().c_str());
-+	loop {
-+		state std::vector<KeyRangeLocationInfo> locations =
-+		    wait(getKeyRangeLocations(trState,
-+		                              keys,
 +		                              CLIENT_KNOBS->GET_RANGE_SHARD_LIMIT,
 +		                              reverse,
 +		                              getRangeRequestStream<GetKeyValuesFamilyRequest>(),
 +		                              useTenant));
-+		ASSERT(locations.size());
-+		state int shard = 0;
++		read.enter(locations);
 +		loop {
-+			const KeyRangeRef& range = locations[shard].range;
++			state int shard = read.current();
 +
 +			GetKeyValuesFamilyRequest req;
 +			req.mapper = mapper;
@@ -2701,16 +2930,11 @@
 +
 +			req.tenantInfo = useTenant ? trState->getTenantInfo() : TenantInfo();
 +			req.version = trState->readVersion();
-+			req.begin = firstGreaterOrEqual(range.begin);
-+			req.end = firstGreaterOrEqual(range.end);
++			read.ask().fill(req);
 +
 +			req.spanContext = span.context;
 +			trState->cx->getLatestCommitVersions(locations[shard].locations, trState, req.ssLatestCommitVersions);
 +
-+			// keep shard's arena around in case of async tss comparison
-+			req.arena.dependsOn(locations[shard].range.arena());
-+
-+			transformRangeLimits(limits, reverse, req);
 +			ASSERT(req.limitBytes > 0 && req.limit != 0 && req.limit < 0 == reverse);
 +
 +			// FIXME: buggify byte limits on internal functions that use them, instead of globally
@@ -2762,12 +2986,58 @@
 +				output.arena().dependsOn(rep.arena);
 +				output.append(output.arena(), rep.data.begin(), rep.data.size());
 +
-+				if (limits.hasRowLimit() && rep.data.size() > limits.rows) {
-+					TraceEvent(SevError, "GetExactRangeTooManyRows")
- 					    .detail("RowLimit", limits.rows)
- 					    .detail("DeliveredRows", output.size());
- 					ASSERT(false);
-@@ -4424,6 +6489,7 @@
++				const auto leg = read.digest(CrustaceanRangeReply(rep.data, rep.more));
++				if (leg == CrustaceanExactRead::Leg::Locate) {
++					break;
++				}
++				if (leg != CrustaceanExactRead::Leg::Ask) {
++					output.more = leg == CrustaceanExactRead::Leg::FinishWithMore;
++					return output;
++				}
++			} catch (Error& e) {
++				if (read.repairs(e)) {
++					trState->cx->invalidateCache(
++					    useTenant ? trState->tenant().mapRef(&Tenant::prefix) : Optional<KeyRef>(), read.keys());
++
++					wait(delay(CLIENT_KNOBS->WRONG_SHARD_SERVER_DELAY, trState->taskID));
++					break;
++				} else {
++					TraceEvent(SevInfo, "GetExactRangeError")
++					    .error(e)
++					    .detail("Tenant", trState->tenant())
++					    .detail("ShardBegin", read.shard().begin)
++					    .detail("ShardEnd", read.shard().end);
++					throw;
++				}
++			}
++		}
++	}
++}
++#else
++ACTOR template <class GetKeyValuesFamilyRequest, class GetKeyValuesFamilyReply, class RangeResultFamily>
++Future<RangeResultFamily> getExactRange(Reference<TransactionState> trState,
++                                        KeyRange keys,
++                                        Key mapper,
++                                        GetRangeLimits limits,
++                                        Reverse reverse,
++                                        UseTenant useTenant) {
++	state RangeResultFamily output;
++	// TODO - ljoswiak parent or link?
++	state Span span("NAPI:getExactRange"_loc, trState->spanContext);
++
++	if (useTenant && trState->tenant().present()) {
++		span.addAttribute("tenant"_sr,
++		                  trState->tenant().get()->name.castTo<TenantNameRef>().orDefault("<unspecified>"_sr));
++	}
++
++	// printf("getExactRange( '%s', '%s' )\n", keys.begin.toString().c_str(), keys.end.toString().c_str());
++	loop {
++		state std::vector<KeyRangeLocationInfo> locations =
++		    wait(getKeyRangeLocations(trState,
+ 		                              keys,
+ 		                              CLIENT_KNOBS->GET_RANGE_SHARD_LIMIT,
+ 		                              reverse,
+@@ -4424,6 +6699,7 @@
  		}
  	}
  }
@@ -2775,7 +3045,7 @@
  
  Future<Key> resolveKey(Reference<TransactionState> trState, KeySelector const& key, UseTenant useTenant) {
  	if (key.isFirstGreaterOrEqual())
-@@ -4537,6 +6603,15 @@
+@@ -4537,6 +6813,15 @@
  	}
  
  	if (!snapshot) {
@@ -2791,7 +3061,7 @@
  		Key rangeBegin;
  		Key rangeEnd;
  
-@@ -4565,9 +6640,11 @@
+@@ -4565,9 +6850,11 @@
  		}
  
  		conflictRange.send(std::make_pair(rangeBegin, rangeEnd));
@@ -2803,7 +3073,7 @@
  ACTOR template <class GetKeyValuesFamilyRequest, // GetKeyValuesRequest or GetMappedKeyValuesRequest
                  class GetKeyValuesFamilyReply, // GetKeyValuesReply or GetMappedKeyValuesReply (It would be nice if
                                                 // we could use REPLY_TYPE(GetKeyValuesFamilyRequest) instead of specify
-@@ -4584,6 +6661,241 @@
+@@ -4584,6 +6871,241 @@
                                     Reverse reverse,
                                     UseTenant useTenant = UseTenant::True) {
  	//	state using RangeResultRefFamily = typename RangeResultFamily::RefType;
@@ -3045,7 +3315,7 @@
  	state GetRangeLimits originalLimits(limits);
  	state KeySelector originalBegin = begin;
  	state KeySelector originalEnd = end;
-@@ -4874,6 +7186,7 @@
+@@ -4874,6 +7396,7 @@
  		throw;
  	}
  }
@@ -3053,7 +3323,7 @@
  
  template <class StreamReply>
  struct TSSDuplicateStreamData {
-@@ -4898,6 +7211,101 @@
+@@ -4898,6 +7421,101 @@
  
  // Error tracking here is weird, and latency doesn't really mean the same thing here as it does with normal tss
  // comparisons, so this is pretty much just counting mismatches
@@ -3155,7 +3425,7 @@
  ACTOR template <class Request>
  static Future<Void> tssStreamComparison(Request request,
                                          TSSDuplicateStreamData<REPLYSTREAM_TYPE(Request)> streamData,
-@@ -5019,6 +7427,7 @@
+@@ -5019,6 +7637,7 @@
  		}
  	}
  }
@@ -3163,7 +3433,7 @@
  
  // Currently only used for GetKeyValuesStream but could easily be plugged for other stream types
  // User of the stream has to forward the SS's responses to the returned promise stream, if it is set
-@@ -5044,6 +7453,236 @@
+@@ -5044,6 +7663,236 @@
  }
  
  // Streams all of the KV pairs in a target key range into a ParallelStream fragment
@@ -3400,7 +3670,7 @@
  ACTOR Future<Void> getRangeStreamFragment(Reference<TransactionState> trState,
                                            ParallelStream<RangeResult>::Fragment* results,
                                            KeyRange keys,
-@@ -5410,6 +8049,7 @@
+@@ -5410,6 +8259,7 @@
  	wait(waitForAll(outstandingRequests) && results.finish());
  	return Void();
  }
@@ -3408,7 +3678,36 @@
  
  Future<RangeResult> getRange(Reference<TransactionState> const& trState,
                               KeySelector const& begin,
-@@ -5587,6 +8227,29 @@
+@@ -5534,6 +8384,20 @@
+ 			if (ver.isError()) {
+ 				return ver.getError();
+ 			}
++#ifdef CRUSTACEAN
++			const auto& known = trState->cx->metadataVersionCache;
++			const size_t place = crustacean_version_ring_find(
++			    &known,
++			    [](const void* ring, size_t place) {
++				    return static_cast<const std::decay_t<decltype(known)>*>(ring)->at(place).first;
++			    },
++			    trState->cx->mvCacheInsertLocation,
++			    known.size(),
++			    ver.get());
++			if (place < known.size()) {
++				return known[place].second;
++			}
++#else
+ 			if (ver.get() == trState->cx->metadataVersionCache[trState->cx->mvCacheInsertLocation].first) {
+ 				return trState->cx->metadataVersionCache[trState->cx->mvCacheInsertLocation].second;
+ 			}
+@@ -5558,6 +8422,7 @@
+ 					lo = (cu + 1) % trState->cx->metadataVersionCache.size();
+ 				}
+ 			}
++#endif
+ 		}
+ 	}
+ 
+@@ -5587,6 +8452,29 @@
  }
  
  // Restarts a watch after a database switch
@@ -3438,13 +3737,26 @@
  ACTOR Future<Void> restartWatch(Database cx,
                                  TenantInfo tenantInfo,
                                  Key key,
-@@ -5613,8 +8276,68 @@
+@@ -5613,33 +8501,93 @@
  
  	return Void();
  }
 +#endif
  
  // FIXME: This seems pretty horrible. Now a Database can't die until all of its watches do...
+-ACTOR Future<Void> watch(Reference<Watch> watch,
+-                         Database cx,
+-                         Future<TenantInfo> tenant,
+-                         TagSet tags,
+-                         SpanContext spanContext,
+-                         TaskPriority taskID,
+-                         Optional<UID> debugID,
+-                         UseProvisionalProxies useProvisionalProxies) {
+-	try {
+-		choose {
+-			// RYOW write to value that is being watched (if applicable)
+-			// Errors
+-			when(wait(watch->onChangeTrigger.getFuture())) {}
 +#ifdef CRUSTACEAN
 +class WatchVigilDesk final : public CrustaceanRoundsVigilDesk {
 +public:
@@ -3458,13 +3770,22 @@
 +	               UseProvisionalProxies useProvisionalProxies)
 +	  : watch(watch), cx(cx), tenantFuture(tenantFuture), tags(tags), spanContext(spanContext), taskID(taskID),
 +	    debugID(debugID), useProvisionalProxies(useProvisionalProxies) {}
-+
+ 
+-			// NativeAPI finished commit and updated watchFuture
+-			when(wait(watch->onSetWatchTrigger.getFuture())) {
 +	Future<Void> overwritten() override { return watch->onChangeTrigger.getFuture(); }
 +	Future<Void> armed() override { return watch->onSetWatchTrigger.getFuture(); }
 +	Future<Void> tenant() override { return store(tenantInfo, tenantFuture); }
 +	Future<Void> fired() override { return watch->watchFuture; }
 +	Future<Void> clusterChanged() override { return cx->connectionFileChanged(); }
-+
+ 
+-				state TenantInfo tenantInfo = wait(tenant);
+-				loop {
+-					choose {
+-						// NativeAPI watchValue future finishes or errors
+-						when(wait(watch->watchFuture)) {
+-							break;
+-						}
 +	void restart() override {
 +		CODE_PROBE(true, "Recreated a watch after switch");
 +		watch->watchFuture = restartWatch(cx,
@@ -3504,10 +3825,35 @@
 +	    new WatchVigilDesk(watch, cx, tenant, tags, spanContext, taskID, debugID, useProvisionalProxies));
 +}
 +#else
- ACTOR Future<Void> watch(Reference<Watch> watch,
-                          Database cx,
-                          Future<TenantInfo> tenant,
-@@ -5664,6 +8387,7 @@
++ACTOR Future<Void> watch(Reference<Watch> watch,
++                         Database cx,
++                         Future<TenantInfo> tenant,
++                         TagSet tags,
++                         SpanContext spanContext,
++                         TaskPriority taskID,
++                         Optional<UID> debugID,
++                         UseProvisionalProxies useProvisionalProxies) {
++	try {
++		choose {
++			// RYOW write to value that is being watched (if applicable)
++			// Errors
++			when(wait(watch->onChangeTrigger.getFuture())) {}
+ 
++			// NativeAPI finished commit and updated watchFuture
++			when(wait(watch->onSetWatchTrigger.getFuture())) {
++
++				state TenantInfo tenantInfo = wait(tenant);
++				loop {
++					choose {
++						// NativeAPI watchValue future finishes or errors
++						when(wait(watch->watchFuture)) {
++							break;
++						}
++
+ 						when(wait(cx->connectionFileChanged())) {
+ 							CODE_PROBE(true, "Recreated a watch after switch");
+ 							watch->watchFuture = restartWatch(cx,
+@@ -5664,6 +8612,7 @@
  	cx->decreaseWatchCounter();
  	return Void();
  }
@@ -3515,8 +3861,160 @@
  
  Future<Version> Transaction::getRawReadVersion() {
  	return ::getRawVersion(trState);
-@@ -6067,6 +8791,14 @@
+@@ -5904,6 +8853,15 @@
+ 	return getRangeStream(results, begin, end, GetRangeLimits(limit), snapshot, reverse);
  }
+ 
++#ifdef CRUSTACEAN
++void Transaction::addReadConflictRange(KeyRangeRef const& keys) {
++	ASSERT(!keys.empty());
++	const KeyRangeRef shortened = crustaceanShortened(keys);
++	if (!shortened.empty()) {
++		tr.transaction.read_conflict_ranges.push_back_deep(tr.arena, shortened);
++	}
++}
++#else
+ void Transaction::addReadConflictRange(KeyRangeRef const& keys) {
+ 	ASSERT(!keys.empty());
+ 
+@@ -5929,6 +8887,7 @@
+ 
+ 	tr.transaction.read_conflict_ranges.push_back_deep(tr.arena, r);
+ }
++#endif
+ 
+ void Transaction::makeSelfConflicting() {
+ 	BinaryWriter wr(Unversioned());
+@@ -5939,8 +8898,24 @@
+ 	tr.transaction.write_conflict_ranges.push_back(tr.arena, r);
+ }
+ 
++#ifdef CRUSTACEAN
++static CrustaceanAddressing addressingOf(const Reference<TransactionState>& trState) {
++	return trState->options.rawAccess ? CrustaceanAddressing::Raw : CrustaceanAddressing::Plain;
++}
++
+ void Transaction::set(const KeyRef& key, const ValueRef& value, AddConflictRange addConflictRange) {
+ 	++trState->cx->transactionSetMutations;
++	crustaceanAdmitSet(key, value, addressingOf(trState));
++	const KeyRangeRef only = singleKeyRange(key, tr.arena);
++	tr.transaction.mutations.emplace_back(tr.arena, MutationRef::SetValue, only.begin, ValueRef(tr.arena, value));
++	trState->totalCost += getWriteOperationCost(key.expectedSize() + value.expectedSize());
++	if (addConflictRange) {
++		tr.transaction.write_conflict_ranges.push_back(tr.arena, only);
++	}
++}
++#else
++void Transaction::set(const KeyRef& key, const ValueRef& value, AddConflictRange addConflictRange) {
++	++trState->cx->transactionSetMutations;
+ 	if (key.size() > getMaxWriteKeySize(key, trState->options.rawAccess))
+ 		throw key_too_large();
+ 	if (value.size() > CLIENT_KNOBS->VALUE_SIZE_LIMIT)
+@@ -5957,12 +8932,31 @@
+ 		t.write_conflict_ranges.push_back(req.arena, r);
+ 	}
+ }
++#endif
+ 
++#ifdef CRUSTACEAN
+ void Transaction::atomicOp(const KeyRef& key,
+                            const ValueRef& operand,
+                            MutationRef::Type operationType,
+                            AddConflictRange addConflictRange) {
+ 	++trState->cx->transactionAtomicMutations;
++	crustaceanAdmitSet(key, operand, addressingOf(trState));
++	const auto operation =
++	    MutationRef::Type(crustacean_admission_operation(operationType, trState->cx->apiVersion.version()));
++	const KeyRangeRef only = singleKeyRange(key, tr.arena);
++	tr.transaction.mutations.emplace_back(tr.arena, operation, only.begin, ValueRef(tr.arena, operand));
++	trState->totalCost += getWriteOperationCost(key.expectedSize());
++	if (addConflictRange && operation != MutationRef::SetVersionstampedKey) {
++		tr.transaction.write_conflict_ranges.push_back(tr.arena, only);
++	}
++	CODE_PROBE(true, "NativeAPI atomic operation");
++}
++#else
++void Transaction::atomicOp(const KeyRef& key,
++                           const ValueRef& operand,
++                           MutationRef::Type operationType,
++                           AddConflictRange addConflictRange) {
++	++trState->cx->transactionAtomicMutations;
+ 	if (key.size() > getMaxWriteKeySize(key, trState->options.rawAccess))
+ 		throw key_too_large();
+ 	if (operand.size() > CLIENT_KNOBS->VALUE_SIZE_LIMIT)
+@@ -5988,9 +8982,25 @@
+ 
+ 	CODE_PROBE(true, "NativeAPI atomic operation");
+ }
++#endif
+ 
++#ifdef CRUSTACEAN
+ void Transaction::clear(const KeyRangeRef& range, AddConflictRange addConflictRange) {
+ 	++trState->cx->transactionClearMutations;
++	const KeyRangeRef shortened = crustaceanShortened(range);
++	if (shortened.empty()) {
++		return;
++	}
++	const KeyRangeRef cleared(tr.arena, shortened);
++	tr.transaction.mutations.emplace_back(tr.arena, MutationRef::ClearRange, cleared.begin, cleared.end);
++	trState->totalCost += CLIENT_KNOBS->TAG_THROTTLING_PAGE_SIZE;
++	if (addConflictRange) {
++		tr.transaction.write_conflict_ranges.push_back(tr.arena, cleared);
++	}
++}
++#else
++void Transaction::clear(const KeyRangeRef& range, AddConflictRange addConflictRange) {
++	++trState->cx->transactionClearMutations;
+ 	auto& req = tr;
+ 	auto& t = req.transaction;
+ 
+@@ -6020,8 +9030,22 @@
+ 	if (addConflictRange)
+ 		t.write_conflict_ranges.push_back(req.arena, r);
+ }
++#endif
++#ifdef CRUSTACEAN
+ void Transaction::clear(const KeyRef& key, AddConflictRange addConflictRange) {
+ 	++trState->cx->transactionClearMutations;
++	if (key.size() > getMaxClearKeySize(key)) {
++		return;
++	}
++	const KeyRangeRef only = singleKeyRange(key, tr.arena);
++	tr.transaction.mutations.emplace_back(tr.arena, MutationRef::ClearRange, only.begin, only.end);
++	if (addConflictRange) {
++		tr.transaction.write_conflict_ranges.push_back(tr.arena, only);
++	}
++}
++#else
++void Transaction::clear(const KeyRef& key, AddConflictRange addConflictRange) {
++	++trState->cx->transactionClearMutations;
+ 	// There aren't any keys in the database with size larger than the max key size
+ 	if (key.size() > getMaxClearKeySize(key)) {
+ 		return;
+@@ -6039,8 +9063,18 @@
+ 	if (addConflictRange)
+ 		t.write_conflict_ranges.emplace_back(req.arena, KeyRef(data, key.size()), KeyRef(data, key.size() + 1));
+ }
++#endif
++#ifdef CRUSTACEAN
+ void Transaction::addWriteConflictRange(const KeyRangeRef& keys) {
+ 	ASSERT(!keys.empty());
++	const KeyRangeRef shortened = crustaceanShortened(keys);
++	if (!shortened.empty()) {
++		tr.transaction.write_conflict_ranges.push_back_deep(tr.arena, shortened);
++	}
++}
++#else
++void Transaction::addWriteConflictRange(const KeyRangeRef& keys) {
++	ASSERT(!keys.empty());
+ 	auto& req = tr;
+ 	auto& t = req.transaction;
+ 
+@@ -6065,8 +9099,17 @@
+ 
+ 	t.write_conflict_ranges.push_back_deep(req.arena, r);
+ }
++#endif
  
  double Transaction::getBackoff(int errCode) {
 +#ifdef CRUSTACEAN
@@ -3530,7 +4028,7 @@
  	double returnedBackoff = backoff;
  
  	if (errCode == error_code_tag_throttled) {
-@@ -6097,7 +8829,7 @@
+@@ -6097,7 +9140,7 @@
  	} else {
  		backoff = std::min(backoff * CLIENT_KNOBS->BACKOFF_GROWTH_RATE, trState->options.maxBackoff);
  	}
@@ -3539,7 +4037,7 @@
  	return returnedBackoff;
  }
  
-@@ -6189,11 +8921,14 @@
+@@ -6189,11 +9232,14 @@
  
  // If there is any intersection between the two given sets of ranges, returns a range that
  //   falls within the intersection
@@ -3555,7 +4053,7 @@
  		int l = 0, r = 0;
  		while (l < lhs.size() && r < rhs.size()) {
  			if (lhs[l].end <= rhs[r].begin)
-@@ -6201,13 +8936,46 @@
+@@ -6201,11 +9247,44 @@
  			else if (rhs[r].end <= lhs[l].begin)
  				r++;
  			else
@@ -3567,8 +4065,8 @@
  
 -	return Optional<KeyRangeRef>();
 +	return Optional<KeyRef>();
- }
- 
++}
++
 +#ifdef CRUSTACEAN
 +using ExpectedContent = CrustaceanExpectedContent;
 +#else
@@ -3599,12 +4097,10 @@
 +	}
 +	return expected;
 +#endif
-+}
-+
+ }
+ 
  ACTOR void checkWrites(Reference<TransactionState> trState,
-                        Future<Void> committed,
-                        Promise<Void> outCommitted,
-@@ -6226,49 +8994,38 @@
+@@ -6226,49 +9305,38 @@
  
  	wait(delay(deterministicRandom()->random01())); // delay between 0 and 1 seconds
  
@@ -3677,7 +4173,7 @@
  			}
  		}
  		TraceEvent("CheckWritesSuccess")
-@@ -6283,7 +9040,55 @@
+@@ -6283,7 +9351,55 @@
  }
  
  FDB_BOOLEAN_PARAM(TenantPrefixPrepended);
@@ -3733,7 +4229,7 @@
  ACTOR static Future<Void> commitDummyTransaction(Reference<TransactionState> trState,
                                                   KeyRange range,
                                                   TenantPrefixPrepended tenantPrefixPrepended) {
-@@ -6323,7 +9128,63 @@
+@@ -6323,7 +9439,63 @@
  		++retries;
  	}
  }
@@ -3797,7 +4293,7 @@
  ACTOR static Future<Optional<CommitResult>> determineCommitStatus(Reference<TransactionState> trState,
                                                                    Version minPossibleCommitVersion,
                                                                    Version maxPossibleCommitVersion,
-@@ -6387,6 +9248,7 @@
+@@ -6387,6 +9559,7 @@
  		++retries;
  	}
  }
@@ -3805,15 +4301,13 @@
  
  void Transaction::cancelWatches(Error const& e) {
  	for (int i = 0; i < watches.size(); ++i)
-@@ -6420,18 +9282,146 @@
- 	}
- }
- 
--ACTOR Future<Optional<ClientTrCommitCostEstimation>> estimateCommitCosts(Reference<TransactionState> trState,
--                                                                         CommitTransactionRef const* transaction) {
--	state ClientTrCommitCostEstimation trCommitCosts;
--	state KeyRangeRef keyRange;
--	state int i = 0;
+@@ -6417,9 +9590,137 @@
+ 	} catch (Error&) {
+ 		ASSERT(false); // The above code must NOT throw because commit has already occured.
+ 		throw internal_error();
++	}
++}
++
 +static uint64_t costOfClear(Reference<TransactionState> const& trState, size_t shards) {
 +#ifdef CRUSTACEAN
 +	return crustaceanClearCost(shards, trState->cx->smoothMidShardSize.smoothTotal());
@@ -3828,13 +4322,7 @@
 +	return getWriteOperationCost(bytes);
 +#endif
 +}
- 
--	for (; i < transaction->mutations.size(); ++i) {
--		auto const& mutation = transaction->mutations[i];
--
--		if (mutation.type == MutationRef::Type::SetValue || mutation.isAtomicOp()) {
--			trCommitCosts.opsCount++;
--			trCommitCosts.writeCosts += getWriteOperationCost(mutation.expectedSize());
++
 +static void sampleClears(ClientTrCommitCostEstimation& trCommitCosts) {
 +#ifdef CRUSTACEAN
 +	crustaceanSampleClears(trCommitCosts);
@@ -3851,12 +4339,12 @@
 +			newClearIdxCosts.emplace_back(
 +			    idx, cost < CLIENT_KNOBS->COMMIT_SAMPLE_COST ? CLIENT_KNOBS->COMMIT_SAMPLE_COST : cost);
 +		}
-+	}
+ 	}
 +
 +	trCommitCosts.clearIdxCosts.swap(newClearIdxCosts);
 +#endif
-+}
-+
+ }
+ 
 +#ifdef CRUSTACEAN
 +class CommitCostingDesk final : public CrustaceanRoundsCostingDesk {
 +public:
@@ -3948,22 +4436,10 @@
 +	           [found](const Void&) { return *found; });
 +}
 +#else
-+ACTOR Future<Optional<ClientTrCommitCostEstimation>> estimateCommitCosts(Reference<TransactionState> trState,
-+                                                                         CommitTransactionRef const* transaction) {
-+	state ClientTrCommitCostEstimation trCommitCosts;
-+	state KeyRangeRef keyRange;
-+	state int i = 0;
-+
-+	for (; i < transaction->mutations.size(); ++i) {
-+		auto const& mutation = transaction->mutations[i];
-+
-+		if (mutation.type == MutationRef::Type::SetValue || mutation.isAtomicOp()) {
-+			trCommitCosts.opsCount++;
-+			trCommitCosts.writeCosts += getWriteOperationCost(mutation.expectedSize());
- 		} else if (mutation.type == MutationRef::Type::ClearRange) {
- 			trCommitCosts.opsCount++;
- 			keyRange = KeyRangeRef(mutation.param1, mutation.param2);
-@@ -6456,16 +9446,9 @@
+ ACTOR Future<Optional<ClientTrCommitCostEstimation>> estimateCommitCosts(Reference<TransactionState> trState,
+                                                                          CommitTransactionRef const* transaction) {
+ 	state ClientTrCommitCostEstimation trCommitCosts;
+@@ -6456,16 +9757,9 @@
  					continue;
  				}
  
@@ -3983,7 +4459,7 @@
  			}
  		}
  	}
-@@ -6481,27 +9464,17 @@
+@@ -6481,27 +9775,17 @@
  	// ops] = 1, E[sampled cost] = 100 D - 1 150-cost mutation and 150 1-cost mutations: E[sampled ops] = 3, E[sampled
  	// cost] = 150cost * 1 + 150 * 100cost * 0.01 = 300
  	ASSERT(trCommitCosts.writeCosts > 0);
@@ -4016,13 +4492,13 @@
  	VectorRef<MutationRef> updatedMutations;
  	updatedMutations.reserve(req.arena, req.transaction.mutations.size());
  	for (auto& m : req.transaction.mutations) {
-@@ -6542,8 +9515,239 @@
+@@ -6542,8 +9826,239 @@
  		}
  	}
  	req.transaction.write_conflict_ranges = updatedWriteConflictRanges;
 +#endif
  }
-+
+ 
 +static KeyRange reportedConflict(const KeyRangeRef& kr, const Key& tenantPrefix) {
 +#ifdef CRUSTACEAN
 +	return KeyRangeRef(crustaceanReportedConflict(kr.begin, tenantPrefix),
@@ -4130,7 +4606,7 @@
 +			    std::make_pair(v, ci.metadataVersion);
 +		}
 +		stamp({ v, ci.txnBatchId });
- 
++
 +		trState->numErrors = 0;
 +		++trState->cx->transactionsCommitCompleted;
 +		trState->cx->transactionCommittedMutations += req.transaction.mutations.size();
@@ -4256,7 +4732,7 @@
  ACTOR static Future<Void> tryCommit(Reference<TransactionState> trState, CommitTransactionRequest req) {
  	state TraceInterval interval("TransactionCommit");
  	state double startTime = now();
-@@ -6691,10 +9895,7 @@
+@@ -6691,10 +10206,7 @@
  						                                        conflictingKRIndices.end());
  						for (auto const& rCRIndex : mergedIds) {
  							const KeyRangeRef kr = req.transaction.read_conflict_ranges[rCRIndex];
@@ -4268,7 +4744,7 @@
  						}
  					}
  
-@@ -6709,7 +9910,7 @@
+@@ -6709,7 +10221,7 @@
  			}
  		}
  	} catch (Error& e) {
@@ -4277,7 +4753,7 @@
  			// We don't know if the commit happened, and it might even still be in flight.
  
  			if (!trState->options.causalWriteRisky || req.idempotencyId.valid()) {
-@@ -6722,13 +9923,13 @@
+@@ -6722,13 +10234,13 @@
  				// avoids potentially creating conflicts where there otherwise would be none We make the range as small
  				// as possible (a single key range) to minimize conflicts The intersection will never be empty, because
  				// if it were (since !causalWriteRisky) makeSelfConflicting would have been applied automatically to req
@@ -4294,7 +4770,7 @@
  				if (req.idempotencyId.valid()) {
  					Optional<CommitResult> commitResult = wait(determineCommitStatus(
  					    trState,
-@@ -6753,14 +9954,7 @@
+@@ -6753,14 +10265,7 @@
  			// retry it anyway (relying on transaction idempotence) but a client might do something else.
  			throw commit_unknown_result();
  		} else {
@@ -4310,7 +4786,7 @@
  				TraceEvent(SevError, "TryCommitError").error(e);
  			}
  			if (trState->trLogInfo)
-@@ -6774,11 +9968,27 @@
+@@ -6774,11 +10279,27 @@
  		}
  	}
  }
@@ -4339,7 +4815,7 @@
  			trState->numErrors = 0;
  
  			trState->committedVersion = invalidVersion;
-@@ -6788,7 +9998,7 @@
+@@ -6788,7 +10309,7 @@
  
  		++trState->cx->transactionsCommitStarted;
  
@@ -4348,7 +4824,7 @@
  			return transaction_read_only();
  
  		trState->cx->mutationsPerCommit.addSample(tr.transaction.mutations.size());
-@@ -6807,13 +10017,17 @@
+@@ -6807,13 +10328,17 @@
  			    .detail("DebugIdentifier", trState->trLogInfo ? trState->trLogInfo->identifier : "");
  		}
  
@@ -4368,7 +4844,7 @@
  			return transaction_too_large();
  		}
  
-@@ -6837,7 +10051,7 @@
+@@ -6837,7 +10362,7 @@
  		}
  
  		if (!trState->options.causalWriteRisky &&
@@ -4377,7 +4853,7 @@
  			makeSelfConflicting();
  
  		if (isCheckingWrites) {
-@@ -6887,6 +10101,33 @@
+@@ -6887,6 +10412,33 @@
  	}
  }
  
@@ -4411,7 +4887,7 @@
  ACTOR Future<Void> commitAndWatch(Transaction* self) {
  	try {
  		wait(self->commitMutations());
-@@ -6919,6 +10160,7 @@
+@@ -6919,6 +10471,7 @@
  		throw;
  	}
  }
@@ -4419,10 +4895,18 @@
  
  Future<Void> Transaction::commit() {
  	ASSERT(!committing.isValid());
-@@ -6926,7 +10168,242 @@
+@@ -6926,130 +10479,365 @@
  	return committing;
  }
  
+-void Transaction::setOption(FDBTransactionOptions::Option option, Optional<StringRef> value) {
+-	switch (option) {
+-	case FDBTransactionOptions::INITIALIZE_NEW_DATABASE:
+-		validateOptionValueNotPresent(value);
+-		if (trState->readVersionFuture.isValid())
+-			throw read_version_already_set();
+-		trState->readVersionFuture = Version(0);
+-		trState->options.causalWriteRisky = true;
 +#ifdef CRUSTACEAN
 +static Error refusedWish(const CrustaceanVerdict& verdict, TransactionState& state, const Optional<StringRef>& value) {
 +	const Error e = toError(verdict.outcome);
@@ -4431,29 +4915,70 @@
 +		TraceEvent(SevWarn, "CannotChangeDebugTransactionIdentifier")
 +		    .detail("PreviousIdentifier", state.trLogInfo->identifier)
 +		    .detail("NewIdentifier", value.get());
-+		break;
+ 		break;
+-
+-	case FDBTransactionOptions::CAUSAL_READ_RISKY:
+-		validateOptionValueNotPresent(value);
+-		trState->options.getReadVersionFlags |= GetReadVersionRequest::FLAG_CAUSAL_READ_RISKY;
 +	case CrustaceanWishRefusal::LogUnnamed:
 +		TraceEvent(SevWarn, "DebugTransactionIdentifierNotSet")
 +		    .detail("Error", "Debug Transaction Identifier option must be set before logging the transaction");
-+		break;
+ 		break;
+-
+-	case FDBTransactionOptions::PRIORITY_SYSTEM_IMMEDIATE:
+-		validateOptionValueNotPresent(value);
+-		trState->options.priority = TransactionPriority::IMMEDIATE;
 +	case CrustaceanWishRefusal::ProvisionalForTenant:
 +		TraceEvent(SevWarn, "TenantTransactionUseProvisionalProxies").error(e).detail("Tenant", state.tenant());
-+		break;
+ 		break;
+-
+-	case FDBTransactionOptions::PRIORITY_BATCH:
+-		validateOptionValueNotPresent(value);
+-		trState->options.priority = TransactionPriority::BATCH;
 +	case CrustaceanWishRefusal::RawForTenant:
 +		TraceEvent(SevWarn, "TenantTransactionRawAccess").error(e).detail("Tenant", state.tenant());
-+		break;
+ 		break;
+-
+-	case FDBTransactionOptions::CAUSAL_WRITE_RISKY:
+-		validateOptionValueNotPresent(value);
+-		trState->options.causalWriteRisky = true;
 +	case CrustaceanWishRefusal::BadIdempotencyId:
 +		TraceEvent(SevWarn, "IdempotencyIdInvalidSize")
 +		    .error(e)
 +		    .detail("IdempotencyId", value.get().printable())
 +		    .detail("Recommendation", "Use an idempotency id that's at least 16 bytes and less than 256 bytes");
-+		break;
+ 		break;
+-
+-	case FDBTransactionOptions::COMMIT_ON_FIRST_PROXY:
+-		validateOptionValueNotPresent(value);
+-		trState->options.commitOnFirstProxy = true;
 +	default:
-+		break;
+ 		break;
 +	}
 +	return e;
 +}
-+
+ 
+-	case FDBTransactionOptions::CHECK_WRITES_ENABLE:
+-		validateOptionValueNotPresent(value);
+-		trState->options.checkWritesEnabled = true;
+-		break;
+-
+-	case FDBTransactionOptions::DEBUG_DUMP:
+-		validateOptionValueNotPresent(value);
+-		trState->options.debugDump = true;
+-		break;
+-
+-	case FDBTransactionOptions::TRANSACTION_LOGGING_ENABLE:
+-		setOption(FDBTransactionOptions::DEBUG_TRANSACTION_IDENTIFIER, value);
+-		setOption(FDBTransactionOptions::LOG_TRANSACTION);
+-		break;
+-
+-	case FDBTransactionOptions::DEBUG_TRANSACTION_IDENTIFIER:
+-		validateOptionValuePresent(value);
+-
+-		if (value.get().size() > 100 || value.get().size() == 0) {
+-			throw invalid_option_value();
+-		}
 +static void traceTracedTransaction(TransactionState& state) {
 +	if (state.readOptions.present() && state.readOptions.get().debugID.present()) {
 +		TraceEvent(SevInfo, "TransactionBeingTraced")
@@ -4461,8 +4986,21 @@
 +		    .detail("ServerTraceID", state.readOptions.get().debugID.get());
 +	}
 +}
-+
- void Transaction::setOption(FDBTransactionOptions::Option option, Optional<StringRef> value) {
+ 
+-		if (trState->trLogInfo) {
+-			if (trState->trLogInfo->identifier.empty()) {
+-				trState->trLogInfo->identifier = value.get().printable();
+-			} else if (trState->trLogInfo->identifier != value.get().printable()) {
+-				TraceEvent(SevWarn, "CannotChangeDebugTransactionIdentifier")
+-				    .detail("PreviousIdentifier", trState->trLogInfo->identifier)
+-				    .detail("NewIdentifier", value.get());
+-				throw client_invalid_operation();
+-			}
+-		} else {
+-			trState->trLogInfo =
+-			    makeReference<TransactionLogInfo>(value.get().printable(), TransactionLogInfo::DONT_LOG);
+-			trState->trLogInfo->maxFieldLength = trState->options.maxTransactionLoggingFieldLength;
++void Transaction::setOption(FDBTransactionOptions::Option option, Optional<StringRef> value) {
 +	struct Applicant {
 +		Transaction& tr;
 +		const Optional<StringRef>& value;
@@ -4492,7 +5030,13 @@
 +			return state.numErrors != 0;
 +		case CrustaceanWishQuestion::HasIdempotencyId:
 +			return applicant.tr.tr.idempotencyId.valid();
-+		}
+ 		}
+-		if (trState->readOptions.present() && trState->readOptions.get().debugID.present()) {
+-			TraceEvent(SevInfo, "TransactionBeingTraced")
+-			    .detail("DebugTransactionID", trState->trLogInfo->identifier)
+-			    .detail("ServerTraceID", trState->readOptions.get().debugID.get());
+-		}
+-		break;
 +		UNREACHABLE();
 +	};
 +	const CrustaceanVerdict verdict =
@@ -4500,25 +5044,65 @@
 +	if (verdict.refusal != CrustaceanWishRefusal::NotRefused) {
 +		throw refusedWish(verdict, *trState, value);
 +	}
-+
+ 
+-	case FDBTransactionOptions::LOG_TRANSACTION:
+-		validateOptionValueNotPresent(value);
+-		if (trState->trLogInfo && !trState->trLogInfo->identifier.empty()) {
+-			trState->trLogInfo->logTo(TransactionLogInfo::TRACE_LOG);
+-		} else {
+-			TraceEvent(SevWarn, "DebugTransactionIdentifierNotSet")
+-			    .detail("Error", "Debug Transaction Identifier option must be set before logging the transaction");
+-			throw client_invalid_operation();
+-		}
 +	TransactionOptions& options = trState->options;
 +	const auto readOptions = [this]() -> ReadOptions& { return trState->readOptions.withDefault(ReadOptions()); };
 +	switch (verdict.grant.right) {
 +	case CrustaceanRight::Nothing:
-+		break;
+ 		break;
+-
+-	case FDBTransactionOptions::TRANSACTION_LOGGING_MAX_FIELD_LENGTH:
+-		validateOptionValuePresent(value);
+-		{
+-			int maxFieldLength = extractIntOption(value, -1, std::numeric_limits<int32_t>::max());
+-			if (maxFieldLength == 0) {
+-				throw invalid_option_value();
+-			}
+-			trState->options.maxTransactionLoggingFieldLength = maxFieldLength;
+-		}
+-		if (trState->trLogInfo) {
+-			trState->trLogInfo->maxFieldLength = trState->options.maxTransactionLoggingFieldLength;
+-		}
 +	case CrustaceanRight::StartAtZero:
 +		trState->readVersionFuture = Version(0);
 +		options.causalWriteRisky = true;
-+		break;
+ 		break;
+-
+-	case FDBTransactionOptions::SERVER_REQUEST_TRACING:
+-		validateOptionValueNotPresent(value);
+-		debugTransaction(deterministicRandom()->randomUniqueID());
+-		if (trState->trLogInfo && !trState->trLogInfo->identifier.empty() && trState->readOptions.present() &&
+-		    trState->readOptions.get().debugID.present()) {
+-			TraceEvent(SevInfo, "TransactionBeingTraced")
+-			    .detail("DebugTransactionID", trState->trLogInfo->identifier)
+-			    .detail("ServerTraceID", trState->readOptions.get().debugID.get());
+-		}
 +	case CrustaceanRight::RiskCausalReads:
 +		options.getReadVersionFlags |= GetReadVersionRequest::FLAG_CAUSAL_READ_RISKY;
-+		break;
+ 		break;
+-
+-	case FDBTransactionOptions::MAX_RETRY_DELAY:
+-		validateOptionValuePresent(value);
+-		trState->options.maxBackoff = extractIntOption(value, 0, std::numeric_limits<int32_t>::max()) / 1000.0;
 +	case CrustaceanRight::RiskCausalWrites:
 +		options.causalWriteRisky = true;
-+		break;
+ 		break;
+-
+-	case FDBTransactionOptions::SIZE_LIMIT:
+-		validateOptionValuePresent(value);
+-		trState->options.sizeLimit = extractIntOption(value, 32, CLIENT_KNOBS->TRANSACTION_SIZE_LIMIT);
 +	case CrustaceanRight::IncludePort:
 +		options.includePort = true;
-+		break;
+ 		break;
 +	case CrustaceanRight::CommitOnFirstProxy:
 +		options.commitOnFirstProxy = true;
 +		break;
@@ -4659,10 +5243,133 @@
 +}
 +#else
 +void Transaction::setOption(FDBTransactionOptions::Option option, Optional<StringRef> value) {
- 	switch (option) {
- 	case FDBTransactionOptions::INITIALIZE_NEW_DATABASE:
++	switch (option) {
++	case FDBTransactionOptions::INITIALIZE_NEW_DATABASE:
++		validateOptionValueNotPresent(value);
++		if (trState->readVersionFuture.isValid())
++			throw read_version_already_set();
++		trState->readVersionFuture = Version(0);
++		trState->options.causalWriteRisky = true;
++		break;
+ 
++	case FDBTransactionOptions::CAUSAL_READ_RISKY:
++		validateOptionValueNotPresent(value);
++		trState->options.getReadVersionFlags |= GetReadVersionRequest::FLAG_CAUSAL_READ_RISKY;
++		break;
++
++	case FDBTransactionOptions::PRIORITY_SYSTEM_IMMEDIATE:
++		validateOptionValueNotPresent(value);
++		trState->options.priority = TransactionPriority::IMMEDIATE;
++		break;
++
++	case FDBTransactionOptions::PRIORITY_BATCH:
++		validateOptionValueNotPresent(value);
++		trState->options.priority = TransactionPriority::BATCH;
++		break;
++
++	case FDBTransactionOptions::CAUSAL_WRITE_RISKY:
++		validateOptionValueNotPresent(value);
++		trState->options.causalWriteRisky = true;
++		break;
++
++	case FDBTransactionOptions::COMMIT_ON_FIRST_PROXY:
++		validateOptionValueNotPresent(value);
++		trState->options.commitOnFirstProxy = true;
++		break;
++
++	case FDBTransactionOptions::CHECK_WRITES_ENABLE:
++		validateOptionValueNotPresent(value);
++		trState->options.checkWritesEnabled = true;
++		break;
++
++	case FDBTransactionOptions::DEBUG_DUMP:
++		validateOptionValueNotPresent(value);
++		trState->options.debugDump = true;
++		break;
++
++	case FDBTransactionOptions::TRANSACTION_LOGGING_ENABLE:
++		setOption(FDBTransactionOptions::DEBUG_TRANSACTION_IDENTIFIER, value);
++		setOption(FDBTransactionOptions::LOG_TRANSACTION);
++		break;
++
++	case FDBTransactionOptions::DEBUG_TRANSACTION_IDENTIFIER:
++		validateOptionValuePresent(value);
++
++		if (value.get().size() > 100 || value.get().size() == 0) {
++			throw invalid_option_value();
++		}
++
++		if (trState->trLogInfo) {
++			if (trState->trLogInfo->identifier.empty()) {
++				trState->trLogInfo->identifier = value.get().printable();
++			} else if (trState->trLogInfo->identifier != value.get().printable()) {
++				TraceEvent(SevWarn, "CannotChangeDebugTransactionIdentifier")
++				    .detail("PreviousIdentifier", trState->trLogInfo->identifier)
++				    .detail("NewIdentifier", value.get());
++				throw client_invalid_operation();
++			}
++		} else {
++			trState->trLogInfo =
++			    makeReference<TransactionLogInfo>(value.get().printable(), TransactionLogInfo::DONT_LOG);
++			trState->trLogInfo->maxFieldLength = trState->options.maxTransactionLoggingFieldLength;
++		}
++		if (trState->readOptions.present() && trState->readOptions.get().debugID.present()) {
++			TraceEvent(SevInfo, "TransactionBeingTraced")
++			    .detail("DebugTransactionID", trState->trLogInfo->identifier)
++			    .detail("ServerTraceID", trState->readOptions.get().debugID.get());
++		}
++		break;
++
++	case FDBTransactionOptions::LOG_TRANSACTION:
++		validateOptionValueNotPresent(value);
++		if (trState->trLogInfo && !trState->trLogInfo->identifier.empty()) {
++			trState->trLogInfo->logTo(TransactionLogInfo::TRACE_LOG);
++		} else {
++			TraceEvent(SevWarn, "DebugTransactionIdentifierNotSet")
++			    .detail("Error", "Debug Transaction Identifier option must be set before logging the transaction");
++			throw client_invalid_operation();
++		}
++		break;
++
++	case FDBTransactionOptions::TRANSACTION_LOGGING_MAX_FIELD_LENGTH:
++		validateOptionValuePresent(value);
++		{
++			int maxFieldLength = extractIntOption(value, -1, std::numeric_limits<int32_t>::max());
++			if (maxFieldLength == 0) {
++				throw invalid_option_value();
++			}
++			trState->options.maxTransactionLoggingFieldLength = maxFieldLength;
++		}
++		if (trState->trLogInfo) {
++			trState->trLogInfo->maxFieldLength = trState->options.maxTransactionLoggingFieldLength;
++		}
++		break;
++
++	case FDBTransactionOptions::SERVER_REQUEST_TRACING:
++		validateOptionValueNotPresent(value);
++		debugTransaction(deterministicRandom()->randomUniqueID());
++		if (trState->trLogInfo && !trState->trLogInfo->identifier.empty() && trState->readOptions.present() &&
++		    trState->readOptions.get().debugID.present()) {
++			TraceEvent(SevInfo, "TransactionBeingTraced")
++			    .detail("DebugTransactionID", trState->trLogInfo->identifier)
++			    .detail("ServerTraceID", trState->readOptions.get().debugID.get());
++		}
++		break;
++
++	case FDBTransactionOptions::MAX_RETRY_DELAY:
++		validateOptionValuePresent(value);
++		trState->options.maxBackoff = extractIntOption(value, 0, std::numeric_limits<int32_t>::max()) / 1000.0;
++		break;
++
++	case FDBTransactionOptions::SIZE_LIMIT:
++		validateOptionValuePresent(value);
++		trState->options.sizeLimit = extractIntOption(value, 32, CLIENT_KNOBS->TRANSACTION_SIZE_LIMIT);
++		break;
++
+ 	case FDBTransactionOptions::LOCK_AWARE:
  		validateOptionValueNotPresent(value);
-@@ -7208,7 +10685,106 @@
+ 		if (!trState->readOptions.present()) {
+@@ -7208,7 +10996,106 @@
  		break;
  	}
  }
@@ -4702,7 +5409,7 @@
 +		                              req,
 +		                              cx->taskID));
 +	}
-+
+ 
 +	bool accept() override {
 +		CODE_PROBE(found->proxyTagThrottledDuration > 0.0,
 +		           "getConsistentReadVersion received GetReadVersionReply delayed by proxy tag throttling");
@@ -4741,7 +5448,7 @@
 +			                                 : Optional<ClientTagThrottleLimits>(itr->second));
 +		}
 +	}
- 
++
 +	DatabaseContext* cx;
 +	uint32_t transactionCount;
 +	TransactionPriority priority;
@@ -4769,12 +5476,12 @@
  ACTOR Future<GetReadVersionReply> getConsistentReadVersion(SpanContext parentSpan,
                                                             DatabaseContext* cx,
                                                             uint32_t transactionCount,
-@@ -7284,7 +10860,116 @@
+@@ -7284,7 +11171,116 @@
  		}
  	}
  }
 +#endif
- 
++
 +#ifdef CRUSTACEAN
 +class GrvGatheringDesk final : public CrustaceanGrvGatheringDesk {
 +public:
@@ -4806,7 +5513,7 @@
 +		return new CrustaceanIncoming<double, double>(
 +		    replyTimes.getFuture(), measured, [](const double& latency) { return std::bit_cast<uint64_t>(latency); });
 +	}
-+
+ 
 +	Future<Void> collected() override { return collection; }
 +
 +	size_t take() override {
@@ -4886,12 +5593,12 @@
  ACTOR Future<Void> readVersionBatcher(DatabaseContext* cx,
                                        FutureStream<DatabaseContext::VersionRequest> versionStream,
                                        TransactionPriority priority,
-@@ -7376,7 +11061,112 @@
+@@ -7376,7 +11372,112 @@
  		}
  	}
  }
 +#endif
- 
++
 +#ifdef CRUSTACEAN
 +class GrvArrivalDesk final : public CrustaceanGrvArrivalDesk {
 +public:
@@ -4929,7 +5636,7 @@
 +			                                           trState->tenant().flatMapRef(&Tenant::name)));
 +		}
 +	}
-+
+ 
 +	bool isLockedOut() override { return rep.locked && !trState->options.lockAware; }
 +
 +	void countCompleted() override {
@@ -4999,19 +5706,13 @@
  ACTOR Future<Version> extractReadVersion(Reference<TransactionState> trState,
                                           Location location,
                                           SpanContext spanContext,
-@@ -7461,14 +11251,31 @@
+@@ -7460,9 +11561,26 @@
+ 		}
  	}
  	return rep.version;
- }
++}
 +#endif
- 
--bool rkThrottlingCooledDown(DatabaseContext* cx, TransactionPriority priority) {
--	if (priority == TransactionPriority::IMMEDIATE) {
--		return true;
--	} else if (priority == TransactionPriority::BATCH) {
--		if (cx->lastRkBatchThrottleTime == 0.0) {
--			return true;
--		}
++
 +static bool isFreshVersion(Version version, double confirmed, double requestTime) {
 +#ifdef CRUSTACEAN
 +	return crustacean_known_version_is_fresh(
@@ -5019,9 +5720,9 @@
 +#else
 +	return requestTime - confirmed <= CLIENT_KNOBS->MAX_VERSION_CACHE_LAG && version != Version(0);
 +#endif
-+}
-+
-+bool rkThrottlingCooledDown(DatabaseContext* cx, TransactionPriority priority) {
+ }
+ 
+ bool rkThrottlingCooledDown(DatabaseContext* cx, TransactionPriority priority) {
 +#ifdef CRUSTACEAN
 +	return crustacean_strain_has_cooled_down(
 +	    int32_t(priority),
@@ -5029,16 +5730,10 @@
 +	    CLIENT_KNOBS->GRV_CACHE_RK_COOLDOWN,
 +	    now());
 +#else
-+	if (priority == TransactionPriority::IMMEDIATE) {
-+		return true;
-+	} else if (priority == TransactionPriority::BATCH) {
-+		if (cx->lastRkBatchThrottleTime == 0.0) {
-+			return true;
-+		}
- 		return (now() - cx->lastRkBatchThrottleTime > CLIENT_KNOBS->GRV_CACHE_RK_COOLDOWN);
- 	} else if (priority == TransactionPriority::DEFAULT) {
- 		if (cx->lastRkDefaultThrottleTime == 0.0) {
-@@ -7477,6 +11284,7 @@
+ 	if (priority == TransactionPriority::IMMEDIATE) {
+ 		return true;
+ 	} else if (priority == TransactionPriority::BATCH) {
+@@ -7477,6 +11595,7 @@
  		return (now() - cx->lastRkDefaultThrottleTime > CLIENT_KNOBS->GRV_CACHE_RK_COOLDOWN);
  	}
  	return false;
@@ -5046,7 +5741,7 @@
  }
  
  Future<Version> TransactionState::getReadVersion(uint32_t flags) {
-@@ -7492,7 +11300,7 @@
+@@ -7492,7 +11611,7 @@
  		Version rv = cx->getCachedReadVersion();
  		double lastTime = cx->getLastGrvTime();
  		double requestTime = now();
@@ -5055,7 +5750,7 @@
  			ASSERT(!debug_checkVersionTime(rv, requestTime, "CheckStaleness"));
  			return rv;
  		} // else go through regular GRV path
-@@ -7517,6 +11325,12 @@
+@@ -7517,6 +11636,12 @@
  	}
  
  	if (options.tags.size() != 0) {
@@ -5068,7 +5763,7 @@
  		double maxThrottleDelay = 0.0;
  		bool canRecheck = false;
  
-@@ -7547,6 +11361,7 @@
+@@ -7547,6 +11672,7 @@
  				itr->second.updateChecked();
  			}
  		}
@@ -5076,7 +5771,7 @@
  	}
  
  	auto& batcher = cx->versionBatcher[flags];
-@@ -7628,6 +11443,66 @@
+@@ -7628,6 +11754,66 @@
  
  // Returns the protocol version reported by the given coordinator
  // If an expected version is given, the future won't return until the protocol version is different than expected
@@ -5143,7 +5838,7 @@
  ACTOR Future<ProtocolVersion> getClusterProtocolImpl(
      Reference<AsyncVar<Optional<ClientLeaderRegInterface>> const> coordinator,
      Optional<ProtocolVersion> expectedVersion) {
-@@ -7679,6 +11554,7 @@
+@@ -7679,6 +11865,7 @@
  		}
  	}
  }
@@ -5151,7 +5846,7 @@
  
  // Returns the protocol version reported by the coordinator this client is currently connected to
  // If an expected version is given, the future won't return until the protocol version is different than expected
-@@ -7718,6 +11594,54 @@
+@@ -7718,6 +11905,54 @@
  		    .errorUnsuppressed(e)
  		    .detail("NumRetries", trState->numErrors);
  	}
@@ -5206,14 +5901,14 @@
  	if (e.code() == error_code_success) {
  		return client_invalid_operation();
  	}
-@@ -7756,13 +11680,239 @@
+@@ -7756,13 +11991,239 @@
  		reset();
  		return delay(std::min(CLIENT_KNOBS->FUTURE_VERSION_RETRY_DELAY, maxBackoff), trState->taskID);
  	}
 +#endif
  
  	return e;
- }
++}
 +static bool hasMoved(const Error& e) {
 +#ifdef CRUSTACEAN
 +	return crustacean_measure_trouble(e.code()) == 0;
@@ -5301,7 +5996,7 @@
 +
 +	return results;
 +#endif
-+}
+ }
 +
 +#ifdef CRUSTACEAN
 +static Future<StorageMetrics> getStorageMetricsLargeKeyRange(const Database& cx,
@@ -5446,7 +6141,7 @@
  ACTOR Future<StorageMetrics> doGetStorageMetrics(Database cx,
                                                   TenantInfo tenantInfo,
                                                   Version version,
-@@ -7792,7 +11942,44 @@
+@@ -7792,7 +12253,44 @@
  		return m;
  	}
  }
@@ -5491,7 +6186,7 @@
  ACTOR Future<StorageMetrics> getStorageMetricsLargeKeyRange(Database cx,
                                                              KeyRange keys,
                                                              Optional<Reference<TransactionState>> trState) {
-@@ -7829,7 +12016,54 @@
+@@ -7829,7 +12327,54 @@
  	}
  	return total;
  }
@@ -5546,12 +6241,12 @@
  ACTOR Future<Void> trackBoundedStorageMetrics(TenantInfo tenantInfo,
                                                Version version,
                                                KeyRange keys,
-@@ -7849,7 +12083,95 @@
+@@ -7849,7 +12394,95 @@
  		throw e;
  	}
  }
 +#endif
-+
+ 
 +#ifdef CRUSTACEAN
 +class MetricsTotalsDesk final : public CrustaceanMetricsTotalsDesk {
 +public:
@@ -5579,7 +6274,7 @@
 +		}
 +		return waitForAll(fx);
 +	}
- 
++
 +	CrustaceanBound gather() override {
 +		for (const auto& f : fx) {
 +			*total += f.get();
@@ -5642,7 +6337,7 @@
  ACTOR Future<StorageMetrics> waitStorageMetricsMultipleLocations(TenantInfo tenantInfo,
                                                                   Version version,
                                                                   std::vector<KeyRangeLocationInfo> locations,
-@@ -7898,12 +12220,60 @@
+@@ -7898,12 +12531,60 @@
  			return total;
  	}
  }
@@ -5703,7 +6398,7 @@
  ACTOR Future<Standalone<VectorRef<ReadHotRangeWithMetrics>>> getReadHotRanges(Database cx, KeyRange keys) {
  	state Span span("NAPI:GetReadHotRanges"_loc);
  	loop {
-@@ -7971,7 +12341,25 @@
+@@ -7971,7 +12652,25 @@
  		}
  	}
  }
@@ -5729,7 +6424,7 @@
  ACTOR Future<Optional<StorageMetrics>> waitStorageMetricsWithLocation(TenantInfo tenantInfo,
                                                                        Version version,
                                                                        KeyRange keys,
-@@ -7992,7 +12380,96 @@
+@@ -7992,7 +12691,96 @@
  	StorageMetrics x = wait(fx);
  	return x;
  }
@@ -5826,7 +6521,7 @@
  ACTOR Future<std::pair<Optional<StorageMetrics>, int>> waitStorageMetrics(
      Database cx,
      KeyRange keys,
-@@ -8060,6 +12537,7 @@
+@@ -8060,6 +12848,7 @@
  		}
  	}
  }
@@ -5834,11 +6529,10 @@
  
  Future<std::pair<Optional<StorageMetrics>, int>> DatabaseContext::waitStorageMetrics(
      KeyRange const& keys,
-@@ -8097,7 +12575,42 @@
- 		return ::getStorageMetricsLargeKeyRange(Database(Reference<DatabaseContext>::addRef(this)), keys, trState);
+@@ -8098,6 +12887,41 @@
  	}
  }
-+
+ 
 +#ifdef CRUSTACEAN
 +class MetricsListDesk final : public CrustaceanGrvConsultingDesk {
 +public:
@@ -5865,7 +6559,7 @@
 +	int shardLimit;
 +	std::shared_ptr<GetDDMetricsReply> found;
 +};
- 
++
 +Future<Standalone<VectorRef<DDMetricsRef>>> waitDataDistributionMetricsList(Database const& cx,
 +                                                                            KeyRange const& keys,
 +                                                                            int const& shardLimit) {
@@ -5877,7 +6571,7 @@
  ACTOR Future<Standalone<VectorRef<DDMetricsRef>>> waitDataDistributionMetricsList(Database cx,
                                                                                    KeyRange keys,
                                                                                    int shardLimit) {
-@@ -8116,11 +12629,73 @@
+@@ -8116,11 +12940,73 @@
  		}
  	}
  }
@@ -5951,18 +6645,42 @@
  ACTOR Future<Standalone<VectorRef<KeyRef>>> getRangeSplitPoints(Reference<TransactionState> trState,
                                                                  KeyRange keys,
                                                                  int64_t chunkSize) {
-@@ -8183,6 +12758,7 @@
- 		}
- 	}
- }
+@@ -8170,84 +13056,260 @@
+ 			if (results.back() != keys.end) {
+ 				results.push_back_deep(results.arena(), keys.end);
+ 			}
+-
+-			return results;
+-		} catch (Error& e) {
+-			if (e.code() == error_code_wrong_shard_server || e.code() == error_code_all_alternatives_failed) {
+-				trState->cx->invalidateCache(trState->tenant().mapRef(&Tenant::prefix), keys);
+-				wait(delay(CLIENT_KNOBS->WRONG_SHARD_SERVER_DELAY, TaskPriority::DataDistribution));
+-			} else {
+-				TraceEvent(SevError, "GetRangeSplitPoints").error(e);
+-				throw;
+-			}
+-		}
++
++			return results;
++		} catch (Error& e) {
++			if (e.code() == error_code_wrong_shard_server || e.code() == error_code_all_alternatives_failed) {
++				trState->cx->invalidateCache(trState->tenant().mapRef(&Tenant::prefix), keys);
++				wait(delay(CLIENT_KNOBS->WRONG_SHARD_SERVER_DELAY, TaskPriority::DataDistribution));
++			} else {
++				TraceEvent(SevError, "GetRangeSplitPoints").error(e);
++				throw;
++			}
++		}
++	}
++}
 +#endif
- 
- Future<Standalone<VectorRef<KeyRef>>> Transaction::getRangeSplitPoints(KeyRange const& keys, int64_t chunkSize) {
- 	return ::getRangeSplitPoints(trState, keys, chunkSize);
-@@ -8190,6 +12766,48 @@
- 
- #define BG_REQUEST_DEBUG false
- 
++
++Future<Standalone<VectorRef<KeyRef>>> Transaction::getRangeSplitPoints(KeyRange const& keys, int64_t chunkSize) {
++	return ::getRangeSplitPoints(trState, keys, chunkSize);
++}
++
++#define BG_REQUEST_DEBUG false
++
 +#ifdef CRUSTACEAN
 +static CrustaceanGranuleList granulesOf(const std::vector<std::pair<KeyRange, UID>>& mapping, bool more) {
 +	CrustaceanGranuleList list{ {}, more };
@@ -6005,21 +6723,63 @@
 +	return crustaceanGranuleRanges(new ListerDesk(self), keyRange, rangeLimit);
 +}
 +#else
- ACTOR Future<Standalone<VectorRef<KeyRangeRef>>> getBlobGranuleRangesActor(Transaction* self,
-                                                                            KeyRange keyRange,
-                                                                            int rangeLimit) {
-@@ -8237,6 +12855,7 @@
- 		currentRange = KeyRangeRef(results.back().end, currentRange.end);
- 	}
- }
++ACTOR Future<Standalone<VectorRef<KeyRangeRef>>> getBlobGranuleRangesActor(Transaction* self,
++                                                                           KeyRange keyRange,
++                                                                           int rangeLimit) {
++
++	state KeyRange currentRange = keyRange;
++	state Standalone<VectorRef<KeyRangeRef>> results;
++	state bool more = false;
++	if (BG_REQUEST_DEBUG) {
++		fmt::print("Getting Blob Granules for [{0} - {1})\n", keyRange.begin.printable(), keyRange.end.printable());
++	}
++
++	if (self->getTenant().present()) {
++		wait(self->getTenant().get()->ready());
++	}
++	loop {
++		int remaining = std::max(0, rangeLimit - results.size()) + 1;
++		// TODO: knob
++		remaining = std::min(1000, remaining);
++		if (BUGGIFY_WITH_PROB(0.01)) {
++			remaining = std::min(remaining, deterministicRandom()->randomInt(1, 10));
++		}
++		std::vector<std::pair<KeyRange, UID>> blobGranuleMapping = wait(getBlobGranuleLocations(
++		    self->trState, currentRange, remaining, Reverse::False, UseTenant::True, JustGranules::True, &more));
++		for (auto& it : blobGranuleMapping) {
++			if (!results.empty() && results.back().end > it.first.end) {
++				ASSERT(results.back().end > it.first.begin);
++				ASSERT(results.back().end <= it.first.end);
++				CODE_PROBE(true, "Merge while reading granules", probe::decoration::rare);
++				while (!results.empty() && results.back().begin >= it.first.begin) {
++					// TODO: we can't easily un-allocate the data in the arena for these guys, but that's ok as this
++					// should be rare
++					results.pop_back();
++				}
++				ASSERT(results.empty() || results.back().end == it.first.begin);
++			}
++			results.push_back_deep(results.arena(), it.first);
++			if (results.size() == rangeLimit) {
++				return results;
++			}
++		}
++		if (!more) {
++			return results;
++		}
++		CODE_PROBE(more, "partial granule mapping");
++		currentRange = KeyRangeRef(results.back().end, currentRange.end);
++	}
++}
 +#endif
- 
- Future<Standalone<VectorRef<KeyRangeRef>>> Transaction::getBlobGranuleRanges(const KeyRange& range, int rangeLimit) {
- 	return ::getBlobGranuleRangesActor(this, range, rangeLimit);
-@@ -8246,8 +12865,140 @@
- struct BWLocationInfo : MultiInterface<ReferencedInterface<BlobWorkerInterface>> {
- 	using Locations = MultiInterface<ReferencedInterface<BlobWorkerInterface>>;
- 	explicit BWLocationInfo(const std::vector<Reference<ReferencedInterface<BlobWorkerInterface>>>& v) : Locations(v) {}
++
++Future<Standalone<VectorRef<KeyRangeRef>>> Transaction::getBlobGranuleRanges(const KeyRange& range, int rangeLimit) {
++	return ::getBlobGranuleRangesActor(this, range, rangeLimit);
++}
++
++// hack (for now) to get blob worker interface into load balance
++struct BWLocationInfo : MultiInterface<ReferencedInterface<BlobWorkerInterface>> {
++	using Locations = MultiInterface<ReferencedInterface<BlobWorkerInterface>>;
++	explicit BWLocationInfo(const std::vector<Reference<ReferencedInterface<BlobWorkerInterface>>>& v) : Locations(v) {}
 +};
 +
 +#ifdef CRUSTACEAN
@@ -6099,17 +6859,63 @@
 +			           results->arena().dependsOn(rep.arena);
 +			           return chunks;
 +		           });
-+	}
-+
+ 	}
+-}
+ 
+-Future<Standalone<VectorRef<KeyRef>>> Transaction::getRangeSplitPoints(KeyRange const& keys, int64_t chunkSize) {
+-	return ::getRangeSplitPoints(trState, keys, chunkSize);
+-}
+-
+-#define BG_REQUEST_DEBUG false
+-
+-ACTOR Future<Standalone<VectorRef<KeyRangeRef>>> getBlobGranuleRangesActor(Transaction* self,
+-                                                                           KeyRange keyRange,
+-                                                                           int rangeLimit) {
+-
+-	state KeyRange currentRange = keyRange;
+-	state Standalone<VectorRef<KeyRangeRef>> results;
+-	state bool more = false;
+-	if (BG_REQUEST_DEBUG) {
+-		fmt::print("Getting Blob Granules for [{0} - {1})\n", keyRange.begin.printable(), keyRange.end.printable());
 +	Future<Void> workerFailed() override {
 +		return IFailureMonitor::failureMonitor().onStateEqual(
 +		    location->get(0, &BlobWorkerInterface::blobGranuleFileRequest).getEndpoint(), FailureStatus(true));
-+	}
-+
+ 	}
+ 
+-	if (self->getTenant().present()) {
+-		wait(self->getTenant().get()->ready());
+-	}
+-	loop {
+-		int remaining = std::max(0, rangeLimit - results.size()) + 1;
+-		// TODO: knob
+-		remaining = std::min(1000, remaining);
+-		if (BUGGIFY_WITH_PROB(0.01)) {
+-			remaining = std::min(remaining, deterministicRandom()->randomInt(1, 10));
+-		}
+-		std::vector<std::pair<KeyRange, UID>> blobGranuleMapping = wait(getBlobGranuleLocations(
+-		    self->trState, currentRange, remaining, Reverse::False, UseTenant::True, JustGranules::True, &more));
+-		for (auto& it : blobGranuleMapping) {
+-			if (!results.empty() && results.back().end > it.first.end) {
+-				ASSERT(results.back().end > it.first.begin);
+-				ASSERT(results.back().end <= it.first.end);
+-				CODE_PROBE(true, "Merge while reading granules", probe::decoration::rare);
+-				while (!results.empty() && results.back().begin >= it.first.begin) {
+-					// TODO: we can't easily un-allocate the data in the arena for these guys, but that's ok as this
+-					// should be rare
+-					results.pop_back();
+-				}
+-				ASSERT(results.empty() || results.back().end == it.first.begin);
+-			}
+-			results.push_back_deep(results.arena(), it.first);
+-			if (results.size() == rangeLimit) {
+-				return results;
+-			}
 +	void gather(size_t chunk, size_t superseded) override {
 +		for (size_t i = 0; i < superseded; i++) {
 +			results->pop_back();
-+		}
+ 		}
+-		if (!more) {
+-			return results;
 +		results->push_back(results->arena(), chunks[int(chunk)]);
 +	}
 +
@@ -6119,12 +6925,22 @@
 +		tr->trState->cx->bgLatencies.addSample(elapsed);
 +		if (readVersionOut != nullptr) {
 +			*readVersionOut = rv;
-+		}
-+	}
-+
+ 		}
+-		CODE_PROBE(more, "partial granule mapping");
+-		currentRange = KeyRangeRef(results.back().end, currentRange.end);
+ 	}
+-}
+ 
+-Future<Standalone<VectorRef<KeyRangeRef>>> Transaction::getBlobGranuleRanges(const KeyRange& range, int rangeLimit) {
+-	return ::getBlobGranuleRangesActor(this, range, rangeLimit);
+-}
 +private:
 +	std::map<UID, BlobWorkerInterface>& workers() { return tr->trState->cx->blobWorker_interf; }
-+
+ 
+-// hack (for now) to get blob worker interface into load balance
+-struct BWLocationInfo : MultiInterface<ReferencedInterface<BlobWorkerInterface>> {
+-	using Locations = MultiInterface<ReferencedInterface<BlobWorkerInterface>>;
+-	explicit BWLocationInfo(const std::vector<Reference<ReferencedInterface<BlobWorkerInterface>>>& v) : Locations(v) {}
 +	Transaction* tr;
 +	KeyRange range;
 +	Version begin;
@@ -6157,7 +6973,7 @@
  ACTOR Future<Standalone<VectorRef<BlobGranuleChunkRef>>> readBlobGranulesActor(
      Transaction* self,
      KeyRange range,
-@@ -8489,6 +13240,7 @@
+@@ -8489,6 +13551,7 @@
  	}
  	return results;
  }
@@ -6165,16 +6981,17 @@
  
  Future<Standalone<VectorRef<BlobGranuleChunkRef>>> Transaction::readBlobGranules(const KeyRange& range,
                                                                                   Version begin,
-@@ -8531,6 +13283,41 @@
+@@ -8530,7 +13593,42 @@
+ 	trState->cx->bgReadRowsInserted += stats.rowsInserted;
  	trState->cx->bgReadRowsUpdated += stats.rowsUpdated;
  }
- 
++
 +#ifdef CRUSTACEAN
 +class PerpetualWiggleDesk final : public CrustaceanRoundsRetriedDesk {
 +public:
 +	PerpetualWiggleDesk(Database cx, bool enable, LockAware lockAware, std::shared_ptr<Version> found)
 +	  : enable(enable), lockAware(lockAware), found(found), tr(cx) {}
-+
+ 
 +	void begin() override {}
 +
 +	void prepare() override {
@@ -6207,7 +7024,7 @@
  ACTOR Future<Version> setPerpetualStorageWiggle(Database cx, bool enable, LockAware lockAware) {
  	state ReadYourWritesTransaction tr(cx);
  	state Version version = invalidVersion;
-@@ -8551,7 +13338,45 @@
+@@ -8551,7 +13649,45 @@
  	}
  	return version;
  }
@@ -6253,7 +7070,7 @@
  ACTOR Future<Version> checkBlobSubrange(Database db, KeyRange keyRange, Optional<Version> version) {
  	state Transaction tr(db);
  	state Optional<Version> summaryVersion;
-@@ -8574,7 +13399,74 @@
+@@ -8574,7 +13710,74 @@
  		}
  	}
  }
@@ -6328,7 +7145,7 @@
  ACTOR Future<Version> verifyBlobRangeActor(Reference<DatabaseContext> cx,
                                             KeyRange range,
                                             Optional<Version> version,
-@@ -8665,6 +13557,7 @@
+@@ -8665,6 +13868,7 @@
  		curRegion = KeyRangeRef(curRegion.end, curRegion.end);
  	}
  }
@@ -6336,7 +7153,7 @@
  
  Future<Version> DatabaseContext::verifyBlobRange(const KeyRange& range,
                                                   Optional<Version> version,
-@@ -8672,6 +13565,58 @@
+@@ -8672,6 +13876,58 @@
  	return verifyBlobRangeActor(Reference<DatabaseContext>::addRef(this), range, version, tenant);
  }
  
@@ -6395,7 +7212,7 @@
  ACTOR Future<bool> flushBlobRangeActor(Reference<DatabaseContext> cx,
                                         KeyRange range,
                                         bool compact,
-@@ -8699,6 +13644,7 @@
+@@ -8699,6 +13955,7 @@
  		throw e;
  	}
  }
@@ -6403,11 +7220,10 @@
  
  Future<bool> DatabaseContext::flushBlobRange(const KeyRange& range,
                                               bool compact,
-@@ -8706,7 +13652,51 @@
-                                              Optional<Reference<Tenant>> tenant) {
+@@ -8707,6 +13964,50 @@
  	return flushBlobRangeActor(Reference<DatabaseContext>::addRef(this), range, compact, version, tenant);
  }
-+
+ 
 +#ifdef CRUSTACEAN
 +using WiggleValues = std::vector<std::pair<UID, StorageWiggleValue>>;
 +
@@ -6443,7 +7259,7 @@
 +	Reference<ReadYourWritesTransaction> tr;
 +	KeyBackedRangeResult<std::pair<UID, StorageWiggleValue>> res;
 +};
- 
++
 +Future<WiggleValues> readStorageWiggleValues(Database const& cx,
 +                                             bool const& primary,
 +                                             bool const& use_system_priority) {
@@ -6455,7 +7271,7 @@
  ACTOR Future<std::vector<std::pair<UID, StorageWiggleValue>>> readStorageWiggleValues(Database cx,
                                                                                        bool primary,
                                                                                        bool use_system_priority) {
-@@ -8734,7 +13724,113 @@
+@@ -8734,7 +14035,113 @@
  	}
  	return res.results;
  }
@@ -6569,7 +7385,7 @@
  ACTOR Future<Void> splitStorageMetricsStream(PromiseStream<Key> resultStream,
                                               Database cx,
                                               KeyRange keys,
-@@ -8831,6 +13927,7 @@
+@@ -8831,6 +14238,7 @@
  	}
  	return Void();
  }
@@ -6577,11 +7393,10 @@
  
  Future<Void> DatabaseContext::splitStorageMetricsStream(const PromiseStream<Key>& resultStream,
                                                          KeyRange const& keys,
-@@ -8840,7 +13937,79 @@
- 	return ::splitStorageMetricsStream(
+@@ -8841,6 +14249,78 @@
  	    resultStream, Database(Reference<DatabaseContext>::addRef(this)), keys, limit, estimated, minSplitBytes);
  }
-+
+ 
 +#ifdef CRUSTACEAN
 +class MetricsSplittingDesk final : public CrustaceanMetricsSplittingDesk {
 +public:
@@ -6593,7 +7408,7 @@
 +	                     std::shared_ptr<Optional<Standalone<VectorRef<KeyRef>>>> found)
 +	  : locations(locations), keys(keys), limit(limit), estimated(estimated), minSplitBytes(minSplitBytes),
 +	    found(found), splits(keys.begin) {}
- 
++
 +	size_t places() override { return locations.size(); }
 +	void enter(size_t place) override { beginKey = locations[place].range.begin; }
 +
@@ -6657,7 +7472,7 @@
  ACTOR Future<Optional<Standalone<VectorRef<KeyRef>>>> splitStorageMetricsWithLocations(
      std::vector<KeyRangeLocationInfo> locations,
      KeyRange keys,
-@@ -8902,7 +14071,62 @@
+@@ -8902,7 +14382,62 @@
  	}
  	return Optional<Standalone<VectorRef<KeyRef>>>();
  }
@@ -6720,7 +7535,7 @@
  ACTOR Future<Standalone<VectorRef<KeyRef>>> splitStorageMetrics(Database cx,
                                                                  KeyRange keys,
                                                                  StorageMetrics limit,
-@@ -8941,6 +14165,7 @@
+@@ -8941,6 +14476,7 @@
  		wait(delay(CLIENT_KNOBS->WRONG_SHARD_SERVER_DELAY, TaskPriority::DataDistribution));
  	}
  }
@@ -6728,7 +7543,7 @@
  
  Future<Standalone<VectorRef<KeyRef>>> DatabaseContext::splitStorageMetrics(KeyRange const& keys,
                                                                             StorageMetrics const& limit,
-@@ -8987,6 +14212,43 @@
+@@ -8987,6 +14523,43 @@
  	TraceEvent(SevInfo, "ClientInfoLoggingEnabled").log();
  }
  
@@ -6772,7 +7587,7 @@
  ACTOR Future<Void> snapCreate(Database cx, Standalone<StringRef> snapCmd, UID snapUID) {
  	TraceEvent("SnapCreateEnter").detail("SnapCmd", snapCmd).detail("UID", snapUID);
  	try {
-@@ -9008,7 +14270,83 @@
+@@ -9008,7 +14581,83 @@
  		throw;
  	}
  }
@@ -6856,7 +7671,7 @@
  ACTOR template <class T>
  static Future<Void> createCheckpointImpl(T tr,
                                           std::vector<KeyRange> ranges,
-@@ -9058,6 +14396,7 @@
+@@ -9058,6 +14707,7 @@
  
  	return Void();
  }
@@ -6864,7 +7679,7 @@
  
  Future<Void> createCheckpoint(Reference<ReadYourWritesTransaction> tr,
                                const std::vector<KeyRange>& ranges,
-@@ -9075,6 +14414,79 @@
+@@ -9075,6 +14725,79 @@
  
  // Gets CheckpointMetaData of the specific keyrange, version and format from one of the storage servers, if none of the
  // servers have the checkpoint, a checkpoint_not_found error is returned.
@@ -6944,12 +7759,12 @@
  ACTOR static Future<CheckpointMetaData> getCheckpointMetaDataInternal(KeyRange range,
                                                                        Version version,
                                                                        CheckpointFormat format,
-@@ -9128,7 +14540,105 @@
+@@ -9128,7 +14851,105 @@
  	ASSERT(error.present());
  	throw error.get();
  }
 +#endif
-+
+ 
 +#ifdef CRUSTACEAN
 +using FoundCheckpoints = std::vector<std::pair<KeyRange, CheckpointMetaData>>;
 +
@@ -6998,7 +7813,7 @@
 +			    .detail("StorageServers", location.locations->description());
 +		}
 +	}
- 
++
 +	Future<Void> clusterChanged() override { return cx->connectionFileChanged(); }
 +	Future<Void> answered() override { return waitForAll(futures); }
 +	void forget() override { cx->invalidateCache({}, range); }
@@ -7050,50 +7865,10 @@
  ACTOR static Future<std::vector<std::pair<KeyRange, CheckpointMetaData>>> getCheckpointMetaDataForRange(
      Database cx,
      KeyRange range,
-@@ -9170,65 +14680,220 @@
- 				    .detail("Version", version)
- 				    .detail("StorageServers", locations[index].locations->description());
- 			}
--
--			choose {
--				when(wait(cx->connectionFileChanged())) {
--					cx->invalidateCache({}, range);
--				}
--				when(wait(waitForAll(futures))) {
--					break;
--				}
--				when(wait(delay(timeout))) {
--					TraceEvent(SevWarn, "GetCheckpointTimeout").detail("Range", range).detail("Version", version);
--				}
--			}
--		} catch (Error& e) {
--			TraceEvent(SevWarn, "GetCheckpointError").errorUnsuppressed(e).detail("Range", range);
--			if (e.code() == error_code_wrong_shard_server || e.code() == error_code_all_alternatives_failed ||
--			    e.code() == error_code_connection_failed || e.code() == error_code_broken_promise) {
--				cx->invalidateCache({}, range);
--				wait(delay(CLIENT_KNOBS->WRONG_SHARD_SERVER_DELAY));
--			} else {
--				throw;
--			}
--		}
-+
-+			choose {
-+				when(wait(cx->connectionFileChanged())) {
-+					cx->invalidateCache({}, range);
-+				}
-+				when(wait(waitForAll(futures))) {
-+					break;
-+				}
-+				when(wait(delay(timeout))) {
-+					TraceEvent(SevWarn, "GetCheckpointTimeout").detail("Range", range).detail("Version", version);
-+				}
-+			}
-+		} catch (Error& e) {
-+			TraceEvent(SevWarn, "GetCheckpointError").errorUnsuppressed(e).detail("Range", range);
-+			if (e.code() == error_code_wrong_shard_server || e.code() == error_code_all_alternatives_failed ||
-+			    e.code() == error_code_connection_failed || e.code() == error_code_broken_promise) {
-+				cx->invalidateCache({}, range);
-+				wait(delay(CLIENT_KNOBS->WRONG_SHARD_SERVER_DELAY));
+@@ -9188,47 +15009,202 @@
+ 			    e.code() == error_code_connection_failed || e.code() == error_code_broken_promise) {
+ 				cx->invalidateCache({}, range);
+ 				wait(delay(CLIENT_KNOBS->WRONG_SHARD_SERVER_DELAY));
 +			} else {
 +				throw;
 +			}
@@ -7237,18 +8012,38 @@
 +				                                                  server.hostname.get(),
 +				                                                  WLTOKEN_CLIENTLEADERREG_GETLEADER,
 +				                                                  TaskPriority::CoordinationReply));
-+			} else {
+ 			} else {
+-				throw;
 +				leaderServers.push_back(retryBrokenPromise(server.getLeader,
 +				                                           GetLeaderRequest(coordinatorList.clusterKey, UID()),
 +				                                           TaskPriority::CoordinationReply));
-+			}
-+		}
-+	}
-+
+ 			}
+ 		}
+ 	}
+ 
+-	std::vector<std::pair<KeyRange, CheckpointMetaData>> res;
+-	for (index = 0; index < futures.size(); ++index) {
+-		TraceEvent(SevDebug, "GetCheckpointShardEnd")
+-		    .detail("Range", locations[index].range)
+-		    .detail("Checkpoint", futures[index].get().toString());
+-		res.emplace_back(locations[index].range, futures[index].get());
+-	}
+-	return res;
+-}
 +	Future<Void> quorum() override { return smartQuorum(leaderServers, leaderServers.size() / 2 + 1, 1.0); }
-+
+ 
+-ACTOR Future<std::vector<std::pair<KeyRange, CheckpointMetaData>>> getCheckpointMetaData(Database cx,
+-                                                                                         std::vector<KeyRange> ranges,
+-                                                                                         Version version,
+-                                                                                         CheckpointFormat format,
+-                                                                                         Optional<UID> actionId,
+-                                                                                         double timeout) {
+-	state std::vector<Future<std::vector<std::pair<KeyRange, CheckpointMetaData>>>> futures;
 +	void lamentSilence() override { TraceEvent("ExclusionSafetyCheckNoCoordinatorQuorum").log(); }
-+
+ 
+-	// TODO(heliu): Avoid send requests to the same shard.
+-	for (const auto& range : ranges) {
+-		futures.push_back(getCheckpointMetaDataForRange(cx, range, version, format, actionId, timeout));
 +	void conclude() override {
 +		int attemptCoordinatorExclude = 0;
 +		int coordinatorsUnavailable = 0;
@@ -7270,27 +8065,21 @@
 +		*found = distributor->safe && coordinatorCheck;
  	}
  
+-	std::vector<std::vector<std::pair<KeyRange, CheckpointMetaData>>> results = wait(getAll(futures));
+-
 -	std::vector<std::pair<KeyRange, CheckpointMetaData>> res;
--	for (index = 0; index < futures.size(); ++index) {
--		TraceEvent(SevDebug, "GetCheckpointShardEnd")
--		    .detail("Range", locations[index].range)
--		    .detail("Checkpoint", futures[index].get().toString());
--		res.emplace_back(locations[index].range, futures[index].get());
+-
+-	for (const auto& r : results) {
+-		ASSERT(!r.empty());
+-		res.insert(res.end(), r.begin(), r.end());
 +private:
 +	bool isExcluded(const NetworkAddress& address) const {
 +		return std::count(exclusions.begin(), exclusions.end(), AddressExclusion(address.ip, address.port)) ||
 +		       std::count(exclusions.begin(), exclusions.end(), AddressExclusion(address.ip));
  	}
+ 
 -	return res;
 -}
- 
--ACTOR Future<std::vector<std::pair<KeyRange, CheckpointMetaData>>> getCheckpointMetaData(Database cx,
--                                                                                         std::vector<KeyRange> ranges,
--                                                                                         Version version,
--                                                                                         CheckpointFormat format,
--                                                                                         Optional<UID> actionId,
--                                                                                         double timeout) {
--	state std::vector<Future<std::vector<std::pair<KeyRange, CheckpointMetaData>>>> futures;
 +	Database cx;
 +	std::vector<AddressExclusion> exclusions;
 +	std::shared_ptr<bool> found;
@@ -7299,32 +8088,16 @@
 +	std::vector<Future<Optional<LeaderInfo>>> leaderServers;
 +};
  
--	// TODO(heliu): Avoid send requests to the same shard.
--	for (const auto& range : ranges) {
--		futures.push_back(getCheckpointMetaDataForRange(cx, range, version, format, actionId, timeout));
--	}
--
--	std::vector<std::vector<std::pair<KeyRange, CheckpointMetaData>>> results = wait(getAll(futures));
--
--	std::vector<std::pair<KeyRange, CheckpointMetaData>> res;
--
--	for (const auto& r : results) {
--		ASSERT(!r.empty());
--		res.insert(res.end(), r.begin(), r.end());
--	}
--
--	return res;
 +Future<bool> checkSafeExclusions(Database const& cx, std::vector<AddressExclusion> const& exclusions) {
 +	auto found = std::make_shared<bool>(false);
 +	return map(crustaceanWeighExclusion(new ExclusionDesk(cx, exclusions, found)),
 +	           [found](const Void&) { return *found; });
- }
--
++}
 +#else
  ACTOR Future<bool> checkSafeExclusions(Database cx, std::vector<AddressExclusion> exclusions) {
  	TraceEvent("ExclusionSafetyCheckBegin")
  	    .detail("NumExclusion", exclusions.size())
-@@ -9308,8 +14973,42 @@
+@@ -9308,8 +15284,42 @@
  
  	return (ddCheck && coordinatorCheck);
  }
@@ -7367,7 +8140,7 @@
  ACTOR Future<bool> verifyInterfaceActor(Reference<FlowLock> connectLock, ClientWorkerInterface workerInterf) {
  	wait(connectLock->take());
  	state FlowLock::Releaser releaser(*connectLock);
-@@ -9325,7 +15024,83 @@
+@@ -9325,7 +15335,83 @@
  		}
  	}
  }
@@ -7451,7 +8224,7 @@
  ACTOR static Future<int64_t> rebootWorkerActor(DatabaseContext* cx, ValueRef addr, bool check, int duration) {
  	// ignore negative value
  	if (duration < 0)
-@@ -9376,6 +15151,7 @@
+@@ -9376,6 +15462,7 @@
  	}
  	return 1;
  }
@@ -7459,7 +8232,7 @@
  
  Future<int64_t> DatabaseContext::rebootWorker(StringRef addr, bool check, int duration) {
  	return rebootWorkerActor(this, addr, check, duration);
-@@ -9428,6 +15204,146 @@
+@@ -9428,6 +15515,146 @@
  // This will send a request with minVersion=1000. Then say someone wants to wait for feed version >= 200. Because we've
  // already blocked this updater on version 1000, even if the feed would already be at version 200+, we won't get an
  // empty version response until version 1000.
@@ -7606,7 +8379,7 @@
  ACTOR Future<Void> storageFeedVersionUpdater(StorageServerInterface interf, ChangeFeedStorageData* self) {
  	loop {
  		if (self->version.get() < self->desired.get()) {
-@@ -9527,6 +15443,7 @@
+@@ -9527,6 +15754,7 @@
  	}
  	return Void();
  }
@@ -7614,7 +8387,7 @@
  
  ACTOR Future<Void> handleShutdown(DatabaseContext* db) {
  	try {
-@@ -9569,7 +15486,19 @@
+@@ -9569,7 +15797,19 @@
  	return Reference<ChangeFeedStorageData>::addRef(it->second);
  }
  
@@ -7634,7 +8407,7 @@
  	Version minVersion = std::numeric_limits<Version>::max();
  	for (auto& it : changeFeedUpdaters) {
  		if (now() - it.second->created > CLIENT_KNOBS->CHANGE_FEED_START_INTERVAL) {
-@@ -9583,6 +15512,7 @@
+@@ -9583,6 +15823,7 @@
  	}
  	return minVersion;
  }
@@ -7642,15 +8415,15 @@
  
  void DatabaseContext::setDesiredChangeFeedVersion(Version v) {
  	for (auto& it : changeFeedUpdaters) {
-@@ -9597,10 +15527,42 @@
+@@ -9597,6 +15838,38 @@
  // streams. Instead we compare the presence of data at each version. This both saves on cpu cost of validation, and
  // because historically most change feed corruption bugs are the absence of entire versions, not a subset of mutations
  // within a version.
 +#ifdef CRUSTACEAN
- struct ChangeFeedTSSValidationData {
- 	PromiseStream<Version> ssStreamSummary;
- 	ReplyPromiseStream<ChangeFeedStreamReply> tssStream;
- 	Future<Void> validatorFuture;
++struct ChangeFeedTSSValidationData {
++	PromiseStream<Version> ssStreamSummary;
++	ReplyPromiseStream<ChangeFeedStreamReply> tssStream;
++	Future<Void> validatorFuture;
 +	CrustaceanFeedCheck check;
 +
 +	ChangeFeedTSSValidationData() {}
@@ -7678,14 +8451,10 @@
 +	}
 +};
 +#else
-+struct ChangeFeedTSSValidationData {
-+	PromiseStream<Version> ssStreamSummary;
-+	ReplyPromiseStream<ChangeFeedStreamReply> tssStream;
-+	Future<Void> validatorFuture;
- 	std::deque<std::pair<Version, Version>> rollbacks;
- 	Version popVersion = invalidVersion;
- 	bool done = false;
-@@ -9664,6 +15626,7 @@
+ struct ChangeFeedTSSValidationData {
+ 	PromiseStream<Version> ssStreamSummary;
+ 	ReplyPromiseStream<ChangeFeedStreamReply> tssStream;
+@@ -9664,6 +15937,7 @@
  		tssStream.reset();
  	}
  };
@@ -7693,7 +8462,7 @@
  
  void handleTSSChangeFeedMismatch(const ChangeFeedStreamRequest& request,
                                   const TSSEndpointData& tssData,
-@@ -9728,7 +15691,87 @@
+@@ -9728,7 +16002,87 @@
  		}
  	}
  }
@@ -7781,7 +8550,7 @@
  ACTOR Future<Void> changeFeedTSSValidator(ChangeFeedStreamRequest req,
                                            Optional<ChangeFeedTSSValidationData>* data,
                                            TSSEndpointData tssData) {
-@@ -9853,7 +15896,9 @@
+@@ -9853,7 +16207,9 @@
  		}
  	}
  }
@@ -7791,7 +8560,7 @@
  void maybeDuplicateTSSChangeFeedStream(ChangeFeedStreamRequest& req,
                                         const RequestStream<ChangeFeedStreamRequest>& stream,
                                         QueueModel* model,
-@@ -9866,12 +15911,32 @@
+@@ -9866,12 +16222,32 @@
  
  			RequestStream<ChangeFeedStreamRequest> tssRequestStream(tssPair.get().endpoint);
  			*tssData = Optional<ChangeFeedTSSValidationData>(
@@ -7824,7 +8593,7 @@
  
  ChangeFeedStorageData::~ChangeFeedStorageData() {
  	if (context) {
-@@ -9895,6 +15960,54 @@
+@@ -9895,6 +16271,54 @@
  	return lastReturnedVersion.get();
  }
  
@@ -7879,7 +8648,7 @@
  // This function is essentially bubbling the information about what has been processed from the server through the
  // change feed client. First it makes sure the server has returned all mutations up through the target version, the
  // native api has consumed and processed, them, and then the fdb client has consumed all of the mutations.
-@@ -9980,6 +16093,7 @@
+@@ -9980,6 +16404,7 @@
  	ASSERT(self->getVersion() >= version);
  	return Void();
  }
@@ -7887,7 +8656,7 @@
  
  Future<Void> ChangeFeedData::whenAtLeast(Version version) {
  	return changeFeedWhenAtLatest(Reference<ChangeFeedData>::addRef(this), version);
-@@ -9987,6 +16101,140 @@
+@@ -9987,6 +16412,140 @@
  
  #define DEBUG_CF_CLIENT_TRACE false
  
@@ -8028,7 +8797,7 @@
  ACTOR Future<Void> partialChangeFeedStream(StorageServerInterface interf,
                                             PromiseStream<Standalone<MutationsAndVersionRef>> results,
                                             ReplyPromiseStream<ChangeFeedStreamReply> replyStream,
-@@ -10130,7 +16378,9 @@
+@@ -10130,7 +16689,9 @@
  		return Void();
  	}
  }
@@ -8038,7 +8807,7 @@
  void writeMutationsToCache(Reference<ChangeFeedCacheData> cacheData,
                             Reference<DatabaseContext> db,
                             Standalone<VectorRef<MutationsAndVersionRef>> cacheOut,
-@@ -10141,6 +16391,29 @@
+@@ -10141,6 +16702,29 @@
  		return;
  	}
  	ASSERT(cacheData->active);
@@ -8068,7 +8837,7 @@
  	while (!cacheOut.empty() && cacheOut.front().version <= cacheData->latest) {
  		cacheOut.pop_front();
  	}
-@@ -10155,7 +16428,9 @@
+@@ -10155,7 +16739,9 @@
  		}
  	}
  }
@@ -8078,7 +8847,7 @@
  ACTOR Future<Void> mergeChangeFeedStreamInternal(Reference<ChangeFeedData> results,
                                                   Key rangeID,
                                                   KeyRange range,
-@@ -10170,6 +16445,114 @@
+@@ -10170,6 +16756,114 @@
  	state Promise<Void> refresh = results->refresh;
  	// with empty version handling in the partial cursor, all streams will always have a next element with version >=
  	// the minimum version of any stream's next element
@@ -8193,7 +8962,7 @@
  	state std::priority_queue<MutationAndVersionStream, std::vector<MutationAndVersionStream>> mutations;
  
  	if (DEBUG_CF_CLIENT_TRACE) {
-@@ -10274,7 +16657,19 @@
+@@ -10274,7 +16968,19 @@
  		}
  	}
  }
@@ -8213,7 +8982,7 @@
  ACTOR Future<Void> mergeChangeFeedStream(Reference<DatabaseContext> db,
                                           std::vector<std::pair<StorageServerInterface, KeyRange>> interfs,
                                           Reference<ChangeFeedData> results,
-@@ -10311,10 +16706,7 @@
+@@ -10311,10 +17017,7 @@
  		req.range = interfs[i].second;
  		req.canReadPopped = canReadPopped;
  		// divide total buffer size among sub-streams, but keep individual streams large enough to be efficient
@@ -8225,10 +8994,11 @@
  		req.options = readOptions;
  		req.id = deterministicRandom()->randomUniqueID();
  		req.encrypted = encrypted;
-@@ -10374,48 +16766,240 @@
+@@ -10373,7 +17076,80 @@
+ 
  	return Void();
  }
- 
++
 +#ifdef CRUSTACEAN
 +class FeedRegistryDesk final : public CrustaceanFeedRegistryDesk {
 +public:
@@ -8248,7 +9018,7 @@
 +		*found = cached->second;
 +		return true;
 +	}
-+
+ 
 +	void prepare() override {
 +		tr.setOption(FDBTransactionOptions::READ_SYSTEM_KEYS);
 +		tr.setOption(FDBTransactionOptions::PRIORITY_SYSTEM_IMMEDIATE);
@@ -8305,17 +9075,36 @@
  ACTOR Future<KeyRange> getChangeFeedRange(Reference<DatabaseContext> db, Database cx, Key rangeID, Version begin = 0) {
  	state Transaction tr(cx);
  	state Key rangeIDKey = rangeID.withPrefix(changeFeedPrefix);
- 
- 	auto cacheLoc = db->changeFeedCache.find(rangeID);
--	if (cacheLoc != db->changeFeedCache.end()) {
--		return cacheLoc->second;
-+	if (cacheLoc != db->changeFeedCache.end()) {
-+		return cacheLoc->second;
-+	}
-+
-+	loop {
-+		try {
-+			tr.setOption(FDBTransactionOptions::READ_SYSTEM_KEYS);
+@@ -10386,36 +17162,155 @@
+ 	loop {
+ 		try {
+ 			tr.setOption(FDBTransactionOptions::READ_SYSTEM_KEYS);
+-			tr.setOption(FDBTransactionOptions::PRIORITY_SYSTEM_IMMEDIATE);
+-			tr.setOption(FDBTransactionOptions::LOCK_AWARE);
+-			Version readVer = wait(tr.getReadVersion());
+-			if (readVer < begin) {
+-				wait(delay(FLOW_KNOBS->PREVENT_FAST_SPIN_DELAY));
+-				tr.reset();
+-			} else {
+-				Optional<Value> val = wait(tr.get(rangeIDKey));
+-				if (!val.present()) {
+-					ASSERT(tr.getReadVersion().isReady());
+-					TraceEvent(SevDebug, "ChangeFeedNotRegisteredGet")
+-					    .detail("FeedID", rangeID)
+-					    .detail("FullFeedKey", rangeIDKey)
+-					    .detail("BeginVersion", begin)
+-					    .detail("ReadVersion", tr.getReadVersion().get());
+-					throw change_feed_not_registered();
+-				}
+-				if (db->changeFeedCache.size() > CLIENT_KNOBS->CHANGE_FEED_CACHE_SIZE) {
+-					db->changeFeedCache.clear();
+-				}
+-				KeyRange range = std::get<0>(decodeChangeFeedValue(val.get()));
+-				db->changeFeedCache[rangeID] = range;
+-				return range;
+-			}
+-		} catch (Error& e) {
+-			wait(tr.onError(e));
 +			tr.setOption(FDBTransactionOptions::PRIORITY_SYSTEM_IMMEDIATE);
 +			tr.setOption(FDBTransactionOptions::LOCK_AWARE);
 +			Version readVer = wait(tr.getReadVersion());
@@ -8446,44 +9235,13 @@
 +		results->notAtLatest.set(0);
 +		if (results->context) {
 +			results->context->notAtLatestChangeFeeds.erase(results->dbgid);
-+		}
+ 		}
  	}
- 
--	loop {
--		try {
--			tr.setOption(FDBTransactionOptions::READ_SYSTEM_KEYS);
--			tr.setOption(FDBTransactionOptions::PRIORITY_SYSTEM_IMMEDIATE);
--			tr.setOption(FDBTransactionOptions::LOCK_AWARE);
--			Version readVer = wait(tr.getReadVersion());
--			if (readVer < begin) {
--				wait(delay(FLOW_KNOBS->PREVENT_FAST_SPIN_DELAY));
--				tr.reset();
--			} else {
--				Optional<Value> val = wait(tr.get(rangeIDKey));
--				if (!val.present()) {
--					ASSERT(tr.getReadVersion().isReady());
--					TraceEvent(SevDebug, "ChangeFeedNotRegisteredGet")
--					    .detail("FeedID", rangeID)
--					    .detail("FullFeedKey", rangeIDKey)
--					    .detail("BeginVersion", begin)
--					    .detail("ReadVersion", tr.getReadVersion().get());
--					throw change_feed_not_registered();
--				}
--				if (db->changeFeedCache.size() > CLIENT_KNOBS->CHANGE_FEED_CACHE_SIZE) {
--					db->changeFeedCache.clear();
--				}
--				KeyRange range = std::get<0>(decodeChangeFeedValue(val.get()));
--				db->changeFeedCache[rangeID] = range;
--				return range;
--			}
--		} catch (Error& e) {
--			wait(tr.onError(e));
--		}
--	}
 -}
+ 
 +	Version serverVersion() override { return results->storageData[0]->version.get(); }
 +	void raiseServer(Version version) override { results->storageData[0]->version.set(version); }
- 
++
 +private:
 +	Reference<DatabaseContext> db;
 +	KeyRange range;
@@ -8500,7 +9258,7 @@
  ACTOR Future<Void> singleChangeFeedStreamInternal(KeyRange range,
                                                    Reference<ChangeFeedData> results,
                                                    Key rangeID,
-@@ -10580,8 +17164,22 @@
+@@ -10580,8 +17475,22 @@
  
  	return Void();
  }
@@ -8523,7 +9281,7 @@
  	// FIXME: only coalesce if same tenant!
  	std::vector<UID> teamUIDs;
  	bool anyToCoalesce = false;
-@@ -10622,7 +17220,9 @@
+@@ -10622,7 +17531,9 @@
  
  	locations = coalesced;
  }
@@ -8533,7 +9291,7 @@
  ACTOR Future<bool> getChangeFeedStreamFromDisk(Reference<DatabaseContext> db,
                                                 Reference<ChangeFeedData> results,
                                                 Key rangeID,
-@@ -10641,6 +17241,47 @@
+@@ -10641,6 +17552,47 @@
  
  		while (!foundEnd && idx < res.size()) {
  			Standalone<VectorRef<MutationsAndVersionRef>> mutations = decodeChangeFeedCacheValue(res[idx].value);
@@ -8581,7 +9339,7 @@
  			while (!mutations.empty() && mutations.front().version < *begin) {
  				mutations.pop_front();
  			}
-@@ -10666,7 +17307,229 @@
+@@ -10666,7 +17618,229 @@
  		}
  	}
  }
@@ -8811,7 +9569,7 @@
  ACTOR Future<Void> getChangeFeedStreamActor(Reference<DatabaseContext> db,
                                              Reference<ChangeFeedData> results,
                                              Key rangeID,
-@@ -10860,7 +17723,9 @@
+@@ -10860,7 +18034,9 @@
  		}
  	}
  }
@@ -8821,7 +9579,7 @@
  ACTOR Future<Void> durableChangeFeedMonitor(Reference<DatabaseContext> db,
                                              Reference<ChangeFeedData> results,
                                              Key rangeID,
-@@ -10885,6 +17750,98 @@
+@@ -10885,6 +18061,98 @@
  			cacheRange = ChangeFeedCacheRange(prefix, rangeID, range);
  			if (db->changeFeedCaches.count(cacheRange.get())) {
  				auto cacheData = db->changeFeedCaches[cacheRange.get()];
@@ -8920,7 +9678,7 @@
  				if (begin < cacheData->popped) {
  					results->mutations.sendError(change_feed_popped());
  					return Void();
-@@ -10947,6 +17904,7 @@
+@@ -10947,6 +18215,7 @@
  	}
  	return Void();
  }
@@ -8928,7 +9686,7 @@
  
  Future<Void> DatabaseContext::getChangeFeedStream(Reference<ChangeFeedData> results,
                                                    Key rangeID,
-@@ -11003,6 +17961,92 @@
+@@ -11003,6 +18272,92 @@
  	return i.feedId < j.feedId;
  }
  
@@ -9021,7 +9779,7 @@
  ACTOR Future<OverlappingChangeFeedsInfo> getOverlappingChangeFeedsActor(Reference<DatabaseContext> db,
                                                                          KeyRangeRef range,
                                                                          Version minVersion) {
-@@ -11070,11 +18114,66 @@
+@@ -11070,11 +18425,66 @@
  		}
  	}
  }
@@ -9088,7 +9846,7 @@
  ACTOR static Future<Void> popChangeFeedBackup(Database cx, Key rangeID, Version version) {
  	++cx->feedPopsFallback;
  	state Transaction tr(cx);
-@@ -11109,7 +18208,111 @@
+@@ -11109,7 +18519,111 @@
  		}
  	}
  }
@@ -9200,7 +9958,7 @@
  ACTOR Future<Void> popChangeFeedMutationsActor(Reference<DatabaseContext> db, Key rangeID, Version version) {
  	state Database cx(db);
  	state Key rangeIDKey = rangeID.withPrefix(changeFeedPrefix);
-@@ -11210,6 +18413,7 @@
+@@ -11210,6 +18724,7 @@
  	}
  	return Void();
  }
@@ -9208,7 +9966,7 @@
  
  Future<Void> DatabaseContext::popChangeFeedMutations(Key rangeID, Version version) {
  	return popChangeFeedMutationsActor(Reference<DatabaseContext>::addRef(this), rangeID, version);
-@@ -11220,6 +18424,60 @@
+@@ -11220,6 +18735,60 @@
  }
  
  // BlobGranule API.
@@ -9269,7 +10027,7 @@
  ACTOR Future<Standalone<VectorRef<KeyRangeRef>>> getBlobRanges(Transaction* tr, KeyRange range, int batchLimit) {
  	state Standalone<VectorRef<KeyRangeRef>> blobRanges;
  	state Key beginKey = range.begin;
-@@ -11247,7 +18505,93 @@
+@@ -11247,7 +18816,93 @@
  		beginKey = results.back().key;
  	}
  }
@@ -9363,7 +10121,7 @@
  ACTOR Future<Key> purgeBlobGranulesActor(Reference<DatabaseContext> db,
                                           KeyRange range,
                                           Version purgeVersion,
-@@ -11332,6 +18676,7 @@
+@@ -11332,6 +18987,7 @@
  	}
  	return purgeKey;
  }
@@ -9371,7 +10129,7 @@
  
  Future<Key> DatabaseContext::purgeBlobGranules(KeyRange range,
                                                 Version purgeVersion,
-@@ -11340,6 +18685,37 @@
+@@ -11340,6 +18996,37 @@
  	return purgeBlobGranulesActor(Reference<DatabaseContext>::addRef(this), range, purgeVersion, tenant, force);
  }
  
@@ -9409,7 +10167,7 @@
  ACTOR Future<Void> waitPurgeGranulesCompleteActor(Reference<DatabaseContext> db, Key purgeKey) {
  	state Database cx(db);
  	state Reference<ReadYourWritesTransaction> tr = makeReference<ReadYourWritesTransaction>(cx);
-@@ -11367,11 +18743,87 @@
+@@ -11367,11 +19054,87 @@
  		}
  	}
  }
@@ -9497,7 +10255,7 @@
  ACTOR Future<bool> setBlobRangeActor(Reference<DatabaseContext> cx,
                                       KeyRange range,
                                       bool active,
-@@ -11438,6 +18890,7 @@
+@@ -11438,6 +19201,7 @@
  		}
  	}
  }
@@ -9505,7 +10263,7 @@
  
  ACTOR Future<bool> blobbifyRangeActor(Reference<DatabaseContext> cx,
                                        KeyRange range,
-@@ -11478,6 +18931,59 @@
+@@ -11478,6 +19242,59 @@
  	return setBlobRangeActor(Reference<DatabaseContext>::addRef(this), range, false, tenant);
  }
  
@@ -9565,7 +10323,7 @@
  ACTOR Future<Standalone<VectorRef<KeyRangeRef>>> listBlobbifiedRangesActor(Reference<DatabaseContext> cx,
                                                                             KeyRange range,
                                                                             int rangeLimit,
-@@ -11522,6 +19028,7 @@
+@@ -11522,6 +19339,7 @@
  	}
  	return tenantBlobRanges;
  }
@@ -9573,7 +10331,7 @@
  
  Future<Standalone<VectorRef<KeyRangeRef>>> DatabaseContext::listBlobbifiedRanges(KeyRange range,
                                                                                   int rangeLimit,
-@@ -11529,6 +19036,56 @@
+@@ -11529,6 +19347,56 @@
  	return listBlobbifiedRangesActor(Reference<DatabaseContext>::addRef(this), range, rangeLimit, tenant);
  }
  
@@ -9630,7 +10388,7 @@
  ACTOR Future<bool> blobRestoreActor(Reference<DatabaseContext> cx, KeyRange range, Optional<Version> version) {
  	state Database db(cx);
  	state Reference<ReadYourWritesTransaction> tr = makeReference<ReadYourWritesTransaction>(db);
-@@ -11560,6 +19117,7 @@
+@@ -11560,6 +19428,7 @@
  		}
  	}
  }
@@ -9638,3 +10396,21 @@
  
  Future<bool> DatabaseContext::blobRestore(KeyRange range, Optional<Version> version) {
  	return blobRestoreActor(Reference<DatabaseContext>::addRef(this), range, version);
+@@ -11597,11 +19466,17 @@
+ 	return getMaxKeySize(key);
+ }
+ 
++#ifdef CRUSTACEAN
+ int64_t getMaxWriteKeySize(KeyRef const& key, bool hasRawAccess) {
++	return crustaceanLongestKey(key, hasRawAccess ? CrustaceanAddressing::Raw : CrustaceanAddressing::Plain);
++}
++#else
++int64_t getMaxWriteKeySize(KeyRef const& key, bool hasRawAccess) {
+ 	int64_t tenantSize = hasRawAccess ? TenantAPI::PREFIX_SIZE : 0;
+ 	return key.startsWith(systemKeys.begin) ? CLIENT_KNOBS->SYSTEM_KEY_SIZE_LIMIT
+ 	                                        : CLIENT_KNOBS->KEY_SIZE_LIMIT + tenantSize;
+ }
++#endif
+ 
+ int64_t getMaxClearKeySize(KeyRef const& key) {
+ 	return getMaxKeySize(key);

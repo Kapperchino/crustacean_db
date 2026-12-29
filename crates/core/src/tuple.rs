@@ -142,7 +142,7 @@ pub fn with_text(element: &Bytes, content: &[u8]) -> Bytes {
         .collect()
 }
 
-fn printable(text: &[u8]) -> String {
+pub fn printable(text: &[u8]) -> String {
     let letters = text.iter().map(|byte| match byte {
         b'\\' => "\\\\".into(),
         b' '..=b'~' => char::from(*byte).to_string(),

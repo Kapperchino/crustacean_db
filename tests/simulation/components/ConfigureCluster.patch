@@ -1,0 +1,33 @@
+--- x/metacluster/include/metacluster/ConfigureCluster.h
++++ x/metacluster/include/metacluster/ConfigureCluster.h
+@@ -29,6 +29,10 @@
+ #include "metacluster/MetaclusterMetadata.h"
+ #include "metacluster/MetaclusterTypes.h"
+ 
++#ifdef CRUSTACEAN
++#include "CrustaceanClusters.h"
++#endif
++
+ namespace metacluster {
+ 
+ // This should only be called from a transaction that has already confirmed that the cluster entry
+@@ -41,6 +45,11 @@
+                            Optional<ClusterConnectionString> const& updatedConnectionString,
+                            Optional<DataClusterEntry> const& updatedEntry,
+                            IsRestoring isRestoring = IsRestoring::False) {
++#ifdef CRUSTACEAN
++	ASSERT(!isRestoring);
++	crustaceanReviseCluster(
++	    toBackupTransaction(tr), name, previousMetadata.entry, updatedConnectionString, updatedEntry);
++#else
+ 
+ 	if (updatedEntry.present()) {
+ 		if (previousMetadata.entry.clusterState == DataClusterState::REGISTERING &&
+@@ -63,6 +72,7 @@
+ 	if (updatedConnectionString.present()) {
+ 		metadata::management::dataClusterConnectionRecords().set(tr, name, updatedConnectionString.get());
+ 	}
++#endif
+ }
+ 
+ } // namespace metacluster
