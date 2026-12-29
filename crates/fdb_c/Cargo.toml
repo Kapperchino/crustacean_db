@@ -9,8 +9,19 @@ crate-type = ["cdylib"]
 
 [dependencies]
 bytes.workspace = true
-crustacean-client.workspace = true
+crustacean-backup.workspace = true
 crustacean-core.workspace = true
+crustacean-encryption.workspace = true
+crustacean-event-log.workspace = true
+crustacean-native-client.workspace = true
+crustacean-native-database.workspace = true
+crustacean-native-network.workspace = true
+crustacean-reactor.workspace = true
+crustacean-read-your-writes.workspace = true
+crustacean-runtime.workspace = true
+crustacean-transport.workspace = true
+crustacean-wire.workspace = true
 fastrand = "2"
+futures.workspace = true
+libc = "0.2"
 libloading = "0.8"
-tokio.workspace = true

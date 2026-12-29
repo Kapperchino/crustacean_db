@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 bytes.workspace = true
+crustacean-backup.workspace = true
 crustacean-core.workspace = true
 crustacean-ratekeeper.workspace = true
 crustacean-runtime.workspace = true

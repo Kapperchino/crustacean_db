@@ -1,37 +1,27 @@
 use std::{cell::RefCell, rc::Rc};
 
 use bytes::Bytes;
-use crustacean_core::{
-    protocol::{Continuation, Row},
-    selector::KeySelector,
-    version::Version,
-};
+use crustacean_core::{selector::KeySelector, version::Version};
 use crustacean_native_client::{
     chart::{END, Located, Side},
     fallback::{Finding, Reach},
     journey::{
-        Ask, Course, Delivery, Departure, Ending, Journey, Opening, Recourse as Detour, Reply,
-        Rest, Shard, Sought, Stage, Trip,
+        Course, Delivery, Departure, Ending, Journey, Opening, Recourse as Detour, Rest, Shard,
+        Sought, Stage, Trip,
     },
-    limits::{Amount, Quota},
     reading::{Reading, Recourse, Step, read},
     selector::{Pursuit, Resolution, Selector},
     survey::{Leg, Repair, Survey},
 };
 use crustacean_native_network::station::Native;
-use crustacean_read_your_writes::{
-    page::{Page, Rest as Remainder},
-    selector::Extremes,
-};
+use crustacean_read_your_writes::{page::Rest as Remainder, selector::Extremes};
 use crustacean_runtime::{
     fault::Fault,
     host::{Host, Hosted, Operation},
 };
 use crustacean_wire::interface::{
-    common::ReadOptions,
-    storage::{
-        GetKeyRequest, GetKeyValuesReply, GetKeyValuesRequest, GetValueReply, GetValueRequest,
-    },
+    common::{ReadOptions, SpanContext},
+    storage::{GetKeyRequest, GetValueReply, GetValueRequest},
 };
 use futures::{
     FutureExt,
@@ -42,13 +32,13 @@ use crate::{
     atlas::{Keepers, channel},
     circle::Council,
     database::NativeDatabase,
+    harvest::{Harvest, Yield, remainder},
     knobs::{REPLY_BYTES, SHARDS_PER_RANGE, WRONG_SHARD_REST},
     locating::{Bearing, keepers_of_key, keepers_of_range},
-    message::{NO_COMMITS, NO_SPAN, NOBODY},
+    message::NO_COMMITS,
     proxies::Generation,
+    tenant::Domain,
 };
-
-const ROW_OVERHEAD: usize = 8;
 
 #[derive(Clone)]
 pub struct Vantage {
@@ -56,6 +46,9 @@ pub struct Vantage {
     pub version: Version,
     pub options: Option<ReadOptions>,
     pub generation: Generation,
+    pub domain: Domain,
+    pub span: SpanContext,
+    pub tags: Option<Bytes>,
 }
 
 struct Lookup {
@@ -117,6 +110,8 @@ impl Reading for ValueDesk {
                 database,
                 version,
                 options,
+                domain,
+                span,
                 ..
             } = lookup.vantage.clone();
             let keepers = lookup.keepers.borrow().clone();
@@ -124,14 +119,14 @@ impl Reading for ValueDesk {
                 place: Keepers(circle),
                 ..
             } = keepers.ok_or(Fault::INTERNAL)?;
-            let key = lookup.key.clone();
+            let (key, tags) = (lookup.key.clone(), lookup.vantage.sampled_tags());
             let council = Council::new(circle, channel::VALUE, move |reply| GetValueRequest {
                 key: key.clone(),
                 version,
-                tags: None,
+                tags: tags.clone(),
                 reply,
-                span: NO_SPAN,
-                tenant: NOBODY,
+                span: span.clone(),
+                tenant: domain.info(),
                 options: options.clone(),
                 commit_versions: NO_COMMITS,
             });
@@ -161,74 +156,10 @@ impl Reading for ValueDesk {
     fn log_failure(&self, _: Fault) {}
 
     fn forget(&self) {
-        let atlas = self.0.vantage.database.atlas();
-        atlas.forget(&self.0.key, Side::Containing);
+        self.0.vantage.forget(&self.0.key, Side::Containing);
     }
 
     fn abandon(&self) {}
-}
-
-#[derive(Clone, Debug)]
-pub struct Found {
-    rows: Vec<Row>,
-    rest: Remainder,
-    extremes: Extremes,
-    through: Option<Bytes>,
-}
-
-impl From<Found> for Page {
-    fn from(found: Found) -> Self {
-        Self {
-            rows: found.rows.into(),
-            rest: found.rest,
-            extremes: found.extremes,
-            through: found.through,
-        }
-    }
-}
-
-impl Found {
-    fn starting(opening: Opening) -> Self {
-        Self {
-            rows: Vec::new(),
-            rest: Remainder::Nothing,
-            extremes: Extremes {
-                begin: opening == Opening::Start,
-                end: false,
-            },
-            through: None,
-        }
-    }
-
-    fn finish(self, ending: Ending) -> Self {
-        Self {
-            rest: remainder(ending.rest),
-            through: ending.through,
-            ..self
-        }
-    }
-}
-
-fn remainder(rest: Rest) -> Remainder {
-    match rest {
-        Rest::More => Remainder::More,
-        Rest::Nothing => Remainder::Nothing,
-    }
-}
-
-fn summary(reply: &GetKeyValuesReply) -> Reply {
-    let rows = &reply.rows.0;
-    let bytes: usize = rows.iter().map(|row| ROW_OVERHEAD + row.payload()).sum();
-    let key = |row: Option<&Row>| row.map(|row| row.key.clone()).unwrap_or_default();
-    Reply {
-        amount: Amount {
-            rows: rows.len() as i32,
-            bytes: bytes as i32,
-        },
-        first: key(rows.first()),
-        last: key(rows.last()),
-        more: reply.more == Continuation::More,
-    }
 }
 
 enum Turn {
@@ -243,7 +174,18 @@ impl Vantage {
             channel,
             version: self.version,
             generation: self.generation,
+            domain: self.domain,
         }
+    }
+
+    pub fn sampled_tags(&self) -> Option<Bytes> {
+        let tags = self.tags.clone();
+        tags.filter(|_| self.database.samples_reads())
+    }
+
+    fn forget(&self, key: &Bytes, side: Side) {
+        let atlas = self.database.atlas();
+        atlas.forget(&self.domain.key(key), side);
     }
 
     async fn rest(&self) -> Result<(), Fault> {
@@ -268,16 +210,22 @@ impl Vantage {
         let bearing = self.bearing(channel::KEY);
         let (key, side) = (&selector.key, selector.side());
         let located = keepers_of_key(&self.database, key, side, bearing).await?;
-        let (version, options) = (self.version, self.options.clone());
-        let wanted = KeySelector::from(selector.clone());
+        let Self {
+            version,
+            options,
+            domain,
+            span,
+            ..
+        } = self.clone();
+        let (wanted, tags) = (KeySelector::from(selector.clone()), self.sampled_tags());
         let Keepers(circle) = located.place;
         let council = Council::new(circle, channel::KEY, move |reply| GetKeyRequest {
             selector: wanted.clone(),
             version,
-            tags: None,
+            tags: tags.clone(),
             reply,
-            span: NO_SPAN,
-            tenant: NOBODY,
+            span: span.clone(),
+            tenant: domain.info(),
             options: options.clone(),
             commit_versions: NO_COMMITS,
         });
@@ -292,8 +240,7 @@ impl Vantage {
                 Ok(reached) => reached.pursuit_after_reply(),
                 Err(fault) => match Recourse::from(fault.code) {
                     Recourse::Retry => {
-                        let atlas = self.database.atlas();
-                        atlas.forget(&selector.key, selector.side());
+                        self.forget(&selector.key, selector.side());
                         self.rest().await?;
                         Pursuit::Ask(selector)
                     }
@@ -314,33 +261,14 @@ impl Vantage {
         }
     }
 
-    async fn ask_rows(
+    async fn exactly<H: Harvest>(
         &self,
-        Keepers(circle): Keepers,
-        ask: Ask,
-    ) -> Result<Rc<GetKeyValuesReply>, Fault> {
-        let (version, options) = (self.version, self.options.clone());
-        let [begin, end] = [ask.begin, ask.end].map(KeySelector::from);
-        let Quota { rows, bytes } = ask.quota;
-        let council = Council::new(circle, channel::RANGE, move |reply| GetKeyValuesRequest {
-            begin: begin.clone(),
-            end: end.clone(),
-            version,
-            limit: rows,
-            byte_limit: bytes,
-            tags: None,
-            reply,
-            span: NO_SPAN,
-            tenant: NOBODY,
-            options: options.clone(),
-            commit_versions: NO_COMMITS,
-        });
-        council.balanced(Some(self.database.model())).await
-    }
-
-    async fn exactly(&self, keys: Shard, trip: &Trip) -> Result<Found, Fault> {
+        harvest: &H,
+        keys: Shard,
+        trip: &Trip,
+    ) -> Result<Yield<H::Sheaf>, Fault> {
         let mut survey = Survey::new(keys, trip.limits, trip.direction);
-        let mut found = Found::starting(Opening::Inside);
+        let mut found = Yield::starting(Opening::Inside);
         let mut keepers: Vec<Keepers> = Vec::new();
         let mut leg = Leg::Locate;
         while !matches!(leg, Leg::Finish(_)) {
@@ -366,17 +294,19 @@ impl Vantage {
                 }
                 _ => {
                     let place = keepers[survey.current()].clone();
-                    let asked = self.ask_rows(place, survey.ask(REPLY_BYTES));
+                    let asked = harvest.gather(self, place, survey.ask(REPLY_BYTES));
                     match asked.await {
-                        Ok(reply) => {
-                            found.rows.extend(reply.rows.0.iter().cloned());
-                            survey.digest(&summary(&reply))?
+                        Ok(load) => {
+                            let leg = survey.digest(&load.summary())?;
+                            found.sheaves.extend(load.sheaves);
+                            leg
                         }
                         Err(fault) => match survey.repair(fault.code) {
                             Repair::Fail => Err(fault)?,
                             Repair::Refresh => {
                                 let Shard { begin, end } = survey.keys();
-                                self.database.atlas().forget_between(begin, end);
+                                let [begin, end] = [begin, end].map(|key| self.domain.key(key));
+                                self.database.atlas().forget_between(&begin, &end);
                                 self.rest().await?;
                                 Leg::Locate
                             }
@@ -391,7 +321,11 @@ impl Vantage {
         Ok(found)
     }
 
-    async fn fall_back(&self, trip: &Trip) -> Result<Found, Fault> {
+    async fn fall_back<H: Harvest>(
+        &self,
+        harvest: &H,
+        trip: &Trip,
+    ) -> Result<Yield<H::Sheaf>, Fault> {
         let ends = try_join(
             self.resolve(trip.begin.clone()),
             self.resolve(trip.end.clone()),
@@ -402,8 +336,8 @@ impl Vantage {
             end: end.clone(),
         };
         let found = match begin < end {
-            true => self.exactly(keys, trip).await?,
-            false => Found::starting(Opening::Inside),
+            true => self.exactly(harvest, keys, trip).await?,
+            false => Yield::starting(Opening::Inside),
         };
         let finding = Finding {
             direction: trip.direction,
@@ -412,7 +346,7 @@ impl Vantage {
             to_last_key: end == END && begin < end,
         };
         let Reach { from_start, to_end } = finding.reach();
-        Ok(Found {
+        Ok(Yield {
             extremes: Extremes {
                 begin: from_start,
                 end: to_end,
@@ -421,10 +355,11 @@ impl Vantage {
         })
     }
 
-    async fn travel(
+    async fn travel<H: Harvest>(
         &self,
+        harvest: &H,
         journey: &mut Journey,
-        found: &mut Found,
+        found: &mut Yield<H::Sheaf>,
         sought: Sought,
     ) -> Result<Turn, Fault> {
         let bearing = self.bearing(channel::RANGE);
@@ -433,22 +368,22 @@ impl Vantage {
             begin: located.begin,
             end: located.end,
         };
-        let asked = self
-            .ask_rows(located.place, journey.ask(shard, REPLY_BYTES))
-            .await;
+        let ask = journey.ask(shard, REPLY_BYTES);
+        let asked = harvest.gather(self, located.place, ask).await;
         let stage = match asked {
-            Ok(reply) => {
-                found.rows.extend(reply.rows.0.iter().cloned());
-                journey.digest(&summary(&reply))?
+            Ok(load) => {
+                let stage = journey.digest(&load.summary())?;
+                found.sheaves.extend(load.sheaves);
+                stage
             }
             Err(fault) => match journey.recourse(fault.code) {
                 Detour::Fail => Err(fault)?,
                 Detour::FallBack(sought) => {
-                    self.database.atlas().forget(&sought.key, sought.side);
+                    self.forget(&sought.key, sought.side);
                     Stage::FallBack
                 }
                 Detour::Retry(sought) => {
-                    self.database.atlas().forget(&sought.key, sought.side);
+                    self.forget(&sought.key, sought.side);
                     self.rest().await?;
                     Stage::Continue
                 }
@@ -461,12 +396,12 @@ impl Vantage {
         })
     }
 
-    pub async fn range(self, trip: Trip) -> Result<Found, Fault> {
+    pub async fn range<H: Harvest>(self, harvest: H, trip: Trip) -> Result<Yield<H::Sheaf>, Fault> {
         let Departure {
             mut journey,
             opening,
         } = Journey::depart(trip.clone())?;
-        let mut found = Found::starting(opening);
+        let mut found = Yield::starting(opening);
         let mut turn = Turn::Travel;
         while let Turn::Travel = turn {
             turn = match journey.course() {
@@ -475,12 +410,15 @@ impl Vantage {
                     rest: Rest::Nothing,
                     through: None,
                 }),
-                Course::Locate(sought) => self.travel(&mut journey, &mut found, sought).await?,
+                Course::Locate(sought) => {
+                    self.travel(&harvest, &mut journey, &mut found, sought)
+                        .await?
+                }
             };
         }
         match turn {
             Turn::Finish(ending) => Ok(found.finish(ending)),
-            Turn::FallBack | Turn::Travel => self.fall_back(&trip).await,
+            Turn::FallBack | Turn::Travel => self.fall_back(&harvest, &trip).await,
         }
     }
 }

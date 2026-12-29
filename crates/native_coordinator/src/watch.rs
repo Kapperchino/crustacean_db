@@ -228,7 +228,7 @@ impl Follower for Follow {
         let known = trail.foyer.notice.get().map(|notice| notice.id);
         let asked = self.controller().map(|place| async move {
             let remote: Remote<ClientInfoRequest> = Remote::at(&trail.foyer.network, place);
-            let answered = remote.inquire(|reply| ClientInfoRequest {
+            let answered = remote.insist(|reply| ClientInfoRequest {
                 clients: 1,
                 issues: Vec::new(),
                 versions: Vec::new(),
@@ -239,9 +239,7 @@ impl Follower for Follow {
             let answered = answered
                 .or_else(|fault| async move {
                     match fault.code {
-                        ErrorCode::BROKEN_PROMISE | ErrorCode::REQUEST_MAYBE_DELIVERED => {
-                            pending().await
-                        }
+                        ErrorCode::BROKEN_PROMISE => pending().await,
                         _ => Err(fault),
                     }
                 })

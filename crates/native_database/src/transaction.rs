@@ -12,7 +12,7 @@ use crustacean_native_client::{
     admission::Operation as Code,
     entrance::{Claim, OwnWrites, RangeErrand},
     lifetime::{Deadline, Manner, Retries, Session, commit, expire, retry},
-    own_wishes::{Denial, History, OwnGrant, OwnRight},
+    own_wishes::{Denial, History, OwnGrant, OwnRight, replayed},
     retreat::{Growth, Retreat},
     wishes::{Grant, Parameter, Question, Right, Standing, Wish},
 };
@@ -29,45 +29,36 @@ use crustacean_runtime::{
     priority::Priority,
     shared::Shared,
 };
+use crustacean_special_keys::reading::Reach as SpecialReach;
 use crustacean_tenancy::deed::{Candour, Deed, Deferred};
+use crustacean_transport::station::Station;
 use futures::{FutureExt, TryFutureExt, future::ready};
 
 use crate::{
     attempt::Attempt,
-    database::NativeDatabase,
-    knobs::{API_VERSION, DEADLINE_INTERVAL, FIRST_PAUSE, PAUSES, RETRY_DELAY, TRANSACTION_SIZE},
-    options::{Lock, Options, Reach, SpecialKeys},
+    conduct::Given,
+    database::{NativeDatabase, Sharing},
+    knobs::{DEADLINE_INTERVAL, FIRST_PAUSE, PAUSES, RETRY_DELAY, TRANSACTION_SIZE},
+    message::fresh_span,
+    options::{CommitGuard, Counting, Lock, Log, Options, Reach, SpecialKeys},
     special::Sitting,
+    tenant::NativeTenant,
 };
 
 const UNLIMITED: i32 = -1;
+const CANCELLED: Fault = Fault::genuine(ErrorCode::TRANSACTION_CANCELLED);
 const NEW_DATABASE: Version = Version(0);
 const MILLISECONDS: f64 = 1e-3;
-
-#[derive(Clone, Copy, Debug)]
-struct Endurance {
-    largest: i64,
-    longest_pause: f64,
-    most_retries: i32,
-    seconds: f64,
-}
-
-impl Default for Endurance {
-    fn default() -> Self {
-        Self {
-            largest: TRANSACTION_SIZE,
-            longest_pause: PAUSES.longest,
-            most_retries: UNLIMITED,
-            seconds: 0.0,
-        }
-    }
-}
+const FIRST_API_WITH_VERSION_CACHE: i32 = 720;
 
 struct Desk {
     database: NativeDatabase,
     dialect: Dialect,
     attempt: RefCell<Rc<Attempt>>,
-    endurance: Cell<Endurance>,
+    persistent: RefCell<Vec<Given>>,
+    flaw: Cell<Option<Fault>>,
+    most_retries: Cell<i32>,
+    seconds: Cell<f64>,
     retries: Cell<i32>,
     pause: Cell<f64>,
     began: Cell<f64>,
@@ -103,45 +94,91 @@ fn found(page: Page) -> Rows {
     }
 }
 
-struct Outlook<'a>(&'a Attempt);
+struct Outlook<'a> {
+    attempt: &'a Attempt,
+    value: Option<&'a [u8]>,
+}
 
 impl Standing for Outlook<'_> {
     fn holds(&self, question: Question) -> bool {
+        let options = self.attempt.options();
         match question {
-            Question::HasReadVersion => self.0.has_version(),
-            Question::IsLockAware => self.0.options().lock != Lock::Respected,
-            Question::LacksSharedVersions => true,
-            Question::HasTenant
-            | Question::HasResolvedTenant
-            | Question::HasLog
-            | Question::HasNamedLog
-            | Question::HasLogOfOtherName
-            | Question::HasFailed
-            | Question::HasIdempotencyId => false,
+            Question::HasReadVersion => self.attempt.has_version(),
+            Question::IsLockAware => options.lock != Lock::Respected,
+            Question::HasLog => options.log != Log::Absent,
+            Question::HasNamedLog => matches!(options.log, Log::Named(_)),
+            Question::HasLogOfOtherName => match &options.log {
+                Log::Named(name) => self.value != Some(&name[..]),
+                Log::Absent | Log::Unnamed => false,
+            },
+            Question::HasIdempotencyId => options.identity.is_some(),
+            Question::LacksSharedVersions => {
+                let database = self.attempt.database();
+                database.api_version() >= FIRST_API_WITH_VERSION_CACHE
+                    && database.sharing() == Sharing::Alone
+            }
+            Question::HasTenant | Question::HasResolvedTenant => self.attempt.tenant().is_some(),
+            Question::HasFailed => false,
         }
     }
 }
 
+const PERSISTENT: [i32; 4] = [500, 501, 502, 2_000];
+
 impl NativeTransaction {
     pub fn begin(database: &NativeDatabase, dialect: Dialect) -> Self {
-        let attempt = Attempt::begin(database, dialect, Options::default());
-        Self::over(attempt)
+        Self::begin_in(database, dialect, None)
+    }
+
+    pub fn begin_in(
+        database: &NativeDatabase,
+        dialect: Dialect,
+        tenant: Option<NativeTenant>,
+    ) -> Self {
+        let options = Options::new(database.api_version());
+        let transaction = Self::over(Attempt::begin(database, dialect, tenant, options));
+        if dialect == Dialect::ReadsItsWrites {
+            transaction.adopt_defaults();
+        }
+        transaction
     }
 
     pub fn over(attempt: Rc<Attempt>) -> Self {
-        let endurance = Endurance::default();
         let (database, dialect) = (attempt.database().clone(), attempt.dialect());
         Self(Rc::new(Desk {
             attempt: RefCell::new(attempt),
             began: Cell::new(database.host().now()),
             database,
             dialect,
-            endurance: Cell::new(endurance),
+            persistent: RefCell::default(),
+            flaw: Cell::default(),
+            most_retries: Cell::new(UNLIMITED),
+            seconds: Cell::new(0.0),
             retries: Cell::new(0),
             pause: Cell::new(FIRST_PAUSE),
             committed: Cell::new(Version::NONE),
             deadline: RefCell::default(),
         }))
+    }
+
+    fn adopt_defaults(&self) {
+        let defaults = self.0.database.conduct().defaults();
+        self.0.persistent.replace(defaults);
+        self.replay_options();
+    }
+
+    fn replay_options(&self) {
+        let given = self.0.persistent.borrow().clone();
+        let codes: Vec<i32> = given.iter().map(|given| given.code).collect();
+        let replayed = replayed(&codes).into_iter().try_for_each(|place| {
+            let Given { code, value } = &given[place];
+            self.follow_option(*code, value.as_deref())
+        });
+        self.0.flaw.set(replayed.err());
+    }
+
+    pub fn flaw(&self) -> Option<Fault> {
+        self.0.flaw.get()
     }
 
     pub fn attempt(&self) -> Rc<Attempt> {
@@ -153,31 +190,39 @@ impl NativeTransaction {
     }
 
     fn restart(&self) {
-        let Endurance {
-            largest,
-            longest_pause,
-            ..
-        } = self.0.endurance.get();
-        let options = Options {
-            largest,
-            longest_pause,
-            ..Options::default()
-        };
-        let fresh = Attempt::begin(&self.0.database, self.0.dialect, options);
-        let earlier = self.0.attempt.replace(fresh);
-        earlier.part();
+        let earlier = self.attempt();
+        let options = Options::new(self.0.database.api_version());
+        let fresh = Attempt::begin(
+            &self.0.database,
+            self.0.dialect,
+            earlier.tenant().cloned(),
+            options,
+        );
+        fresh.trace_as(earlier.span());
+        fresh.note_conflicts(earlier.conflicts());
+        self.0.attempt.replace(fresh);
+        self.0.most_retries.set(UNLIMITED);
+        self.0.seconds.set(0.0);
         self.set_deadline();
+        self.replay_options();
+        earlier.part();
     }
 
     fn start_over(&self) {
         self.0.retries.set(0);
         self.0.pause.set(FIRST_PAUSE);
         self.0.began.set(self.0.database.host().now());
+        let defaults = match self.0.dialect {
+            Dialect::ReadsItsWrites => self.0.database.conduct().defaults(),
+            Dialect::Native => Vec::new(),
+        };
+        self.0.persistent.replace(defaults);
         self.restart();
+        self.attempt().trace_as(fresh_span());
     }
 
     fn set_deadline(&self) {
-        let seconds = self.0.endurance.get().seconds;
+        let seconds = self.0.seconds.get();
         let deadline = (seconds > 0.0).then(|| {
             let clock = Clock(self.attempt());
             let end = self.0.began.get() + seconds;
@@ -188,6 +233,15 @@ impl NativeTransaction {
     }
 
     pub fn option(&self, code: i32, value: Option<&[u8]>) -> Result<(), Fault> {
+        self.follow_option(code, value)?;
+        if PERSISTENT.contains(&code) {
+            let value = value.map(Bytes::copy_from_slice);
+            self.0.persistent.borrow_mut().push(Given { code, value });
+        }
+        Ok(())
+    }
+
+    fn follow_option(&self, code: i32, value: Option<&[u8]>) -> Result<(), Fault> {
         let attempt = self.attempt();
         let parameter = Parameter(value);
         let history = match attempt.is_unused() {
@@ -201,16 +255,28 @@ impl NativeTransaction {
             })
         })?;
         self.own_right(&attempt, own);
-        let granted = Wish::from(code).granted(parameter, &Outlook(&attempt), TRANSACTION_SIZE);
+        let outlook = Outlook {
+            attempt: &attempt,
+            value,
+        };
+        let granted = Wish::from(code).granted(parameter, &outlook, TRANSACTION_SIZE);
         let grant = granted.map_err(|refusal| Fault::genuine(refusal.into()))?;
-        self.right(&attempt, grant)
+        let value = value.map(Bytes::copy_from_slice).unwrap_or_default();
+        self.right(&attempt, grant, value)
     }
 
     fn own_right(&self, attempt: &Rc<Attempt>, OwnGrant { right, amount }: OwnGrant) {
         let options = attempt.options();
         match right {
             OwnRight::Nothing | OwnRight::ReadWithoutAhead | OwnRight::LogRetries => {}
-            OwnRight::UseDuringCommit | OwnRight::RelaxSpecialKeys => {}
+            OwnRight::UseDuringCommit => attempt.choose(Options {
+                guard: CommitGuard::Lenient,
+                ..options
+            }),
+            OwnRight::RelaxSpecialKeys => attempt.choose(Options {
+                special_reach: SpecialReach::WholeSpace,
+                ..options
+            }),
             OwnRight::IgnoreOwnWrites => attempt.ignore_own_writes(),
             OwnRight::WriteWithoutConflict => attempt.choose(Options {
                 next_claim: Claim::Free,
@@ -237,32 +303,32 @@ impl NativeTransaction {
             }),
             OwnRight::ShowOwnWritesInSnapshots => attempt.show_in_snapshots(1),
             OwnRight::HideOwnWritesInSnapshots => attempt.show_in_snapshots(-1),
-            OwnRight::LimitRetries => self.0.endurance.set(Endurance {
-                most_retries: amount as i32,
-                ..self.0.endurance.get()
-            }),
+            OwnRight::LimitRetries => self.0.most_retries.set(amount as i32),
             OwnRight::LimitTime => {
-                self.0.endurance.set(Endurance {
-                    seconds: amount as f64 * MILLISECONDS,
-                    ..self.0.endurance.get()
+                let patience = amount as f64 * MILLISECONDS;
+                self.0.seconds.set(patience);
+                attempt.choose(Options {
+                    patience,
+                    ..attempt.options()
                 });
                 self.set_deadline();
             }
         }
     }
 
-    fn right(&self, attempt: &Rc<Attempt>, Grant { right, amount }: Grant) -> Result<(), Fault> {
+    fn right(
+        &self,
+        attempt: &Rc<Attempt>,
+        Grant { right, amount }: Grant,
+        value: Bytes,
+    ) -> Result<(), Fault> {
         let options = attempt.options();
         match right {
             Right::StartAtZero => {
                 attempt.start_at(NEW_DATABASE);
-                self.right(attempt, Right::RiskCausalWrites.into())
+                self.right(attempt, Right::RiskCausalWrites.into(), value)
             }
             Right::LimitSize => {
-                self.0.endurance.set(Endurance {
-                    largest: amount,
-                    ..self.0.endurance.get()
-                });
                 attempt.choose(Options {
                     largest: amount,
                     ..options
@@ -270,13 +336,36 @@ impl NativeTransaction {
                 Ok(())
             }
             Right::LimitRetryDelay => {
-                let longest_pause = amount as f64 * MILLISECONDS;
-                self.0.endurance.set(Endurance {
-                    longest_pause,
-                    ..self.0.endurance.get()
-                });
                 attempt.choose(Options {
-                    longest_pause,
+                    longest_pause: amount as f64 * MILLISECONDS,
+                    ..options
+                });
+                Ok(())
+            }
+            Right::Tag => options
+                .tagged(value, Counting::ByServers)
+                .map(|options| attempt.choose(options)),
+            Right::TagWithThrottling => options
+                .tagged(value, Counting::ByEveryone)
+                .map(|options| attempt.choose(options)),
+            Right::OpenLog | Right::NameLog | Right::NameAndStartLog => {
+                attempt.choose(Options {
+                    log: Log::Named(value),
+                    ..options
+                });
+                Ok(())
+            }
+            Right::IdentifyCommit => {
+                attempt.choose(Options {
+                    identity: Some(value),
+                    ..options
+                });
+                Ok(())
+            }
+            Right::GenerateIdentity => {
+                let identity = self.0.database.host().random_id().to_bytes();
+                attempt.choose(Options {
+                    identity: Some(Bytes::copy_from_slice(&identity)),
                     ..options
                 });
                 Ok(())
@@ -293,7 +382,17 @@ impl NativeTransaction {
         let growth = Growth { longest, ..PAUSES };
         let pause = self.0.pause.get();
         self.0.pause.set(growth.next(pause, code));
-        pause * self.0.database.host().uniform()
+        let host = self.0.database.host();
+        let pause = match code {
+            ErrorCode::TAG_THROTTLED => {
+                let options = self.attempt().options();
+                let (tags, now) = (options.tag_names(), host.now());
+                let restraint = self.0.database.restraint();
+                restraint.pause(options.urgency, &tags, pause, now)
+            }
+            _ => pause,
+        };
+        pause * host.uniform()
     }
 
     fn rest(&self, fault: Fault) -> Operation<()> {
@@ -310,6 +409,14 @@ impl NativeTransaction {
             }
             Retreat::Pause(_) => host.pause(RETRY_DELAY.min(longest), Priority::DEFAULT_ENDPOINT),
         }
+    }
+
+    pub fn cancel(&self) {
+        self.attempt().interrupt(CANCELLED);
+    }
+
+    pub fn estimated_bytes(&self, range: &KeyRange) -> Operation<i64> {
+        self.attempt().estimated_bytes(range)
     }
 
     pub fn versionstamp(&self) -> Operation<Bytes> {
@@ -373,7 +480,7 @@ impl Hosted for Seance {
 
 impl Session for Seance {
     fn api_version(&self) -> i32 {
-        API_VERSION
+        self.transaction.0.database.api_version()
     }
 
     fn interruption(&self) -> Operation<()> {
@@ -451,7 +558,7 @@ impl Session for Seance {
     fn retries(&self) -> Retries {
         Retries {
             made: self.transaction.0.retries.get(),
-            most: self.transaction.0.endurance.get().most_retries,
+            most: self.transaction.0.most_retries.get(),
         }
     }
 

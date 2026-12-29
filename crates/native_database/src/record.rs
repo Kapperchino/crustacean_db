@@ -1,5 +1,5 @@
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     fs::{self, File},
     io::{self, Write},
     path::{Path, PathBuf},
@@ -32,6 +32,7 @@ pub enum Copy {
 pub struct Record {
     origin: Origin,
     cluster: RefCell<Cluster>,
+    consulted: Cell<Option<Address>>,
 }
 
 pub fn parsed(text: &[u8]) -> Result<Cluster, Fault> {
@@ -68,6 +69,7 @@ impl From<Cluster> for Record {
         Self {
             origin: Origin::Memory,
             cluster: RefCell::new(cluster),
+            consulted: Cell::default(),
         }
     }
 }
@@ -76,12 +78,21 @@ impl Record {
     pub fn open(path: PathBuf) -> Result<Self, Fault> {
         Ok(Self {
             cluster: RefCell::new(read(&path)?),
+            consulted: Cell::default(),
             origin: Origin::File(path),
         })
     }
 
     pub fn origin(&self) -> &Origin {
         &self.origin
+    }
+
+    pub fn consult(&self, coordinator: Address) {
+        self.consulted.set(Some(coordinator));
+    }
+
+    pub fn consulted(&self) -> Option<Address> {
+        self.consulted.get()
     }
 
     pub fn cluster(&self) -> Cluster {

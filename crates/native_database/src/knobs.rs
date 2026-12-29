@@ -9,7 +9,7 @@ use crustacean_native_client::{
 };
 use crustacean_runtime::priority::Priority;
 
-pub const API_VERSION: i32 = 730;
+pub const NEWEST_API: i32 = 730;
 pub const RECONNECTION_DELAY: f64 = 1.0;
 pub const REPLY_BYTES: i32 = 80_000;
 pub const SHARDS_PER_KEY: i32 = 100;
@@ -20,6 +20,9 @@ pub const RETRY_DELAY: f64 = 0.01;
 pub const FIRST_PAUSE: f64 = 0.01;
 pub const TRANSACTION_SIZE: i64 = 10_000_000;
 pub const MOST_WATCHES: usize = 10_000;
+pub const ABSOLUTE_MOST_WATCHES: i64 = 1_000_000;
+pub const MOST_TAGS: usize = 5;
+pub const LONGEST_TAG: usize = 16;
 pub const VERSION_RETRY: f64 = 5.0;
 pub const DEADLINE_INTERVAL: f64 = 10.0;
 

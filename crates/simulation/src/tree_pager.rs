@@ -4,18 +4,24 @@ use std::{ffi::c_void, future::ready, mem::ManuallyDrop, ptr::NonNull, rc::Rc};
 use crustacean_core::version::Version;
 use crustacean_redwood_tree::{
     decoded::DecodeCache,
+    foundation::{
+        Authentication, Encoding, Foundation, Header, Mode, Objection, Site, Wishes, World, lay,
+    },
     link::{Link, PageId},
     pager::{
         Backlog, Caching, Decoding, Domain, Domains, Draft, Fill, Keyring, Observation, Page,
         Pager, Purpose, Reading, Retired, Root, Snapshot, Territory,
     },
 };
-use crustacean_runtime::{fault::Fault, host::Operation};
+use crustacean_runtime::{
+    fault::{Fault, Origin},
+    host::Operation,
+};
 use futures::{FutureExt, TryFutureExt};
 
 use crate::{
     flow::{Outcome, RawOperation, finished, started},
-    memory::Items,
+    memory::{Items, flagged},
 };
 
 #[repr(C)]
@@ -45,6 +51,37 @@ impl RawRoot {
             height: 0,
             ids: Items::from([].as_slice()),
         }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+#[repr(C)]
+struct RawHeader {
+    format: u32,
+    mode: u32,
+    encoding: u32,
+}
+
+#[derive(Clone, Copy, Default)]
+#[repr(C)]
+struct RawWishes {
+    mode: u32,
+    encoding: u32,
+    is_authenticated: i32,
+    is_simulated: i32,
+    is_restarted: i32,
+    seed: u64,
+}
+
+impl RawWishes {
+    fn world(&self) -> World {
+        let origin = flagged(self.is_restarted, Origin::Injected, Origin::Genuine);
+        let seed = self.seed;
+        flagged(
+            self.is_simulated,
+            World::Simulated { seed, origin },
+            World::Real,
+        )
     }
 }
 
@@ -141,7 +178,17 @@ type Host = *mut RawHost;
 
 unsafe extern "C-unwind" {
     fn crustacean_tree_pager_recover(host: Host) -> *mut RawOperation;
-    fn crustacean_tree_pager_restore(host: Host, root: *mut RawRoot) -> Outcome;
+    fn crustacean_tree_pager_header(host: Host, header: *mut RawHeader) -> Outcome;
+    fn crustacean_tree_pager_wishes(host: Host, wishes: *mut RawWishes);
+    fn crustacean_tree_pager_announce(host: Host, mode: Mode);
+    fn crustacean_tree_pager_report_format(host: Host);
+    fn crustacean_tree_pager_report_mode(host: Host);
+    fn crustacean_tree_pager_report_encoding(host: Host);
+    fn crustacean_tree_pager_report_unfit(host: Host, required: Encoding, actual: Encoding);
+    fn crustacean_tree_pager_adopt(host: Host, mode: Mode, encoding: Encoding) -> Outcome;
+    fn crustacean_tree_pager_begin(host: Host);
+    fn crustacean_tree_pager_resume(host: Host) -> Outcome;
+    fn crustacean_tree_pager_root(host: Host, root: *mut RawRoot);
     fn crustacean_tree_pager_start_backlog(host: Host, page: PageId) -> Outcome;
     fn crustacean_tree_pager_opened(host: Host);
     fn crustacean_tree_pager_fail(host: Host, fault: Outcome);
@@ -471,6 +518,60 @@ impl Backlog for FlowPager {
     }
 }
 
+impl Site for FlowPager {
+    fn header(&self) -> Result<Option<Header>, Fault> {
+        let mut raw = RawHeader::default();
+        let headers = unsafe { crustacean_tree_pager_header(self.0, &mut raw) }.result()?;
+        Ok((headers != 0).then(|| Header {
+            format: raw.format,
+            mode: Mode::parse(raw.mode).unwrap_or(Mode::Disabled),
+            encoding: Encoding::parse(raw.encoding),
+        }))
+    }
+
+    fn wishes(&self) -> Wishes {
+        let mut raw = RawWishes::default();
+        unsafe { crustacean_tree_pager_wishes(self.0, &mut raw) };
+        Wishes {
+            mode: Mode::parse(raw.mode),
+            encoding: Encoding::parse(raw.encoding),
+            authentication: flagged(
+                raw.is_authenticated,
+                Authentication::Present,
+                Authentication::Absent,
+            ),
+            world: raw.world(),
+        }
+    }
+
+    fn announce(&self, mode: Mode) {
+        unsafe { crustacean_tree_pager_announce(self.0, mode) };
+    }
+
+    fn report(&self, objection: Objection) {
+        match objection {
+            Objection::UnknownFormat => unsafe { crustacean_tree_pager_report_format(self.0) },
+            Objection::OtherMode => unsafe { crustacean_tree_pager_report_mode(self.0) },
+            Objection::OtherEncoding => unsafe { crustacean_tree_pager_report_encoding(self.0) },
+            Objection::Unfit { required, actual } => unsafe {
+                crustacean_tree_pager_report_unfit(self.0, required, actual)
+            },
+        }
+    }
+
+    fn adopt(&self, mode: Mode, encoding: Encoding) -> Result<(), Fault> {
+        unsafe { crustacean_tree_pager_adopt(self.0, mode, encoding) }.finished()
+    }
+
+    fn begin(&self) {
+        unsafe { crustacean_tree_pager_begin(self.0) };
+    }
+
+    fn resume(&self) -> Result<(), Fault> {
+        unsafe { crustacean_tree_pager_resume(self.0) }.finished()
+    }
+}
+
 impl Pager for FlowPager {
     type Page = FlowPage;
     type Draft = FlowDraft;
@@ -481,11 +582,14 @@ impl Pager for FlowPager {
     }
 
     fn restore(&self) -> Result<Option<Root>, Fault> {
-        let mut root = RawRoot::blank();
-        let headers = unsafe { crustacean_tree_pager_restore(self.0, &mut root) }.result()?;
-        (headers != 0)
-            .then(|| Root::stored(root.height as u8, unsafe { root.ids.to_vec() }))
-            .transpose()
+        match lay(self)? {
+            Foundation::New => Ok(None),
+            Foundation::Existing => {
+                let mut root = RawRoot::blank();
+                unsafe { crustacean_tree_pager_root(self.0, &mut root) };
+                Root::stored(root.height as u8, unsafe { root.ids.to_vec() }).map(Some)
+            }
+        }
     }
 
     fn start_backlog(&self, page: PageId) -> Result<(), Fault> {

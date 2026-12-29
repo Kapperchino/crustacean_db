@@ -12,7 +12,7 @@ use crustacean_wire::{
     address::RequestStream, interface::common::Void, reply::ReplyPromise, uid::Uid,
 };
 use crustacean_worker::{
-    role::{Beginning, Ending, Role},
+    role::{Beginning, Ending, Role, Trait},
     supervision::{Aftermath, Disk, StorageTimeout, Verdict},
 };
 
@@ -62,12 +62,16 @@ impl Post {
     }
 
     pub fn begin(&self, household: &Household) {
+        self.begin_with(household, Vec::new());
+    }
+
+    pub fn begin_with(&self, household: &Household, traits: Vec<Trait>) {
         household.begin(Beginning {
             role: self.role,
             id: self.id,
             worker: household.worker.get().copied().unwrap_or_default(),
             origination: "Recruited".to_owned(),
-            traits: Vec::new(),
+            traits,
         });
     }
 }

@@ -19,15 +19,20 @@ impl<F: Fn(Fault)> Drop for Watch<F> {
     }
 }
 
-pub async fn witnessed<T>(
-    tell: impl Fn(Fault),
-    work: impl Future<Output = Result<T, Fault>>,
-) -> Result<T, Fault> {
+pub async fn unless_abandoned<T>(abandoned: impl Fn(Fault), work: impl Future<Output = T>) -> T {
     let mut watch = Watch {
-        tell,
+        tell: abandoned,
         stage: Stage::Running,
     };
     let outcome = work.await;
     watch.stage = Stage::Settled;
-    outcome.inspect_err(|fault| (watch.tell)(*fault))
+    outcome
+}
+
+pub async fn witnessed<T>(
+    tell: impl Fn(Fault),
+    work: impl Future<Output = Result<T, Fault>>,
+) -> Result<T, Fault> {
+    let outcome = unless_abandoned(&tell, work).await;
+    outcome.inspect_err(|fault| tell(*fault))
 }

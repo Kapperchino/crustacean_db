@@ -4,7 +4,7 @@ use crustacean_runtime::{
     coded,
     fault::Fault,
     host::{Host, Operation},
-    witness::witnessed,
+    witness::{unless_abandoned, witnessed},
 };
 use futures::future::{Either, select};
 
@@ -207,12 +207,13 @@ async fn retried<T>(
     attempt: impl AsyncFn(i32) -> Result<T, Fault>,
     recover: impl Fn(Fault) -> Operation<()>,
 ) -> Result<T, Fault> {
+    let abandon = |fault| drop(recover(fault));
     let mut retries = 0;
-    let mut outcome = attempt(retries).await;
+    let mut outcome = unless_abandoned(abandon, attempt(retries)).await;
     while let Err(fault) = outcome {
         recover(fault).await?;
         retries += 1;
-        outcome = attempt(retries).await;
+        outcome = unless_abandoned(abandon, attempt(retries)).await;
     }
     outcome
 }

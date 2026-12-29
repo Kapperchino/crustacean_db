@@ -1,4 +1,7 @@
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 use bytes::Bytes;
 use crustacean_backup::database::{
@@ -25,7 +28,9 @@ use crustacean_runtime::{
     host::{Host, Hosted, Operation},
 };
 use crustacean_wire::{
-    interface::proxy::{CommitId, CommitTransactionRequest, ExpiredIdempotencyIds},
+    interface::proxy::{
+        CommitCostEstimate, CommitId, CommitTransactionRequest, ExpiredIdempotencyIds,
+    },
     packet::decode,
     reply::ReplyPromise,
 };
@@ -33,11 +38,13 @@ use futures::{FutureExt, TryFutureExt, future::pending};
 
 use crate::{
     attempt::Attempt,
-    message::{NO_SPAN, NOBODY},
+    costing::commit_cost,
     options::{Lock, Options, Place, Quota, Risk, Route},
     order::Order,
     proxies::commit,
+    tenant::Domain,
     transaction::NativeTransaction,
+    versions::Urgency,
 };
 
 const EXPIRED: &[u8] = b"\xff\x02/idmpExpiredVersion";
@@ -50,6 +57,9 @@ const BYPASSES_QUOTA: u32 = 4;
 struct Desk {
     attempt: Rc<Attempt>,
     order: Order,
+    placed: RefCell<Order>,
+    cost: RefCell<Option<CommitCostEstimate>>,
+    domain: Cell<Domain>,
     options: Options,
     snapshot: RefCell<Version>,
     reply: RefCell<Option<Rc<CommitId>>>,
@@ -67,6 +77,9 @@ impl Submission {
         };
         Self(Rc::new(Desk {
             attempt: attempt.clone(),
+            placed: RefCell::new(order.clone()),
+            domain: Cell::default(),
+            cost: RefCell::default(),
             order,
             options,
             snapshot: RefCell::new(Version::NONE),
@@ -98,20 +111,25 @@ impl Submission {
     fn request(&self) -> impl Fn(ReplyPromise<CommitId>) -> CommitTransactionRequest + 'static {
         let desk = &self.0;
         let transaction = desk
-            .order
+            .placed
+            .borrow()
             .clone()
             .transaction(*desk.snapshot.borrow(), desk.options.conflicts);
         let flags = self.flags();
+        let tenant = desk.domain.get().info();
+        let identity = desk.options.identity.clone().unwrap_or_default();
+        let span = desk.attempt.span();
+        let (cost, tags) = (desk.cost.borrow().clone(), desk.options.packed_tags());
         move |reply| CommitTransactionRequest {
             transaction: transaction.clone(),
             reply,
             flags,
             debug_id: None,
-            cost: None,
-            tags: None,
-            span: NO_SPAN,
-            tenant: NOBODY,
-            idempotency_id: Bytes::new(),
+            cost: cost.clone(),
+            tags: tags.clone(),
+            span: span.clone(),
+            tenant: tenant.clone(),
+            idempotency_id: identity.clone(),
         }
     }
 }
@@ -133,6 +151,9 @@ impl Submitter for Submission {
         let desk = self.0.clone();
         async move {
             desk.snapshot.replace(version.await?);
+            let domain = desk.attempt.domain().await?;
+            desk.domain.set(domain);
+            desk.placed.replace(desk.order.clone().placed(domain)?);
             Ok(())
         }
         .boxed_local()
@@ -143,7 +164,17 @@ impl Submitter for Submission {
     }
 
     fn estimate_cost(&self) -> Option<Operation<()>> {
-        None
+        let options = &self.0.options;
+        let is_counted = !options.tags.is_empty() && options.urgency != Urgency::Immediate;
+        let desk = self.0.clone();
+        is_counted.then(|| {
+            async move {
+                let cost = commit_cost(desk.attempt.clone(), &desk.order.mutations).await?;
+                desk.cost.replace(cost);
+                Ok(())
+            }
+            .boxed_local()
+        })
     }
 
     fn prepare(&self) -> Result<(), Fault> {
@@ -219,7 +250,7 @@ impl Submitter for Submission {
     }
 
     fn idempotency_id(&self) -> Option<Bytes> {
-        None
+        self.0.options.identity.clone()
     }
 
     fn snapshot(&self) -> i64 {
@@ -230,7 +261,7 @@ impl Submitter for Submission {
         Distraction {
             transaction: self.0.attempt.companion(),
             attempt: self.0.attempt.clone(),
-            key: self.0.order.overlap().unwrap_or_default(),
+            key: self.0.placed.borrow().overlap().unwrap_or_default(),
         }
     }
 

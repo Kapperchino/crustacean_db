@@ -11,6 +11,7 @@ pub mod database;
 pub mod delivery;
 pub mod destinations;
 pub mod dispatch;
+pub mod distribution_switch;
 pub mod distributor;
 pub mod enquiries;
 pub mod forfeit;

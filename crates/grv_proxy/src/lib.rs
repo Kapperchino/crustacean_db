@@ -10,6 +10,7 @@ pub mod ratekeeper;
 pub mod recent;
 pub mod request;
 pub mod rhythm;
+pub mod settings_office;
 pub mod start;
 pub mod station;
 pub mod strain;

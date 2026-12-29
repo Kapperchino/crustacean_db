@@ -32,10 +32,7 @@ use crustacean_wire::{
     },
     reply::{ReplyPromise, Request},
 };
-use futures::{
-    FutureExt, TryFutureExt,
-    future::{pending, ready},
-};
+use futures::{FutureExt, TryFutureExt, future::ready};
 
 use crate::{database::NativeDatabase, fingerprint::fingerprint};
 
@@ -59,7 +56,6 @@ const NO: &[u8] = &[0x26];
 const ANY_KNOB: &[u8] = b"test";
 const MISFORMED: Fault = Fault::genuine(ErrorCode::INVALID_OPTION_VALUE);
 const UNREADABLE: Fault = Fault::genuine(ErrorCode::SERIALIZATION_FAILED);
-const LOST: Fault = Fault::genuine(ErrorCode::REQUEST_MAYBE_DELIVERED);
 
 #[derive(Clone)]
 pub struct Assembly {
@@ -172,7 +168,7 @@ impl Assembly {
         &self,
         address: Address,
         token: u64,
-        request: impl FnOnce(ReplyPromise<Q::Reply>) -> Q + 'static,
+        request: impl Fn(ReplyPromise<Q::Reply>) -> Q + 'static,
     ) -> Operation<Q::Reply>
     where
         Q::Reply: Clone + 'static,
@@ -183,10 +179,7 @@ impl Assembly {
         );
         let asked = async move {
             let remote: Remote<Q> = Remote::at(&network, well_known(address, token));
-            match remote.ask(request).await {
-                Err(LOST) => pending().await,
-                answered => answered,
-            }
+            remote.insist(request).await.map(|answered| answered.answer)
         };
         let expired = async move {
             let elapsed = host.pause(ANSWER_PATIENCE, Priority::DEFAULT_DELAY).await;
@@ -209,7 +202,7 @@ impl Readers for Audience {
         let request = move |reply| KnobRequest {
             coordinators,
             generation: wire(generation),
-            key,
+            key: key.clone(),
             reply,
         };
         let asked = self.assembly.ask(self.chosen(), token::KNOB, request);
@@ -231,7 +224,7 @@ impl Readers for Audience {
                 let request = move |reply| KnobNamesRequest {
                     coordinators,
                     generation: wire(generation),
-                    class,
+                    class: class.clone(),
                     reply,
                 };
                 let asked = self.assembly.ask(self.chosen(), token::NAMES, request);
@@ -284,9 +277,9 @@ impl Nodes for Assembly {
             Ok(mutations) => {
                 let request = move |reply| KnobCommitRequest {
                     coordinators,
-                    generation,
-                    mutations,
-                    annotation,
+                    generation: generation.clone(),
+                    mutations: mutations.clone(),
+                    annotation: annotation.clone(),
                     reply,
                 };
                 let address = self.cluster.coordinators[node];

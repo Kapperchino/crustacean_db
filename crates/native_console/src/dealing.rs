@@ -6,7 +6,7 @@ use crustacean_configuration::client::ConfigTransaction;
 use crustacean_console::switches::Chosen;
 use crustacean_core::{error::ErrorCode, key::KeyRange, selector::KeySelector, version::Version};
 use crustacean_native_database::{
-    configuring::NativeConfiguration, errands::estimated_bytes, transaction::NativeTransaction,
+    configuring::NativeConfiguration, transaction::NativeTransaction,
 };
 use crustacean_runtime::{fault::Fault, host::Operation};
 use futures::{FutureExt, TryFutureExt, future::ready};
@@ -50,7 +50,7 @@ impl Dealing {
         }
     }
 
-    fn read<T: 'static>(
+    pub fn read<T: 'static>(
         &self,
         question: impl FnOnce(&NativeTransaction) -> Operation<T>,
     ) -> Operation<T> {
@@ -194,8 +194,6 @@ impl Dealing {
     }
 
     pub fn estimated_bytes(&self, range: &KeyRange) -> Operation<i64> {
-        self.read(|transaction| {
-            estimated_bytes(transaction.database().clone(), range.clone()).boxed_local()
-        })
+        self.read(|transaction| transaction.estimated_bytes(range))
     }
 }

@@ -1,11 +1,12 @@
 use std::ffi::{c_int, c_void};
 
-use crustacean_client::{database::Database, transaction::Transaction};
 use crustacean_core::error::ErrorCode;
 
 use crate::{
+    database::FdbDatabase,
     future::{FdbFuture, FdbKeyValue, ready},
     tenant::FdbTenant,
+    transaction::FdbTransaction,
 };
 
 pub struct FdbResult(ErrorCode);
@@ -46,13 +47,13 @@ macro_rules! unsupported_range_calls {
 }
 
 unsupported_range_calls! {
-    fdb_database_purge_blob_granules(Database, i64, c_int);
-    fdb_database_blobbify_range(Database);
-    fdb_database_blobbify_range_blocking(Database);
-    fdb_database_unblobbify_range(Database);
-    fdb_database_list_blobbified_ranges(Database, c_int);
-    fdb_database_verify_blob_range(Database, i64);
-    fdb_database_flush_blob_range(Database, c_int, i64);
+    fdb_database_purge_blob_granules(FdbDatabase, i64, c_int);
+    fdb_database_blobbify_range(FdbDatabase);
+    fdb_database_blobbify_range_blocking(FdbDatabase);
+    fdb_database_unblobbify_range(FdbDatabase);
+    fdb_database_list_blobbified_ranges(FdbDatabase, c_int);
+    fdb_database_verify_blob_range(FdbDatabase, i64);
+    fdb_database_flush_blob_range(FdbDatabase, c_int, i64);
     fdb_tenant_purge_blob_granules(FdbTenant, i64, c_int);
     fdb_tenant_blobbify_range(FdbTenant);
     fdb_tenant_blobbify_range_blocking(FdbTenant);
@@ -60,14 +61,14 @@ unsupported_range_calls! {
     fdb_tenant_list_blobbified_ranges(FdbTenant, c_int);
     fdb_tenant_verify_blob_range(FdbTenant, i64);
     fdb_tenant_flush_blob_range(FdbTenant, c_int, i64);
-    fdb_transaction_get_blob_granule_ranges(Transaction, c_int);
-    fdb_transaction_summarize_blob_granules(Transaction, i64, c_int);
-    fdb_transaction_read_blob_granules_description(Transaction, i64, i64, *mut i64);
-    fdb_transaction_read_blob_granules_start(Transaction, i64, i64, *mut i64);
+    fdb_transaction_get_blob_granule_ranges(FdbTransaction, c_int);
+    fdb_transaction_summarize_blob_granules(FdbTransaction, i64, c_int);
+    fdb_transaction_read_blob_granules_description(FdbTransaction, i64, i64, *mut i64);
+    fdb_transaction_read_blob_granules_start(FdbTransaction, i64, i64, *mut i64);
 }
 
 pub unsafe extern "C" fn fdb_database_wait_purge_granules_complete(
-    _: *mut Database,
+    _: *mut FdbDatabase,
     _: *const u8,
     _: c_int,
 ) -> *mut FdbFuture {
@@ -83,7 +84,7 @@ pub unsafe extern "C" fn fdb_tenant_wait_purge_granules_complete(
 }
 
 pub unsafe extern "C" fn fdb_transaction_read_blob_granules(
-    _: *mut Transaction,
+    _: *mut FdbTransaction,
     _: *const u8,
     _: c_int,
     _: *const u8,
@@ -96,7 +97,7 @@ pub unsafe extern "C" fn fdb_transaction_read_blob_granules(
 }
 
 pub unsafe extern "C" fn fdb_transaction_read_blob_granules_finish(
-    _: *mut Transaction,
+    _: *mut FdbTransaction,
     _: *mut FdbFuture,
     _: *const u8,
     _: c_int,

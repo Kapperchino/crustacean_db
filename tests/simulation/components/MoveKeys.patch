@@ -8,7 +8,7 @@
  namespace {
  struct Shard {
  	Shard() = default;
-@@ -193,6 +194,8 @@
+@@ -193,10 +194,13 @@
  }
  } // namespace
  
@@ -17,15 +17,24 @@
  bool DDEnabledState::isDDEnabled() const {
  	return ddEnabled;
  }
-@@ -221,6 +224,7 @@
+ 
++#ifndef CRUSTACEAN
+ bool DDEnabledState::setDDEnabled(bool status, UID snapUID) {
+ 	TraceEvent("SetDDEnabled").detail("Status", status).detail("SnapUID", snapUID);
+ 	ASSERT(snapUID != UID());
+@@ -220,7 +224,11 @@
+ 	ddEnabledStatusUID = UID();
  	return true;
  }
++#else
++#include "CrustaceanDistributionSwitch.h"
++#endif
  
 +#ifndef CRUSTACEAN
  ACTOR Future<Void> readMoveKeysLock(Transaction* tr, MoveKeysLock* lock) {
  	{
  		Optional<Value> readVal = wait(tr->get(moveKeysLockOwnerKey));
-@@ -3269,3 +3273,4 @@
+@@ -3269,3 +3277,4 @@
  		}
  	}
  }

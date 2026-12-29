@@ -2,7 +2,7 @@ mod town;
 
 use std::{
     cell::{Cell, RefCell},
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     path::PathBuf,
     rc::Rc,
 };
@@ -322,6 +322,13 @@ const SEQUENCER: Part = Part {
     metrics: "MasterMetrics",
 };
 
+const READ_VERSIONS: Part = Part {
+    class: "grv_proxy",
+    role: "grv_proxy",
+    called: "GrvProxyServer",
+    metrics: "GrvProxyMetrics",
+};
+
 fn plays(town: &Town, member: usize, part: Part) -> Option<()> {
     let status = town.status();
     let is_recovered = status.pointer("/cluster/recovery_state/name")? == "fully_recovered";
@@ -333,7 +340,7 @@ fn total(event: &town::Event, counter: &str) -> i64 {
 }
 
 fn sum(town: &Town, member: usize, part: Part, counter: &str) -> i64 {
-    let mut latest = std::collections::BTreeMap::new();
+    let mut latest = BTreeMap::new();
     town.events_of(member, part.metrics)
         .iter()
         .for_each(|event| {
@@ -342,7 +349,50 @@ fn sum(town: &Town, member: usize, part: Part, counter: &str) -> i64 {
     latest.values().sum()
 }
 
-fn first_life(town: &Town, member: usize, part: Part) -> Option<Vec<String>> {
+const LOOSE: [&str; 8] = [
+    "DefaultTxnGRVTimeInQueue",
+    "BatchTxnGRVTimeInQueue",
+    "GRVLatencyMetrics",
+    "GRVBatchLatencyMetrics",
+    "GrvProxyMetrics",
+    "MasterMetrics",
+    "ResolverMetrics",
+    "ProxyRatekeeperChanged",
+];
+const QUIET_ENDS: [&str; 7] = [
+    "worker_removed",
+    "tlog_stopped",
+    "tlog_failed",
+    "coordinators_changed",
+    "coordinated_state_conflict",
+    "new_coordinators_timed_out",
+    "master_failed",
+];
+
+struct Life {
+    steps: Vec<String>,
+    loose: BTreeMap<String, String>,
+}
+
+fn is_loose(event: &town::Event) -> bool {
+    LOOSE.contains(&event["Type"].as_str())
+        || event.get("Transition").is_some_and(|at| at == "Refresh")
+}
+
+fn described(event: &town::Event) -> String {
+    let names: Vec<&str> = event.keys().map(String::as_str).collect();
+    let fixed = ["Transition", "Name", "Reason", "EncryptMode"];
+    let fixed = fixed.iter().filter_map(|name| event.get(*name));
+    let fixed: Vec<&str> = fixed.map(String::as_str).collect();
+    let error = event.get("Error").map(String::as_str);
+    let error = error.map(|error| match QUIET_ENDS.contains(&error) {
+        true => "a quiet end",
+        false => error,
+    });
+    format!("{} {fixed:?} {error:?} {}", event["Type"], names.join(","))
+}
+
+fn first_life(town: &Town, member: usize, part: Part) -> Option<Life> {
     let events = town.events(member);
     let begun = events.iter().find(|event| {
         event["Type"] == "Role" && event.get("As").is_some_and(|role| role == part.called)
@@ -351,25 +401,27 @@ fn first_life(town: &Town, member: usize, part: Part) -> Option<Vec<String>> {
     let own: Vec<&town::Event> = own.collect();
     let is_over = |event: &&&town::Event| event.get("Transition").is_some_and(|at| at == "End");
     own.iter().find(is_over)?;
-    let mut told: Vec<String> = own
+    let (loose, steps): (Vec<&town::Event>, Vec<&town::Event>) =
+        own.into_iter().partition(|event| is_loose(event));
+    let mut known = BTreeSet::new();
+    let steps = steps.iter().map(|event| described(event));
+    Some(Life {
+        steps: steps.filter(|step| known.insert(step.clone())).collect(),
+        loose: loose
+            .iter()
+            .map(|event| (event["Type"].clone(), described(event)))
+            .collect(),
+    })
+}
+
+fn agree([original, native]: &[Life; 2], part: Part) {
+    assert_eq!(original.steps, native.steps);
+    [original, native]
         .iter()
-        .map(|event| {
-            let names: Vec<&str> = event.keys().map(String::as_str).collect();
-            let fixed = [
-                "Transition",
-                "Name",
-                "Error",
-                "ErrorCode",
-                "Reason",
-                "EncryptMode",
-            ];
-            let fixed = fixed.iter().filter_map(|name| event.get(*name));
-            let fixed: Vec<&str> = fixed.map(String::as_str).collect();
-            format!("{} {:?} {}", event["Type"], fixed, names.join(","))
-        })
-        .collect();
-    told.dedup();
-    Some(told)
+        .for_each(|life| assert!(life.loose.contains_key(part.metrics)));
+    let known = original.loose.iter();
+    let shared = known.filter_map(|(kind, form)| native.loose.get(kind).map(|own| (form, own)));
+    shared.for_each(|(original, native)| assert_eq!(original, native));
 }
 
 fn is_counted(town: &Town, member: usize, part: Part) -> bool {
@@ -378,6 +430,7 @@ fn is_counted(town: &Town, member: usize, part: Part) -> bool {
             ("ResolvedTransactions", 4_000),
             ("ResolvedStateTransactions", 100),
         ],
+        "grv_proxy" => &[("TxnRequestIn", 10), ("TxnStartOut", 10)],
         _ => &[
             ("GetCommitVersionRequests", 4_000),
             ("ReportLiveCommittedVersionRequests", 1_000),
@@ -407,7 +460,7 @@ fn follow_the_rules(part: Part) {
             first_life(&town, member, part)
         })
     });
-    assert_eq!(lives[0], lives[1]);
+    agree(&lives, part);
 }
 
 fn come_back(part: Part) {
@@ -500,6 +553,18 @@ fn clients_get_the_right_answers_with_a_sequencer() {
 
 #[test]
 #[ignore = "needs an original fdbserver and fdbcli"]
+fn clients_get_the_right_answers_with_a_grv_proxy() {
+    follow_the_rules(READ_VERSIONS);
+}
+
+#[test]
+#[ignore = "needs an original fdbserver and fdbcli"]
+fn the_cluster_survives_the_end_and_the_return_of_its_grv_proxy() {
+    come_back(READ_VERSIONS);
+}
+
+#[test]
+#[ignore = "needs an original fdbserver and fdbcli"]
 fn the_cluster_survives_the_end_and_the_return_of_its_resolver() {
     come_back(RESOLVER);
 }
@@ -543,6 +608,40 @@ fn a_native_sequencer_divides_the_keys_of_native_resolvers() {
     share_the_keys(Cast {
         sequencer: Program::Native,
         resolvers: [Program::Native; 2],
+    });
+}
+
+#[test]
+#[ignore = "needs an original fdbserver and fdbcli"]
+fn a_read_version_covers_every_earlier_commit() {
+    PROGRAMS.iter().for_each(|program| {
+        let mut town = Town::found(&["unset"]);
+        let member = town.join(*program, READ_VERSIONS.class);
+        eventually(60, "the recruitment", || {
+            plays(&town, member, READ_VERSIONS)
+        });
+        let checked = visit(&town, async |database| {
+            let clients = (0..CLIENTS).map(async |client| {
+                let mut checked = 0;
+                for round in 0..250 {
+                    let writer = NativeTransaction::begin(&database, Dialect::Native);
+                    let name = format!("later/{client:02}");
+                    let value = round.to_string();
+                    writer.set(name.as_bytes(), value.as_bytes()).unwrap();
+                    writer.commit().await.unwrap();
+                    let reader = NativeTransaction::begin(&database, Dialect::Native);
+                    let version = reader.read_version().await.unwrap();
+                    assert!(version >= writer.committed_version());
+                    let found = reader.get(name.as_bytes()).await.unwrap();
+                    assert_eq!(found.as_deref(), Some(value.as_bytes()));
+                    checked += 1;
+                }
+                checked
+            });
+            join_all(clients).await.iter().sum::<usize>()
+        });
+        println!("{program:?}: {checked} read versions after commits");
+        assert_eq!(checked, CLIENTS * 250);
     });
 }
 

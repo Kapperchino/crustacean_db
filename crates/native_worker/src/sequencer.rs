@@ -4,7 +4,7 @@ use bytes::Bytes;
 use crustacean_core::{error::ErrorCode, key::KeyRange, version::Version};
 use crustacean_native_coordinator::requests::arrivals;
 use crustacean_native_network::{
-    service::{Asked, Caller, Inbox, Place, Remote, Vacancy},
+    service::{Asked, Caller, Inbox, Place, Vacancy},
     station::{Native, NativeNetwork},
 };
 use crustacean_resolver::split::{Edge, Split, SplitRequest};
@@ -36,14 +36,14 @@ use crustacean_wire::{
         recruitment::RecruitMasterRequest,
         resolver::{ResolutionMetricsRequest, ResolutionSplitRequest, ResolverInterface},
     },
-    reply::{ReplyPromise, Request},
+    reply::ReplyPromise,
     uid::Uid,
     value::Value,
 };
 use crustacean_worker::role::Role;
 use futures::{
     FutureExt,
-    future::{Either, pending, select, select_all},
+    future::{Either, select, select_all},
 };
 
 use crate::{
@@ -51,6 +51,7 @@ use crate::{
     doors::Doors,
     employment::{Post, refresh},
     household::Household,
+    insistence::{insist, unless_gone},
     tuning::Tuning,
     voice::Voice,
 };
@@ -84,7 +85,6 @@ const NORMAL_ENDS: [ErrorCode; 14] = [
     ErrorCode::BACKUP_WORKER_FAILED,
     ErrorCode::GRV_PROXY_FAILED,
 ];
-const RETRY: f64 = 0.1;
 const ALL_KEYS_END: &[u8] = b"\xff\xff";
 
 type Sequencing = Sequencer<Voice, Tally, RemoteResolver>;
@@ -180,42 +180,14 @@ impl RemoteResolver {
             split: Place::from(&interface.split),
         }
     }
-
-    async fn insist<Q: Request>(
-        network: NativeNetwork,
-        place: Place,
-        request: impl Fn(ReplyPromise<Q::Reply>) -> Q,
-    ) -> Result<Q::Reply, Fault>
-    where
-        Q::Reply: Clone + 'static,
-    {
-        let remote: Remote<Q> = Remote::at(&network, place);
-        let mut answer = remote.ask(&request).await;
-        while let Err(Fault {
-            code: ErrorCode::REQUEST_MAYBE_DELIVERED,
-            ..
-        }) = answer
-        {
-            let host = network.station();
-            host.pause(RETRY, Priority::RESOLUTION_METRICS).await?;
-            answer = remote.ask(&request).await;
-        }
-        match answer {
-            Err(Fault {
-                code: ErrorCode::BROKEN_PROMISE,
-                ..
-            }) => pending().await,
-            answer => answer,
-        }
-    }
 }
 
 impl Resolver for RemoteResolver {
     fn load(&self) -> Operation<i64> {
-        let asked = Self::insist(self.network.clone(), self.load, |reply| {
+        let asked = insist(self.network.clone(), self.load, |reply| {
             ResolutionMetricsRequest { reply }
         });
-        async move { asked.await.map(|reply| reply.value) }.boxed_local()
+        async move { unless_gone(asked.await).await.map(|reply| reply.value) }.boxed_local()
     }
 
     fn split(&self, request: &SplitRequest) -> Operation<Split> {
@@ -224,7 +196,7 @@ impl Resolver for RemoteResolver {
             amount,
             edge,
         } = request.clone();
-        let asked = Self::insist(self.network.clone(), self.split, move |reply| {
+        let asked = insist(self.network.clone(), self.split, move |reply| {
             ResolutionSplitRequest {
                 range: range.clone(),
                 offset: amount,
@@ -236,7 +208,7 @@ impl Resolver for RemoteResolver {
             }
         });
         async move {
-            let reply = asked.await?;
+            let reply = unless_gone(asked.await).await?;
             Ok(Split {
                 key: reply.key,
                 used: reply.used,
@@ -294,7 +266,7 @@ fn entity(id: Uid) -> [u64; 2] {
     [id.first, id.second]
 }
 
-fn spelled(token: LifetimeToken) -> String {
+pub fn spelled(token: LifetimeToken) -> String {
     format!("{}#{}", token.cluster_controller.abbreviated(), token.count)
 }
 

@@ -42,7 +42,7 @@ impl Counter {
         }
     }
 
-    fn start_over(&self, now: f64) {
+    pub fn start_over(&self, now: f64) {
         let course = self.course.get();
         let changed_at = match course.changed_at == 0.0 {
             true => now,
@@ -58,7 +58,7 @@ impl Counter {
         });
     }
 
-    fn described(&self, now: f64) -> String {
+    pub fn described(&self, now: f64) -> String {
         let course = self.course.get();
         let recent = course.recent as f64;
         let elapsed = now - course.since;

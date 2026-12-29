@@ -4,6 +4,7 @@ use bytes::Bytes;
 use crustacean_core::{address::Contact, error::ErrorCode};
 use crustacean_runtime::{
     fault::Fault,
+    host::Host,
     priority::Priority,
     promise::{Promise, Promised},
     trigger::Trigger,
@@ -32,6 +33,7 @@ use crate::{
 };
 
 const LOST: Fault = Fault::genuine(ErrorCode::REQUEST_MAYBE_DELIVERED);
+const REPETITION: f64 = 0.05;
 const UNREADABLE: Fault = Fault::genuine(ErrorCode::SERIALIZATION_FAILED);
 
 pub struct Mail {
@@ -238,6 +240,24 @@ impl Interface {
         }
     }
 
+    pub async fn insist<Q: Request>(
+        &self,
+        channel: u32,
+        request: impl Fn(ReplyPromise<Q::Reply>) -> Q,
+    ) -> Result<Answered<Q::Reply>, Fault>
+    where
+        Q::Reply: Clone + 'static,
+    {
+        let mut answer = self.inquire(channel, &request).await;
+        while matches!(answer, Err(LOST)) {
+            let host = self.network.station();
+            host.pause_about(REPETITION, Priority::DEFAULT_DELAY)
+                .await?;
+            answer = self.inquire(channel, &request).await;
+        }
+        answer
+    }
+
     pub async fn attempt<Q: Request>(
         &self,
         channel: u32,
@@ -297,6 +317,13 @@ where
         request: impl FnOnce(ReplyPromise<Q::Reply>) -> Q,
     ) -> Result<Answered<Q::Reply>, Fault> {
         self.interface.inquire(0, request).await
+    }
+
+    pub async fn insist(
+        &self,
+        request: impl Fn(ReplyPromise<Q::Reply>) -> Q,
+    ) -> Result<Answered<Q::Reply>, Fault> {
+        self.interface.insist(0, request).await
     }
 
     pub async fn attempt(

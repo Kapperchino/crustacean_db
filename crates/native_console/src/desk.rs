@@ -1,4 +1,4 @@
-use std::rc::Rc;
+use std::{cell::RefCell, rc::Rc};
 
 use bytes::Bytes;
 use crustacean_backup::{
@@ -33,12 +33,16 @@ use crustacean_native_database::{
     errands::{self, Restart, Workman},
     holdings, listing,
     office::{NativeOffice, letters},
+    record::parsed,
     steward,
+    tenant::NativeTenant,
+    transaction::NativeTransaction,
 };
 use crustacean_runtime::{
     fault::Fault,
     host::{Hosted, Operation},
 };
+use crustacean_tenancy::entry::TenantEntry;
 use crustacean_wire::{
     domain::Flag,
     interface::{
@@ -47,12 +51,14 @@ use crustacean_wire::{
     },
     uid::Uid as WireId,
 };
-use futures::{FutureExt, TryFutureExt};
+use futures::{FutureExt, TryFutureExt, future::ready};
 
 use crate::{
     audits::{self, Order},
     draft::NativeDraft,
+    estate::Estate,
     missing::{MISSING, availability, missing},
+    tenancy,
     terminal::Terminal,
 };
 
@@ -78,6 +84,12 @@ const FRESH_SCAN: ConsistencyScan = ConsistencyScan {
 struct Room {
     office: NativeOffice,
     terminal: Terminal,
+    lodging: RefCell<Option<Lodging>>,
+}
+
+struct Lodging {
+    entry: TenantEntry,
+    tenant: NativeTenant,
 }
 
 #[derive(Clone)]
@@ -101,11 +113,20 @@ impl NativeDesk {
         Self(Rc::new(Room {
             office: NativeOffice::new(database),
             terminal,
+            lodging: RefCell::default(),
         }))
     }
 
     fn database(&self) -> &NativeDatabase {
         self.0.office.database()
+    }
+
+    fn transaction(&self) -> NativeTransaction {
+        self.database().begin(Dialect::ReadsItsWrites)
+    }
+
+    fn estate(&self) -> Estate {
+        self.0.office.clone().into()
     }
 }
 
@@ -155,15 +176,35 @@ impl Desk for NativeDesk {
     fn begin(&self, place: Place) -> NativeDraft {
         match place {
             Place::Configuration => configuring::begin(self.database()).into(),
-            Place::Cluster | Place::Tenant => self.database().begin(Dialect::ReadsItsWrites).into(),
+            Place::Cluster => self.transaction().into(),
+            Place::Tenant => {
+                let lodging = self.0.lodging.borrow();
+                let tenant = lodging.as_ref().map(|lodging| lodging.tenant.clone());
+                let dialect = Dialect::ReadsItsWrites;
+                NativeTransaction::begin_in(self.database(), dialect, tenant).into()
+            }
         }
     }
 
-    fn enter_tenant(&self, _: &[u8]) -> Operation<Presence> {
-        missing()
+    fn enter_tenant(&self, name: &[u8]) -> Operation<Presence> {
+        let (desk, name) = (self.clone(), Bytes::copy_from_slice(name));
+        async move {
+            let found = tenancy::find(desk.transaction(), name.clone()).await?;
+            Ok(match found {
+                Some(entry) => {
+                    let tenant = NativeTenant::open(desk.database(), name);
+                    desk.0.lodging.replace(Some(Lodging { entry, tenant }));
+                    Presence::Known
+                }
+                None => Presence::Missing,
+            })
+        }
+        .boxed_local()
     }
 
-    fn leave_tenant(&self) {}
+    fn leave_tenant(&self) {
+        self.0.lodging.take();
+    }
 
     fn say(&self, text: &[u8]) {
         self.0.terminal.say(text);
@@ -313,81 +354,115 @@ impl Desk for NativeDesk {
         .boxed_local()
     }
 
-    fn registration(&self, _: &[u8]) -> Operation<Registration> {
-        missing()
+    fn registration(&self, stored: &[u8]) -> Operation<Registration> {
+        ready(tenancy::registration(stored)).boxed_local()
     }
 
-    fn check_connection(&self, _: &[u8]) -> Result<(), Fault> {
-        Err(MISSING)
+    fn check_connection(&self, connection: &[u8]) -> Result<(), Fault> {
+        parsed(connection).map(drop)
     }
 
-    fn create_metacluster(&self, _: &[u8], _: i64) -> Operation<Option<Bytes>> {
-        missing()
+    fn create_metacluster(&self, name: &[u8], prefix: i64) -> Operation<Option<Bytes>> {
+        let name = Bytes::copy_from_slice(name);
+        tenancy::create_metacluster(self.estate(), name, prefix).boxed_local()
     }
 
     fn decommission_metacluster(&self) -> Operation<()> {
-        missing()
+        tenancy::decommission(self.estate()).boxed_local()
     }
 
-    fn register_cluster(&self, _: &[u8], _: &ClusterSettings<'_>) -> Operation<()> {
-        missing()
+    fn register_cluster(&self, name: &[u8], settings: &ClusterSettings<'_>) -> Operation<()> {
+        tenancy::register(self.estate(), name, settings)
     }
 
-    fn remove_cluster(&self, _: &[u8], _: ClusterKind, _: metaclusters::Force) -> Operation<Reach> {
-        missing()
+    fn remove_cluster(
+        &self,
+        name: &[u8],
+        kind: ClusterKind,
+        force: metaclusters::Force,
+    ) -> Operation<Reach> {
+        let name = Bytes::copy_from_slice(name);
+        tenancy::remove_cluster(self.estate(), name, kind, force).boxed_local()
     }
 
-    fn restore_cluster(&self, _: &Restoration<'_>) -> Operation<Restored> {
-        missing()
+    fn restore_cluster(&self, restoration: &Restoration<'_>) -> Operation<Restored> {
+        tenancy::restore(self.estate(), restoration)
     }
 
     fn configure_cluster(
         &self,
-        _: &NativeDraft,
-        _: &[u8],
-        _: &ClusterSettings<'_>,
+        draft: &NativeDraft,
+        name: &[u8],
+        settings: &ClusterSettings<'_>,
     ) -> Operation<()> {
-        missing()
+        draft.manage(|transaction| tenancy::configure_cluster(transaction, name, settings))
     }
 
-    fn list_clusters(&self, _: &[u8], _: &[u8], _: i32) -> Operation<Vec<Bytes>> {
-        missing()
+    fn list_clusters(&self, begin: &[u8], end: &[u8], rows: i32) -> Operation<Vec<Bytes>> {
+        let [begin, end] = [begin, end].map(Bytes::copy_from_slice);
+        tenancy::cluster_names(self.transaction(), begin, end, rows).boxed_local()
     }
 
-    fn cluster(&self, _: &[u8]) -> Operation<Bytes> {
-        missing()
+    fn cluster(&self, name: &[u8]) -> Operation<Bytes> {
+        let name = Bytes::copy_from_slice(name);
+        tenancy::describe_cluster(self.transaction(), name).boxed_local()
     }
 
-    fn metacluster_capacity(&self, _: &NativeDraft) -> Operation<Capacity> {
-        missing()
+    fn metacluster_capacity(&self, draft: &NativeDraft) -> Operation<Capacity> {
+        draft.manage(|transaction| tenancy::capacity(transaction).boxed_local())
     }
 
-    fn order_tenant(&self, _: &TenantOrder<'_>) -> Operation<()> {
-        missing()
+    fn order_tenant(&self, order: &TenantOrder<'_>) -> Operation<()> {
+        tenancy::order(self.estate(), order)
     }
 
-    fn list_tenants(&self, _: &Listing) -> Operation<Vec<Bytes>> {
-        missing()
+    fn list_tenants(&self, listing: &Listing) -> Operation<Vec<Bytes>> {
+        tenancy::list(self.transaction(), listing.clone()).boxed_local()
     }
 
-    fn tenant(&self, _: &NativeDraft, _: ClusterKind, _: Subject<'_>) -> Operation<Bytes> {
-        missing()
+    fn tenant(
+        &self,
+        draft: &NativeDraft,
+        kind: ClusterKind,
+        subject: Subject<'_>,
+    ) -> Operation<Bytes> {
+        let handle = tenancy::handle(subject);
+        draft.manage(|transaction| tenancy::describe(transaction, kind, handle).boxed_local())
     }
 
-    fn lock_tenant(&self, _: &NativeDraft, _: i64, _: Access, _: Uid) -> Operation<()> {
-        missing()
+    fn lock_tenant(
+        &self,
+        draft: &NativeDraft,
+        tenant: i64,
+        access: Access,
+        id: Uid,
+    ) -> Operation<()> {
+        draft.manage(|transaction| tenancy::lock(transaction, tenant, access, id).boxed_local())
     }
 
-    fn tenant_groups(&self, _: &NativeDraft, _: ClusterKind, _: &Listing) -> Operation<Vec<Bytes>> {
-        missing()
+    fn tenant_groups(
+        &self,
+        draft: &NativeDraft,
+        kind: ClusterKind,
+        listing: &Listing,
+    ) -> Operation<Vec<Bytes>> {
+        let listing = listing.clone();
+        draft.manage(|transaction| tenancy::groups(transaction, kind, listing).boxed_local())
     }
 
-    fn tenant_group(&self, _: &NativeDraft, _: ClusterKind, _: &[u8]) -> Operation<Option<Bytes>> {
-        missing()
+    fn tenant_group(
+        &self,
+        draft: &NativeDraft,
+        kind: ClusterKind,
+        name: &[u8],
+    ) -> Operation<Option<Bytes>> {
+        let name = Bytes::copy_from_slice(name);
+        draft.manage(|transaction| tenancy::group(transaction, kind, name).boxed_local())
     }
 
     fn tenant_prefix(&self) -> Result<Option<Bytes>, Fault> {
-        Ok(None)
+        let lodging = self.0.lodging.borrow();
+        Ok(lodging.as_ref().map(|lodging| lodging.entry.prefix()))
     }
 
     fn newest_version(&self) -> Operation<Version> {

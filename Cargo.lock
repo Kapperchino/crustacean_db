@@ -331,23 +331,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "crustacean-client"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "base64",
- "bytes",
- "crustacean-core",
- "crustacean-server",
- "fastrand",
- "futures",
- "itertools",
- "tempfile",
- "tokio",
- "tokio-util",
-]
-
-[[package]]
 name = "crustacean-cluster-controller"
 version = "0.1.0"
 dependencies = [
@@ -474,11 +457,22 @@ name = "crustacean-fdb-c"
 version = "0.1.0"
 dependencies = [
  "bytes",
- "crustacean-client",
+ "crustacean-backup",
  "crustacean-core",
+ "crustacean-encryption",
+ "crustacean-event-log",
+ "crustacean-native-client",
+ "crustacean-native-database",
+ "crustacean-native-network",
+ "crustacean-reactor",
+ "crustacean-read-your-writes",
+ "crustacean-runtime",
+ "crustacean-transport",
+ "crustacean-wire",
  "fastrand",
+ "futures",
+ "libc",
  "libloading",
- "tokio",
 ]
 
 [[package]]
@@ -504,6 +498,7 @@ name = "crustacean-grv-proxy"
 version = "0.1.0"
 dependencies = [
  "bytes",
+ "crustacean-backup",
  "crustacean-bench",
  "crustacean-core",
  "crustacean-ratekeeper",
@@ -631,13 +626,17 @@ dependencies = [
  "crustacean-configuration",
  "crustacean-console",
  "crustacean-core",
+ "crustacean-encryption",
  "crustacean-event-log",
  "crustacean-management",
+ "crustacean-metacluster",
  "crustacean-native-client",
  "crustacean-native-database",
  "crustacean-native-network",
  "crustacean-reactor",
  "crustacean-runtime",
+ "crustacean-special-keys",
+ "crustacean-tenancy",
  "crustacean-transport",
  "crustacean-wire",
  "futures",
@@ -745,12 +744,15 @@ dependencies = [
  "crustacean-coordination",
  "crustacean-core",
  "crustacean-event-log",
+ "crustacean-grv-proxy",
  "crustacean-launch",
+ "crustacean-log-system",
  "crustacean-native-coordinator",
  "crustacean-native-database",
  "crustacean-native-files",
  "crustacean-native-network",
  "crustacean-native-vitals",
+ "crustacean-ratekeeper",
  "crustacean-reactor",
  "crustacean-resolver",
  "crustacean-runtime",
@@ -808,6 +810,7 @@ name = "crustacean-redwood-pager"
 version = "0.1.0"
 dependencies = [
  "bytes",
+ "crustacean-bench",
  "crustacean-core",
  "crustacean-runtime",
  "futures",
@@ -1800,7 +1803,6 @@ dependencies = [
  "bytes",
  "futures-core",
  "futures-sink",
- "futures-util",
  "libc",
  "pin-project-lite",
  "tokio",

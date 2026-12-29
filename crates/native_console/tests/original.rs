@@ -234,12 +234,58 @@ fn both_consoles_converse_the_same() {
     assert!(native.said.contains("`typed' is `yes'"), "{native:?}");
 }
 
+fn tenants_of(console: Console) -> Vec<Shown> {
+    let town = Town::found();
+    let commands = [
+        "configure tenant_mode=optional_experimental",
+        "tenant create apple tenant_group=fruit",
+        "tenant create apple",
+        "tenant create carrot",
+        "tenant create pear tenant_group=\"\\xff\"",
+        "tenant list",
+        "tenant list a b",
+        "tenant list a z limit=1 offset=1",
+        "tenant get apple JSON",
+        "tenant getId 2",
+        "tenant configure carrot tenant_group=vegetable",
+        "tenant configure apple unset tenant_group",
+        "tenantgroup list",
+        "tenantgroup get vegetable JSON",
+        "tenant rename carrot beetroot",
+        "writemode on; usetenant beetroot; set color red; get color; defaulttenant; get color",
+        "tenant delete beetroot",
+        "tenant lock beetroot w 0123456789abcdef0123456789abcdef",
+        "writemode on; usetenant beetroot; clear color",
+        "tenant unlock beetroot 0123456789abcdef0123456789abcdef",
+        "writemode on; usetenant beetroot; clear color",
+        "tenant delete beetroot",
+        "usetenant beetroot",
+        "deletetenant apple",
+        "tenant list",
+        "metacluster status",
+    ];
+    let commands = commands.iter();
+    commands
+        .map(|commands| town.ask(console, commands))
+        .collect()
+}
+
+#[test]
+#[ignore = "needs an original fdbserver and fdbcli"]
+fn both_consoles_manage_tenants_the_same() {
+    let [original, native] = [Console::Original, Console::Native].map(tenants_of);
+    assert_eq!(native, original);
+    let used = &native[15];
+    assert!(used.said.contains("`color' is `red'"), "{used:?}");
+    assert!(used.said.contains("`color': not found"), "{used:?}");
+}
+
 #[test]
 #[ignore = "needs an original fdbserver and fdbcli"]
 fn a_command_that_is_missing_says_so() {
     let town = Town::found();
-    let shown = town.ask(Console::Native, "tenant list");
-    let complaint = "ERROR: The command `tenant' is not available in this fdbcli\n";
+    let shown = town.ask(Console::Native, "blobrange");
+    let complaint = "ERROR: The command `blobrange' is not available in this fdbcli\n";
     assert_eq!(shown.complained, complaint);
     assert_eq!(shown.code, Some(1));
 }

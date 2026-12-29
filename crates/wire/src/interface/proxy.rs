@@ -133,6 +133,44 @@ impl MutationRecord {
         }
     }
 
+    pub fn cleared(&self) -> Option<KeyRange> {
+        let is_clear = self.kind == Self::CLEAR_RANGE;
+        let expanded = is_clear.then(|| self.expanded())?;
+        KeyRange::new(expanded.first, expanded.second).ok()
+    }
+
+    pub fn expanded(&self) -> Self {
+        match self.kind {
+            Self::CLEAR_RANGE => {
+                let Bounds { begin, end } = Bounds {
+                    begin: self.first.clone(),
+                    end: self.second.clone(),
+                }
+                .expanded();
+                Self {
+                    kind: self.kind,
+                    first: begin,
+                    second: end,
+                }
+            }
+            _ => self.clone(),
+        }
+    }
+
+    pub fn abbreviated(self) -> Self {
+        match self.kind {
+            Self::CLEAR_RANGE => {
+                let Bounds { begin, end } = Bounds::abbreviated(&self.first, &self.second);
+                Self {
+                    kind: self.kind,
+                    first: begin,
+                    second: end,
+                }
+            }
+            _ => self,
+        }
+    }
+
     pub fn stamped_key(key: Bytes, value: Bytes) -> Self {
         Self {
             kind: Self::STAMPED_KEY,

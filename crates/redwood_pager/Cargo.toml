@@ -9,3 +9,6 @@ crustacean-core.workspace = true
 crustacean-runtime.workspace = true
 futures.workspace = true
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
+
+[dev-dependencies]
+crustacean-bench.workspace = true

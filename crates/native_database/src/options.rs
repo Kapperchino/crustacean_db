@@ -1,15 +1,20 @@
+use bytes::Bytes;
+use crustacean_core::error::ErrorCode;
 use crustacean_native_client::{
     admission::Addressing, departure::Access, entrance::Claim, wishes::Right,
 };
 use crustacean_read_your_writes::view::Sight;
+use crustacean_runtime::fault::Fault;
+use crustacean_special_keys::reading::Reach as SpecialReach;
 use crustacean_wire::{domain::Flag, interface::common::ReadOptions};
 
 use crate::{
-    knobs::{PAUSES, TRANSACTION_SIZE},
+    knobs::{LONGEST_TAG, MOST_TAGS, PAUSES, TRANSACTION_SIZE},
     proxies::Generation,
     versions::{CAUSAL_READ_RISKY, Terms, Urgency},
 };
 
+const FIRST_API_WITH_PORTS: i32 = 630;
 const EVERY_KEY: &[u8] = b"\xff\xff";
 const ORDINARY_KEYS: &[u8] = b"\xff";
 
@@ -70,6 +75,46 @@ pub enum Conflicts {
     Reported,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Log {
+    #[default]
+    Absent,
+    Unnamed,
+    Named(Bytes),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Port {
+    Omitted,
+    Included,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CommitGuard {
+    #[default]
+    Strict,
+    Lenient,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Counting {
+    ByServers,
+    ByEveryone,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Tag {
+    pub name: Bytes,
+    pub counting: Counting,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Clears {
+    #[default]
+    ByShards,
+    ByBytes,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SpecialKeys {
     #[default]
@@ -93,13 +138,27 @@ pub struct Options {
     pub next_claim: Claim,
     pub sight: Sight,
     pub special_keys: SpecialKeys,
+    pub special_reach: SpecialReach,
+    pub log: Log,
+    pub port: Port,
+    pub guard: CommitGuard,
+    pub tags: Vec<Tag>,
+    pub clears: Clears,
+    pub identity: Option<Bytes>,
     pub read: Option<ReadOptions>,
     pub largest: i64,
     pub longest_pause: f64,
+    pub patience: f64,
 }
 
-impl Default for Options {
-    fn default() -> Self {
+fn packed<'a>(tags: impl Iterator<Item = &'a Tag>) -> Option<Bytes> {
+    let sized = |tag: &Tag| [&[tag.name.len() as u8][..], &tag.name].concat();
+    let packed: Vec<u8> = tags.flat_map(sized).collect();
+    (!packed.is_empty()).then(|| packed.into())
+}
+
+impl Options {
+    pub fn new(api_version: i32) -> Self {
         Self {
             urgency: Urgency::default(),
             generation: Generation::default(),
@@ -115,9 +174,20 @@ impl Default for Options {
             next_claim: Claim::Conflicting,
             sight: Sight::Guarded,
             special_keys: SpecialKeys::default(),
+            special_reach: SpecialReach::OneSection,
+            log: Log::default(),
+            port: match api_version >= FIRST_API_WITH_PORTS {
+                true => Port::Included,
+                false => Port::Omitted,
+            },
+            guard: CommitGuard::default(),
+            tags: Vec::new(),
+            clears: Clears::default(),
+            identity: None,
             read: None,
             largest: TRANSACTION_SIZE,
             longest_pause: PAUSES.longest,
+            patience: 0.0,
         }
     }
 }
@@ -186,9 +256,56 @@ impl Options {
         })
     }
 
+    pub fn tag_names(&self) -> Vec<Bytes> {
+        self.tags.iter().map(|tag| tag.name.clone()).collect()
+    }
+
+    pub fn packed_tags(&self) -> Option<Bytes> {
+        packed(self.tags.iter())
+    }
+
+    pub fn packed_read_tags(&self) -> Option<Bytes> {
+        let tags = self.tags.iter();
+        packed(tags.filter(|tag| tag.counting == Counting::ByEveryone))
+    }
+
+    pub fn tagged(mut self, name: Bytes, counting: Counting) -> Result<Self, Fault> {
+        let is_short = name.len() <= LONGEST_TAG;
+        let is_new = self.tags.iter().all(|tag| tag.name != name);
+        let has_room = self.tags.len() < MOST_TAGS;
+        match (is_short, is_new && !has_room) {
+            (false, _) => Err(Fault::genuine(ErrorCode::TAG_TOO_LONG)),
+            (true, true) => Err(Fault::genuine(ErrorCode::TOO_MANY_TAGS)),
+            (true, false) => {
+                self.tags.retain(|tag| tag.name != name);
+                self.tags.push(Tag { name, counting });
+                Ok(self)
+            }
+        }
+    }
+
     pub fn with(self, right: Right) -> Option<Self> {
         match right {
-            Right::Nothing | Right::KeepLock | Right::IncludePort => Some(self),
+            Right::Nothing
+            | Right::KeepLock
+            | Right::KeepLog
+            | Right::StartLog
+            | Right::LimitLoggedFields
+            | Right::TraceRequests
+            | Right::DumpMutations
+            | Right::CheckWrites
+            | Right::AdoptSpanParent
+            | Right::UseVersionCache
+            | Right::SkipVersionCache
+            | Right::KeepIdentity => Some(self),
+            Right::EstimateClearsExpensively => Some(Self {
+                clears: Clears::ByBytes,
+                ..self
+            }),
+            Right::IncludePort => Some(Self {
+                port: Port::Included,
+                ..self
+            }),
             Right::RiskCausalReads => Some(Self {
                 reads: Risk::Taken,
                 ..self
@@ -238,5 +355,33 @@ impl Options {
             }),
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_tags_for_automatic_throttling_are_sent_with_reads() {
+        let options = Options::new(730);
+        assert_eq!(options.packed_tags(), None);
+        let options = options.tagged("web".into(), Counting::ByServers).unwrap();
+        let options = options
+            .tagged("batch".into(), Counting::ByEveryone)
+            .unwrap();
+        assert_eq!(options.tag_names(), ["web", "batch"]);
+        assert_eq!(options.packed_tags(), Some("\u{3}web\u{5}batch".into()));
+        assert_eq!(options.packed_read_tags(), Some("\u{5}batch".into()));
+    }
+
+    #[test]
+    fn terms_remember_their_urgency() {
+        [Urgency::Batch, Urgency::Default, Urgency::Immediate]
+            .into_iter()
+            .for_each(|urgency| {
+                let terms = Terms::new(urgency, Generation::Provisional, CAUSAL_READ_RISKY);
+                assert_eq!(terms.urgency(), urgency);
+            });
     }
 }

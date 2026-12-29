@@ -1,0 +1,37 @@
+--- x/fdbserver/LatencyBandsMap.actor.cpp
++++ x/fdbserver/LatencyBandsMap.actor.cpp
+@@ -22,6 +22,7 @@
+ #include "flow/UnitTest.h"
+ #include "flow/actorcompiler.h" // must be last include
+ 
++#ifndef CRUSTACEAN
+ class LatencyBandsMapImpl {
+ public:
+ 	ACTOR static Future<Void> expireOldTagsActor(LatencyBandsMap* self) {
+@@ -39,7 +40,26 @@
+ 		}
+ 	}
+ };
++#else
++#include "CrustaceanChore.h"
+ 
++class LatencyBandsMapImpl {
++public:
++	static Future<Void> expireOldTagsActor(LatencyBandsMap* self) {
++		return crustaceanRounds([]() { return delay(5.0); },
++		                        [self]() {
++			                        std::erase_if(self->map, [](const auto& known) {
++				                        const bool isExpired = now() - known.second.lastUpdated >
++				                                               SERVER_KNOBS->GLOBAL_TAG_THROTTLING_TAG_EXPIRE_AFTER;
++				                        CODE_PROBE(isExpired, "LatencyBandsMap erasing expired tag");
++				                        return isExpired;
++			                        });
++			                        return true;
++		                        });
++	}
++};
++#endif
++
+ LatencyBandsMap::ExpirableBands::ExpirableBands(LatencyBands&& bands)
+   : latencyBands(std::move(bands)), lastUpdated(now()) {}
+ 

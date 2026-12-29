@@ -13,7 +13,7 @@ use crustacean_inspection::{
     notebook::Notebook,
     probes::{Prober, latency},
     settings::{
-        self, Regions, Urgency, consistency_check, consistency_scan, previous_coordinators,
+        self, Regions, consistency_check, consistency_scan, previous_coordinators,
         primary_datacenter, version_epoch,
     },
     streams::shared_streams,
@@ -96,7 +96,6 @@ unsafe extern "C-unwind" {
     fn crustacean_inspection_explain(code: i32) -> *const c_char;
     fn crustacean_inspection_document(section: Items<u8>) -> *mut RawResult;
     fn crustacean_inspection_value(value: RawOptional) -> *mut RawResult;
-    fn crustacean_inspection_wiggles(primary: RawOptional, remote: RawOptional) -> *mut RawResult;
     fn crustacean_inspection_stopwatch() -> f64;
     fn crustacean_inspection_adopt_version(
         source: *mut RawTransaction,
@@ -419,22 +418,6 @@ pub unsafe extern "C-unwind" fn crustacean_inspect_consistency_scan(
     let database = unsafe { database(raw) };
     let scan = consistency_scan(FlowNotebook::from(notebook), database);
     completion.run(scan.map_ok(value))
-}
-
-#[exported]
-pub unsafe extern "C-unwind" fn crustacean_inspect_wiggles(
-    raw: *mut RawDatabase,
-    primary: Items<u8>,
-    remote: Items<u8>,
-    urgency: Urgency,
-    completion: RawCompletion,
-) -> u64 {
-    let (database, keys) = unsafe { (database(raw), [primary.to_bytes(), remote.to_bytes()]) };
-    let wiggles = settings::wiggles(database, keys, urgency);
-    completion.run(wiggles.map_ok(|wiggles| {
-        let [primary, remote] = [&wiggles.primary, &wiggles.remote].map(RawOptional::from);
-        FlowResult(unsafe { crustacean_inspection_wiggles(primary, remote) })
-    }))
 }
 
 #[exported]

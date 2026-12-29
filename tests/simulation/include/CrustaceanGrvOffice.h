@@ -1,6 +1,7 @@
 #pragma once
 #include "CrustaceanFlow.h"
 #include "CrustaceanGrvProxy.h"
+#include "CrustaceanGrvServices.h"
 #include "CrustaceanIncoming.h"
 
 enum class CrustaceanGrvSummons : uint32_t { News, Failure };
@@ -100,12 +101,9 @@ CrustaceanOutcome crustacean_grv_office_open(CrustaceanGrvOffice* office) {
 		office->followNews();
 		office->openLogSystem();
 		room.data.updateLatencyBandConfig(office->db->get().latencyBandConfig);
-		room.addActor.send(transactionStarter(office->proxy,
-		                                      office->db,
-		                                      room.addActor,
-		                                      &room.data,
-		                                      &room.healthMetrics,
-		                                      &room.detailedHealthMetrics));
+		room.addActor.send(monitorDDMetricsChanges(&room.data.midShardSize, office->db));
+		room.addActor.send(
+		    room.data.serve(office->proxy, room.addActor, &room.healthMetrics, &room.detailedHealthMetrics));
 		room.addActor.send(CrustaceanActor<Void>::run([&](CrustaceanCompletion completion) {
 			return crustacean_grv_health_report(
 			    new CrustaceanGrvHealthDesk(office->proxy, &room.healthMetrics, &room.detailedHealthMetrics),
@@ -113,7 +111,7 @@ CrustaceanOutcome crustacean_grv_office_open(CrustaceanGrvOffice* office) {
 		}));
 		room.addActor.send(globalConfigRequestServer(&room.data, office->proxy));
 		if (SERVER_KNOBS->REQUIRED_MIN_RECOVERY_DURATION > 0) {
-			room.addActor.send(lastCommitUpdater(&room.data, room.addActor));
+			room.addActor.send(room.data.keepLease());
 		}
 	});
 }

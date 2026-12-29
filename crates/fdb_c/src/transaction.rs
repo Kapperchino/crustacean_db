@@ -1,34 +1,140 @@
-use std::ffi::{CString, c_int};
+use std::{
+    ffi::{CString, c_int},
+    sync::{
+        Arc,
+        atomic::{AtomicI64, Ordering},
+    },
+};
 
-use bytes::Bytes;
-use crustacean_client::{
-    attempt::ConflictKind, page::PageRequest, scan::Limits, transaction::Transaction, write::Write,
+use crustacean_backup::database::Transaction;
+use crustacean_core::{error::ErrorCode, key::KeyRange, version::Version};
+use crustacean_native_client::entrance::RangeErrand;
+use crustacean_native_database::{
+    attempt::Attempt, deferral::Deferral, transaction::NativeTransaction,
 };
-use crustacean_core::{
-    atomic::AtomicOp,
-    error::ErrorCode,
-    key::KeyRange,
-    mutation::{OffsetWidth, StampTemplate},
-    system::METADATA_VERSION,
-    version::Version,
-};
+use crustacean_read_your_writes::page::{Limits, Query};
+use crustacean_runtime::{fault::Fault, host::Operation};
+use futures::{FutureExt, TryFutureExt, future::ready};
 
 use crate::{
-    convert::{bytes, direction, isolation, selector, status},
-    errors::{EXACT_MODE_WITHOUT_LIMITS, INVALID_MUTATION_TYPE},
-    future::{FdbFuture, Value, launch, ready},
-    network::api_version,
-    options,
+    convert::{bytes, direction, isolation, optional, selector, status},
+    database::FdbDatabase,
+    errors::EXACT_MODE_WITHOUT_LIMITS,
+    future::{FdbFuture, Value, launch, ready as settled},
+    options::{self, TRANSACTION_OPTIONS},
+    seats::Remote,
 };
 
-const SMALL_PAGE: usize = 256;
-const MEDIUM_PAGE: usize = 1_000;
-const LARGE_PAGE: usize = 4_096;
-const SERIAL_PAGE: usize = 80_000;
-const METADATA_OPERAND: &[u8] = &[0; 14];
-const ITERATOR_PAGES: [usize; 10] = [
+const SMALL_PAGE: i32 = 256;
+const MEDIUM_PAGE: i32 = 1_000;
+const LARGE_PAGE: i32 = 4_096;
+const SERIAL_PAGE: i32 = 80_000;
+const ITERATOR_PAGES: [i32; 10] = [
     4_096, 6_144, 9_216, 13_824, 20_736, 31_104, 46_656, 69_984, 80_000, 120_000,
 ];
+
+pub struct Table {
+    transaction: Result<NativeTransaction, Fault>,
+    deferral: Deferral,
+}
+
+impl From<Result<NativeTransaction, Fault>> for Table {
+    fn from(transaction: Result<NativeTransaction, Fault>) -> Self {
+        let flaw = match &transaction {
+            Ok(transaction) => transaction.flaw(),
+            Err(fault) => Some(*fault),
+        };
+        Self {
+            transaction,
+            deferral: flaw.into(),
+        }
+    }
+}
+
+impl Table {
+    fn note(&self, change: impl FnOnce(&NativeTransaction) -> Result<(), Fault>) {
+        if let Ok(transaction) = &self.transaction {
+            self.deferral.note(|| change(transaction));
+        }
+    }
+
+    fn ask(
+        &self,
+        question: impl FnOnce(&NativeTransaction) -> Operation<Value>,
+    ) -> Operation<Value> {
+        match &self.transaction {
+            Ok(transaction) => self.deferral.ask(|| question(transaction)),
+            Err(fault) => ready(Err(*fault)).boxed_local(),
+        }
+    }
+
+    fn examine(&self, question: impl FnOnce(&Attempt) -> Value) -> Operation<Value> {
+        self.ask(|transaction| ready(Ok(question(&transaction.attempt()))).boxed_local())
+    }
+
+    fn renew(&self) {
+        if let Ok(transaction) = &self.transaction {
+            let outcome = transaction.reset();
+            self.deferral.renew(outcome.err().or(transaction.flaw()));
+        }
+    }
+
+    fn cancel(&self) {
+        self.transaction.iter().for_each(NativeTransaction::cancel);
+    }
+
+    fn recover(&self, fault: Fault) -> Operation<Value> {
+        match &self.transaction {
+            Err(fault) => ready(Err(*fault)).boxed_local(),
+            Ok(transaction) => {
+                let (deferral, recovering) = (self.deferral.clone(), transaction.recover(fault));
+                async move {
+                    recovering.await?;
+                    deferral.renew(None);
+                    Ok(Value::Nothing)
+                }
+                .boxed_local()
+            }
+        }
+    }
+}
+
+pub struct FdbTransaction {
+    table: Remote<Table>,
+    committed: Arc<AtomicI64>,
+}
+
+impl FdbTransaction {
+    pub fn of(FdbDatabase(hall): FdbDatabase) -> Self {
+        Self::with(move || hall.here().map(|hall| hall.table()))
+    }
+
+    pub fn with(make: impl FnOnce() -> Option<Table> + Send + 'static) -> Self {
+        let table = Remote::seat(move || {
+            let missing = Fault::genuine(ErrorCode::OPERATION_CANCELLED);
+            make().unwrap_or_else(|| Table::from(Err(missing)))
+        });
+        Self {
+            table,
+            committed: Arc::new(AtomicI64::new(Version::NONE.0)),
+        }
+    }
+
+    fn note(&self, change: impl FnOnce(&NativeTransaction) -> Result<(), Fault> + Send + 'static) {
+        self.table.visit(move |table| table.note(change));
+    }
+
+    fn ask(
+        &self,
+        question: impl FnOnce(&NativeTransaction) -> Operation<Value> + Send + 'static,
+    ) -> *mut FdbFuture {
+        launch(&self.table, move |table| table.ask(question))
+    }
+
+    fn examine(&self, question: impl FnOnce(&Attempt) -> Value + Send + 'static) -> *mut FdbFuture {
+        launch(&self.table, move |table| table.examine(question))
+    }
+}
 
 fn limits(
     rows: c_int,
@@ -37,68 +143,32 @@ fn limits(
     iteration: c_int,
 ) -> Result<Limits, ErrorCode> {
     let bounded = |limit: c_int| match limit {
-        0 | -1 => Ok(usize::MAX),
-        limit => usize::try_from(limit).map_err(|_| ErrorCode::RANGE_LIMITS_INVALID),
+        0 | -1 => Ok(None),
+        1.. => Ok(Some(limit)),
+        _ => Err(ErrorCode::RANGE_LIMITS_INVALID),
     };
     let (rows, bytes) = (bounded(rows)?, bounded(target_bytes)?);
     let page = match mode {
-        -2 | 4 => Ok(SERIAL_PAGE),
+        -2 | 4 => Ok(Some(SERIAL_PAGE)),
         -1 if iteration > 0 => {
-            Ok(ITERATOR_PAGES[(iteration as usize).min(ITERATOR_PAGES.len()) - 1])
+            let step = (iteration as usize).min(ITERATOR_PAGES.len()) - 1;
+            Ok(Some(ITERATOR_PAGES[step]))
         }
-        0 if rows == usize::MAX && bytes == usize::MAX => Err(EXACT_MODE_WITHOUT_LIMITS),
-        0 => Ok(usize::MAX),
-        1 => Ok(SMALL_PAGE),
-        2 => Ok(MEDIUM_PAGE),
-        3 => Ok(LARGE_PAGE),
+        0 if rows.is_none() && bytes.is_none() => Err(EXACT_MODE_WITHOUT_LIMITS),
+        0 => Ok(None),
+        1 => Ok(Some(SMALL_PAGE)),
+        2 => Ok(Some(MEDIUM_PAGE)),
+        3 => Ok(Some(LARGE_PAGE)),
         _ => Err(ErrorCode::CLIENT_INVALID_OPERATION),
     }?;
     Ok(Limits {
         rows,
-        bytes: bytes.min(page),
+        least_rows: 1,
+        bytes: match (bytes, page) {
+            (Some(bytes), Some(page)) => Some(bytes.min(page)),
+            (bytes, page) => bytes.or(page),
+        },
     })
-}
-
-fn atomic(code: c_int, key: Bytes, operand: Bytes) -> Result<Write, ErrorCode> {
-    let modern = api_version() >= 510;
-    let op = match (code, modern) {
-        (2, _) => Some(AtomicOp::Add),
-        (6, true) | (19, _) => Some(AtomicOp::And),
-        (6, false) => Some(AtomicOp::LegacyAnd),
-        (7, _) => Some(AtomicOp::Or),
-        (8, _) => Some(AtomicOp::Xor),
-        (9, _) => Some(AtomicOp::AppendIfFits),
-        (12, _) => Some(AtomicOp::Max),
-        (13, true) | (18, _) => Some(AtomicOp::Min),
-        (13, false) => Some(AtomicOp::LegacyMin),
-        (16, _) => Some(AtomicOp::ByteMin),
-        (17, _) => Some(AtomicOp::ByteMax),
-        (20, _) => Some(AtomicOp::CompareAndClear),
-        _ => None,
-    };
-    let width = match api_version() {
-        520.. => OffsetWidth::FourBytes,
-        _ => OffsetWidth::TwoBytes,
-    };
-    match (op, code, width) {
-        (Some(op), _, _) => Ok(Write::Atomic { op, key, operand }),
-        (None, 14, width) => StampTemplate::parse(&key, width).map(|key| Write::StampedKey {
-            key,
-            value: operand,
-        }),
-        (None, 15, _) if key == METADATA_VERSION && operand != METADATA_OPERAND => {
-            Err(ErrorCode::CLIENT_INVALID_OPERATION)
-        }
-        (None, 15, OffsetWidth::FourBytes) => {
-            StampTemplate::parse(&operand, width).map(|value| Write::StampedValue { key, value })
-        }
-        (None, 15, OffsetWidth::TwoBytes) => {
-            let leading = Bytes::from([operand.as_ref(), &[0; 4]].concat());
-            StampTemplate::parse(&leading, OffsetWidth::FourBytes)
-                .map(|value| Write::StampedValue { key, value })
-        }
-        _ => Err(INVALID_MUTATION_TYPE),
-    }
 }
 
 unsafe fn range(
@@ -110,67 +180,67 @@ unsafe fn range(
     unsafe { KeyRange::new(bytes(begin, begin_len), bytes(end, end_len)) }
 }
 
-unsafe fn write(transaction: *mut Transaction, write: Result<Write, ErrorCode>) {
-    unsafe { &*transaction }.attempt().write(write);
-}
-
-pub unsafe extern "C" fn fdb_transaction_destroy(transaction: *mut Transaction) {
-    match transaction.is_null() {
-        true => (),
-        false => drop(unsafe { Box::from_raw(transaction) }),
+pub unsafe extern "C" fn fdb_transaction_destroy(transaction: *mut FdbTransaction) {
+    if !transaction.is_null() {
+        drop(unsafe { Box::from_raw(transaction) });
     }
 }
 
-pub unsafe extern "C" fn fdb_transaction_cancel(transaction: *mut Transaction) {
-    unsafe { &*transaction }.cancel();
+pub unsafe extern "C" fn fdb_transaction_cancel(transaction: *mut FdbTransaction) {
+    unsafe { &*transaction }.table.visit(Table::cancel);
 }
 
-pub unsafe extern "C" fn fdb_transaction_reset(transaction: *mut Transaction) {
-    unsafe { &*transaction }.reset();
+pub unsafe extern "C" fn fdb_transaction_reset(transaction: *mut FdbTransaction) {
+    unsafe { &*transaction }.table.visit(Table::renew);
 }
 
 pub unsafe extern "C" fn fdb_transaction_set_option(
-    transaction: *mut Transaction,
+    transaction: *mut FdbTransaction,
     option: c_int,
     value: *const u8,
     len: c_int,
 ) -> c_int {
-    let attempt = unsafe { &*transaction }.attempt();
-    status(options::transaction(&attempt, option, &unsafe {
-        bytes(value, len)
+    let value = unsafe { optional(value, len) };
+    status(options::known(TRANSACTION_OPTIONS, option).map(|()| {
+        unsafe { &*transaction }
+            .note(move |transaction| transaction.option(option, value.as_deref()));
     }))
 }
 
 pub unsafe extern "C" fn fdb_transaction_set_read_version(
-    transaction: *mut Transaction,
+    transaction: *mut FdbTransaction,
     version: i64,
 ) {
     unsafe { &*transaction }
-        .attempt()
-        .set_read_version(Version(version));
+        .note(move |transaction| transaction.attempt().set_version(Version(version)));
 }
 
 pub unsafe extern "C" fn fdb_transaction_get_read_version(
-    transaction: *mut Transaction,
+    transaction: *mut FdbTransaction,
 ) -> *mut FdbFuture {
-    let version = unsafe { &*transaction }.attempt().read_version();
-    launch(async move { version.await.map(|version| Value::Int64(version.0)) })
+    unsafe { &*transaction }.ask(|transaction| {
+        let version = transaction.read_version();
+        version
+            .map_ok(|version| Value::Int64(version.0))
+            .boxed_local()
+    })
 }
 
 pub unsafe extern "C" fn fdb_transaction_get(
-    transaction: *mut Transaction,
+    transaction: *mut FdbTransaction,
     key: *const u8,
     len: c_int,
     snapshot: c_int,
 ) -> *mut FdbFuture {
-    let value = unsafe { &*transaction }
-        .attempt()
-        .get(unsafe { bytes(key, len) }, isolation(snapshot));
-    launch(async move { value.await.map(Value::Optional) })
+    let (key, isolation) = (unsafe { bytes(key, len) }, isolation(snapshot));
+    unsafe { &*transaction }.ask(move |transaction| {
+        let value = transaction.attempt().get(key, isolation);
+        value.map_ok(Value::Optional).boxed_local()
+    })
 }
 
 pub unsafe extern "C" fn fdb_transaction_get_key(
-    transaction: *mut Transaction,
+    transaction: *mut FdbTransaction,
     key: *const u8,
     len: c_int,
     or_equal: c_int,
@@ -178,14 +248,15 @@ pub unsafe extern "C" fn fdb_transaction_get_key(
     snapshot: c_int,
 ) -> *mut FdbFuture {
     let selector = unsafe { selector(key, len, or_equal, offset) };
-    let key = unsafe { &*transaction }
-        .attempt()
-        .get_key(selector, isolation(snapshot));
-    launch(async move { key.await.map(Value::Key) })
+    let isolation = isolation(snapshot);
+    unsafe { &*transaction }.ask(move |transaction| {
+        let found = transaction.attempt().find(selector, isolation);
+        found.map_ok(Value::Key).boxed_local()
+    })
 }
 
 pub unsafe extern "C" fn fdb_transaction_get_range(
-    transaction: *mut Transaction,
+    transaction: *mut FdbTransaction,
     begin: *const u8,
     begin_len: c_int,
     begin_or_equal: c_int,
@@ -204,22 +275,20 @@ pub unsafe extern "C" fn fdb_transaction_get_range(
     let begin = unsafe { selector(begin, begin_len, begin_or_equal, begin_offset) };
     let end = unsafe { selector(end, end_len, end_or_equal, end_offset) };
     match limits(limit, target_bytes, mode, iteration) {
-        Err(error) => ready(Err(error)),
+        Err(error) => settled(Err(error)),
         Ok(limits) => {
-            let page = unsafe { &*transaction }.attempt().get_range(PageRequest {
-                begin,
-                end,
-                direction: direction(reverse),
-                limits,
-                isolation: isolation(snapshot),
-            });
-            launch(async move { page.await.map(Value::from) })
+            let query = Query { begin, end, limits };
+            let (direction, isolation) = (direction(reverse), isolation(snapshot));
+            unsafe { &*transaction }.ask(move |transaction| {
+                let page = transaction.attempt().scan(query, direction, isolation);
+                page.map_ok(Value::from).boxed_local()
+            })
         }
     }
 }
 
 pub unsafe extern "C" fn fdb_transaction_get_mapped_range(
-    transaction: *mut Transaction,
+    transaction: *mut FdbTransaction,
     begin: *const u8,
     begin_len: c_int,
     begin_or_equal: c_int,
@@ -241,219 +310,208 @@ pub unsafe extern "C" fn fdb_transaction_get_mapped_range(
     let end = unsafe { selector(end, end_len, end_or_equal, end_offset) };
     let mapper = unsafe { bytes(mapper, mapper_len) };
     match limits(limit, target_bytes, mode, iteration) {
-        Err(error) => ready(Err(error)),
+        Err(error) => settled(Err(error)),
         Ok(limits) => {
-            let request = PageRequest {
-                begin,
-                end,
-                direction: direction(reverse),
-                limits,
-                isolation: isolation(snapshot),
-            };
-            let page = unsafe { &*transaction }
-                .attempt()
-                .get_mapped_range(request, mapper);
-            launch(async move { page.await.map(Value::from) })
+            let query = Query { begin, end, limits };
+            let (direction, isolation) = (direction(reverse), isolation(snapshot));
+            unsafe { &*transaction }.ask(move |transaction| {
+                let attempt = transaction.attempt();
+                let page = attempt.scan_mapped(query, mapper, direction, isolation);
+                page.map_ok(Value::from).boxed_local()
+            })
         }
     }
 }
 
 pub unsafe extern "C" fn fdb_transaction_get_addresses_for_key(
-    transaction: *mut Transaction,
+    transaction: *mut FdbTransaction,
     key: *const u8,
     len: c_int,
 ) -> *mut FdbFuture {
     let key = unsafe { bytes(key, len) };
-    let addresses = unsafe { &*transaction }.attempt().addresses(key);
-    launch(async move {
-        addresses
-            .await?
-            .into_iter()
-            .map(CString::new)
-            .collect::<Result<Vec<_>, _>>()
-            .map(Value::from)
-            .map_err(|_| ErrorCode::INTERNAL_ERROR)
+    unsafe { &*transaction }.ask(move |transaction| {
+        let addresses = transaction.attempt().addresses(key);
+        async move {
+            let texts = addresses.await?.into_iter().map(CString::new);
+            texts
+                .collect::<Result<Vec<_>, _>>()
+                .map(Value::from)
+                .map_err(|_| Fault::INTERNAL)
+        }
+        .boxed_local()
     })
 }
 
 pub unsafe extern "C" fn fdb_transaction_set(
-    transaction: *mut Transaction,
+    transaction: *mut FdbTransaction,
     key: *const u8,
     key_len: c_int,
     value: *const u8,
     value_len: c_int,
 ) {
-    unsafe {
-        let request = Write::Set {
-            key: bytes(key, key_len),
-            value: bytes(value, value_len),
-        };
-        write(transaction, Ok(request));
-    }
+    let (key, value) = unsafe { (bytes(key, key_len), bytes(value, value_len)) };
+    unsafe { &*transaction }.note(move |transaction| transaction.attempt().set(key, value));
 }
 
 pub unsafe extern "C" fn fdb_transaction_atomic_op(
-    transaction: *mut Transaction,
+    transaction: *mut FdbTransaction,
     key: *const u8,
     key_len: c_int,
     operand: *const u8,
     operand_len: c_int,
     operation: c_int,
 ) {
-    unsafe {
-        let request = atomic(operation, bytes(key, key_len), bytes(operand, operand_len));
-        write(transaction, request);
-    }
+    let (key, operand) = unsafe { (bytes(key, key_len), bytes(operand, operand_len)) };
+    let operation = operation as u32;
+    unsafe { &*transaction }
+        .note(move |transaction| transaction.attempt().atomic(operation, key, operand));
 }
 
 pub unsafe extern "C" fn fdb_transaction_clear(
-    transaction: *mut Transaction,
+    transaction: *mut FdbTransaction,
     key: *const u8,
     len: c_int,
 ) {
-    unsafe {
-        write(transaction, Ok(Write::Clear(bytes(key, len))));
-    }
+    let key = unsafe { bytes(key, len) };
+    unsafe { &*transaction }.note(move |transaction| transaction.attempt().erase(key));
 }
 
 pub unsafe extern "C" fn fdb_transaction_clear_range(
-    transaction: *mut Transaction,
+    transaction: *mut FdbTransaction,
     begin: *const u8,
     begin_len: c_int,
     end: *const u8,
     end_len: c_int,
 ) {
-    unsafe {
-        let request = range(begin, begin_len, end, end_len).map(Write::ClearRange);
-        write(transaction, request);
-    }
+    let range = unsafe { range(begin, begin_len, end, end_len) };
+    unsafe { &*transaction }
+        .note(move |transaction| transaction.attempt().clear(&range.map_err(Fault::genuine)?));
 }
 
 pub unsafe extern "C" fn fdb_transaction_watch(
-    transaction: *mut Transaction,
+    transaction: *mut FdbTransaction,
     key: *const u8,
     len: c_int,
 ) -> *mut FdbFuture {
-    let watch = unsafe { &*transaction }
-        .attempt()
-        .watch(unsafe { bytes(key, len) });
-    launch(async move { watch.await.map(|_| Value::Nothing) })
+    let key = unsafe { bytes(key, len) };
+    unsafe { &*transaction }.ask(move |transaction| {
+        let watch = transaction.attempt().watch(key);
+        watch.map_ok(|()| Value::Nothing).boxed_local()
+    })
 }
 
-async fn versionstamps_settled() {
-    tokio::task::yield_now().await;
-}
-
-pub unsafe extern "C" fn fdb_transaction_commit(transaction: *mut Transaction) -> *mut FdbFuture {
-    let commit = unsafe { &*transaction }.commit();
-    launch(async move {
-        let outcome = commit.await;
-        versionstamps_settled().await;
-        outcome.map(|_| Value::Nothing)
+pub unsafe extern "C" fn fdb_transaction_commit(
+    transaction: *mut FdbTransaction,
+) -> *mut FdbFuture {
+    let transaction = unsafe { &*transaction };
+    let committed = transaction.committed.clone();
+    transaction.ask(move |transaction| {
+        let (transaction, committing) = (transaction.clone(), transaction.commit());
+        async move {
+            committing.await?;
+            let version = transaction.committed_version().0;
+            committed.store(version, Ordering::Release);
+            Ok(Value::Nothing)
+        }
+        .boxed_local()
     })
 }
 
 pub unsafe extern "C" fn fdb_transaction_get_committed_version(
-    transaction: *mut Transaction,
+    transaction: *mut FdbTransaction,
     out: *mut i64,
 ) -> c_int {
-    unsafe { *out = (*transaction).committed_version().0 };
+    unsafe { *out = (*transaction).committed.load(Ordering::Acquire) };
     0
 }
 
 pub unsafe extern "C" fn fdb_transaction_get_approximate_size(
-    transaction: *mut Transaction,
+    transaction: *mut FdbTransaction,
 ) -> *mut FdbFuture {
-    let size = unsafe { &*transaction }.attempt().approximate_size();
-    ready(size.map(|size| Value::Int64(size as i64)))
+    unsafe { &*transaction }.examine(|attempt| Value::Int64(attempt.size()))
 }
 
 pub unsafe extern "C" fn fdb_transaction_get_total_cost(
-    transaction: *mut Transaction,
+    transaction: *mut FdbTransaction,
 ) -> *mut FdbFuture {
-    let cost = unsafe { &*transaction }.attempt().total_cost();
-    ready(cost.map(|cost| Value::Int64(cost as i64)))
+    unsafe { &*transaction }.examine(|attempt| Value::Int64(attempt.cost()))
 }
 
 pub unsafe extern "C" fn fdb_transaction_get_tag_throttled_duration(
-    transaction: *mut Transaction,
+    transaction: *mut FdbTransaction,
 ) -> *mut FdbFuture {
-    let seconds = unsafe { &*transaction }.attempt().tag_throttled_seconds();
-    ready(seconds.map(Value::Double))
+    unsafe { &*transaction }.examine(|attempt| Value::Double(attempt.held_back()))
 }
 
 pub unsafe extern "C" fn fdb_transaction_get_versionstamp(
-    transaction: *mut Transaction,
+    transaction: *mut FdbTransaction,
 ) -> *mut FdbFuture {
-    let stamp = unsafe { &*transaction }.attempt().versionstamp();
-    launch(async move {
-        stamp
-            .await
-            .map(|stamp| Value::Key(Bytes::copy_from_slice(&stamp.to_bytes())))
+    unsafe { &*transaction }.ask(|transaction| {
+        let stamp = transaction.versionstamp();
+        stamp.map_ok(Value::Key).boxed_local()
     })
 }
 
 pub unsafe extern "C" fn fdb_transaction_on_error(
-    transaction: *mut Transaction,
+    transaction: *mut FdbTransaction,
     error: c_int,
 ) -> *mut FdbFuture {
-    let recovery = unsafe { &*transaction }.on_error(ErrorCode(error));
-    launch(async move { recovery.await.map(|_| Value::Nothing) })
+    let fault = Fault::genuine(ErrorCode(error));
+    launch(&unsafe { &*transaction }.table, move |table| {
+        table.recover(fault)
+    })
 }
 
 pub unsafe extern "C" fn fdb_transaction_add_conflict_range(
-    transaction: *mut Transaction,
+    transaction: *mut FdbTransaction,
     begin: *const u8,
     begin_len: c_int,
     end: *const u8,
     end_len: c_int,
     kind: c_int,
 ) -> c_int {
-    let kind = match kind {
-        0 => Ok(ConflictKind::Read),
-        1 => Ok(ConflictKind::Write),
+    let errand = match kind {
+        0 => Ok(RangeErrand::NoteRead),
+        1 => Ok(RangeErrand::ClaimWrite),
         _ => Err(ErrorCode::CLIENT_INVALID_OPERATION),
     };
     let range = unsafe { range(begin, begin_len, end, end_len) };
-    status(kind.and_then(|kind| {
+    let errand = errand.and_then(|errand| range.map(|range| (errand, range)));
+    status(errand.map(|(errand, range)| {
         unsafe { &*transaction }
-            .attempt()
-            .add_conflict(kind, &range?);
-        Ok(())
+            .note(move |transaction| transaction.attempt().guard(&range, errand));
     }))
 }
 
 pub unsafe extern "C" fn fdb_transaction_get_estimated_range_size_bytes(
-    transaction: *mut Transaction,
+    transaction: *mut FdbTransaction,
     begin: *const u8,
     begin_len: c_int,
     end: *const u8,
     end_len: c_int,
 ) -> *mut FdbFuture {
-    let attempt = unsafe { &*transaction }.attempt();
     match unsafe { range(begin, begin_len, end, end_len) } {
-        Err(error) => ready(Err(error)),
-        Ok(range) => {
-            let size = attempt.estimated_size(range);
-            launch(async move { size.await.map(|size| Value::Int64(size as i64)) })
-        }
+        Err(error) => settled(Err(error)),
+        Ok(range) => unsafe { &*transaction }.ask(move |transaction| {
+            let bytes = transaction.estimated_bytes(&range);
+            bytes.map_ok(Value::Int64).boxed_local()
+        }),
     }
 }
 
 pub unsafe extern "C" fn fdb_transaction_get_range_split_points(
-    transaction: *mut Transaction,
+    transaction: *mut FdbTransaction,
     begin: *const u8,
     begin_len: c_int,
     end: *const u8,
     end_len: c_int,
     chunk: i64,
 ) -> *mut FdbFuture {
-    let attempt = unsafe { &*transaction }.attempt();
-    let chunk = usize::try_from(chunk).map_err(|_| ErrorCode::CLIENT_INVALID_OPERATION);
-    let request = unsafe { range(begin, begin_len, end, end_len) }
-        .and_then(|range| chunk.map(|chunk| attempt.split_points(range, chunk)));
-    match request {
-        Err(error) => ready(Err(error)),
-        Ok(points) => launch(async move { points.await.map(Value::from) }),
+    match unsafe { range(begin, begin_len, end, end_len) } {
+        Err(error) => settled(Err(error)),
+        Ok(range) => unsafe { &*transaction }.ask(move |transaction| {
+            let points = transaction.attempt().split_points(&range, chunk);
+            points.map_ok(Value::from).boxed_local()
+        }),
     }
 }

@@ -153,6 +153,7 @@ class CrustaceanPagerTurns {
 public:
 	explicit CrustaceanPagerTurns(const CrustaceanPagerLock* lock) : lock(lock) {}
 
+	const CrustaceanPagerLock* handle() const { return lock; }
 	int maxPriority() const { return crustacean_pager_turns_ranks(lock) - 1; }
 	int getRunnersCount() const { return crustacean_pager_turns_traffic(lock).running; }
 	int getWaitersCount() const { return crustacean_pager_turns_traffic(lock).waiting; }

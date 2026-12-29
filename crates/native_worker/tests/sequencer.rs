@@ -1,6 +1,8 @@
 mod bench;
 mod town;
 
+use std::collections::BTreeSet;
+
 use bench::{Bench, place, two_workers, visit};
 use bytes::Bytes;
 use crustacean_core::{tag::Locality, version::Version};
@@ -327,23 +329,35 @@ fn both_sequencers_steer_towards_the_reference_alike() {
     assert_eq!(steps[0], expected);
 }
 
-fn own_events(town: &Town, member: usize, id: Uid) -> Option<Vec<String>> {
+const LOOSE: [&str; 2] = ["MasterMetrics", "UpdateRecoveryData"];
+
+#[derive(Debug, PartialEq)]
+struct Beginning {
+    steps: Vec<String>,
+    loose: BTreeSet<String>,
+}
+
+fn described(event: &town::Event) -> String {
+    let names: Vec<&str> = event.keys().map(String::as_str).collect();
+    let fixed = ["As", "Transition", "Name"];
+    let fixed = fixed.iter().filter_map(|name| event.get(*name));
+    let fixed: Vec<&str> = fixed.map(String::as_str).collect();
+    format!("{} {fixed:?} {}", event["Type"], names.join(","))
+}
+
+fn own_events(town: &Town, member: usize, id: Uid) -> Option<Beginning> {
     let id = id.abbreviated().to_string();
     let events = town.events(member);
-    let own = events.iter().filter(|event| event.get("ID") == Some(&id));
-    let own: Vec<&town::Event> = own.collect();
-    let is_measured = own.iter().any(|event| event["Type"] == "MasterMetrics");
-    is_measured.then(|| {
-        let told = own.iter().map(|event| {
-            let names: Vec<&str> = event.keys().map(String::as_str).collect();
-            let fixed = ["As", "Transition", "Name"];
-            let fixed = fixed.iter().filter_map(|name| event.get(*name));
-            let fixed: Vec<&str> = fixed.map(String::as_str).collect();
-            format!("{} {fixed:?} {}", event["Type"], names.join(","))
-        });
-        let mut told: Vec<String> = told.collect();
-        told.dedup();
-        told
+    let own = events.iter().filter(|event| {
+        let is_refresh = event.get("Transition").is_some_and(|at| at == "Refresh");
+        event.get("ID") == Some(&id) && !is_refresh
+    });
+    let (loose, steps): (Vec<&town::Event>, Vec<&town::Event>) =
+        own.partition(|event| LOOSE.contains(&event["Type"].as_str()));
+    let loose: BTreeSet<String> = loose.iter().map(|event| described(event)).collect();
+    (loose.len() == LOOSE.len()).then(|| Beginning {
+        steps: steps.iter().map(|event| described(event)).collect(),
+        loose,
     })
 }
 
@@ -353,6 +367,7 @@ fn a_sequencer_leaves_the_same_events() {
     let (town, members) = two_workers(Program::Native);
     let ids: Vec<Uid> = visit(&town, &members, async |bench| {
         let subjects = recruited(&bench).await;
+        subjects[0].rest(1.0).await;
         let first = Version(1_000_000);
         join_all(subjects.iter().map(|subject| subject.begin(first, None))).await;
         let ids = subjects.iter().map(|subject| {
@@ -361,7 +376,7 @@ fn a_sequencer_leaves_the_same_events() {
         });
         ids.collect()
     });
-    let events: Vec<Vec<String>> = members
+    let events: Vec<Beginning> = members
         .iter()
         .zip(ids)
         .map(|(member, id)| eventually(20, "the first metrics", || own_events(&town, *member, id)))

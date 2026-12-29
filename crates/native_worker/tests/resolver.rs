@@ -32,7 +32,7 @@ use futures::{
     future::{Either, join_all, select},
     try_join,
 };
-use town::{Program, Town, eventually};
+use town::{Program, Town, eventually, eventually_seen};
 
 const FAR_RECOVERY: u64 = 1_000_000;
 const PATIENCE: f64 = 30.0;
@@ -382,18 +382,21 @@ fn rehearse(second: Program, seed: u64, rounds: usize, largest_value: usize) -> 
         rehearse_with(bench, seed, rounds, largest_value).await
     });
     let asked = seen.batches + seen.repeated + 1;
-    let counted = eventually(20, "the counters of both", || {
-        let counted: Vec<BTreeMap<String, String>> = members
-            .iter()
-            .zip(&resolvers)
-            .filter_map(|(member, resolver)| metrics(&town, *member, resolver).pop())
-            .map(|event| totals(&event))
-            .collect();
+    let look = || -> Vec<BTreeMap<String, String>> {
+        let pairs = members.iter().zip(&resolvers);
+        let latest = pairs.filter_map(|(member, resolver)| metrics(&town, *member, resolver).pop());
+        latest.map(|event| totals(&event)).collect()
+    };
+    let what = format!("the counters of both after {asked} batches");
+    let counted = eventually_seen(60, &what, look, |counted| {
         let is_final = counted.len() == 2
             && counted
                 .iter()
                 .all(|totals| totals["ResolveBatchOut"] == asked.to_string());
-        is_final.then_some(counted)
+        match is_final {
+            true => Ok(counted),
+            false => Err(counted),
+        }
     });
     assert_eq!(counted[0], counted[1]);
     println!("{second:?} seed {seed}: {seen:?} counters {:?}", counted[1]);

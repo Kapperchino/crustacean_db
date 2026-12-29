@@ -1,5 +1,10 @@
-use std::{cell::RefCell, collections::VecDeque, rc::Rc};
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, VecDeque},
+    rc::Rc,
+};
 
+use bytes::Bytes;
 use crustacean_balancing::team::Delivery;
 use crustacean_core::version::Version;
 use crustacean_native_client::read_version::{
@@ -14,7 +19,7 @@ use crustacean_runtime::{
     tasks::TaskId,
     trigger::Trigger,
 };
-use crustacean_wire::interface::proxy::{GetReadVersionReply, GetReadVersionRequest};
+use crustacean_wire::interface::proxy::{GetReadVersionReply, GetReadVersionRequest, TagCount};
 use futures::{FutureExt, future::pending};
 
 use crate::{
@@ -68,6 +73,15 @@ impl Terms {
         self.0
     }
 
+    pub fn urgency(self) -> Urgency {
+        let urgencies = [Urgency::Batch, Urgency::Default, Urgency::Immediate];
+        let level = self.0 & Urgency::Immediate.bits();
+        let mut known = urgencies.into_iter();
+        known
+            .find(|urgency| urgency.bits() == level)
+            .unwrap_or_default()
+    }
+
     fn generation(self) -> Generation {
         match self.0 & PROVISIONAL {
             0 => Generation::Regular,
@@ -80,6 +94,7 @@ struct Inquiry {
     database: NativeDatabase,
     transactions: u32,
     terms: Terms,
+    tags: Vec<TagCount>,
     reply: RefCell<Option<Answer>>,
 }
 
@@ -112,10 +127,11 @@ impl Consulting for Consultation {
                 None => pending().await,
             };
             let (transactions, flags) = (inquiry.transactions, inquiry.terms.flags());
+            let tags = inquiry.tags.clone();
             let request = move |reply| GetReadVersionRequest {
                 transaction_count: transactions,
                 flags,
-                tags: Vec::new(),
+                tags: tags.clone(),
                 debug_id: None,
                 reply,
                 span: NO_SPAN,
@@ -133,6 +149,17 @@ impl Consulting for Consultation {
     fn accept(&self) -> Result<Standing, Fault> {
         let reply = self.0.reply.borrow();
         let is_version = reply.as_ref().is_some_and(|reply| reply.version.0 > 0);
+        let Inquiry {
+            database,
+            terms,
+            tags,
+            ..
+        } = &*self.0;
+        reply.iter().for_each(|reply| {
+            let restraint = database.restraint();
+            restraint.learn(terms.urgency(), tags, reply, self.now());
+            database.note_version(reply.version);
+        });
         is_version
             .then_some(Standing::Current)
             .ok_or_else(|| Fault::violated("a read version is positive"))
@@ -148,23 +175,38 @@ pub async fn ask_version(
     database: NativeDatabase,
     transactions: u32,
     terms: Terms,
+    tags: Vec<TagCount>,
 ) -> Result<Answer, Fault> {
     let consultation = Consultation(Rc::new(Inquiry {
         database,
         transactions,
         terms,
+        tags,
         reply: RefCell::default(),
     }));
     consult(consultation.clone(), Complaints::Unexpected).await?;
     consultation.0.reply.take().ok_or(Fault::INTERNAL)
 }
 
+struct Wish {
+    promise: Promise<Answer>,
+    tags: Vec<Bytes>,
+}
+
+fn counted(batch: &[Wish]) -> Vec<TagCount> {
+    let mut counts: BTreeMap<Bytes, u32> = BTreeMap::new();
+    let tags = batch.iter().flat_map(|wish| wish.tags.iter().cloned());
+    tags.for_each(|tag| *counts.entry(tag).or_default() += 1);
+    let counts = counts.into_iter();
+    counts.map(|(tag, count)| TagCount { tag, count }).collect()
+}
+
 struct Counter {
     database: NativeDatabase,
     terms: Terms,
-    line: RefCell<VecDeque<Promise<Answer>>>,
+    line: RefCell<VecDeque<Wish>>,
     arrived: Trigger,
-    batch: RefCell<Vec<Promise<Answer>>>,
+    batch: RefCell<Vec<Wish>>,
     latencies: RefCell<VecDeque<f64>>,
     measured: Trigger,
 }
@@ -224,14 +266,19 @@ impl Gathering for Clerk {
         let counter = self.0.clone();
         let batch = counter.batch.take();
         let asked = self.now();
-        let consulted = ask_version(counter.database.clone(), batch.len() as u32, counter.terms);
+        let consulted = ask_version(
+            counter.database.clone(),
+            batch.len() as u32,
+            counter.terms,
+            counted(&batch),
+        );
         TaskId::spawn(consulted, move |answer| {
             let latency = counter.database.host().now() - asked;
             counter.latencies.borrow_mut().push_back(latency);
             counter.measured.fire();
             batch
                 .iter()
-                .for_each(|promise| promise.settle(answer.clone()));
+                .for_each(|wish| wish.promise.settle(answer.clone()));
         });
     }
 }
@@ -256,10 +303,11 @@ impl Batcher {
         Self { counter, clerk }
     }
 
-    pub fn ask(&self) -> Promised<Answer> {
+    pub fn ask(&self, tags: Vec<Bytes>) -> Promised<Answer> {
         let promise = Promise::default();
         let promised = promise.promised();
-        self.counter.line.borrow_mut().push_back(promise);
+        let wish = Wish { promise, tags };
+        self.counter.line.borrow_mut().push_back(wish);
         self.counter.arrived.fire();
         promised
     }

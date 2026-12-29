@@ -26,6 +26,7 @@ use crustacean_worker::role::Role;
 
 use crate::{
     doors::Doors,
+    grv_proxy::NativeGrvProxy,
     household::{Household, Reboot},
     information,
     resolver::NativeResolver,
@@ -173,6 +174,7 @@ impl Doors {
         let paced = household.clone();
         let recruiting = self.clone();
         let crowning = self.clone();
+        let selling = self.clone();
         WorkerInterface {
             client: ClientWorkerInterface {
                 reboot: self.hear(Priority::READ_SOCKET, move |request| {
@@ -191,7 +193,9 @@ impl Doors {
                 NativeSequencer::recruit(&crowning, asked)
             }),
             commit_proxy: self.turn_away::<InitializeCommitProxyRequest>(Role::CommitProxy),
-            grv_proxy: self.turn_away::<InitializeGrvProxyRequest>(Role::GrvProxy),
+            grv_proxy: self.attend(Priority::WORKER, move |asked| {
+                NativeGrvProxy::recruit(&selling, asked)
+            }),
             data_distributor: self
                 .turn_away::<InitializeDataDistributorRequest>(Role::DataDistributor),
             ratekeeper: self.turn_away::<InitializeRatekeeperRequest>(Role::Ratekeeper),

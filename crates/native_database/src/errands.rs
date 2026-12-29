@@ -10,7 +10,6 @@ use crustacean_core::{
 };
 use crustacean_management::exclusion::Exclusion;
 use crustacean_native_client::{
-    chart::Direction,
     race::first,
     read_version::{Complaints, Consulting, Standing, consult},
     upheaval,
@@ -42,7 +41,6 @@ use crustacean_wire::{
             Exclusion as WireExclusion, ExclusionSafetyReply, ExclusionSafetyRequest,
             ShardMetricsReply, ShardMetricsRequest, SnapshotRequest,
         },
-        storage::{StorageMetrics, WaitMetricsRequest},
     },
     packet::{decode, encode},
     reply::{ReplyPromise, Request},
@@ -51,13 +49,9 @@ use crustacean_wire::{
 use futures::{FutureExt, TryFutureExt, future::pending, future::try_join_all};
 
 use crate::{
-    atlas::{Keepers, channel},
-    circle::{Council, Weighed},
+    circle::Weighed,
     database::NativeDatabase,
-    knobs::RETRY_DELAY,
     leader::{NOMINEE, controller_of, nominee_of},
-    locating::{Bearing, keepers_of_range},
-    message::{LATEST, NOBODY},
     proxies::{Generation, commit},
 };
 
@@ -65,20 +59,9 @@ const MOST_SHARDS: i32 = 1_000_000;
 const MOST_CONNECTIONS: i64 = 400;
 const KNOCK_PATIENCE: f64 = 10.0;
 const SMART_FACTOR: f64 = 1.0;
-const SHARD_LIMIT: i32 = 100;
-const UNMEASURED: i64 = -1;
-
-const NEVER: StorageMetrics = StorageMetrics {
-    bytes: UNMEASURED,
-    bytes_written_per_ksecond: 0,
-    ios_per_ksecond: 0,
-    bytes_read_per_ksecond: 0,
-    operations_read_per_ksecond: 0,
-};
 
 impl Weighed for ShardMetricsReply {}
 impl Weighed for ExclusionSafetyReply {}
-impl Weighed for StorageMetrics {}
 impl Weighed for Void {}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -397,6 +380,17 @@ impl Workman {
         encode(interface).finish()
     }
 
+    pub fn restart(&self, database: &NativeDatabase, restart: Restart) {
+        let request = RebootRequest {
+            delete_data: Flag::Off,
+            check_data: restart.check,
+            wait_for_duration: restart.seconds,
+        };
+        Place::from(&self.0.reboot)
+            .send(database.network(), &request, Manner::Connecting)
+            .unwrap_or_default();
+    }
+
     pub fn read(listing: &[u8]) -> Result<Self, Fault> {
         let interface = decode(Bytes::copy_from_slice(listing));
         interface
@@ -414,10 +408,10 @@ pub async fn workers(database: NativeDatabase) -> Result<Vec<Workman>, Fault> {
         let controller = Interface::at(database.network(), place);
         let asked = async {
             match controller
-                .attempt(0, |reply| ClientWorkersRequest { reply })
+                .insist(0, |reply| ClientWorkersRequest { reply })
                 .await
             {
-                Ok(listed) => Ok(Some(listed.workers)),
+                Ok(listed) => Ok(Some(listed.answer.workers)),
                 Err(_) => pending().await,
             }
         };
@@ -479,7 +473,7 @@ impl upheaval::Knock for Visit {
                 known_leader: Uid::default(),
                 reply,
             };
-            match interface.attempt(0, request).await {
+            match interface.insist(0, request).await {
                 Ok(_) => Ok(()),
                 Err(_) => pending().await,
             }
@@ -618,18 +612,8 @@ impl upheaval::Reboot for Rebooting {
     }
 
     fn send(&self, place: usize) {
-        if let Some(Workman(worker)) = self.worker_at(place) {
-            let Restart { check, seconds } = self.0.restart;
-            let request = RebootRequest {
-                delete_data: Flag::Off,
-                check_data: check,
-                wait_for_duration: seconds,
-            };
-            let place = Place::from(&worker.reboot);
-            place
-                .send(self.0.database.network(), &request, Manner::Connecting)
-                .unwrap_or_default();
-        }
+        let worker = self.worker_at(place).into_iter();
+        worker.for_each(|worker| worker.restart(&self.0.database, self.0.restart));
     }
 
     fn settle(&self, verdict: upheaval::Verdict) {
@@ -656,51 +640,6 @@ pub async fn reboot(
     upheaval::reboot(rebooting.clone()).await?;
     let is_granted = *rebooting.0.verdict.borrow() == upheaval::Verdict::Granted;
     Ok(is_granted)
-}
-
-pub async fn estimated_bytes(database: NativeDatabase, range: KeyRange) -> Result<i64, Fault> {
-    let bearing = Bearing {
-        channel: channel::METRICS,
-        version: LATEST,
-        generation: Generation::Regular,
-    };
-    let mut total = None;
-    while total.is_none() {
-        let (begin, end) = (range.begin(), range.end());
-        let limit = SHARD_LIMIT.saturating_mul(SHARD_LIMIT);
-        let direction = Direction::Forward;
-        let located = keepers_of_range(&database, begin, end, direction, limit, bearing).await?;
-        let measured = located.into_iter().map(|located| {
-            let Keepers(circle) = located.place;
-            let part = KeyRange::new(located.begin, located.end);
-            async {
-                let part = part.map_err(Fault::genuine)?;
-                let council =
-                    Council::new(circle, channel::METRICS, move |reply| WaitMetricsRequest {
-                        range: part.clone(),
-                        minimum: StorageMetrics { bytes: 0, ..NEVER },
-                        maximum: NEVER,
-                        reply,
-                        tenant: NOBODY,
-                        minimum_version: LATEST,
-                    });
-                council.balanced(None).await.map(|metrics| metrics.bytes)
-            }
-        });
-        total = match try_join_all(measured).await {
-            Ok(measured) => Some(measured.into_iter().sum()),
-            Err(fault) => match fault.code {
-                ErrorCode::WRONG_SHARD_SERVER | ErrorCode::ALL_ALTERNATIVES_FAILED => {
-                    database.atlas().forget_between(begin, end);
-                    let host = database.host();
-                    host.pause(RETRY_DELAY, Priority::DEFAULT_ENDPOINT).await?;
-                    None
-                }
-                _ => Err(fault)?,
-            },
-        };
-    }
-    total.ok_or(Fault::INTERNAL)
 }
 
 pub fn unique_id(host: &Native) -> Name {

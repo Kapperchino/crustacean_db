@@ -1,43 +1,42 @@
-use std::{cell::Cell, rc::Rc};
-
+use crate::dealing::Dealing;
 use bytes::Bytes;
 use crustacean_backup::database::{Isolation, Privilege, Rows, Selection, Transaction};
 use crustacean_console::{desk::Draft, switches::Chosen};
 use crustacean_core::{key::KeyRange, selector::KeySelector, version::Version};
 use crustacean_management::idempotency::Estimating;
+use crustacean_native_database::{deferral::Deferral, transaction::NativeTransaction};
 use crustacean_runtime::{fault::Fault, host::Operation};
-use futures::{FutureExt, future::ready};
-
-use crate::dealing::Dealing;
 
 #[derive(Clone)]
 pub struct NativeDraft {
     transaction: Dealing,
-    deferred: Rc<Cell<Option<Fault>>>,
+    deferral: Deferral,
 }
 
 impl<T: Into<Dealing>> From<T> for NativeDraft {
     fn from(transaction: T) -> Self {
         Self {
             transaction: transaction.into(),
-            deferred: Rc::default(),
+            deferral: Deferral::default(),
         }
     }
 }
 
 impl NativeDraft {
     fn note(&self, change: impl FnOnce(&Dealing) -> Result<(), Fault>) -> Result<(), Fault> {
-        if self.deferred.get().is_none() {
-            self.deferred.set(change(&self.transaction).err());
-        }
+        self.deferral.note(|| change(&self.transaction));
         Ok(())
     }
 
+    pub fn manage<T: 'static>(
+        &self,
+        work: impl FnOnce(NativeTransaction) -> Operation<T>,
+    ) -> Operation<T> {
+        self.ask(|dealing| dealing.read(|transaction| work(transaction.clone())))
+    }
+
     fn ask<T: 'static>(&self, question: impl FnOnce(&Dealing) -> Operation<T>) -> Operation<T> {
-        match self.deferred.get() {
-            Some(fault) => ready(Err(fault)).boxed_local(),
-            None => question(&self.transaction),
-        }
+        self.deferral.ask(|| question(&self.transaction))
     }
 }
 
@@ -111,17 +110,17 @@ impl Transaction for NativeDraft {
     }
 
     fn recover(&self, fault: Fault) -> Operation<()> {
-        self.deferred.set(None);
+        self.deferral.renew(None);
         self.transaction.recover(fault)
     }
 
     fn reset(&self) -> Result<(), Fault> {
-        self.deferred.set(None);
+        self.deferral.renew(None);
         self.transaction.reset()
     }
 
     fn renew(&self) -> Result<(), Fault> {
-        self.deferred.set(None);
+        self.deferral.renew(None);
         self.transaction.renew()
     }
 }

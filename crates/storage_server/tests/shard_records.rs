@@ -4,7 +4,7 @@ use crustacean_storage_server::{
     sample_update::{
         Before, Clearance, Restoration, SampledKey, SampledRange, note_clear, note_set,
     },
-    shard_state::{Description, Mention, Neighbour, ShardState, Tenure, Union},
+    shard_state::{Description, Mention, ShardState, Tenure},
 };
 
 #[test]
@@ -24,43 +24,6 @@ fn a_move_is_named_only_while_it_goes_on() {
         (ShardState::ReadWritePending, false)
     );
     assert_eq!(described(Tenure::MovedIn), (ShardState::ReadWrite, false));
-}
-
-#[test]
-fn neighbours_unite_when_they_are_alike_and_settled() {
-    let shard = Neighbour {
-        tenure: Tenure::Readable,
-        shard: 1,
-        desired_shard: 2,
-        version: 10,
-    };
-    let with = |tenure| Neighbour { tenure, ..shard };
-    assert_eq!(
-        shard.union(Neighbour {
-            version: 20,
-            ..shard
-        }),
-        Union::Possible
-    );
-    assert_eq!(
-        with(Tenure::Unassigned).union(with(Tenure::Unassigned)),
-        Union::Possible
-    );
-    [
-        with(Tenure::Unassigned),
-        with(Tenure::MovedIn),
-        Neighbour { shard: 3, ..shard },
-        Neighbour {
-            version: -1,
-            ..shard
-        },
-    ]
-    .iter()
-    .for_each(|other| assert_eq!(shard.union(*other), Union::Impossible));
-    assert_eq!(
-        with(Tenure::Adding).union(with(Tenure::Adding)),
-        Union::Impossible
-    );
 }
 
 struct Sample {

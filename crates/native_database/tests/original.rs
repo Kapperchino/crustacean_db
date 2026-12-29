@@ -6,7 +6,7 @@ use crustacean_backup::database::{
 };
 use crustacean_core::{
     address::Address, error::ErrorCode, key::KeyRange, protocol::Direction, selector::KeySelector,
-    version::Version,
+    tuple, version::Version,
 };
 use crustacean_native_client::{admission::Operation as Code, chart::Side};
 use crustacean_native_database::{
@@ -15,15 +15,23 @@ use crustacean_native_database::{
     locating::{Bearing, keepers_of_key},
     message::LATEST,
     proxies::Generation,
+    tenant::{Domain, NativeTenant},
     transaction::NativeTransaction,
 };
 use crustacean_native_network::socket::wire::network_address;
+use crustacean_read_your_writes::{
+    ledger::Isolation as Serial,
+    page::{Limits, Query},
+};
 use crustacean_runtime::{fault::Fault, host::Host, priority::Priority, shared::Shared};
 use crustacean_transport::station::Availability;
 use crustacean_wire::{
     address::{AddressList, Endpoint, RequestStream},
     domain::Flag,
-    interface::{common::LocalityData, storage::StorageServerInterface},
+    interface::{
+        common::LocalityData,
+        storage::{Mapped, StorageServerInterface},
+    },
     uid::Uid,
 };
 
@@ -462,6 +470,7 @@ fn a_location_is_asked_for_again_when_its_endpoint_is_gone_and_its_address_is_do
             channel: channel::VALUE,
             version: LATEST,
             generation: Generation::Regular,
+            domain: Domain::Cluster,
         };
         let located = || keepers_of_key(&database, &key, Side::Containing, bearing);
         let place = |keepers: &Keepers| keepers.0.members()[0].interface.place();
@@ -474,6 +483,140 @@ fn a_location_is_asked_for_again_when_its_endpoint_is_gone_and_its_address_is_do
         assert_eq!(place(&located().await?.place), place(&stale));
         failures.note_missing(endpoint);
         assert_eq!(place(&located().await?.place), place(&served.place));
+        Ok(())
+    });
+}
+
+async fn within<T>(
+    tenant: &NativeTenant,
+    work: impl AsyncFn(&NativeTransaction) -> Result<T, Fault>,
+) -> Result<T, Fault> {
+    let dialect = Dialect::ReadsItsWrites;
+    let transaction = NativeTransaction::begin_in(tenant.database(), dialect, Some(tenant.clone()));
+    persevere(&transaction, &[], async |transaction| {
+        let answer = work(transaction).await?;
+        transaction.commit().await?;
+        Ok(answer)
+    })
+    .await
+}
+
+#[test]
+#[ignore = "needs an original fdbserver and fdbcli"]
+fn a_tenant_keeps_its_keys_apart() {
+    let town = Town::found();
+    town.console("configure tenant_mode=optional_experimental");
+    town.console("tenant create orchard");
+    town.visit(async |database| {
+        fill(&database, 20).await?;
+        let orchard = NativeTenant::open(&database, "orchard".into());
+        let empty = within(&orchard, async |transaction| {
+            transaction.scan(&range("", "\u{7f}"), 100).await
+        });
+        assert!(names(empty.await?).is_empty());
+        within(&orchard, async |transaction| {
+            ["apple", "pear", "plum"]
+                .iter()
+                .try_for_each(|fruit| transaction.set(fruit.as_bytes(), b"ripe"))
+        })
+        .await?;
+        let watching = Shared::launch({
+            let orchard = orchard.clone();
+            async move {
+                let watch = within(&orchard, async |transaction| Ok(transaction.watch(b"pear")));
+                watch.await?.await
+            }
+        });
+        database.host().pause(0.5, Priority::DEFAULT_DELAY).await?;
+        within(&orchard, async |transaction| {
+            transaction.clear(&KeyRange::single("pear".into()))
+        })
+        .await?;
+        watching.promised().await?;
+        let left = within(&orchard, async |transaction| {
+            transaction.scan(&range("", "\u{7f}"), 100).await
+        });
+        assert_eq!(names(left.await?), ["apple", "plum"]);
+        let place = Domain::Tenant(orchard.id().await?).key(&"plum".into());
+        assert_eq!(value(&database, &place).await?, Some("ripe".into()));
+        assert_eq!(value(&database, b"plum").await?, None);
+        let nowhere = NativeTenant::open(&database, "nowhere".into());
+        let missing = within(&nowhere, async |transaction| transaction.get(b"a").await);
+        assert_eq!(code(missing.await), Some(ErrorCode::TENANT_NOT_FOUND));
+        Ok(())
+    });
+    let seen = town.console("usetenant orchard; getrangekeys \"\" z");
+    assert!(
+        seen.contains("`apple'") && seen.contains("`plum'"),
+        "{seen}"
+    );
+    assert!(!seen.contains("`pear'"), "{seen}");
+}
+
+fn entry(name: &str, number: usize) -> Vec<u8> {
+    let number = format!("{number:03}");
+    [
+        tuple::bytes(name.as_bytes()),
+        tuple::bytes(number.as_bytes()),
+    ]
+    .concat()
+}
+
+fn record(number: usize) -> Vec<u8> {
+    [&entry("record", number)[..], &tuple::bytes(b"part")].concat()
+}
+
+fn indexed(first: usize, last: usize) -> Query {
+    Query {
+        begin: KeySelector::first_at_or_after(entry("index", first).into()),
+        end: KeySelector::first_at_or_after(entry("index", last).into()),
+        limits: Limits {
+            rows: None,
+            least_rows: 1,
+            bytes: None,
+        },
+    }
+}
+
+#[test]
+#[ignore = "needs an original fdbserver and fdbcli"]
+fn an_index_leads_to_its_records() {
+    Town::found().visit(async |database| {
+        transact(&database, async |transaction| {
+            (0..30).try_for_each(|number| {
+                transaction.set(&entry("index", number), b"")?;
+                transaction.set(&record(number), format!("record {number}").as_bytes())
+            })
+        })
+        .await?;
+        let mapper: Bytes = [b"record".as_slice(), b"{K[1]}", b"{...}"]
+            .map(tuple::bytes)
+            .concat()
+            .into();
+        let mapped = |transaction: &NativeTransaction, isolation| {
+            let (query, direction) = (indexed(5, 9), Direction::Forward);
+            let attempt = transaction.attempt();
+            attempt.scan_mapped(query, mapper.clone(), direction, isolation)
+        };
+        let transaction = database.begin(Dialect::ReadsItsWrites);
+        let page = mapped(&transaction, Serial::Serializable).await?;
+        let found = page.sheaves.iter().map(|row| match &row.mapped {
+            Mapped::Range(range) => range.result.rows[0].value.clone(),
+            Mapped::Value(_) => panic!("a range was asked for"),
+        });
+        let expected = (5..9).map(|number| Bytes::from(format!("record {number}")));
+        assert!(found.eq(expected));
+        let unsupported = mapped(&transaction, Serial::Snapshot).await;
+        assert_eq!(code(unsupported), Some(ErrorCode::UNSUPPORTED_OPERATION));
+        transact(&database, async |other| other.set(&record(7), b"changed")).await?;
+        transaction.set(b"unrelated", b"")?;
+        let committed = transaction.commit().await;
+        assert_eq!(code(committed), Some(ErrorCode::NOT_COMMITTED));
+        let writer = database.begin(Dialect::ReadsItsWrites);
+        writer.set(&entry("index", 6), b"mine")?;
+        let refused = mapped(&writer, Serial::Serializable).await;
+        let own = ErrorCode::MAPPED_RANGE_READS_OWN_WRITES;
+        assert_eq!(code(refused), Some(own));
         Ok(())
     });
 }

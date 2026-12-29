@@ -1,27 +1,34 @@
 use std::{
+    cell::RefCell,
+    collections::HashMap,
     ffi::{CString, c_char, c_int, c_void},
-    future::Future,
     ptr,
     sync::{Arc, Condvar, Mutex, PoisonError},
 };
 
 use bytes::Bytes;
-use crustacean_client::{
-    database::{Database, lock},
-    mapped::{MappedPage, MappedRow},
-    scan::Page,
-};
 use crustacean_core::{
     error::ErrorCode,
     protocol::{Continuation, Row},
+    selector::{Anchor, KeySelector},
 };
-use tokio::task::AbortHandle;
+use crustacean_native_database::harvest::MappedPage;
+use crustacean_read_your_writes::page::{Page, Rest};
+use crustacean_runtime::{host::Operation, tasks::TaskId};
+use crustacean_wire::interface::storage::{Mapped, MappedRow as Harvested, MappedValue};
 
 use crate::{
     cluster::FdbCluster,
+    convert::lock,
+    database::FdbDatabase,
     errors::{BLOCKED_FROM_NETWORK_THREAD, FUTURE_NOT_SET},
-    network::{self, ThreadRole},
+    network::{self, ThreadRole, post},
+    seats::{Remote, issue},
 };
+
+thread_local! {
+    static TASKS: RefCell<HashMap<u64, TaskId>> = RefCell::default();
+}
 
 pub type Notify = unsafe extern "C" fn(*mut FdbFuture, *mut c_void);
 
@@ -69,12 +76,12 @@ struct FdbKeySelector {
     offset: c_int,
 }
 
-impl From<&Bytes> for FdbKeySelector {
-    fn from(key: &Bytes) -> Self {
+impl From<&KeySelector> for FdbKeySelector {
+    fn from(selector: &KeySelector) -> Self {
         Self {
-            key: key.into(),
-            or_equal: 0,
-            offset: 1,
+            key: (&selector.key).into(),
+            or_equal: c_int::from(selector.anchor == Anchor::AfterKey),
+            offset: selector.offset,
         }
     }
 }
@@ -107,6 +114,39 @@ impl FdbMappedKeyValue {
     }
 }
 
+struct MappedRow {
+    row: Row,
+    begin: KeySelector,
+    end: KeySelector,
+    found: Vec<Row>,
+}
+
+impl From<Harvested> for MappedRow {
+    fn from(harvested: Harvested) -> Self {
+        let row = harvested.row;
+        match harvested.mapped {
+            Mapped::Range(range) => Self {
+                row,
+                begin: range.begin,
+                end: range.end,
+                found: range.result.rows,
+            },
+            Mapped::Value(MappedValue { key, result }) => Self {
+                row,
+                begin: KeySelector::first_at_or_after(key.clone()),
+                end: KeySelector::first_after(key.clone()),
+                found: result
+                    .into_iter()
+                    .map(|value| Row {
+                        key: key.clone(),
+                        value,
+                    })
+                    .collect(),
+            },
+        }
+    }
+}
+
 pub struct MappedArray {
     _rows: Vec<MappedRow>,
     _found: Vec<Vec<FdbKeyValue>>,
@@ -132,6 +172,7 @@ pub struct StringArray {
 
 pub enum Value {
     Nothing,
+    Boolean(bool),
     Int64(i64),
     Uint64(u64),
     Double(f64),
@@ -140,40 +181,47 @@ pub enum Value {
     Rows(RowArray),
     Mapped(MappedArray),
     Cluster(FdbCluster),
-    Database(Database),
+    Database(FdbDatabase),
     Keys(KeyArray),
     Strings(StringArray),
 }
 
 unsafe impl Send for Value {}
 
+fn continuation(rest: Rest) -> Continuation {
+    match rest {
+        Rest::More => Continuation::More,
+        Rest::Nothing => Continuation::Exhausted,
+    }
+}
+
 impl From<Page> for Value {
     fn from(page: Page) -> Self {
+        let rows = page.rows.to_vec();
         Self::Rows(RowArray {
-            entries: page.rows.iter().map(FdbKeyValue::from).collect(),
-            _rows: page.rows,
-            continuation: page.continuation,
+            entries: rows.iter().map(FdbKeyValue::from).collect(),
+            _rows: rows,
+            continuation: continuation(page.rest),
         })
     }
 }
 
 impl From<MappedPage> for Value {
     fn from(page: MappedPage) -> Self {
-        let found: Vec<Vec<FdbKeyValue>> = page
-            .rows
+        let rows: Vec<MappedRow> = page.sheaves.into_iter().map(MappedRow::from).collect();
+        let found: Vec<Vec<FdbKeyValue>> = rows
             .iter()
             .map(|mapped| mapped.found.iter().map(FdbKeyValue::from).collect())
             .collect();
         Self::Mapped(MappedArray {
-            entries: page
-                .rows
+            entries: rows
                 .iter()
                 .zip(&found)
                 .map(|(mapped, found)| FdbMappedKeyValue::new(mapped, found))
                 .collect(),
-            _rows: page.rows,
+            _rows: rows,
             _found: found,
-            continuation: page.continuation,
+            continuation: continuation(page.rest),
         })
     }
 }
@@ -232,6 +280,10 @@ struct Shared {
 }
 
 impl Shared {
+    fn is_settled(&self) -> bool {
+        !matches!(*lock(&self.status), Status::Pending(_))
+    }
+
     fn settle(&self, outcome: Result<Value, ErrorCode>) {
         let callback = {
             let mut status = lock(&self.status);
@@ -259,17 +311,22 @@ impl Drop for Completer {
 
 pub struct FdbFuture {
     shared: Arc<Shared>,
-    task: Option<AbortHandle>,
+    task: Option<u64>,
 }
 
 impl FdbFuture {
     fn cancel(&self) {
         self.shared.settle(Err(ErrorCode::OPERATION_CANCELLED));
-        let _ = self.task.as_ref().map(AbortHandle::abort);
+        if let Some(task) = self.task {
+            post(move || {
+                let task = TASKS.with_borrow_mut(|tasks| tasks.remove(&task));
+                task.into_iter().for_each(TaskId::cancel);
+            });
+        }
     }
 
     fn is_ready(&self) -> bool {
-        !matches!(*lock(&self.shared.status), Status::Pending(_))
+        self.shared.is_settled()
     }
 
     fn block(&self) -> Result<(), ErrorCode> {
@@ -336,22 +393,35 @@ impl FdbFuture {
     }
 }
 
-pub fn launch(
-    operation: impl Future<Output = Result<Value, ErrorCode>> + Send + 'static,
+fn follow(task: u64, operation: Operation<Value>, completer: Completer) {
+    let shared = completer.0.clone();
+    let running = TaskId::spawn(operation, move |outcome| {
+        TASKS.with_borrow_mut(|tasks| tasks.remove(&task));
+        completer.0.settle(outcome.map_err(|fault| fault.code));
+    });
+    if !shared.is_settled() {
+        TASKS.with_borrow_mut(|tasks| tasks.insert(task, running));
+    }
+}
+
+pub fn launch<T: 'static>(
+    seat: &Remote<T>,
+    operation: impl FnOnce(&T) -> Operation<Value> + Send + 'static,
 ) -> *mut FdbFuture {
     let shared = Arc::new(Shared {
         status: Mutex::new(Status::Pending(None)),
         settled: Condvar::new(),
     });
-    let completer = Completer(shared.clone());
-    let task = network::handle()
-        .map(|handle| {
-            handle
-                .spawn(async move { completer.0.settle(operation.await) })
-                .abort_handle()
-        })
-        .ok();
-    Box::into_raw(Box::new(FdbFuture { shared, task }))
+    let (task, completer) = (issue(), Completer(shared.clone()));
+    seat.visit(move |seat| {
+        if !completer.0.is_settled() {
+            follow(task, operation(seat), completer);
+        }
+    });
+    Box::into_raw(Box::new(FdbFuture {
+        shared,
+        task: Some(task),
+    }))
 }
 
 pub fn ready(outcome: Result<Value, ErrorCode>) -> *mut FdbFuture {
@@ -420,8 +490,14 @@ pub unsafe extern "C" fn fdb_future_get_version(future: *mut FdbFuture, out: *mu
     unsafe { fdb_future_get_int64(future, out) }
 }
 
-pub unsafe extern "C" fn fdb_future_get_bool(future: *mut FdbFuture, _: *mut c_int) -> c_int {
-    unsafe { &*future }.inspect(|_| None)
+pub unsafe extern "C" fn fdb_future_get_bool(future: *mut FdbFuture, out: *mut c_int) -> c_int {
+    unsafe { &*future }.inspect(|value| match value {
+        Value::Boolean(truth) => {
+            unsafe { *out = c_int::from(*truth) };
+            Some(())
+        }
+        _ => None,
+    })
 }
 
 pub unsafe extern "C" fn fdb_future_get_keyrange_array(

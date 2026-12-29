@@ -17,6 +17,7 @@ pub mod process;
 pub mod recruitment;
 pub mod registration;
 pub mod relay;
+pub mod remote_store;
 pub mod role;
 pub mod snapshots;
 pub mod software;

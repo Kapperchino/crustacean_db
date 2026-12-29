@@ -7,7 +7,7 @@ use crustacean_native_client::{
     journey::Shard,
     submission::{
         CommitRecord, Decoy, Finding, Inquest, Moment, Period, Repetition, Row, Rows, Sighting,
-        Submitter, submit,
+        Submitter, exclude, find_commit, submit,
     },
 };
 use crustacean_runtime::{
@@ -404,4 +404,68 @@ impl Submitter for Waiting {
         self.0.clone()
     }
     fn stamp(&self, _record: CommitRecord) {}
+}
+
+#[derive(Clone)]
+struct Stuck(Desk);
+
+impl Hosted for Stuck {
+    type Host = Bench;
+
+    fn host(&self) -> &Bench {
+        &self.0.bench
+    }
+}
+
+impl Decoy for Stuck {
+    fn commit(&self, _retries: i32) -> Operation<()> {
+        pending().boxed_local()
+    }
+
+    fn lament(&self, fault: Fault, _retries: i32) {
+        self.0.note(format!("told {}", fault.code.0));
+    }
+
+    fn recover(&self, fault: Fault) -> Operation<()> {
+        self.0.note(format!("recovers {}", fault.code.0));
+        pending().boxed_local()
+    }
+}
+
+impl Inquest for Stuck {
+    fn expired_version(&self) -> Operation<i64> {
+        pending().boxed_local()
+    }
+
+    fn read_version(&self) -> Operation<i64> {
+        pending().boxed_local()
+    }
+
+    fn sight(&self, _sighting: Sighting) {}
+
+    fn rows(&self, _keys: &Shard) -> Operation<Rows> {
+        pending().boxed_local()
+    }
+
+    fn conclude(&self, _finding: Finding, _retries: i32) {}
+
+    fn lament(&self, fault: Fault, _retries: i32) {
+        self.0.note(format!("told {}", fault.code.0));
+    }
+
+    fn recover(&self, fault: Fault) -> Operation<()> {
+        self.0.note(format!("recovers {}", fault.code.0));
+        pending().boxed_local()
+    }
+}
+
+#[test]
+fn a_cancelled_attempt_still_recovers_its_transaction() {
+    let desk = Desk::following(PLAIN);
+    let stuck = Stuck(desk.clone());
+    assert!(exclude(stuck.clone()).now_or_never().is_none());
+    assert_eq!(desk.diary.take(), ["told 1101", "recovers 1101"]);
+    let search = find_commit(stuck, Period::since(500), Bytes::from_static(ID));
+    assert!(search.now_or_never().is_none());
+    assert_eq!(desk.diary.take(), ["told 1101", "recovers 1101"]);
 }

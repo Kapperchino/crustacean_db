@@ -2,7 +2,7 @@ use bytes::Bytes;
 use crustacean_core::{interval::Interval, key::KeyRange, version::Version};
 use crustacean_native_client::{
     admission::Limits,
-    commit::first_overlap,
+    commit::{Operands, TenantSpace, first_overlap},
     departure::{Access, Counted, Departure, Load},
 };
 use crustacean_read_your_writes::{change::Change, ledger::Step};
@@ -13,7 +13,7 @@ use crustacean_wire::{
     uid::Uid,
 };
 
-use crate::{knobs::LIMITS, options::Conflicts};
+use crate::{knobs::LIMITS, options::Conflicts, tenant::Domain};
 
 const SELF_CONFLICT: &[u8] = b"\xff/SC/";
 pub const MUTATION_SIZE: usize = 40;
@@ -42,6 +42,26 @@ fn shortened(range: &KeyRange) -> Option<KeyRange> {
     let (begin, end) = limits.shortened(range.begin(), range.end())?;
     let clip = |key: &Bytes, clipped: &[u8]| key.slice(..clipped.len());
     KeyRange::new(clip(range.begin(), begin), clip(range.end(), end)).ok()
+}
+
+fn placed_range(space: &TenantSpace<'_>, range: &KeyRange) -> Result<KeyRange, Fault> {
+    let placed = space.conflict(Interval::from(range));
+    let [begin, end] = [placed.first, placed.second].map(|key| Bytes::from(key.into_owned()));
+    KeyRange::new(begin, end).map_err(Fault::genuine)
+}
+
+fn placed_mutation(space: &TenantSpace<'_>, record: &MutationRecord) -> MutationRecord {
+    let placed = space.mutation(Operands {
+        kind: record.kind,
+        first: &record.first,
+        second: &record.second,
+    });
+    MutationRecord {
+        kind: record.kind,
+        first: placed.first.into_owned().into(),
+        second: placed.second.into_owned().into(),
+    }
+    .abbreviated()
 }
 
 impl Order {
@@ -102,7 +122,7 @@ impl Order {
     }
 
     fn mutation_bytes(&self) -> usize {
-        let mutations = self.mutations.iter();
+        let mutations = self.mutations.iter().map(MutationRecord::expanded);
         mutations
             .map(|record| MUTATION_SIZE + record.first.len() + record.second.len())
             .sum()
@@ -128,6 +148,30 @@ impl Order {
         })
     }
 
+    pub fn placed(self, domain: Domain) -> Result<Self, Fault> {
+        match domain {
+            Domain::Cluster => Ok(self),
+            Domain::Tenant(_) => {
+                let prefix = domain.prefix();
+                let space = TenantSpace(&prefix);
+                let ranges = |ranges: &[KeyRange]| {
+                    let ranges = ranges.iter();
+                    ranges
+                        .map(|range| placed_range(&space, range))
+                        .collect::<Result<Vec<_>, Fault>>()
+                };
+                let mutations = self.mutations.iter();
+                Ok(Self {
+                    reads: ranges(&self.reads)?,
+                    writes: ranges(&self.writes)?,
+                    mutations: mutations
+                        .map(|record| placed_mutation(&space, &record.expanded()))
+                        .collect(),
+                })
+            }
+        }
+    }
+
     pub fn transaction(self, snapshot: Version, conflicts: Conflicts) -> CommitTransaction {
         CommitTransaction {
             read_conflicts: self.reads,
@@ -142,5 +186,30 @@ impl Order {
             span: None,
             tenants: None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cleared(range: KeyRange) -> Order {
+        let mut order = Order::default();
+        order.clear(&range);
+        order
+    }
+
+    #[test]
+    fn a_single_key_is_cleared_inside_its_tenant() {
+        let order = cleared(KeyRange::single("k".into()));
+        let placed = order.placed(Domain::Tenant(1)).unwrap();
+        let expected = KeyRange::single("\0\0\0\0\0\0\0\u{1}k".into());
+        assert_eq!(placed.mutations, [MutationRecord::clear(&expected)]);
+    }
+
+    #[test]
+    fn a_single_key_counts_with_both_of_its_ends() {
+        let order = cleared(KeyRange::single("key".into()));
+        assert_eq!(order.mutation_bytes(), MUTATION_SIZE + 3 + 4);
     }
 }

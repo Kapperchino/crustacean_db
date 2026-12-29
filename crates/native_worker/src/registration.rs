@@ -4,12 +4,8 @@ use std::{
     rc::Rc,
 };
 
-use crustacean_core::{error::ErrorCode, version::Version};
-use crustacean_native_network::{
-    cluster::Cluster,
-    service::{Interface, Place},
-    station::Native,
-};
+use crustacean_core::version::Version;
+use crustacean_native_network::{cluster::Cluster, service::Place, station::Native};
 use crustacean_runtime::{fault::Fault, host::Operation};
 use crustacean_wire::{
     domain::Flag,
@@ -23,12 +19,13 @@ use crustacean_wire::{
 use crustacean_worker::registration::{
     ClusterFile, DatabaseInfo, Desk, DiskFiles, Mismatch, Particulars,
 };
-use futures::{
-    FutureExt,
-    future::{pending, select},
-};
+use futures::{FutureExt, future::select};
 
-use crate::{class::Class, household::Household};
+use crate::{
+    class::Class,
+    household::Household,
+    insistence::{insist, unless_gone},
+};
 
 const UNSET_FITNESS: u8 = 2;
 const UNKNOWN_DATACENTER: u8 = 3;
@@ -166,16 +163,11 @@ impl Desk for Introduction {
         async move {
             let controller = papers.household.controller().ok_or(Fault::INTERNAL)?;
             let place = Place::from(&controller.register_worker);
-            let controller = Interface::at(&papers.household.network, place);
+            let network = papers.household.network.clone();
             let request = |reply| Self::request(&papers, database_info, reply);
-            match controller.attempt(0, request).await {
-                Ok(reply) => {
-                    papers.reply.replace(Some(reply));
-                    Ok(())
-                }
-                Err(fault) if fault.code == ErrorCode::OPERATION_CANCELLED => Err(fault),
-                Err(_) => pending().await,
-            }
+            let reply = unless_gone(insist(network, place, request).await).await?;
+            papers.reply.replace(Some(reply));
+            Ok(())
         }
         .boxed_local()
     }

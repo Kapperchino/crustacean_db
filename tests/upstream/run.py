@@ -160,7 +160,7 @@ def run_suite(name, suite, attempt, arguments, implementation, libraries):
     with clusters.running(implementation) as (cluster, server):
         started = time.monotonic()
         code = execute(suite, log, cluster, arguments, libraries)
-        crashed = server.poll() is not None
+        crashed = server.has_crashed()
         return name, "server-crashed" if crashed else code, time.monotonic() - started, log
 
 
@@ -185,12 +185,13 @@ def main():
         if not arguments.suites or any(name.startswith(wanted) for wanted in arguments.suites)
     }
     implementation = (
-        clusters.Official(arguments.official)
+        clusters.Official(arguments.official, arguments.client)
         if arguments.official
         else clusters.Rust(arguments.profile, arguments.client)
     )
     stage(arguments.source, implementation.library)
-    libraries = native.stage_library(implementation.library, "official" if arguments.official or arguments.client else "rust")
+    library_name = "official" if arguments.official and not arguments.client else "own" if arguments.official else "rust"
+    libraries = native.stage_library(implementation.library, library_name)
     programs = sorted({suite.program for suite in chosen.values() if suite.program})
     native.build(arguments.source, libraries, programs)
     with ThreadPoolExecutor(max_workers=arguments.workers) as pool:

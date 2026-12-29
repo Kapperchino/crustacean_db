@@ -176,6 +176,7 @@ impl Worker {
             logging_interval: Cell::new(LOGGING_INTERVAL),
             worker: OnceCell::new(),
             tuning: order.tuned.tuning,
+            busyness: Rc::default(),
         });
         let doors = Doors(household.clone());
         let worker = doors.open();
@@ -218,7 +219,7 @@ impl Worker {
             locality: household.locality.clone(),
             folder: household.folder.path().into(),
         };
-        let monitor = Monitor::new(household.host(), subject);
+        let monitor = Monitor::new(household.host(), subject, household.busyness.clone());
         let living = async {
             try_join!(
                 council.sit(),

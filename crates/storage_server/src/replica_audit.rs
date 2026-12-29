@@ -25,15 +25,23 @@ pub struct Work {
 
 pub trait ReplicaDesk: Desk {
     type Copy: Rows;
+    type Rival;
+
     fn report_round(&self, rest: &KeyRange);
     fn find_servers(&self) -> Operation<()>;
     fn choose_version(&self) -> Operation<Version>;
     fn remotes(&self) -> usize;
     fn copy(&self, index: usize, rest: &KeyRange) -> Result<Self::Copy, Fault>;
     fn copy_bytes(&self, index: usize) -> i64;
-    fn identify(&self, server: usize);
+    fn identify(&self, server: usize) -> Self::Rival;
     fn report_nothing_to_compare(&self);
-    fn report_difference(&self, server: usize, row: usize, verdict: Verdict, claim: &KeyRange);
+    fn report_difference(
+        &self,
+        rival: &Self::Rival,
+        row: usize,
+        verdict: Verdict,
+        claim: &KeyRange,
+    );
     fn report_statistics(&self, claim: &KeyRange, work: Work);
     fn report_errors(&self, errors: usize, claim: &KeyRange);
     fn report_copies_complete(&self, claim: &KeyRange, work: Work, pace: Pace, elapsed: f64);
@@ -77,7 +85,7 @@ impl<D: ReplicaDesk> ReplicaAudit<D> {
         local: &D::Copy,
         remote: &D::Copy,
     ) -> Result<Tally, Fault> {
-        self.desk.identify(server);
+        let rival = self.desk.identify(server);
         let compared = Comparison::between(&self.desk.range(), self.rest.begin(), local, remote);
         self.work.keys += compared.agreed as i64;
         let claim = overlap(
@@ -92,7 +100,7 @@ impl<D: ReplicaDesk> ReplicaAudit<D> {
         };
         if let Some(shown) = shown {
             self.desk
-                .report_difference(server, compared.agreed, compared.verdict, shown);
+                .report_difference(&rival, compared.agreed, compared.verdict, shown);
         }
         match compared.verdict {
             Verdict::OutOfRange => Err(Fault::genuine(ErrorCode::WRONG_SHARD_SERVER)),

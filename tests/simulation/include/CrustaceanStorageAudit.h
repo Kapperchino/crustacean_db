@@ -273,8 +273,11 @@ public:
 		    .detail("Version", version)
 		    .detail("ClaimRange", claim);
 	}
-	void reportDifference(size_t index, size_t row, CrustaceanAuditVerdict verdict, KeyRangeRef claim) const {
-		const StorageServerInterface& server = compared.get();
+	void reportDifference(size_t index,
+	                      const StorageServerInterface& server,
+	                      size_t row,
+	                      CrustaceanAuditVerdict verdict,
+	                      KeyRangeRef claim) const {
 		auto const& local = copies.back().get().data;
 		auto const& remote = copies[index].get().data;
 		const auto shown = [](StringRef bytes) { return Traceable<StringRef>::toString(bytes); };
@@ -319,7 +322,6 @@ public:
 	}
 
 	std::vector<Optional<Value>> servers;
-	Optional<StorageServerInterface> compared;
 	std::vector<Future<ErrorOr<GetKeyValuesReply>>> reads;
 	std::vector<ErrorOr<GetKeyValuesReply>> copies;
 	Version version;
@@ -572,9 +574,11 @@ RangeResult* crustacean_storage_replica_audit_copy(CrustaceanInspection* self, s
 	GetKeyValuesReply const& reply = replicaAudit(self)->copies[index].get();
 	return new RangeResult(RangeResultRef(reply.data, reply.more), reply.arena);
 }
-void crustacean_storage_replica_audit_identify(CrustaceanInspection* self, size_t server) {
-	CrustaceanReplicaAudit* audit = replicaAudit(self);
-	audit->compared = decodeServerListValue(audit->servers[server].get());
+StorageServerInterface* crustacean_storage_replica_audit_identify(CrustaceanInspection* self, size_t server) {
+	return new StorageServerInterface(decodeServerListValue(replicaAudit(self)->servers[server].get()));
+}
+void crustacean_storage_replica_audit_dismiss(StorageServerInterface* rival) {
+	delete rival;
 }
 int64_t crustacean_storage_replica_audit_copy_bytes(CrustaceanInspection* self, size_t index) {
 	return replicaAudit(self)->copies[index].get().data.expectedSize();
@@ -588,10 +592,11 @@ void crustacean_storage_replica_audit_report_nothing_to_compare(CrustaceanInspec
 }
 void crustacean_storage_replica_audit_report_difference(CrustaceanInspection* self,
                                                         size_t server,
+                                                        const StorageServerInterface* rival,
                                                         size_t row,
                                                         CrustaceanAuditVerdict verdict,
                                                         CrustaceanSpan claim) {
-	replicaAudit(self)->reportDifference(server, row, verdict, toStorageRange(claim));
+	replicaAudit(self)->reportDifference(server, *rival, row, verdict, toStorageRange(claim));
 }
 void crustacean_storage_replica_audit_report_statistics(CrustaceanInspection* self,
                                                         CrustaceanSpan claim,

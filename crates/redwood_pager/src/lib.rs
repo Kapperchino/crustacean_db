@@ -10,6 +10,7 @@ pub mod geometry;
 pub mod header;
 pub mod history;
 pub mod ids;
+pub mod journal;
 pub mod leaf;
 pub mod meter;
 pub mod order;

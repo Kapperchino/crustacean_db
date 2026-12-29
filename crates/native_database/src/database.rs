@@ -7,44 +7,78 @@ use std::{
 
 use bytes::Bytes;
 use crustacean_backup::database::{Database, Dialect};
-use crustacean_core::error::ErrorCode;
+use crustacean_core::{error::ErrorCode, smoother::Smoother, version::Version};
 use crustacean_native_client::{
     admission::Addressing,
     patience::Backoff,
     rounds::{Generation as Change, Lookout, look_out},
-    settings::Settings,
+    settings::{Setting, Settings},
     watch_book::WatchBook,
 };
 use crustacean_native_network::station::{Native, NativeNetwork};
 use crustacean_runtime::{
     crew::Crew,
     fault::Fault,
-    host::{Hosted, Operation},
+    host::{Host, Hosted, Operation},
     promise::{Promise, Promised},
     trigger::{Trigger, Watched},
 };
-use crustacean_wire::interface::coordination::ClientDbInfo;
+use crustacean_wire::{domain::Flag, interface::coordination::ClientDbInfo};
 use futures::{FutureExt, future::pending};
 
 use crate::{
     atlas::Atlas,
     circle::QueueModel,
-    knobs::{BALANCING, MOST_WATCHES, PROXY_BACKOFF},
+    conduct::{Conduct, Consequence},
+    knobs::{BALANCING, NEWEST_API, PROXY_BACKOFF},
     leader::{self, Leadership},
     proxies::{Generation, Proxies, is_same_generation},
     record::Record,
     registrar::{Directory, follow},
+    restraint::Restraint,
     settings::Bulletin,
+    tenant::NativeTenant,
     transaction::NativeTransaction,
     versions::{Answer, Batcher, Terms},
     watching::Sentinel,
 };
 
+const TENANTS_DISABLED: u32 = 0;
 const TENANTS_REQUIRED: u32 = 2;
+const MANAGEMENT: i32 = 1;
+const READ_TAG_RATE: &[u8] = b"config/transaction_tag_sample_rate";
+const USUAL_READ_TAG_RATE: f64 = 0.01;
+const MIDDLE_SHARD: f64 = 1e7;
+const SMOOTHING: f64 = 5.0;
 
-#[derive(Clone, Debug, Default)]
+fn middle_shard() -> Smoother {
+    let mut smoother = Smoother::new(SMOOTHING);
+    smoother.reset(MIDDLE_SHARD);
+    smoother
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Sharing {
+    #[default]
+    Alone,
+    WithOtherClients,
+}
+
+#[derive(Clone, Debug)]
 pub struct Preferences {
     pub datacenter: Option<Bytes>,
+    pub api_version: i32,
+    pub sharing: Sharing,
+}
+
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            datacenter: None,
+            api_version: NEWEST_API,
+            sharing: Sharing::default(),
+        }
+    }
 }
 
 struct Core {
@@ -61,6 +95,12 @@ struct Core {
     batchers: RefCell<HashMap<Terms, Batcher>>,
     watches: WatchBook<Sentinel>,
     watching: Cell<usize>,
+    oldest: Cell<Version>,
+    restraint: Restraint,
+    middle_shard: RefCell<Smoother>,
+    api_version: i32,
+    sharing: Sharing,
+    conduct: Conduct,
     crew: Crew,
 }
 
@@ -162,6 +202,12 @@ impl NativeDatabase {
             batchers: RefCell::default(),
             watches: WatchBook::default(),
             watching: Cell::default(),
+            oldest: Cell::new(Version(i64::MAX)),
+            restraint: Restraint::default(),
+            middle_shard: RefCell::new(middle_shard()),
+            api_version: preferences.api_version,
+            sharing: preferences.sharing,
+            conduct: Conduct::new(preferences.api_version),
             crew: Crew::default(),
         }));
         let watchman = Watchman(Rc::new(Lookouts {
@@ -181,6 +227,26 @@ impl NativeDatabase {
         let batchers = self.0.batchers.take();
         drop(batchers);
         self.0.model.close();
+    }
+
+    pub fn api_version(&self) -> i32 {
+        self.0.api_version
+    }
+
+    pub fn sharing(&self) -> Sharing {
+        self.0.sharing
+    }
+
+    pub fn conduct(&self) -> &Conduct {
+        &self.0.conduct
+    }
+
+    pub fn option(&self, code: i32, value: Option<&[u8]>) -> Result<(), Fault> {
+        match self.0.conduct.choose(code, value)? {
+            Consequence::Nothing => self.0.atlas.limit(self.0.conduct.most_locations()),
+            Consequence::Relocated(datacenter) => self.0.atlas.relocate(datacenter),
+        }
+        Ok(())
     }
 
     pub fn host(&self) -> &Native {
@@ -255,7 +321,7 @@ impl NativeDatabase {
 
     pub fn take_watch_seat(&self) -> Result<WatchSeat, Fault> {
         let watching = self.0.watching.get();
-        (watching < MOST_WATCHES)
+        (watching < self.0.conduct.most_watches())
             .then(|| {
                 self.0.watching.set(watching + 1);
                 WatchSeat(self.clone())
@@ -290,19 +356,69 @@ impl NativeDatabase {
         self.0.backoff.set(backoff);
     }
 
-    pub fn ask_version(&self, terms: Terms) -> Promised<Answer> {
+    pub fn restraint(&self) -> &Restraint {
+        &self.0.restraint
+    }
+
+    pub fn middle_shard(&self) -> f64 {
+        self.0.middle_shard.borrow().estimate(self.host().now())
+    }
+
+    pub fn note_middle_shard(&self, bytes: i64) {
+        let mut middle_shard = self.0.middle_shard.borrow_mut();
+        middle_shard.set_total(bytes as f64, self.host().now());
+    }
+
+    pub fn samples_reads(&self) -> bool {
+        let rate = match self.settings().find(READ_TAG_RATE) {
+            Some(Setting::Double(rate)) => rate,
+            _ => USUAL_READ_TAG_RATE,
+        };
+        rate > 0.0 && self.host().uniform() <= rate
+    }
+
+    pub fn ask_version(&self, terms: Terms, tags: Vec<Bytes>) -> Promised<Answer> {
         let mut batchers = self.0.batchers.borrow_mut();
         batchers
             .entry(terms)
             .or_insert_with(|| Batcher::open(self.clone(), terms))
-            .ask()
+            .ask(tags)
     }
 
-    pub fn admit_without_tenant(&self, addressing: Addressing) -> Result<(), Fault> {
-        let mode = self.directory().map(|info| info.tenant_mode.mode);
-        match (addressing, mode) {
-            (Addressing::Plain, Some(TENANTS_REQUIRED)) => {
-                Err(Fault::genuine(ErrorCode::TENANT_NAME_REQUIRED))
+    pub fn admit(
+        &self,
+        tenant: Option<&NativeTenant>,
+        addressing: Addressing,
+    ) -> Result<(), Fault> {
+        let info = self.directory();
+        let kind = info.as_ref().map(|info| info.cluster_type);
+        let mode = info.as_ref().map(|info| info.tenant_mode.mode);
+        let is_provisional = info
+            .iter()
+            .flat_map(|info| &info.grv_proxies)
+            .all(|proxy| proxy.provisional == Flag::On);
+        let refusal = match (addressing, kind, mode, tenant) {
+            (Addressing::Raw, ..) => None,
+            (_, Some(MANAGEMENT), ..) => Some(ErrorCode::MANAGEMENT_CLUSTER_INVALID_ACCESS),
+            (_, _, Some(TENANTS_REQUIRED), None) => Some(ErrorCode::TENANT_NAME_REQUIRED),
+            (_, _, Some(TENANTS_DISABLED), Some(_)) if !is_provisional => {
+                Some(ErrorCode::TENANTS_DISABLED)
+            }
+            _ => None,
+        };
+        refusal.map_or(Ok(()), |code| Err(Fault::genuine(code)))
+    }
+
+    pub fn note_version(&self, version: Version) {
+        let oldest = &self.0.oldest;
+        oldest.set(oldest.get().min(version));
+    }
+
+    pub fn validate(&self, version: Version) -> Result<(), Fault> {
+        match version {
+            Version(0) => Err(Fault::genuine(ErrorCode::CLIENT_INVALID_OPERATION)),
+            version if version < self.0.oldest.get() => {
+                Err(Fault::genuine(ErrorCode::TRANSACTION_TOO_OLD))
             }
             _ => Ok(()),
         }

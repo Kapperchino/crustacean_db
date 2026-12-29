@@ -264,6 +264,7 @@ CrustaceanOperation* crustacean_log_encryption_ask(CrustaceanLogEncryption* desk
 }
 void crustacean_log_encryption_report_answer(CrustaceanLogEncryption* desk) {
 	TraceEvent("GetEncryptionAtRestMode", desk->self->dbgid).detail("Mode", uint32_t(desk->mode.mode));
+	desk->request = Optional<GetEncryptionAtRestModeRequest>();
 }
 void crustacean_log_encryption_report_failure(CrustaceanLogEncryption* desk, CrustaceanOutcome fault) {
 	TraceEvent("GetEncryptionAtRestError", desk->self->dbgid).error(toError(fault));

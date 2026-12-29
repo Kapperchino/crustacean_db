@@ -83,6 +83,23 @@ pub fn eventually<T>(seconds: u64, what: &str, mut attempt: impl FnMut() -> Opti
     found.unwrap()
 }
 
+pub fn eventually_seen<S: std::fmt::Debug, T>(
+    seconds: u64,
+    what: &str,
+    mut look: impl FnMut() -> S,
+    judge: impl Fn(S) -> Result<T, S>,
+) -> T {
+    let began = Instant::now();
+    let mut found = judge(look());
+    while let Err(seen) = &found {
+        let is_late = began.elapsed().as_secs() >= seconds;
+        assert!(!is_late, "waited for {what}, last seen: {seen:?}");
+        thread::sleep(STEP);
+        found = judge(look());
+    }
+    found.unwrap_or_else(|_| unreachable!())
+}
+
 impl Program {
     fn allowances(self) -> &'static [&'static str] {
         match self {
@@ -206,6 +223,12 @@ impl Town {
         } = self.members[member];
         let process = program.start(&self.folder, port, class, &self.members[member].knobs);
         self.members[member].process = process;
+    }
+
+    pub fn signal(&self, member: usize, signal: &str) {
+        let process = self.process_id(member).to_string();
+        let sent = Command::new("kill").args([signal, &process]).status();
+        assert!(sent.unwrap().success());
     }
 
     pub fn process_id(&self, member: usize) -> u32 {

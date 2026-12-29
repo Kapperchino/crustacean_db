@@ -6,7 +6,7 @@ use crustacean_core::{
     key::{KeyRange, successor},
     mutation::Mutation,
 };
-use crustacean_runtime::fault::Fault;
+use crustacean_runtime::{fault::Fault, host::Operation};
 
 use crate::window::{Reach, Sighting, Window};
 
@@ -271,4 +271,29 @@ pub trait Backing {
             .map(|widened| Effect::Clear { requested, widened })
             .map_err(|_| Fault::violated("a widened clear covers the requested one"))
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum Gaze {
+    NextKeys,
+    Values,
+}
+
+pub trait Seer: 'static {
+    fn look(&self, gaze: Gaze) -> Operation<()>;
+    fn learn(&self, gaze: Gaze);
+}
+
+pub async fn foresee(seer: impl Seer, policy: ClearPolicy) -> Result<(), Fault> {
+    match policy {
+        ClearPolicy::Exact => {}
+        ClearPolicy::Widening => {
+            seer.look(Gaze::NextKeys).await?;
+            seer.learn(Gaze::NextKeys);
+        }
+    }
+    seer.look(Gaze::Values).await?;
+    seer.learn(Gaze::Values);
+    Ok(())
 }

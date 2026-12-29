@@ -1,7 +1,7 @@
 use std::{cell::RefCell, rc::Rc};
 
 use bytes::Bytes;
-use crustacean_backup::database::{Database, Dialect};
+use crustacean_backup::database::Dialect;
 use crustacean_balancing::team::Delivery;
 use crustacean_core::version::Version;
 use crustacean_native_client::{
@@ -21,14 +21,10 @@ use crustacean_runtime::{
     shared::Shared,
 };
 use crustacean_wire::interface::{
-    common::NO_TENANT,
     proxy::{GetReadVersionReply, GetReadVersionRequest},
     storage::WatchValueRequest,
 };
-use futures::{
-    FutureExt, TryFutureExt,
-    future::{pending, ready},
-};
+use futures::{FutureExt, TryFutureExt, future::pending};
 
 use crate::{
     atlas::{Keepers, channel},
@@ -36,8 +32,9 @@ use crate::{
     database::{NativeDatabase, WatchSeat},
     knobs::{VERSION_RETRY, WATCH_RESTS, WRONG_SHARD_REST},
     locating::{Bearing, keepers_of_key},
-    message::{NO_SPAN, NOBODY},
+    message::NO_SPAN,
     proxies::{Generation, grv},
+    tenant::{Domain, NativeTenant, domain_of},
     transaction::NativeTransaction,
     versions::{Terms, Urgency},
 };
@@ -90,7 +87,10 @@ impl Reaching for Progress {
 
     fn accept(&self) -> Version {
         let reply = self.0.reply.borrow();
-        reply.as_ref().map_or(Version::NONE, |reply| reply.version)
+        reply.as_ref().map_or(Version::NONE, |reply| {
+            self.0.database.note_middle_shard(reply.mid_shard_size);
+            reply.version
+        })
     }
 
     fn complain(&self, fault: Fault) {
@@ -133,12 +133,14 @@ impl Watching for WatchDesk {
                 database,
                 key,
                 version,
+                domain,
                 ..
             } = &lookout.sentinel;
             let bearing = Bearing {
                 channel: channel::WATCH,
                 version: *version,
                 generation: Generation::Regular,
+                domain: *domain,
             };
             let located = keepers_of_key(database, key, Side::Containing, bearing).await?;
             lookout.keepers.replace(Some(located));
@@ -150,7 +152,9 @@ impl Watching for WatchDesk {
     fn begin(&self) {}
 
     fn ask(&self, version: Version) -> Operation<i64> {
-        let Sentinel { key, value, .. } = self.0.sentinel.clone();
+        let Sentinel {
+            key, value, domain, ..
+        } = self.0.sentinel.clone();
         let keepers = self.0.keepers.borrow().clone();
         async move {
             let Keepers(circle) = keepers.ok_or(Fault::INTERNAL)?.place;
@@ -162,7 +166,7 @@ impl Watching for WatchDesk {
                 debug_id: None,
                 reply,
                 span: NO_SPAN,
-                tenant: NOBODY,
+                tenant: domain.info(),
             });
             let reply = council.balanced(None).await?;
             Ok(reply.version.0)
@@ -182,8 +186,14 @@ impl Watching for WatchDesk {
     }
 
     fn forget(&self) {
-        let Sentinel { database, key, .. } = &self.0.sentinel;
-        database.atlas().forget(key, Side::Containing);
+        let Sentinel {
+            database,
+            key,
+            domain,
+            ..
+        } = &self.0.sentinel;
+        let atlas = database.atlas();
+        atlas.forget(&domain.key(key), Side::Containing);
     }
 
     fn explain(&self, _: Fault) {}
@@ -199,6 +209,8 @@ pub struct Sentinel {
     pub key: Bytes,
     pub value: Option<Bytes>,
     pub version: Version,
+    pub tenant: Option<NativeTenant>,
+    pub domain: Domain,
 }
 
 impl Watcher for Sentinel {
@@ -220,11 +232,12 @@ impl Watcher for Sentinel {
     }
 
     fn compare(&self) -> NativeTransaction {
-        self.database.begin(Dialect::Native)
+        let tenant = self.tenant.clone();
+        NativeTransaction::begin_in(&self.database, Dialect::Native, tenant)
     }
 
     fn tenant_of(&self, _: &NativeTransaction) -> i64 {
-        NO_TENANT
+        self.domain.id()
     }
 }
 
@@ -232,7 +245,7 @@ impl Sentinel {
     async fn stand(self) -> Result<(), Fault> {
         let request = Request {
             place: Place {
-                tenant: NO_TENANT,
+                tenant: self.domain.id(),
                 key: self.key.clone(),
             },
             watched: Watched {
@@ -249,6 +262,7 @@ struct Post {
     database: NativeDatabase,
     key: Bytes,
     value: Option<Bytes>,
+    tenant: Option<NativeTenant>,
     overwritten: Promise<()>,
     armed: Promise<()>,
     standing: RefCell<Option<Shared<()>>>,
@@ -259,12 +273,18 @@ struct Post {
 pub struct Watch(Rc<Post>);
 
 impl Watch {
-    pub fn new(database: &NativeDatabase, key: Bytes, value: Option<Bytes>) -> Result<Self, Fault> {
+    pub fn new(
+        database: &NativeDatabase,
+        tenant: Option<NativeTenant>,
+        key: Bytes,
+        value: Option<Bytes>,
+    ) -> Result<Self, Fault> {
         Ok(Self(Rc::new(Post {
             seat: RefCell::new(Some(database.take_watch_seat()?)),
             database: database.clone(),
             key,
             value,
+            tenant,
             overwritten: Promise::default(),
             armed: Promise::default(),
             standing: RefCell::default(),
@@ -272,21 +292,21 @@ impl Watch {
     }
 
     pub fn arm(&self, version: Version) {
-        let Post {
-            database,
-            key,
-            value,
-            ..
-        } = &*self.0;
-        let sentinel = Sentinel {
-            database: database.clone(),
-            key: key.clone(),
-            value: value.clone(),
-            version,
+        let post = self.0.clone();
+        let standing = async move {
+            let domain = domain_of(post.tenant.as_ref()).await?;
+            let sentinel = Sentinel {
+                database: post.database.clone(),
+                key: post.key.clone(),
+                value: post.value.clone(),
+                version,
+                tenant: post.tenant.clone(),
+                domain,
+            };
+            drop(post);
+            sentinel.stand().await
         };
-        self.0
-            .standing
-            .replace(Some(Shared::launch(sentinel.stand())));
+        self.0.standing.replace(Some(Shared::launch(standing)));
         self.0.armed.settle(Ok(()));
     }
 
@@ -317,7 +337,8 @@ impl Vigil for Watch {
     }
 
     fn tenant(&self) -> Operation<()> {
-        ready(Ok(())).boxed_local()
+        let tenant = self.0.tenant.clone();
+        async move { domain_of(tenant.as_ref()).await.map(drop) }.boxed_local()
     }
 
     fn fired(&self) -> Operation<()> {

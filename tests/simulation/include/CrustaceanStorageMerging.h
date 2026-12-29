@@ -29,7 +29,7 @@ void coalescePhysicalShards(StorageServer* data, KeyRangeRef keys) {
 	    [data](Reference<ShardInfo> const* first, Reference<ShardInfo> const* last) {
 		    ShardInfo* merged = data->shards.rangeContaining((*first)->keys.begin).value().extractPtr();
 		    for (auto next = first + 1; next <= last; ++next) {
-			    ASSERT(merged->mergeWith(next->getPtr()));
+			    merged->absorb(**next);
 		    }
 		    data->addShard(merged);
 	    });

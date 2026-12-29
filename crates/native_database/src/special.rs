@@ -36,7 +36,7 @@ use crustacean_special_keys::{
     module::{self, Module},
     options::{NAMES, OPTIONS},
     page::{Edge, Page as Found, Remainder},
-    reading::{Plan, Reach, Reader, Reading, Section, Selector, Usage},
+    reading::{Plan, Reader, Reading, Section, Selector, Usage},
     refusal::Refusal,
     registry::{Access, Book, Registration, registrations},
     session::{Session, View},
@@ -46,8 +46,12 @@ use crustacean_special_keys::{
     writing::{Attempt as Stroke, Permission, Writer, Writing},
 };
 use crustacean_tenancy::creation::Limits as TenantLimits;
-use crustacean_wire::interface::{
-    configuration::Document, coordination::VersionHistory, proxy::MutationRecord,
+use crustacean_wire::{
+    interface::{
+        common::SpanContext, configuration::Document, coordination::VersionHistory,
+        proxy::MutationRecord,
+    },
+    uid::Uid,
 };
 use futures::{FutureExt, TryFutureExt, future::ready};
 
@@ -55,8 +59,8 @@ use crate::{
     attempt::{Attempt, listed},
     database::NativeDatabase,
     errands, health,
-    knobs::API_VERSION,
-    message::NO_SPAN,
+    knobs::NEWEST_API,
+    message::fresh_token,
     office::{NativeConnection, NativeOffice},
     options::SpecialKeys,
     record::Origin,
@@ -73,6 +77,8 @@ const TENANTS: Bounds = Bounds {
     },
     most_removed: TOO_MANY as usize,
 };
+const TRACE: &str = "transaction_id";
+const TOKEN: &str = "token";
 const STAMP: &[u8] = b"0123456789\0\0\0\0";
 const STAMP_BYTES: usize = 10;
 const SETTINGS: &[u8] = b"\xff/globalConfig/k/";
@@ -165,7 +171,7 @@ impl Sitting {
     }
 
     fn atlas(&self, least: Access) -> Atlas<Volume> {
-        let known: Vec<Registration> = registrations(API_VERSION).collect();
+        let known: Vec<Registration> = registrations(self.api_version()).collect();
         let cuts = known
             .iter()
             .flat_map(|entry| [entry.keys.clone(), shelf_of(entry)]);
@@ -186,8 +192,19 @@ impl Sitting {
         Atlas::new(regions.collect())
     }
 
-    fn plan() -> Plan {
-        let shelves: Vec<KeyRange> = registrations(API_VERSION)
+    fn reader(&self) -> Reader {
+        match self.attempt.tenant() {
+            Some(_) => Reader::Tenant,
+            None => Reader::Cluster,
+        }
+    }
+
+    fn api_version(&self) -> i32 {
+        self.attempt.database().api_version()
+    }
+
+    fn plan(&self) -> Plan {
+        let shelves: Vec<KeyRange> = registrations(NEWEST_API)
             .map(|entry| shelf_of(&entry))
             .collect();
         let sections = parts(shelves.iter().cloned()).into_iter();
@@ -208,7 +225,7 @@ impl Sitting {
     fn writing(&self) -> Writing<Volume> {
         Writing {
             atlas: self.atlas(Access::ReadWrite),
-            reader: Reader::Cluster,
+            reader: self.reader(),
             permission: match self.attempt.special_keys() {
                 SpecialKeys::Writable => Permission::Granted,
                 SpecialKeys::ReadOnly => Permission::Withheld,
@@ -244,9 +261,11 @@ impl Sitting {
             (true, false) => {
                 let host = self.host().clone();
                 let atlas = self.atlas(Access::ReadOnly);
+                let reader = self.reader();
+                let (plan, reach) = (self.plan(), self.attempt.options().special_reach);
                 self.uninterrupted(async move {
-                    let boundary = Self::plan().boundary(&host, Reach::OneSection, &begin, &end)?;
-                    let reading = Reading::new(host, atlas, Reader::Cluster);
+                    let boundary = plan.boundary(&host, reach, &begin, &end)?;
+                    let reading = Reading::new(host, atlas, reader);
                     let found = reading.read(begin, end, boundary, limits, direction);
                     found.await.map(page)
                 })
@@ -454,6 +473,30 @@ impl PartialEq for Volume {
     }
 }
 
+enum Tracing {
+    TooLate,
+    Trace(Uid),
+    Token(u64),
+    Malformed,
+    NoToken,
+    Unknown,
+}
+
+impl Tracing {
+    fn named(name: &[u8], value: &Bytes) -> Self {
+        let text = std::str::from_utf8(value).unwrap_or_default();
+        let (is_trace, is_token) = (name == TRACE.as_bytes(), name == TOKEN.as_bytes());
+        match (is_trace, is_token, text) {
+            (true, _, text) if text.len() != Uid::SIZE * 2 => Self::Malformed,
+            (true, _, text) => Uid::named(text).map_or(Self::Malformed, Self::Trace),
+            (_, true, "true") => Self::Token(fresh_token()),
+            (_, true, "false") => Self::Token(0),
+            (_, true, _) => Self::NoToken,
+            _ => Self::Unknown,
+        }
+    }
+}
+
 enum Clearing {
     Key(Bytes),
     Range(KeyRange),
@@ -497,7 +540,7 @@ fn ported(book: Book) -> Option<Module> {
 }
 
 fn is_missing(book: Book) -> bool {
-    book != Book::Tenants && ported(book).is_none()
+    !matches!(book, Book::Tenants | Book::Tracing) && ported(book).is_none()
 }
 
 fn told(key: Bytes, value: Option<Bytes>) -> Vec<Row> {
@@ -513,6 +556,7 @@ impl Volume {
 
     fn set(&self, key: Bytes, value: Bytes) -> Result<(), Fault> {
         match self.book {
+            Book::Tracing => self.trace(key, &value),
             Book::Options => {
                 let is_known = NAMES.iter().any(|name| key == [OPTIONS, name].concat());
                 if is_known {
@@ -564,6 +608,8 @@ impl Volume {
                 "Clear operation is forbidden for profile client. You can set it to default to \
                  disable profiling.",
             ),
+            (Book::Tracing, Clearing::Range(_)) => refuse("clear trace", "clear range disabled"),
+            (Book::Tracing, Clearing::Key(_)) => refuse("clear trace", "clear disabled"),
             _ => None,
         }
     }
@@ -622,14 +668,52 @@ impl Volume {
         .boxed_local()
     }
 
+    fn trace(&self, key: Bytes, value: &Bytes) -> Result<(), Fault> {
+        let (sitting, attempt) = (&self.sitting, &self.sitting.attempt);
+        let span = attempt.span();
+        let name = &key[self.keys.begin().len()..];
+        let stage = match attempt.size() > 0 {
+            true => Tracing::TooLate,
+            false => Tracing::named(name, value),
+        };
+        match stage {
+            Tracing::TooLate => {
+                let command = "configure trace";
+                let refusal = Refusal::of(command, "tracing options must be set first");
+                Session::complain(sitting, refusal.text());
+                attempt.draft(&KeyRange::single(key), Some(Change::Clear));
+                Ok(())
+            }
+            Tracing::Trace(trace) => {
+                attempt.trace_as(SpanContext { trace, ..span });
+                Ok(())
+            }
+            Tracing::Token(token) => {
+                attempt.trace_as(SpanContext {
+                    trace: span.trace,
+                    span: token,
+                    flags: 0,
+                });
+                Ok(())
+            }
+            Tracing::Malformed => Err(Fault::INTERNAL),
+            Tracing::NoToken => {
+                let command = "configure trace token";
+                Err(Refusal::of(command, "token must be set to true/false").raise(sitting))
+            }
+            Tracing::Unknown => Ok(()),
+        }
+    }
+
     fn span(&self, range: &KeyRange) -> Vec<Row> {
+        let span = self.sitting.attempt.span();
         let row = |name: &str, value: String| Row {
             key: [&self.keys.begin()[..], name.as_bytes()].concat().into(),
             value: value.into(),
         };
         let rows = [
-            row("token", NO_SPAN.span.to_string()),
-            row("transaction_id", NO_SPAN.trace.to_string()),
+            row(TOKEN, span.span.to_string()),
+            row(TRACE, span.trace.to_string()),
         ];
         let rows = rows.into_iter().filter(|row| range.contains(&row.key));
         rows.collect()
@@ -723,6 +807,10 @@ impl Writer for Volume {
                 tenants::commit(sitting, self.sitting.transaction(), drafts, TENANTS)
                     .map_ok(|()| None)
                     .boxed_local()
+            }
+            None if self.book == Book::Tracing => {
+                let refused = Fault::genuine(ErrorCode::SPECIAL_KEYS_API_FAILURE);
+                ready(Err(refused)).boxed_local()
             }
             None => ready(Err(UNSUPPORTED)).boxed_local(),
             Some(module) => module::commit(module, self.sitting.clone())

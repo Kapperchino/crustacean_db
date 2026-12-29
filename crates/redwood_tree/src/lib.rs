@@ -7,6 +7,8 @@ pub mod cursor;
 pub mod decoded;
 pub mod delta;
 pub mod edition;
+pub mod engine;
+pub mod foundation;
 pub mod leaf;
 pub mod link;
 pub mod mutations;

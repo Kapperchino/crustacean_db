@@ -330,7 +330,7 @@ impl<H: Host, W: World> Ratekeeper<H, W> {
     fn adopt(self: &Rc<Self>, view: View<W::Log>, watch: &mut LogWatch<W::Log>) {
         let ids = |logs: &[W::Log]| logs.iter().map(W::Log::id).collect::<Vec<Uid>>();
         if ids(&view.logs) != ids(&watch.logs) {
-            watch.workers.clear();
+            watch.workers.drain(..).rev().for_each(drop);
             watch.logs = view.logs;
             watch.workers.extend(watch.logs.iter().map(|log| {
                 let (keeper, log, failure) = (self.clone(), log.clone(), watch.failure.clone());

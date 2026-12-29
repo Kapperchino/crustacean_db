@@ -1,4 +1,4 @@
-use std::{net::IpAddr, path::PathBuf};
+use std::{cell::Cell, net::IpAddr, path::PathBuf, rc::Rc};
 
 use bytes::Bytes;
 use crustacean_core::address::Ip;
@@ -64,6 +64,7 @@ struct Reading {
 pub struct Monitor {
     network: Native,
     subject: Subject,
+    busyness: Rc<Cell<f64>>,
     began: f64,
     last: Option<Reading>,
 }
@@ -84,11 +85,12 @@ fn worked(now: u64, earlier: u64, elapsed: f64) -> f64 {
 }
 
 impl Monitor {
-    pub fn new(network: &Native, subject: Subject) -> Self {
+    pub fn new(network: &Native, subject: Subject, busyness: Rc<Cell<f64>>) -> Self {
         Self {
             began: network.now(),
             network: network.clone(),
             subject,
+            busyness,
             last: None,
         }
     }
@@ -241,6 +243,9 @@ impl Monitor {
         let now = self.reading();
         match (&now, &self.last) {
             (Some(now), Some(last)) => {
+                let elapsed = now.at - last.at;
+                let busy = now.busy_seconds - last.busy_seconds;
+                self.busyness.set(busy.min(elapsed) / elapsed);
                 self.network.report(self.process(now, last));
                 self.network.report(self.network(now, last));
                 self.network.report(self.machine(now, last));

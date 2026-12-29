@@ -1,5 +1,7 @@
 use std::str::FromStr;
 
+use crustacean_grv_proxy::proxy::TagThrottling;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Knob {
     pub name: String,
@@ -21,6 +23,8 @@ pub struct Tuning {
     pub balance_interval: f64,
     pub balance_tolerance: i64,
     pub longest_version_step: i64,
+    pub least_shard: i64,
+    pub tag_throttling: TagThrottling,
 }
 
 impl Default for Tuning {
@@ -33,6 +37,8 @@ impl Default for Tuning {
             balance_interval: 0.2,
             balance_tolerance: 1_000_000,
             longest_version_step: 5_000_000,
+            least_shard: 10_000_000,
+            tag_throttling: TagThrottling::ByProxy,
         }
     }
 }
@@ -41,6 +47,14 @@ impl Default for Tuning {
 pub struct Tuned {
     pub tuning: Tuning,
     pub ignored: Vec<Knob>,
+}
+
+fn enforcement(value: &str) -> Result<TagThrottling, Refusal> {
+    match value {
+        "true" | "1" => Ok(TagThrottling::ByProxy),
+        "false" | "0" => Ok(TagThrottling::ByClients),
+        _ => Err(Refusal::Unreadable),
+    }
 }
 
 fn read<T: FromStr>(value: &str) -> Result<T, Refusal> {
@@ -78,6 +92,15 @@ impl Tuning {
                 longest_version_step,
                 ..self
             }),
+            "min_shard_bytes" => read(value).map(|least_shard| Self {
+                least_shard,
+                ..self
+            }),
+            "global_tag_throttling" | "enforce_tag_throttling_on_proxies" => enforcement(value)
+                .map(|tag_throttling| Self {
+                    tag_throttling,
+                    ..self
+                }),
             _ => Err(Refusal::Unsupported),
         }
     }

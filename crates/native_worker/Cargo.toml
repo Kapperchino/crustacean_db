@@ -5,15 +5,20 @@ edition = "2024"
 
 [dependencies]
 bytes.workspace = true
+crustacean-backup.workspace = true
 crustacean-commit-proxy.workspace = true
 crustacean-coordination.workspace = true
 crustacean-core.workspace = true
 crustacean-event-log.workspace = true
+crustacean-grv-proxy.workspace = true
 crustacean-launch.workspace = true
+crustacean-log-system.workspace = true
 crustacean-native-coordinator.workspace = true
+crustacean-native-database.workspace = true
 crustacean-native-files.workspace = true
 crustacean-native-network.workspace = true
 crustacean-native-vitals.workspace = true
+crustacean-ratekeeper.workspace = true
 crustacean-reactor.workspace = true
 crustacean-resolver.workspace = true
 crustacean-runtime.workspace = true
@@ -25,7 +30,5 @@ futures.workspace = true
 rustix = { version = "1", features = ["fs"] }
 
 [dev-dependencies]
-crustacean-backup.workspace = true
-crustacean-native-database.workspace = true
 fastrand = "2"
 serde_json = "1"

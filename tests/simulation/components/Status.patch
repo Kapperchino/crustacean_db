@@ -14,11 +14,10 @@
  #include "flow/actorcompiler.h" // This must be the last #include.
  
  const char* RecoveryStatus::names[] = { "reading_coordinated_state",
-@@ -117,7 +124,38 @@
- 	EventMap eventMap;
+@@ -118,6 +125,41 @@
  	StorageServerStatusInfo(const StorageServerMetaInfo& info) : StorageServerMetaInfo(info, info.metadata) {}
  };
-+
+ 
 +#ifndef CRUSTACEAN
 +struct CrustaceanParts {
 +	std::vector<JsonBuilderObject> parts;
@@ -26,12 +25,15 @@
 +};
 +#endif
 +
++#if !defined(CRUSTACEAN) || defined(CRUSTACEAN_SHADOW)
 +static void demandStatus(const CrustaceanParts& answer) {
 +	if (answer.code != error_code_success) {
 +		throw Error::fromCode(answer.code);
 +	}
 +}
++#endif
 +
++#if !defined(CRUSTACEAN) || defined(CRUSTACEAN_SHADOW)
 +template <class Describe>
 +static CrustaceanParts attemptedStatus(int count, Describe describe) {
 +	CrustaceanParts answer{ std::vector<JsonBuilderObject>(count) };
@@ -42,7 +44,8 @@
 +	}
 +	return answer;
 +}
- 
++#endif
++
 +#ifdef CRUSTACEAN
 +Future<Optional<std::pair<WorkerEvents, std::set<std::string>>>> latestEventOnWorkers(
 +    std::vector<WorkerDetails> const& workers,
@@ -53,7 +56,7 @@
  ACTOR static Future<Optional<TraceEventFields>> latestEventOnWorker(WorkerInterface worker, std::string eventName) {
  	try {
  		EventLogRequest req =
-@@ -172,6 +210,7 @@
+@@ -172,6 +214,7 @@
  		throw;
  	}
  }
@@ -61,9 +64,31 @@
  static Future<Optional<std::pair<WorkerEvents, std::set<std::string>>>> latestErrorOnWorkers(
      std::vector<WorkerDetails> workers) {
  	return latestEventOnWorkers(workers, "");
-@@ -295,10 +334,10 @@
+@@ -241,6 +284,7 @@
+ 	int64_t counter;
+ };
+ 
++#if !defined(CRUSTACEAN) || defined(CRUSTACEAN_SHADOW)
+ static JsonBuilderObject getError(const TraceEventFields& errorFields) {
+ 	JsonBuilderObject statusObj;
+ 	try {
+@@ -275,9 +319,11 @@
+ 	}
+ 	return statusObj;
+ }
++#endif
+ 
+ namespace {
+ 
++#if !defined(CRUSTACEAN) || defined(CRUSTACEAN_SHADOW)
+ void reportCgroupCpuStat(JsonBuilderObject& object, const TraceEventFields& eventFields) {
+ 	JsonBuilderObject cgroupCpuStatObj;
+ 	std::string val;
+@@ -294,11 +340,12 @@
+ 		object["cgroup_cpu_stat"] = cgroupCpuStatObj;
  	}
  }
++#endif
  
 -JsonBuilderObject machineStatusFetcher(WorkerEvents mMetrics,
 +JsonBuilderObject machineStatusFetcherUpstream(WorkerEvents mMetrics,
@@ -74,7 +99,7 @@
  	JsonBuilderObject machineMap;
  	double metric;
  	int failed = 0;
-@@ -419,12 +458,29 @@
+@@ -419,10 +466,27 @@
  		machineMap[machineId] = jsonItem;
  	}
  
@@ -83,8 +108,8 @@
 +	*failures = failed;
  
  	return machineMap;
- }
- 
++}
++
 +JsonBuilderObject machineStatusFetcher(WorkerEvents mMetrics,
 +                                       std::vector<WorkerDetails> workers,
 +                                       Optional<DatabaseConfiguration> configuration,
@@ -101,12 +126,10 @@
 +	if (failures > 0)
 +		incomplete_reasons->insert("Cannot retrieve all machine status information.");
 +	return machines;
-+}
-+
- } // anonymous namespace
+ }
  
- JsonBuilderObject getLagObject(int64_t versions) {
-@@ -434,7 +490,7 @@
+ } // anonymous namespace
+@@ -434,7 +498,7 @@
  	return lag;
  }
  
@@ -115,10 +138,12 @@
  	JsonBuilderObject bounceImpact;
  
  	if (recoveryStatusCode == RecoveryStatus::fully_recovered) {
-@@ -447,6 +503,15 @@
- 	return bounceImpact;
- }
+@@ -445,8 +509,18 @@
+ 	}
  
+ 	return bounceImpact;
++}
++
 +static JsonBuilderObject getBounceImpactInfo(int recoveryStatusCode) {
 +#ifdef CRUSTACEAN
 +	return crustaceanAgreed([&]() { return crustaceanBounceImpact(recoveryStatusCode); },
@@ -126,14 +151,27 @@
 +#else
 +	return getBounceImpactInfoUpstream(recoveryStatusCode);
 +#endif
-+}
-+
+ }
+ 
++#if !defined(CRUSTACEAN) || defined(CRUSTACEAN_SHADOW)
  struct MachineMemoryInfo {
  	double memoryUsage; // virtual memory usage
  	double rssUsage; // RSS memory usage
-@@ -757,70 +822,60 @@
+@@ -457,7 +531,9 @@
+ 	bool valid() { return memoryUsage >= 0; }
+ 	void invalidate() { memoryUsage = -1; }
+ };
++#endif
+ 
++#if !defined(CRUSTACEAN) || defined(CRUSTACEAN_SHADOW)
+ struct RolesInfo {
+ 	std::multimap<NetworkAddress, JsonBuilderObject> roles;
+ 
+@@ -756,71 +832,65 @@
+ 		return v;
  	}
  };
++#endif
  
 -ACTOR static Future<JsonBuilderObject> processStatusFetcher(
 -    Reference<AsyncVar<ServerDBInfo>> db,
@@ -156,11 +194,21 @@
 -    Optional<DatabaseConfiguration> configuration,
 -    Optional<Key> healthyZone,
 -    std::set<std::string>* incomplete_reasons) {
++#if !defined(CRUSTACEAN) || defined(CRUSTACEAN_SHADOW)
 +static std::map<std::string, std::vector<JsonBuilderObject>> getProcessIssuesAsMessages(
 +    std::vector<ProcessIssues> const& issues);
++#endif
  
 -	state JsonBuilderObject processMap;
--
++#ifndef CRUSTACEAN
++struct ProcessView {
++	const WorkerDetails& worker;
++	const Optional<DatabaseConfiguration>& configuration;
++	const Optional<Key>& healthyZone;
++	const TraceEventFields &metrics, &start, &machine, &network, &error;
++};
++#endif
+ 
 -	// construct a map from a process address to a status object containing a trace file open error
 -	// this is later added to the messages subsection
 -	state std::map<std::string, JsonBuilderObject> tracefileOpenErrorMap;
@@ -178,14 +226,11 @@
 -				    format("Could not open file '%s' (%s).", fileName.c_str(), event.getValue("Error").c_str())
 -				        .c_str());
 -				msgObj["file_name"] = fileName;
-+#ifndef CRUSTACEAN
-+struct ProcessView {
-+	const WorkerDetails& worker;
-+	const Optional<DatabaseConfiguration>& configuration;
-+	const Optional<Key>& healthyZone;
-+	const TraceEventFields &metrics, &start, &machine, &network, &error;
-+};
-+#endif
++static const TraceEventFields& eventOf(const WorkerEvents& events, const NetworkAddress& address) {
++	static const TraceEventFields nothing;
++	auto event = events.find(address);
++	return event == events.end() ? nothing : event->second;
++}
  
 -				// Map the address of the worker to the error message object
 -				tracefileOpenErrorMap[traceFileErrorsItr->first.toString()] = msgObj;
@@ -195,12 +240,7 @@
 -				}
 -				incomplete_reasons->insert("file_open_error details could not be retrieved");
 -			}
-+static const TraceEventFields& eventOf(const WorkerEvents& events, const NetworkAddress& address) {
-+	static const TraceEventFields nothing;
-+	auto event = events.find(address);
-+	return event == events.end() ? nothing : event->second;
-+}
-+
++#if !defined(CRUSTACEAN) || defined(CRUSTACEAN_SHADOW)
 +struct UpstreamSurvey {
 +	RolesInfo roles;
 +	std::map<std::string, std::vector<JsonBuilderObject>> processIssues;
@@ -250,7 +290,7 @@
  
  			if (memInfo->second.valid()) {
  				if (processMetrics.size() > 0 && programStart.size() > 0) {
-@@ -835,135 +890,49 @@
+@@ -835,135 +905,49 @@
  		}
  	}
  
@@ -408,7 +448,7 @@
  
  				statusObj.setKeyRawNumber("uptime_seconds", processMetrics.getValue("UptimeSeconds"));
  
-@@ -1036,8 +1005,8 @@
+@@ -1036,8 +1020,8 @@
  			}
  
  			int64_t memoryLimit = 0;
@@ -419,7 +459,7 @@
  
  				if (programStartEvent.size() > 0) {
  					memoryLimit = programStartEvent.getInt64("MemoryLimit");
-@@ -1056,11 +1025,11 @@
+@@ -1056,11 +1040,11 @@
  			}
  
  			// if this process address is in the machine metrics
@@ -434,7 +474,7 @@
  				if (machineMemInfo.valid() && memoryLimit > 0) {
  					ASSERT(machineMemInfo.aggregateLimit > 0);
  					int64_t memory =
-@@ -1073,9 +1042,9 @@
+@@ -1073,9 +1057,9 @@
  
  			JsonBuilderArray messages;
  
@@ -446,7 +486,7 @@
  			}
  
  			// string of address used so that other fields of a NetworkAddress are not compared
-@@ -1103,18 +1072,18 @@
+@@ -1103,18 +1087,18 @@
  			// Get roles for the worker's address as an array of objects
  			statusObj["roles"] = roles.getStatusForAddress(address);
  
@@ -471,7 +511,7 @@
  			double networkMetricsElapsed = networkMetrics.getDouble("Elapsed");
  
  			try {
-@@ -1127,20 +1096,262 @@
+@@ -1127,20 +1111,263 @@
  			}
  
  		} catch (Error& e) {
@@ -490,6 +530,7 @@
 +
 +	JsonBuilderObject processes() const { return processMap; }
 +};
++#endif
 +
 +#ifdef CRUSTACEAN
 +struct PortedSurvey : CrustaceanStatusSurvey {
@@ -740,7 +781,7 @@
      std::map<NetworkAddress, std::pair<double, OpenDatabaseRequest>>* clientStatusMap) {
  	JsonBuilderObject clientStatus;
  
-@@ -1208,52 +1419,39 @@
+@@ -1208,52 +1435,40 @@
  	return clientStatus;
  }
  
@@ -780,6 +821,7 @@
 -		wait(success(mdActiveGensF) && success(mdF) && success(rvF) && success(mDBAvailableF));
 -
 -		const TraceEventFields& md = mdF.get();
++#if !defined(CRUSTACEAN) || defined(CRUSTACEAN_SHADOW)
 +static CrustaceanParts describeRecoveryUpstream(TraceEventFields const& md,
 +                                        TraceEventFields const& dbAvailableMsg,
 +                                        TraceEventFields const& mdActiveGens,
@@ -812,7 +854,7 @@
  		}
  
  		// Add additional metadata for certain statuses
-@@ -1265,22 +1463,78 @@
+@@ -1265,22 +1480,81 @@
  			// int requiredProcesses = std::max(requiredLogs, std::max(requiredResolvers, requiredCommitProxies));
  			// int requiredMachines = std::max(requiredLogs, 1);
  
@@ -840,7 +882,9 @@
 +		}
 +	});
 +}
++#endif
 +
++#if !defined(CRUSTACEAN) || defined(CRUSTACEAN_SHADOW)
 +static CrustaceanParts describeRecovery(TraceEventFields const& md,
 +                                        TraceEventFields const& dbAvailableMsg,
 +                                        TraceEventFields const& mdActiveGens,
@@ -851,6 +895,7 @@
 +	return describeRecoveryUpstream(md, dbAvailableMsg, mdActiveGens, rv);
 +#endif
 +}
++#endif
 +
 +#ifdef CRUSTACEAN
 +static Future<JsonBuilderObject> recoveryStateStatusFetcher(Database const& cx,
@@ -898,7 +943,7 @@
  
  	} catch (Error& e) {
  		if (e.code() == error_code_actor_cancelled)
-@@ -1294,7 +1548,9 @@
+@@ -1294,7 +1568,9 @@
  
  	return message;
  }
@@ -908,7 +953,7 @@
  ACTOR static Future<double> doGrvProbe(
      Transaction* tr,
      Optional<FDBTransactionOptions::Option> priority = Optional<FDBTransactionOptions::Option>()) {
-@@ -1394,6 +1650,13 @@
+@@ -1394,6 +1670,13 @@
  	return Void();
  }
  
@@ -922,7 +967,7 @@
  ACTOR static Future<JsonBuilderObject> latencyProbeFetcher(Database cx,
                                                             JsonBuilderArray* messages,
                                                             std::set<std::string>* incomplete_reasons,
-@@ -1453,7 +1716,13 @@
+@@ -1453,7 +1736,13 @@
  
  	return statusObj;
  }
@@ -936,7 +981,7 @@
  ACTOR static Future<JsonBuilderObject> versionEpochStatusFetcher(Database cx,
                                                                   std::set<std::string>* incomplete_reasons) {
  	state JsonBuilderObject message;
-@@ -1484,7 +1753,13 @@
+@@ -1484,7 +1773,13 @@
  	}
  	return message;
  }
@@ -950,7 +995,7 @@
  ACTOR static Future<Void> consistencyCheckStatusFetcher(Database cx,
                                                          JsonBuilderArray* messages,
                                                          std::set<std::string>* incomplete_reasons) {
-@@ -1525,6 +1800,7 @@
+@@ -1525,6 +1820,7 @@
  	}
  	return Void();
  }
@@ -958,7 +1003,7 @@
  
  struct LogRangeAndUID {
  	KeyRange range;
-@@ -1541,6 +1817,11 @@
+@@ -1541,6 +1837,11 @@
  	}
  };
  
@@ -970,7 +1015,7 @@
  ACTOR static Future<Void> logRangeWarningFetcher(Database cx,
                                                   JsonBuilderArray* messages,
                                                   std::set<std::string>* incomplete_reasons) {
-@@ -1612,6 +1893,7 @@
+@@ -1612,6 +1913,7 @@
  	}
  	return Void();
  }
@@ -978,7 +1023,7 @@
  
  struct ProtocolVersionData {
  	ProtocolVersion runningProtocolVersion;
-@@ -1624,6 +1906,14 @@
+@@ -1624,6 +1926,14 @@
  	    lowestCompatibleProtocolVersion(lowestCompatibleProtocolVersionValue) {}
  };
  
@@ -993,7 +1038,7 @@
  ACTOR Future<ProtocolVersionData> getNewestProtocolVersion(Database cx, WorkerDetails ccWorker) {
  
  	try {
-@@ -1647,6 +1937,7 @@
+@@ -1647,6 +1957,7 @@
  		return ProtocolVersionData();
  	}
  }
@@ -1001,7 +1046,7 @@
  
  struct LoadConfigurationResult {
  	bool fullReplication;
-@@ -1659,8 +1950,36 @@
+@@ -1659,8 +1970,36 @@
  
  	LoadConfigurationResult()
  	  : fullReplication(true), healthyZoneSeconds(0), rebalanceDDIgnored(false), dataDistributionDisabled(false) {}
@@ -1038,7 +1083,7 @@
  ACTOR static Future<std::pair<Optional<DatabaseConfiguration>, Optional<LoadConfigurationResult>>>
  loadConfiguration(Database cx, JsonBuilderArray* messages, std::set<std::string>* status_incomplete_reasons) {
  	state Optional<DatabaseConfiguration> result;
-@@ -1754,6 +2073,7 @@
+@@ -1754,6 +2093,7 @@
  	}
  	return std::make_pair(result, loadResult);
  }
@@ -1046,13 +1091,15 @@
  
  static JsonBuilderObject configurationFetcher(Optional<DatabaseConfiguration> conf,
                                                ServerCoordinators coordinators,
-@@ -1790,11 +2110,20 @@
+@@ -1790,11 +2130,22 @@
  	return statusObj;
  }
  
++#if !defined(CRUSTACEAN) || defined(CRUSTACEAN_SHADOW)
 +static JsonBuilderObject dataStatus(const std::vector<TraceEventFields>& dataInfo,
 +                                    const DatabaseConfiguration& configuration,
 +                                    int* minStorageReplicasRemaining);
++#endif
 +
 +#ifdef CRUSTACEAN
 +static Future<JsonBuilderObject> dataStatusFetcher(WorkerDetails const& ddWorker,
@@ -1069,7 +1116,7 @@
  	try {
  		std::vector<Future<TraceEventFields>> futures;
  
-@@ -1811,7 +2140,22 @@
+@@ -1811,7 +2162,23 @@
  		    timeoutError(ddWorker.interf.eventLogRequest.getReply(EventLogRequest("TotalDataInFlightRemote"_sr)), 1.0));
  
  		std::vector<TraceEventFields> dataInfo = wait(getAll(futures));
@@ -1083,6 +1130,7 @@
 +}
 +#endif
 +
++#if !defined(CRUSTACEAN) || defined(CRUSTACEAN_SHADOW)
 +static JsonBuilderObject dataStatusUpstream(const std::vector<TraceEventFields>& dataInfo,
 +                                            const DatabaseConfiguration& configuration,
 +                                            int* minStorageReplicasRemaining) {
@@ -1092,10 +1140,14 @@
  		TraceEventFields startingStats = dataInfo[0];
  		TraceEventFields dataStats = dataInfo[1];
  
-@@ -1959,6 +2303,75 @@
- 	return statusObjData;
- }
+@@ -1957,8 +2324,80 @@
+ 	}
  
+ 	return statusObjData;
++}
++#endif
++
++#if !defined(CRUSTACEAN) || defined(CRUSTACEAN_SHADOW)
 +static JsonBuilderObject dataStatus(const std::vector<TraceEventFields>& dataInfo,
 +                                    const DatabaseConfiguration& configuration,
 +                                    int* minStorageReplicasRemaining) {
@@ -1107,8 +1159,9 @@
 +#else
 +	return dataStatusUpstream(dataInfo, configuration, minStorageReplicasRemaining);
 +#endif
-+}
-+
+ }
++#endif
+ 
 +#ifdef CRUSTACEAN
 +template <class iface>
 +static std::vector<CrustaceanSubject> subjectsOf(std::vector<iface> const& servers, CrustaceanWorkerSeats& seats) {
@@ -1168,7 +1221,7 @@
  ACTOR template <class iface>
  static Future<std::vector<std::pair<iface, EventMap>>> getServerMetrics(
      std::vector<iface> servers,
-@@ -2045,11 +2458,12 @@
+@@ -2045,11 +2484,12 @@
  	                     std::vector<std::string>{ "GRVLatencyMetrics", "GRVLatencyBands", "GRVBatchLatencyMetrics" }));
  	return results;
  }
@@ -1183,7 +1236,7 @@
  	std::set<StringRef> allZones;
  	std::map<Key, std::set<StringRef>> dcId_zone;
  	for (auto const& worker : workers) {
-@@ -2097,7 +2511,17 @@
+@@ -2097,7 +2537,17 @@
  	return extraTlogEligibleZones;
  }
  
@@ -1202,7 +1255,7 @@
  	int reason = ratekeeper.getInt("Reason");
  	JsonBuilderObject perfLimit;
  
-@@ -2120,48 +2544,18 @@
+@@ -2120,48 +2570,19 @@
  	return perfLimit;
  }
  
@@ -1256,13 +1309,14 @@
 -		state std::vector<TraceEventFields> commitProxyStats = wait(getAll(commitProxyStatFutures));
 -		state std::vector<TraceEventFields> grvProxyStats = wait(getAll(grvProxyStatFutures));
 -
++#if !defined(CRUSTACEAN) || defined(CRUSTACEAN_SHADOW)
 +static CrustaceanParts describeTrafficUpstream(std::vector<TraceEventFields> const& grvProxyStats,
 +                                       std::vector<TraceEventFields> const& commitProxyStats) {
 +	return attemptedStatus(4, [&](CrustaceanParts& answer) {
  		StatusCounter txnStartOut;
  		StatusCounter txnSystemPriorityStartOut;
  		StatusCounter txnDefaultPriorityStartOut;
-@@ -2194,10 +2588,10 @@
+@@ -2194,10 +2615,10 @@
  			txnMemoryErrors.updateValues(StatusCounter(cps.getValue("TxnCommitErrors")));
  		}
  
@@ -1277,7 +1331,7 @@
  
  		JsonBuilderObject transactions;
  		transactions["conflicted"] = txnConflicts.getStatus();
-@@ -2208,27 +2602,25 @@
+@@ -2208,27 +2629,29 @@
  		transactions["started_batch_priority"] = txnBatchPriorityStartOut.getStatus();
  		transactions["committed"] = txnCommitOutSuccess.getStatus();
  
@@ -1295,6 +1349,7 @@
 -	}
 +	});
 +}
++#endif
  
 -	// Transactions
 -	try {
@@ -1305,6 +1360,7 @@
 -		wait(success(f1) && success(f2));
 -		TraceEventFields ratekeeper = f1.get();
 -		TraceEventFields batchRatekeeper = f2.get();
++#if !defined(CRUSTACEAN) || defined(CRUSTACEAN_SHADOW)
 +static CrustaceanParts describeTraffic(std::vector<TraceEventFields> const& grvProxyStats,
 +                                       std::vector<TraceEventFields> const& commitProxyStats) {
 +#ifdef CRUSTACEAN
@@ -1313,13 +1369,15 @@
 +	return describeTrafficUpstream(grvProxyStats, commitProxyStats);
 +#endif
 +}
++#endif
  
++#if !defined(CRUSTACEAN) || defined(CRUSTACEAN_SHADOW)
 +static CrustaceanParts describeRatesUpstream(TraceEventFields const& ratekeeper, TraceEventFields const& batchRatekeeper) {
 +	return attemptedStatus(2, [&](CrustaceanParts& answer) {
  		bool autoThrottlingEnabled = ratekeeper.getInt("AutoThrottlingEnabled");
  		double tpsLimit = ratekeeper.getDouble("TPSLimit");
  		double batchTpsLimit = batchRatekeeper.getDouble("TPSLimit");
-@@ -2242,33 +2634,33 @@
+@@ -2242,33 +2665,33 @@
  		int tlogCount = ratekeeper.getInt("TLogs");
  		int64_t worstFreeSpaceStorageServer = ratekeeper.getInt64("WorstFreeSpaceStorageServer");
  		int64_t worstFreeSpaceTLog = ratekeeper.getInt64("WorstFreeSpaceTLog");
@@ -1367,7 +1425,7 @@
  
  		JsonBuilderObject throttledTagsObj;
  		JsonBuilderObject autoThrottledTagsObj;
-@@ -2287,37 +2679,45 @@
+@@ -2287,37 +2710,49 @@
  		manualThrottledTagsObj["count"] = manualThrottledTags;
  		throttledTagsObj["manual"] = manualThrottledTagsObj;
  
@@ -1394,6 +1452,7 @@
 -	}
 +	});
 +}
++#endif
  
 -	// Reads
 -	try {
@@ -1401,6 +1460,7 @@
 -		if (!storageServers.present()) {
 -			throw storageServers.getError();
 -		}
++#if !defined(CRUSTACEAN) || defined(CRUSTACEAN_SHADOW)
 +static CrustaceanParts describeRates(TraceEventFields const& ratekeeper, TraceEventFields const& batchRatekeeper) {
 +#ifdef CRUSTACEAN
 +	return crustaceanAgreedParts([&]() { return crustaceanRates(ratekeeper, batchRatekeeper); }, [&]() { return describeRatesUpstream(ratekeeper, batchRatekeeper); });
@@ -1408,6 +1468,7 @@
 +	return describeRatesUpstream(ratekeeper, batchRatekeeper);
 +#endif
 +}
++#endif
  
 +static std::vector<TraceEventFields> storageMetricsOf(std::vector<StorageServerStatusInfo> const& storageServers) {
 +	std::vector<TraceEventFields> metrics;
@@ -1417,6 +1478,7 @@
 +	return metrics;
 +}
 +
++#if !defined(CRUSTACEAN) || defined(CRUSTACEAN_SHADOW)
 +static CrustaceanParts describeReadsUpstream(std::vector<StorageServerStatusInfo> const& storageServers) {
 +	return attemptedStatus(3, [&](CrustaceanParts& answer) {
  		StatusCounter readRequests;
@@ -1430,7 +1492,7 @@
  			TraceEventFields const& storageMetrics = ss.eventMap.at("StorageMetrics");
  
  			if (storageMetrics.size() > 0) {
-@@ -2329,14 +2729,141 @@
+@@ -2329,14 +2764,144 @@
  			}
  		}
  
@@ -1446,7 +1508,9 @@
 +		answer.parts[0]["low_priority_reads"] = lowPriorityReads.getStatus();
 +	});
 +}
++#endif
 +
++#if !defined(CRUSTACEAN) || defined(CRUSTACEAN_SHADOW)
 +static CrustaceanParts describeReads(std::vector<StorageServerStatusInfo> const& storageServers) {
 +#ifdef CRUSTACEAN
 +	return crustaceanAgreedParts([&]() { return crustaceanReads(storageMetricsOf(storageServers)); }, [&]() { return describeReadsUpstream(storageServers); });
@@ -1454,6 +1518,7 @@
 +	return describeReadsUpstream(storageServers);
 +#endif
 +}
++#endif
 +
 +#ifdef CRUSTACEAN
 +template <class Proxy>
@@ -1577,12 +1642,13 @@
  		incomplete_reasons->insert("Unknown read state.");
  	}
  
-@@ -2346,7 +2873,68 @@
+@@ -2346,7 +2911,72 @@
  
  	return statusObj;
  }
 +#endif
  
++#if !defined(CRUSTACEAN) || defined(CRUSTACEAN_SHADOW)
 +static CrustaceanParts describeHitRateUpstream(std::string const& name, std::vector<TraceEventFields> const& processes) {
 +	return attemptedStatus(1, [&](CrustaceanParts& answer) {
 +		double hitsHz = 0;
@@ -1597,7 +1663,9 @@
 +		answer.parts[0][name] = (missesHz == 0) ? 1.0 : hitsHz / (hitsHz + missesHz);
 +	});
 +}
++#endif
 +
++#if !defined(CRUSTACEAN) || defined(CRUSTACEAN_SHADOW)
 +static CrustaceanParts describeHitRate(std::string const& name, std::vector<TraceEventFields> const& processes) {
 +#ifdef CRUSTACEAN
 +	return crustaceanAgreedParts([&]() { return crustaceanHitRate(name, processes); }, [&]() { return describeHitRateUpstream(name, processes); });
@@ -1605,6 +1673,7 @@
 +	return describeHitRateUpstream(name, processes);
 +#endif
 +}
++#endif
 +
 +#ifdef CRUSTACEAN
 +static std::vector<TraceEventFields> processesAt(WorkerEvents const& pMetrics,
@@ -1646,7 +1715,7 @@
  ACTOR static Future<JsonBuilderObject> clusterSummaryStatisticsFetcher(
      WorkerEvents pMetrics,
      Future<ErrorOr<std::vector<StorageServerStatusInfo>>> storageServerFuture,
-@@ -2362,45 +2950,33 @@
+@@ -2362,45 +2992,33 @@
  			throw storageServers.getError();
  		}
  
@@ -1702,12 +1771,13 @@
  		statusObj["page_cache"] = cacheStatistics;
  	} catch (Error& e) {
  		if (e.code() == error_code_actor_cancelled)
-@@ -2411,7 +2987,72 @@
+@@ -2411,7 +3029,80 @@
  
  	return statusObj;
  }
 +#endif
  
++#if !defined(CRUSTACEAN) || defined(CRUSTACEAN_SHADOW)
 +static CrustaceanParts describeManifestUpstream(TraceEventFields const& fields) {
 +	CrustaceanParts answer;
 +	JsonBuilderObject document;
@@ -1722,6 +1792,8 @@
 +	answer.parts = { document };
 +	return answer;
 +}
++#endif
++#if !defined(CRUSTACEAN) || defined(CRUSTACEAN_SHADOW)
 +static CrustaceanParts describeManifest(TraceEventFields const& fields) {
 +#ifdef CRUSTACEAN
 +	return crustaceanAgreedParts([&]() { return crustaceanManifest(fields); }, [&]() { return describeManifestUpstream(fields); });
@@ -1729,7 +1801,9 @@
 +	return describeManifestUpstream(fields);
 +#endif
 +}
++#endif
 +
++#if !defined(CRUSTACEAN) || defined(CRUSTACEAN_SHADOW)
 +static CrustaceanParts describeGranuleWorkersUpstream(std::vector<TraceEventFields> const& workers) {
 +	CrustaceanParts answer;
 +	JsonBuilderObject document;
@@ -1755,6 +1829,8 @@
 +	answer.parts = { document };
 +	return answer;
 +}
++#endif
++#if !defined(CRUSTACEAN) || defined(CRUSTACEAN_SHADOW)
 +static CrustaceanParts describeGranuleWorkers(std::vector<TraceEventFields> const& workers) {
 +#ifdef CRUSTACEAN
 +	return crustaceanAgreedParts([&]() { return crustaceanGranuleWorkers(workers); }, [&]() { return describeGranuleWorkersUpstream(workers); });
@@ -1762,6 +1838,7 @@
 +	return describeGranuleWorkersUpstream(workers);
 +#endif
 +}
++#endif
 +
 +#ifdef CRUSTACEAN
 +static Future<JsonBuilderObject> blobGranulesStatusFetcher(
@@ -1775,7 +1852,7 @@
  ACTOR static Future<JsonBuilderObject> blobGranulesStatusFetcher(
      Optional<BlobManagerInterface> managerIntf,
      std::vector<BlobWorkerInterface> workers,
-@@ -2428,10 +3069,9 @@
+@@ -2428,10 +3119,9 @@
  			Optional<TraceEventFields> fields = wait(timeoutError(
  			    latestEventOnWorker(addressWorkersMap[managerIntf.get().address()], "BlobManagerMetrics"), 2.0));
  			if (fields.present()) {
@@ -1789,7 +1866,7 @@
  			}
  		}
  
-@@ -2443,27 +3083,16 @@
+@@ -2443,27 +3133,16 @@
  
  		wait(timeoutError(waitForAll(futures), 2.0));
  
@@ -1823,7 +1900,7 @@
  
  		// Mutation log backup
  		state std::string mlogsUrl = wait(getMutationLogUrl());
-@@ -2485,7 +3114,13 @@
+@@ -2485,7 +3164,13 @@
  	}
  	return statusObj;
  }
@@ -1837,7 +1914,7 @@
  ACTOR static Future<JsonBuilderObject> blobRestoreStatusFetcher(Database db, std::set<std::string>* incompleteReason) {
  	state JsonBuilderObject statusObj;
  	try {
-@@ -2508,6 +3143,7 @@
+@@ -2508,6 +3193,7 @@
  	}
  	return statusObj;
  }
@@ -1845,7 +1922,7 @@
  
  static JsonBuilderObject tlogFetcher(int* logFaultTolerance,
                                       const std::vector<TLogSet>& tLogs,
-@@ -2608,9 +3244,10 @@
+@@ -2608,9 +3294,10 @@
  	return statusObj;
  }
  
@@ -1859,7 +1936,7 @@
  	JsonBuilderArray tlogsArray;
  	JsonBuilderObject tlogsStatus;
  
-@@ -2635,15 +3272,28 @@
+@@ -2635,15 +3322,28 @@
  	return tlogsArray;
  }
  
@@ -1897,7 +1974,7 @@
  	JsonBuilderObject statusObj;
  
  	// without losing data
-@@ -2698,6 +3348,51 @@
+@@ -2698,6 +3398,51 @@
  	return statusObj;
  }
  
@@ -1949,16 +2026,26 @@
  static std::string getIssueDescription(std::string name) {
  	if (name == "incorrect_cluster_file_contents") {
  		return "Cluster file contents do not match current cluster connection string. Verify the cluster file and its "
-@@ -2729,7 +3424,7 @@
+@@ -2709,6 +3454,7 @@
+ 	return name;
+ }
+ 
++#if !defined(CRUSTACEAN) || defined(CRUSTACEAN_SHADOW)
+ static std::map<std::string, std::vector<JsonBuilderObject>> getProcessIssuesAsMessages(
+     std::vector<ProcessIssues> const& issues) {
+ 	std::map<std::string, std::vector<JsonBuilderObject>> issuesMap;
+@@ -2728,8 +3474,9 @@
+ 
  	return issuesMap;
  }
++#endif
  
 -static JsonBuilderArray getClientIssuesAsMessages(
 +static JsonBuilderArray getClientIssuesAsMessagesUpstream(
      std::map<NetworkAddress, std::pair<double, OpenDatabaseRequest>>* clientStatusMap) {
  	JsonBuilderArray issuesList;
  
-@@ -2772,6 +3467,21 @@
+@@ -2772,6 +3519,21 @@
  	return issuesList;
  }
  
@@ -1980,7 +2067,7 @@
  ACTOR Future<JsonBuilderObject> layerStatusFetcher(Database cx,
                                                     JsonBuilderArray* messages,
                                                     std::set<std::string>* incomplete_reasons) {
-@@ -2839,7 +3549,13 @@
+@@ -2839,7 +3601,13 @@
  	    .detail("StatusSize", statusObj.getFinalLength());
  	return statusObj;
  }
@@ -1994,7 +2081,7 @@
  ACTOR Future<JsonBuilderObject> lockedStatusFetcher(Database cx,
                                                      JsonBuilderArray* messages,
                                                      std::set<std::string>* incomplete_reasons) {
-@@ -2884,7 +3600,13 @@
+@@ -2884,7 +3652,13 @@
  	}
  	return statusObj;
  }
@@ -2008,21 +2095,17 @@
  ACTOR Future<Optional<Value>> getActivePrimaryDC(Database cx, int* fullyReplicatedRegions, JsonBuilderArray* messages) {
  	state ReadYourWritesTransaction tr(cx);
  
-@@ -2918,7 +3640,13 @@
+@@ -2918,7 +3692,9 @@
  		}
  	}
  }
 +#endif
  
-+#ifdef CRUSTACEAN
-+static Future<CrustaceanWiggleFigures> readStorageWiggleMetrics(Database const& cx, bool const& use_system_priority) {
-+	return crustaceanReadWiggles(cx, use_system_priority);
-+}
-+#else
++#ifndef CRUSTACEAN
  ACTOR Future<std::pair<Optional<StorageWiggleMetrics>, Optional<StorageWiggleMetrics>>> readStorageWiggleMetrics(
      Database cx,
      bool use_system_priority) {
-@@ -2941,7 +3669,13 @@
+@@ -2941,7 +3717,13 @@
  		}
  	}
  }
@@ -2036,7 +2119,7 @@
  ACTOR Future<KMSHealthStatus> getKMSHealthStatus(Reference<const AsyncVar<ServerDBInfo>> db) {
  	try {
  		if (!db->get().client.encryptKeyProxy.present()) {
-@@ -2958,8 +3692,18 @@
+@@ -2958,8 +3740,18 @@
  		return KMSHealthStatus{ false, false, now() };
  	}
  }
@@ -2055,7 +2138,7 @@
  ACTOR Future<JsonBuilderObject> storageWigglerStatsFetcher(Optional<DataDistributorInterface> ddWorker,
                                                             DatabaseConfiguration conf,
                                                             Database cx,
-@@ -3009,8 +3753,14 @@
+@@ -3009,8 +3801,14 @@
  	}
  	return res;
  }
@@ -2070,7 +2153,7 @@
  ACTOR Future<Optional<Value>> consistencyScanInfoFetcher(Database cx) {
  	state Reference<ReadYourWritesTransaction> tr(new ReadYourWritesTransaction(cx));
  	state Optional<Value> val;
-@@ -3028,6 +3778,7 @@
+@@ -3028,6 +3826,7 @@
  	TraceEvent("ConsistencyScanInfoFetcher").log();
  	return val;
  }
@@ -2078,7 +2161,7 @@
  
  // constructs the cluster section of the json status output
  ACTOR Future<StatusReply> clusterGetStatus(
-@@ -3201,8 +3952,6 @@
+@@ -3201,8 +4000,6 @@
  			statusObj["generation"] = db->get().recoveryCount;
  		}
  
@@ -2087,7 +2170,7 @@
  		state std::vector<StorageServerStatusInfo> storageServers;
  		state std::vector<std::pair<TLogInterface, EventMap>> tLogs;
  		state std::vector<std::pair<CommitProxyInterface, EventMap>> commitProxies;
-@@ -3505,7 +4254,7 @@
+@@ -3505,7 +4302,7 @@
  		                              latestError,
  		                              traceFileOpenErrors,
  		                              programStarts,
@@ -2096,7 +2179,7 @@
  		                              storageServers,
  		                              tLogs,
  		                              commitProxies,
-@@ -3976,7 +4725,181 @@
+@@ -3976,7 +4773,181 @@
  		       expected.c_str(),
  		       result.c_str());
  		ASSERT(false);
@@ -2170,18 +2253,18 @@
 +	try {
 +		ask();
 +	} catch (Error&) {
-+	}
+ 	}
 +}
-+
+ 
 +template <class Metrics>
 +static std::vector<TraceEventFields> namedEvents(const Metrics& servers, const std::string& name) {
 +	std::vector<TraceEventFields> events;
 +	for (const auto& [server, metrics] : servers) {
 +		events.push_back(metrics.at(name));
- 	}
++	}
 +	return events;
 +}
- 
++
 +static JsonBuilderObject processesOf(CrustaceanPopulation& people) {
 +	std::set<std::string> reasons;
 +	ProcessSurvey survey(people.issues);

@@ -210,3 +210,22 @@ fn a_worker_can_become_the_only_coordinator() {
         town.keeps("later", "words");
     });
 }
+
+#[test]
+#[ignore = "needs an original fdbserver and fdbcli"]
+fn a_worker_comes_back_after_a_long_sleep() {
+    PROGRAMS.iter().for_each(|program| {
+        let mut town = Town::found(&["unset"]);
+        let member = town.join(*program, "router");
+        await_worker(&mut town, member);
+        town.signal(member, "-STOP");
+        eventually(60, "a cluster without the sleeper", || {
+            let status = town.status();
+            let is_answered = status.pointer("/cluster/processes").is_some();
+            (is_answered && town.listed(&status, member).is_none()).then_some(())
+        });
+        town.signal(member, "-CONT");
+        await_worker(&mut town, member);
+        assert_eq!(town.events_of(member, "ProgramStart").len(), 1);
+    });
+}

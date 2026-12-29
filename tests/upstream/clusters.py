@@ -4,6 +4,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -28,14 +29,18 @@ def wait_until_listening(port):
     raise RuntimeError(f"server did not listen on port {port}")
 
 
+ON_A_FULL_DISK = ["--knob_min_available_space", "1000000", "--knob_min_available_space_ratio", "0.0001"]
+
+
 class Official:
-    def __init__(self, binaries):
+    def __init__(self, binaries, client=None):
         self.binaries = binaries.resolve()
-        self.library = self.binaries / LIBRARY
+        self.library = (client.resolve() if client else self.binaries) / LIBRARY
 
     def server(self, address, cluster, directory):
         return [
-            self.binaries / "fdbserver", "-p", address, "-C", cluster, "-d", directory, "-L", directory
+            self.binaries / "fdbserver", "-p", address, "-C", cluster, "-d", directory, "-L", directory,
+            *ON_A_FULL_DISK,
         ]
 
     def configure(self, cluster):
@@ -61,6 +66,36 @@ class Rust:
         pass
 
 
+class Supervised:
+    def __init__(self, command, log):
+        self.command = command
+        self.log = log
+        self.stopping = threading.Event()
+        self.codes = []
+        self.start()
+        self.thread = threading.Thread(target=self.watch, daemon=True)
+        self.thread.start()
+
+    def start(self):
+        self.process = subprocess.Popen(self.command, stdout=self.log, stderr=self.log)
+
+    def watch(self):
+        while not self.stopping.wait(0.2):
+            code = self.process.poll()
+            if code is not None:
+                self.codes.append(code)
+                self.start()
+
+    def has_crashed(self):
+        return any(code < 0 for code in self.codes)
+
+    def stop(self):
+        self.stopping.set()
+        self.thread.join()
+        self.process.kill()
+        self.process.wait()
+
+
 @contextlib.contextmanager
 def running(implementation):
     port = free_port()
@@ -68,15 +103,15 @@ def running(implementation):
         cluster = Path(directory) / "fdb.cluster"
         cluster.write_text(f"test:test@127.0.0.1:{port}\n")
         command = implementation.server(f"127.0.0.1:{port}", cluster, directory)
-        with (Path(directory) / "server.log").open("w") as log:
-            server = subprocess.Popen(list(map(str, command)), stdout=log, stderr=log)
+        log = (Path(directory) / "server.log").open("w")
+        server = Supervised(list(map(str, command)), log)
         try:
             wait_until_listening(port)
             implementation.configure(cluster)
             yield cluster, server
         finally:
-            server.kill()
-            server.wait()
+            server.stop()
+            log.close()
 
 
 @contextlib.contextmanager

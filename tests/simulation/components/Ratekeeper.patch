@@ -16,7 +16,37 @@
  
  StorageQueueInfo::StorageQueueInfo(const UID& ratekeeperID_, const UID& id_, const LocalityData& locality_)
    : valid(false), ratekeeperID(ratekeeperID_), id(id_), locality(locality_), acceptingRequests(false),
-@@ -1469,6 +1471,7 @@
+@@ -1387,11 +1389,13 @@
+ StorageQueueInfo::StorageQueueInfo(const UID& id_, const LocalityData& locality_)
+   : StorageQueueInfo(UID(), id_, locality_) {}
+ 
++#ifndef CRUSTACEAN
+ void StorageQueueInfo::addCommitCost(TransactionTagRef tagName, TransactionCommitCostEstimation const& cost) {
+ 	tagCostEst[tagName] += cost;
+ 	totalWriteCosts += cost.getCostSum();
+ 	totalWriteOps += cost.getOpsSum();
+ }
++#endif
+ 
+ void StorageQueueInfo::update(StorageQueuingMetricsReply const& reply, Smoother& smoothTotalDurableBytes) {
+ 	valid = true;
+@@ -1419,6 +1423,7 @@
+ 	busiestReadTags = reply.busiestTags;
+ }
+ 
++#ifndef CRUSTACEAN
+ UpdateCommitCostRequest StorageQueueInfo::refreshCommitCost(double elapsed) {
+ 	busiestWriteTags.clear();
+ 	TransactionTag busiestTag;
+@@ -1456,6 +1461,7 @@
+ 
+ 	return updateCommitCostRequest;
+ }
++#endif
+ 
+ Optional<double> StorageQueueInfo::getTagThrottlingRatio(int64_t storageTargetBytes, int64_t storageSpringBytes) const {
+ 	auto const storageQueue = getStorageQueueBytes();
+@@ -1469,6 +1475,7 @@
  	}
  }
  
@@ -24,7 +54,7 @@
  TLogQueueInfo::TLogQueueInfo(UID id)
    : valid(false), id(id), smoothDurableBytes(SERVER_KNOBS->SMOOTHING_AMOUNT),
      smoothInputBytes(SERVER_KNOBS->SMOOTHING_AMOUNT), verySmoothDurableBytes(SERVER_KNOBS->SLOW_SMOOTHING_AMOUNT),
-@@ -1518,3 +1521,4 @@
+@@ -1518,3 +1525,4 @@
      lastDurabilityLag(0), durabilityLagLimit(std::numeric_limits<double>::infinity()), bwLagTarget(bwLagTarget),
      priority(priority), context(context),
      rkUpdateEventCacheHolder(makeReference<EventCacheHolder>("RkUpdate" + context)) {}

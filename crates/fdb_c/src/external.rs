@@ -6,11 +6,11 @@ use std::{
 };
 
 use bytes::Bytes;
-use crustacean_client::database::lock;
 use crustacean_core::error::ErrorCode;
 use libloading::Library;
 
 use crate::{
+    convert::lock,
     errors::{ALL_EXTERNAL_CLIENTS_FAILED, FILE_NOT_FOUND, NO_EXTERNAL_CLIENT_PROVIDED, checked},
     options::EXTERNAL_CLIENT,
 };
@@ -149,6 +149,14 @@ impl Clients {
             checked(find::<Command>(&library, "fdb_setup_network")?())?;
         }
         Ok(library)
+    }
+}
+
+pub fn unused() -> Vec<PathBuf> {
+    let clients = lock(&CLIENTS);
+    match clients.local {
+        LocalClient::Enabled => clients.libraries.clone(),
+        LocalClient::Disabled => Vec::new(),
     }
 }
 

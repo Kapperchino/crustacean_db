@@ -60,3 +60,18 @@
  Future<Void> ConfigBroadcaster::getError() const {
  	return impl->getError();
  }
+@@ -760,6 +790,7 @@
+ 	impl->compact(compactionVersion);
+ }
+ 
++#ifndef CRUSTACEAN
+ ACTOR static Future<Void> lockConfigNodesImpl(ServerCoordinators coordinators) {
+ 	if (coordinators.configServers.empty()) {
+ 		return Void();
+@@ -787,3 +818,6 @@
+ Future<Void> ConfigBroadcaster::lockConfigNodes(ServerCoordinators coordinators) {
+ 	return lockConfigNodesImpl(coordinators);
+ }
++#else
++#include "CrustaceanConfigLock.h"
++#endif

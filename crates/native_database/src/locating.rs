@@ -24,8 +24,9 @@ use crate::{
     atlas::Keepers,
     database::NativeDatabase,
     knobs::SHARDS_PER_KEY,
-    message::{NO_SPAN, NOBODY},
+    message::NO_SPAN,
     proxies::{Generation, commit},
+    tenant::Domain,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -47,6 +48,7 @@ pub struct Bearing {
     pub channel: u32,
     pub version: Version,
     pub generation: Generation,
+    pub domain: Domain,
 }
 
 struct Desk {
@@ -92,7 +94,10 @@ impl Search {
         &self,
     ) -> impl Fn(crustacean_wire::reply::ReplyPromise<KeyLocationsReply>) -> KeyLocationsRequest + 'static
     {
-        let version = self.0.bearing.version;
+        let Bearing {
+            version, domain, ..
+        } = self.0.bearing;
+        let tenant = domain.info();
         let (begin, end, limit, reverse) = match &self.0.sought {
             Sought::Key { key, side } => (
                 key.clone(),
@@ -117,7 +122,7 @@ impl Search {
             reverse,
             reply,
             span: NO_SPAN,
-            tenant: NOBODY,
+            tenant: tenant.clone(),
             minimum_tenant_version: version,
         }
     }
@@ -182,7 +187,10 @@ impl Locating for Search {
         let (begin, end) = (shard.range.begin(), shard.range.end());
         let atlas = self.0.database.atlas();
         let place = atlas.learn(begin, end, &shard.servers);
-        let (begin, end) = self.0.sought.clipped(begin.clone(), end.clone());
+        let domain = self.0.bearing.domain;
+        let begin = domain.first_within(begin.clone());
+        let end = domain.end_within(end.clone());
+        let (begin, end) = self.0.sought.clipped(begin, end);
         self.0
             .found
             .borrow_mut()
@@ -218,6 +226,14 @@ async fn asked(
     Ok(search.0.found.take())
 }
 
+fn relative(domain: Domain, located: Located<Keepers>) -> Located<Keepers> {
+    Located {
+        begin: domain.first_within(located.begin),
+        end: domain.end_within(located.end),
+        place: located.place,
+    }
+}
+
 pub async fn keepers_of_key(
     database: &NativeDatabase,
     key: &Bytes,
@@ -225,15 +241,16 @@ pub async fn keepers_of_key(
     bearing: Bearing,
 ) -> Result<Located<Keepers>, Fault> {
     let atlas = database.atlas();
-    let known = atlas.find(key, side).filter(|known| {
+    let inside = bearing.domain.key(key);
+    let known = atlas.find(&inside, side).filter(|known| {
         let is_stale = atlas.wants_refresh(&known.place, bearing.channel);
         if is_stale {
-            atlas.forget(key, side);
+            atlas.forget(&inside, side);
         }
         !is_stale
     });
     match known {
-        Some(known) => Ok(known),
+        Some(known) => Ok(relative(bearing.domain, known)),
         None => {
             let key = key.clone();
             let found = asked(database, Sought::Key { key, side }, bearing).await?;
@@ -252,8 +269,9 @@ pub async fn keepers_of_range(
     bearing: Bearing,
 ) -> Result<Vec<Located<Keepers>>, Fault> {
     let atlas = database.atlas();
+    let (first, last) = (bearing.domain.key(begin), bearing.domain.key(end));
     let known = atlas
-        .between(begin, end, direction, limit)
+        .between(&first, &last, direction, limit)
         .filter(|known| !known.is_empty())
         .filter(|known| {
             let stale = known
@@ -266,7 +284,10 @@ pub async fn keepers_of_range(
             stale.is_empty()
         });
     match known {
-        Some(known) => Ok(known),
+        Some(known) => {
+            let known = known.into_iter();
+            Ok(known.map(|known| relative(bearing.domain, known)).collect())
+        }
         None => {
             let sought = Sought::Range {
                 begin: begin.clone(),

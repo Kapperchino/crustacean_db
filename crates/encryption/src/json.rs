@@ -130,6 +130,16 @@ impl Json {
         )
     }
 
+    pub fn sorted(self) -> Self {
+        match self {
+            Self::Object(mut members) => {
+                members.sort_by(|left, right| left.name.cmp(&right.name));
+                Self::Object(members)
+            }
+            other => other,
+        }
+    }
+
     pub fn with(self, name: &str, value: Option<Self>) -> Self {
         match (self, value) {
             (Self::Object(mut members), Some(value)) => {

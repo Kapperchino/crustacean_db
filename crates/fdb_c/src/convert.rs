@@ -1,12 +1,23 @@
-use std::ffi::{CStr, c_char, c_int};
+use std::{
+    ffi::{CStr, c_char, c_int},
+    sync::{Mutex, MutexGuard, PoisonError},
+};
 
 use bytes::Bytes;
-use crustacean_client::attempt::Isolation;
 use crustacean_core::{
     error::ErrorCode,
     protocol::Direction,
     selector::{Anchor, KeySelector},
 };
+use crustacean_read_your_writes::ledger::Isolation;
+
+pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+pub unsafe fn optional(data: *const u8, len: c_int) -> Option<Bytes> {
+    (!data.is_null()).then(|| unsafe { bytes(data, len) })
+}
 
 pub unsafe fn bytes(data: *const u8, len: c_int) -> Bytes {
     match (data.is_null(), usize::try_from(len)) {

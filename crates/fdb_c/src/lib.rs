@@ -11,6 +11,7 @@ pub mod future;
 pub mod granules;
 pub mod network;
 pub mod options;
+pub mod seats;
 pub mod tenant;
 pub mod trace;
 pub mod transaction;

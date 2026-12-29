@@ -87,6 +87,7 @@ impl Registrant for Registration {
 
     fn prepare(&self, coordinator: usize) {
         self.0.coordinator.set(coordinator);
+        self.0.record.consult(self.0.order[coordinator]);
         self.0.stored.take();
         self.0.issues.take();
     }

@@ -5,7 +5,12 @@ use std::{
     fs::File,
     io::Write,
     process::Command,
-    time::{Duration, Instant},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread::{self, JoinHandle},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use town::{Event, Program, Town, eventually};
@@ -39,9 +44,62 @@ impl Course {
         self.0.iter().map(|event| number(event, name)).sum()
     }
 
+    fn rate(&self, name: &str) -> f64 {
+        self.sum(name) / self.sum("Elapsed")
+    }
+
     fn megabits(&self, name: &str) -> f64 {
         let sent = |event: &Event| number(event, name) * number(event, "Elapsed");
         self.0.iter().map(sent).sum()
+    }
+}
+
+struct Sampler {
+    samples: Arc<Mutex<Vec<(f64, Loopback)>>>,
+    stage: Arc<AtomicBool>,
+    thread: JoinHandle<()>,
+}
+
+impl Sampler {
+    fn start() -> Self {
+        let samples: Arc<Mutex<Vec<(f64, Loopback)>>> = Arc::default();
+        let stage = Arc::new(AtomicBool::new(true));
+        let (shared, running) = (samples.clone(), stage.clone());
+        let thread = thread::spawn(move || {
+            while running.load(Ordering::Relaxed) {
+                let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+                let sample = (now.as_secs_f64(), Loopback::so_far());
+                shared.lock().unwrap().push(sample);
+                thread::sleep(Duration::from_millis(100));
+            }
+        });
+        Self {
+            samples,
+            stage,
+            thread,
+        }
+    }
+
+    fn finish(self) -> Vec<(f64, Loopback)> {
+        self.stage.store(false, Ordering::Relaxed);
+        self.thread.join().unwrap();
+        self.samples.lock().unwrap().clone()
+    }
+}
+
+fn traffic_during(samples: &[(f64, Loopback)], course: &Course) -> Loopback {
+    let nearest = |time: f64| {
+        let distance = |sample: &&(f64, Loopback)| (sample.0 - time).abs();
+        let samples = samples.iter();
+        let nearest = samples.min_by(|left, right| distance(left).total_cmp(&distance(right)));
+        nearest.unwrap().1
+    };
+    let (first, last) = (course.0.first().unwrap(), course.0.last().unwrap());
+    let begin = nearest(number(first, "Time") - number(first, "Elapsed"));
+    let end = nearest(number(last, "Time"));
+    Loopback {
+        packets: end.packets - begin.packets,
+        bytes: end.bytes - begin.bytes,
     }
 }
 
@@ -102,11 +160,11 @@ impl Loopback {
 #[ignore = "needs an original fdbserver and fdbcli"]
 fn a_native_process_measures_what_an_original_one_measures() {
     let mut town = Town::found(&["unset"]);
+    let sampler = Sampler::start();
     let members = [
         town.join(Program::Original, "router"),
         town.join(Program::Native, "router"),
     ];
-    let before = Loopback::so_far();
     disturb(&town);
     let courses = |kind| members.map(|member| Course::of(&town, member, kind));
     eventually(20, "some intervals", || {
@@ -114,6 +172,7 @@ fn a_native_process_measures_what_an_original_one_measures() {
         (measured.iter().all(|course| course.0.len() > 3)).then_some(())
     });
 
+    let samples = sampler.finish();
     let [original, native] = courses(MACHINE);
     assert_eq!(names(&original.0[0]), names(&native.0[0]));
     let machine = [
@@ -125,35 +184,38 @@ fn a_native_process_measures_what_an_original_one_measures() {
         ),
         close(
             "CPUSeconds",
-            original.sum("CPUSeconds"),
-            native.sum("CPUSeconds"),
+            original.rate("CPUSeconds"),
+            native.rate("CPUSeconds"),
             0.35,
         ),
         close(
-            "AvailableMemory",
-            original.sum("AvailableMemory") / original.0.len() as f64,
-            native.sum("AvailableMemory") / native.0.len() as f64,
-            0.5,
+            "CommittedMemory",
+            original.last("CommittedMemory"),
+            native.last("CommittedMemory"),
+            0.03,
         ),
     ];
     assert_eq!(machine, [true; 3]);
-    let traffic = Loopback::so_far();
-    let megabits = (traffic.bytes - before.bytes) * 8e-6;
-    let packets = traffic.packets - before.packets;
+    let available = |course: &Course| course.sum("AvailableMemory") / course.0.len() as f64;
+    let distance = (available(&original) - available(&native)).abs();
+    println!("AvailableMemory differs by {distance}");
+    assert!(distance < 0.03 * original.last("TotalMemory"));
+    let traffic = traffic_during(&samples, &native);
+    let (megabits, packets) = (traffic.bytes * 8e-6, traffic.packets);
     let loopback = [
         close(
             "MbpsSent (netstat)",
             megabits,
             native.megabits("MbpsSent"),
-            0.3,
+            0.1,
         ),
         close(
             "MbpsReceived (netstat)",
             megabits,
             native.megabits("MbpsReceived"),
-            0.3,
+            0.1,
         ),
-        close("OutSegs (netstat)", packets, native.sum("OutSegs"), 0.3),
+        close("OutSegs (netstat)", packets, native.sum("OutSegs"), 0.1),
     ];
     println!(
         "the original says {} for MbpsSent",
@@ -196,20 +258,20 @@ fn a_native_process_measures_what_an_original_one_measures() {
         ),
         close(
             "DiskWrites",
-            original.sum("DiskWrites"),
-            native.sum("DiskWrites"),
+            original.rate("DiskWrites"),
+            native.rate("DiskWrites"),
             0.4,
         ),
         close(
             "DiskWriteSeconds",
-            original.sum("DiskWriteSeconds"),
-            native.sum("DiskWriteSeconds"),
+            original.rate("DiskWriteSeconds"),
+            native.rate("DiskWriteSeconds"),
             0.4,
         ),
         close(
             "DiskIdleSeconds",
-            original.sum("DiskIdleSeconds"),
-            native.sum("DiskIdleSeconds"),
+            original.rate("DiskIdleSeconds"),
+            native.rate("DiskIdleSeconds"),
             0.4,
         ),
     ];

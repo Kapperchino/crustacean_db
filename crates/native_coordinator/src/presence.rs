@@ -154,9 +154,9 @@ impl Desk for Introduction {
                 broadcasts: dossier.broadcasts.clone(),
                 cluster: None,
             };
-            match controller.attempt(0, request).await {
+            match controller.insist(0, request).await {
                 Ok(reply) => {
-                    dossier.reply.replace(Some(reply));
+                    dossier.reply.replace(Some(reply.answer));
                     Ok(())
                 }
                 Err(_) => pending().await,

@@ -9,6 +9,14 @@ struct CrustaceanTreeRoot {
 	uint32_t height;
 	CrustaceanTreeIds ids;
 };
+struct CrustaceanTreeHeader {
+	uint32_t format, mode, encoding;
+};
+struct CrustaceanTreeWishes {
+	uint32_t mode, encoding;
+	int32_t isAuthenticated, isSimulated, isRestarted;
+	uint64_t seed;
+};
 struct CrustaceanTreeRetired {
 	int64_t version;
 	uint32_t height;
@@ -78,12 +86,81 @@ extern "C" {
 CrustaceanOperation* crustacean_tree_pager_recover(VersionedBTree* tree) {
 	return toOperation(guarded([&] { return tree->m_pager->init(); }));
 }
-CrustaceanOutcome crustacean_tree_pager_restore(VersionedBTree* tree, CrustaceanTreeRoot* root) {
+CrustaceanOutcome crustacean_tree_pager_header(VersionedBTree* tree, CrustaceanTreeHeader* header) {
 	return crustaceanTreeAttempt([&] {
-		bool isStored = tree->restore();
-		*root = { tree->m_header.height, toCrustacean(tree->m_header.root) };
+		const Value record = tree->m_pager->getCommitRecord();
+		const bool isStored = record.size() != 0;
+		if (isStored) {
+			tree->m_header = ObjectReader::fromStringRef<VersionedBTree::BTreeCommitHeader>(record, Unversioned());
+			*header = { tree->m_header.formatVersion, tree->m_header.encryptionMode.mode, tree->m_header.encodingType };
+		}
 		return isStored;
 	});
+}
+void crustacean_tree_pager_wishes(const VersionedBTree* tree, CrustaceanTreeWishes* wishes) {
+	const bool isSimulated = g_network->isSimulated();
+	*wishes = { tree->m_expectedEncryptionMode.present() ? tree->m_expectedEncryptionMode.get().mode
+		                                                 : uint32_t(EncryptionAtRestMode::END),
+		        tree->m_encodingType,
+		        FLOW_KNOBS->ENCRYPT_HEADER_AUTH_TOKEN_ENABLED,
+		        isSimulated,
+		        isSimulated && g_simulator->restarted,
+		        tree->m_logID.hash() };
+}
+void crustacean_tree_pager_announce(VersionedBTree* tree, uint32_t mode) {
+	tree->m_encryptionMode.send(EncryptionAtRestMode::Mode(mode));
+}
+void crustacean_tree_pager_report_format(const VersionedBTree* tree) {
+	TraceEvent(SevWarn, "RedwoodBTreeVersionUnsupported")
+	    .error(unsupported_format_version())
+	    .detail("Version", tree->m_header.formatVersion)
+	    .detail("ExpectedVersion", VersionedBTree::BTreeCommitHeader::FORMAT_VERSION);
+}
+void crustacean_tree_pager_report_mode(const VersionedBTree* tree) {
+	TraceEvent(SevWarnAlways, "RedwoodBTreeEncryptionModeMismatched")
+	    .detail("InstanceName", tree->m_pager->getName())
+	    .detail("ExpectedEncryptionMode", tree->m_expectedEncryptionMode)
+	    .detail("StoredEncryptionMode", tree->m_header.encryptionMode);
+}
+void crustacean_tree_pager_report_encoding(const VersionedBTree* tree) {
+	TraceEvent(SevWarn, "RedwoodBTreeUnexpectedEncodingType")
+	    .detail("InstanceName", tree->m_pager->getName())
+	    .detail("UsingEncodingType", tree->m_encodingType)
+	    .detail("ExistingEncodingType", tree->m_header.encodingType);
+}
+void crustacean_tree_pager_report_unfit(const VersionedBTree* tree, EncodingType required, EncodingType actual) {
+	const bool isStored = tree->m_pager->getCommitRecord().size() != 0;
+	const EncryptionAtRestMode mode = isStored ? tree->m_header.encryptionMode : tree->m_expectedEncryptionMode.get();
+	TraceEvent(SevWarnAlways, "RedwoodBTreeMismatchEncryptionModeAndEncodingType")
+	    .detail("InstanceName", tree->m_pager->getName())
+	    .detail("Event", isStored ? "ExistingBTree" : "NewBTree")
+	    .detail("EncryptionMode", mode)
+	    .detail("ExpectedEncodingType", required)
+	    .detail("ActualEncodingType", actual);
+}
+CrustaceanOutcome crustacean_tree_pager_adopt(VersionedBTree* tree, uint32_t mode, EncodingType encoding) {
+	return crustaceanTreeAttempt([&] {
+		tree->m_expectedEncryptionMode = EncryptionAtRestMode(EncryptionAtRestMode::Mode(mode));
+		tree->m_encodingType = encoding;
+		tree->initEncryptionKeyProvider();
+		tree->m_enforceEncodingType = isEncodingTypeEncrypted(encoding);
+		return 0;
+	});
+}
+void crustacean_tree_pager_begin(VersionedBTree* tree) {
+	tree->m_header.formatVersion = VersionedBTree::BTreeCommitHeader::FORMAT_VERSION;
+	tree->m_header.encodingType = tree->m_encodingType;
+	tree->m_header.height = 1;
+	tree->m_header.encryptionMode = tree->m_expectedEncryptionMode.get();
+}
+CrustaceanOutcome crustacean_tree_pager_resume(VersionedBTree* tree) {
+	return crustaceanTreeAttempt([&] {
+		tree->m_lazyClearQueue.recover(tree->m_pager, tree->m_header.lazyDeleteQueue, "LazyClearQueueRecovered");
+		return 0;
+	});
+}
+void crustacean_tree_pager_root(VersionedBTree* tree, CrustaceanTreeRoot* root) {
+	*root = { tree->m_header.height, toCrustacean(tree->m_header.root) };
 }
 CrustaceanOutcome crustacean_tree_pager_start_backlog(VersionedBTree* tree, LogicalPageID page) {
 	return crustaceanTreeAttempt([&] {

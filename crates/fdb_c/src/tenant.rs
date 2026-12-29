@@ -1,51 +1,76 @@
-use std::{ffi::c_int, sync::Arc};
+use std::{ffi::c_int, rc::Rc};
 
-use crustacean_client::{database::Database, tenant::Tenant, transaction::Transaction};
+use bytes::Bytes;
+use crustacean_backup::database::Dialect;
+use crustacean_core::error::ErrorCode;
+use crustacean_native_database::{tenant::NativeTenant, transaction::NativeTransaction};
+use crustacean_runtime::fault::Fault;
+use futures::FutureExt;
 
 use crate::{
     convert::bytes,
+    database::{FdbDatabase, Hall},
     future::{FdbFuture, Value, launch},
+    seats::Remote,
+    transaction::{FdbTransaction, Table},
 };
 
-pub struct FdbTenant {
-    database: Database,
-    tenant: Arc<Tenant>,
+pub struct FdbTenant(Remote<Booth>);
+
+pub struct Booth(Result<NativeTenant, Fault>);
+
+impl Booth {
+    fn open(hall: Option<Rc<Hall>>, name: Bytes) -> Self {
+        let missing = Fault::genuine(ErrorCode::OPERATION_CANCELLED);
+        let hall = hall.ok_or(missing);
+        let database = hall.and_then(|hall| hall.admitted().cloned());
+        Self(database.map(|database| NativeTenant::open(&database, name)))
+    }
+
+    fn table(&self) -> Table {
+        let Self(tenant) = self;
+        Table::from(tenant.as_ref().map_err(|fault| *fault).map(|tenant| {
+            let dialect = Dialect::ReadsItsWrites;
+            NativeTransaction::begin_in(tenant.database(), dialect, Some(tenant.clone()))
+        }))
+    }
 }
 
 pub unsafe extern "C" fn fdb_database_open_tenant(
-    database: *mut Database,
+    database: *mut FdbDatabase,
     name: *const u8,
     len: c_int,
     out: *mut *mut FdbTenant,
 ) -> c_int {
     unsafe {
-        *out = Box::into_raw(Box::new(FdbTenant {
-            database: (*database).clone(),
-            tenant: Arc::new(Tenant::new(bytes(name, len))),
-        }));
+        let (FdbDatabase(hall), name) = ((*database).clone(), bytes(name, len));
+        let booth = Remote::seat(move || Booth::open(hall.here(), name));
+        *out = Box::into_raw(Box::new(FdbTenant(booth)));
     }
     0
 }
 
 pub unsafe extern "C" fn fdb_tenant_destroy(tenant: *mut FdbTenant) {
-    match tenant.is_null() {
-        true => (),
-        false => drop(unsafe { Box::from_raw(tenant) }),
+    if !tenant.is_null() {
+        drop(unsafe { Box::from_raw(tenant) });
     }
 }
 
 pub unsafe extern "C" fn fdb_tenant_create_transaction(
     tenant: *mut FdbTenant,
-    out: *mut *mut Transaction,
+    out: *mut *mut FdbTransaction,
 ) -> c_int {
-    let tenant = unsafe { &*tenant };
-    let transaction = tenant.database.tenant_transaction(tenant.tenant.clone());
+    let FdbTenant(booth) = unsafe { &*tenant };
+    let booth = booth.clone();
+    let transaction = FdbTransaction::with(move || booth.here().map(|booth| booth.table()));
     unsafe { *out = Box::into_raw(Box::new(transaction)) };
     0
 }
 
 pub unsafe extern "C" fn fdb_tenant_get_id(tenant: *mut FdbTenant) -> *mut FdbFuture {
-    let tenant = unsafe { &*tenant };
-    let (database, tenant) = (tenant.database.clone(), tenant.tenant.clone());
-    launch(async move { tenant.id(&database).await.map(|id| Value::Int64(id.0)) })
+    let FdbTenant(booth) = unsafe { &*tenant };
+    launch(booth, |Booth(tenant)| {
+        let tenant = tenant.clone();
+        async move { tenant?.id().await.map(Value::Int64) }.boxed_local()
+    })
 }

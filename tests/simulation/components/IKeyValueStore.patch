@@ -1,0 +1,17 @@
+--- x/fdbserver/IKeyValueStore.actor.cpp
++++ x/fdbserver/IKeyValueStore.actor.cpp
+@@ -69,6 +69,7 @@
+ 	UNREACHABLE(); // FIXME: is this right?
+ }
+ 
++#ifndef CRUSTACEAN
+ ACTOR static Future<Void> replaceRange_impl(IKeyValueStore* self,
+                                             KeyRange range,
+                                             Standalone<VectorRef<KeyValueRef>> data) {
+@@ -93,3 +94,6 @@
+ Future<Void> IKeyValueStore::replaceRange(KeyRange range, Standalone<VectorRef<KeyValueRef>> data) {
+ 	return replaceRange_impl(this, range, data);
+ }
++#else
++#include "CrustaceanRangeReplacement.h"
++#endif

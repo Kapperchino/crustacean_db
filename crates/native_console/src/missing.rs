@@ -5,22 +5,7 @@ use futures::{FutureExt, future::ready};
 
 pub const MISSING: Fault = Fault::genuine(ErrorCode::UNSUPPORTED_OPERATION);
 
-const COMMANDS: [&[u8]; 14] = [
-    b"blobkey",
-    b"blobrange",
-    b"blobrestore",
-    b"changefeed",
-    b"configuretenant",
-    b"createtenant",
-    b"deletetenant",
-    b"gettenant",
-    b"listtenants",
-    b"metacluster",
-    b"renametenant",
-    b"tenant",
-    b"tenantgroup",
-    b"usetenant",
-];
+const COMMANDS: [&[u8]; 4] = [b"blobkey", b"blobrange", b"blobrestore", b"changefeed"];
 
 pub fn availability(command: &[u8]) -> Availability {
     match COMMANDS.contains(&command) {

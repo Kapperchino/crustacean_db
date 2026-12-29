@@ -1,11 +1,10 @@
 use std::ffi::{c_char, c_int};
 
-use crustacean_client::database::Database;
 use crustacean_core::error::ErrorCode;
 
 use crate::{
     convert::{bytes, text},
-    database::{Location, open},
+    database::{FdbDatabase, Location, open},
     errors::INVALID_DATABASE_NAME,
     future::{FdbFuture, Value, ready},
 };
@@ -60,7 +59,7 @@ pub unsafe extern "C" fn fdb_future_get_cluster(
 
 pub unsafe extern "C" fn fdb_future_get_database(
     future: *mut FdbFuture,
-    out: *mut *mut Database,
+    out: *mut *mut FdbDatabase,
 ) -> c_int {
     unsafe { &*future }.inspect(|value| match value {
         Value::Database(database) => {

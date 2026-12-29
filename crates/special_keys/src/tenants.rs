@@ -115,14 +115,14 @@ fn text(written: impl Into<Vec<u8>>) -> Json {
     Json::Text(written.into())
 }
 
-fn binary(contents: &[u8]) -> Json {
+pub fn binary(contents: &[u8]) -> Json {
     Json::object([
         ("base64", text(encoded(contents))),
         ("printable", text(printable(contents))),
     ])
 }
 
-fn described(tenant: &TenantEntry) -> Vec<u8> {
+pub fn portrait(tenant: &TenantEntry) -> Json {
     let holder = tenant.holder;
     let holder = holder.map(|holder| text(format!("{:016x}{:016x}", holder.first, holder.second)));
     let latch = match tenant.latch {
@@ -136,7 +136,6 @@ fn described(tenant: &TenantEntry) -> Vec<u8> {
         .with("name", Some(binary(&tenant.name)))
         .with("prefix", Some(binary(&tenant.prefix())))
         .with("tenant_group", tenant.group.as_deref().map(binary))
-        .to_bytes()
 }
 
 pub async fn read<X: Deed>(
@@ -154,7 +153,7 @@ pub async fn read<X: Deed>(
             let tenants = Book::<X, Local>::of(&transaction).tenants(span).await?;
             let row = |tenant: &TenantEntry| Row {
                 key: [PLACE, MAP, &tenant.name].concat().into(),
-                value: described(tenant).into(),
+                value: portrait(tenant).to_bytes().into(),
             };
             Ok(tenants.iter().map(row).collect())
         }

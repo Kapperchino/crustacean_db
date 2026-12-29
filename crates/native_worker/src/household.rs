@@ -61,6 +61,7 @@ pub struct Household {
     pub logging_interval: Cell<f64>,
     pub worker: OnceCell<Uid>,
     pub tuning: Tuning,
+    pub busyness: Rc<Cell<f64>>,
 }
 
 fn identity(controller: &ControllerInterface) -> Uid {

@@ -23,6 +23,11 @@ pub struct RawAudit {
 }
 
 #[repr(C)]
+struct RawRival {
+    _opaque: [u8; 0],
+}
+
+#[repr(C)]
 struct RawHoldings {
     complete: Span,
     version: i64,
@@ -131,11 +136,16 @@ unsafe extern "C-unwind" {
     ) -> Outcome;
     fn crustacean_storage_replica_audit_copy(audit: *mut RawAudit, index: usize) -> *mut RawRows;
     fn crustacean_storage_replica_audit_copy_bytes(audit: *mut RawAudit, index: usize) -> i64;
-    fn crustacean_storage_replica_audit_identify(audit: *mut RawAudit, server: usize);
+    fn crustacean_storage_replica_audit_identify(
+        audit: *mut RawAudit,
+        server: usize,
+    ) -> *mut RawRival;
+    fn crustacean_storage_replica_audit_dismiss(rival: *mut RawRival);
     fn crustacean_storage_replica_audit_report_nothing_to_compare(audit: *mut RawAudit);
     fn crustacean_storage_replica_audit_report_difference(
         audit: *mut RawAudit,
         server: usize,
+        rival: *const RawRival,
         row: usize,
         verdict: u32,
         claim: Span,
@@ -393,8 +403,20 @@ impl ShardDesk for FlowAudit {
     }
 }
 
+pub struct FlowRival {
+    raw: *mut RawRival,
+    server: usize,
+}
+
+impl Drop for FlowRival {
+    fn drop(&mut self) {
+        unsafe { crustacean_storage_replica_audit_dismiss(self.raw) };
+    }
+}
+
 impl ReplicaDesk for FlowAudit {
     type Copy = FlowRows;
+    type Rival = FlowRival;
 
     fn report_round(&self, rest: &KeyRange) {
         unsafe { crustacean_storage_replica_audit_report_round(self.raw(), Span::from(rest)) };
@@ -426,19 +448,23 @@ impl ReplicaDesk for FlowAudit {
         unsafe { crustacean_storage_replica_audit_copy_bytes(self.raw(), index) }
     }
 
-    fn identify(&self, server: usize) {
-        unsafe { crustacean_storage_replica_audit_identify(self.raw(), server) };
+    fn identify(&self, server: usize) -> FlowRival {
+        FlowRival {
+            raw: unsafe { crustacean_storage_replica_audit_identify(self.raw(), server) },
+            server,
+        }
     }
 
     fn report_nothing_to_compare(&self) {
         unsafe { crustacean_storage_replica_audit_report_nothing_to_compare(self.raw()) };
     }
 
-    fn report_difference(&self, server: usize, row: usize, verdict: Verdict, claim: &KeyRange) {
+    fn report_difference(&self, rival: &FlowRival, row: usize, verdict: Verdict, claim: &KeyRange) {
         unsafe {
             crustacean_storage_replica_audit_report_difference(
                 self.raw(),
-                server,
+                rival.server,
+                rival.raw,
                 row,
                 verdict as u32,
                 Span::from(claim),

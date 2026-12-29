@@ -1,133 +1,83 @@
 use std::{
-    ffi::OsStr,
-    fs::{self, File, OpenOptions},
-    io::{self, Write},
-    net::{IpAddr, Ipv4Addr, UdpSocket},
-    os::unix::ffi::OsStrExt,
-    path::{Path, PathBuf},
-    process,
+    cell::RefCell,
+    net::{Ipv4Addr, SocketAddr, UdpSocket},
+    path::PathBuf,
+    rc::Rc,
     sync::Mutex,
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 use bytes::Bytes;
-use crustacean_client::{cluster::ConnectionString, database::lock};
-use crustacean_core::error::ErrorCode;
+use crustacean_core::{
+    address::{Address, Ip, Origin},
+    error::ErrorCode,
+};
+use crustacean_event_log::{
+    format::Format,
+    log::{EventLog, Settings as LogSettings},
+};
+use crustacean_native_network::cluster::Cluster;
+use crustacean_reactor::journal::Journal;
+use crustacean_runtime::event::{Event, Severity};
 
-use crate::network;
+use crate::{convert::lock, network};
 
-const MAX_IDENTIFIER: usize = 50;
+const LONGEST_IDENTIFIER: usize = 50;
+const ROLL: usize = 10 << 20;
+const LIMIT: u64 = 100 << 20;
 
-static TRACE: Mutex<Trace> = Mutex::new(Trace::Idle(Settings::new()));
+static SETTINGS: Mutex<Settings> = Mutex::new(Settings::new());
 
-#[derive(Clone, Copy)]
-pub enum Format {
-    Xml,
-    Json,
-}
-
-impl TryFrom<&[u8]> for Format {
-    type Error = ErrorCode;
-
-    fn try_from(name: &[u8]) -> Result<Self, ErrorCode> {
-        match name {
-            b"xml" => Ok(Self::Xml),
-            b"json" => Ok(Self::Json),
-            _ => Err(ErrorCode::INVALID_OPTION_VALUE),
-        }
-    }
-}
-
-impl Format {
-    fn extension(self) -> &'static str {
-        match self {
-            Self::Xml => "xml",
-            Self::Json => "json",
-        }
-    }
-
-    fn header(self) -> &'static str {
-        match self {
-            Self::Xml => "<?xml version=\"1.0\"?>\n<Trace>\n",
-            Self::Json => "",
-        }
-    }
-
-    fn footer(self) -> &'static str {
-        match self {
-            Self::Xml => "</Trace>\n",
-            Self::Json => "",
-        }
-    }
-
-    fn event(self, fields: &[(&str, String)]) -> String {
-        match self {
-            Self::Xml => {
-                let attributes: String = fields
-                    .iter()
-                    .map(|(name, value)| format!("{name}=\"{}\" ", escape_xml(value)))
-                    .collect();
-                format!("<Event {attributes}/>\n")
-            }
-            Self::Json => {
-                let members: Vec<_> = fields
-                    .iter()
-                    .map(|(name, value)| format!("\"{name}\": \"{}\"", value.escape_default()))
-                    .collect();
-                format!("{{  {} }}\n", members.join(", "))
-            }
-        }
-    }
-}
-
-fn escape_xml(text: &str) -> String {
-    text.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('"', "&quot;")
-}
-
-pub struct Identifier(String);
-
-impl TryFrom<&[u8]> for Identifier {
-    type Error = ErrorCode;
-
-    fn try_from(name: &[u8]) -> Result<Self, ErrorCode> {
-        std::str::from_utf8(name)
-            .ok()
-            .filter(|name| name.len() <= MAX_IDENTIFIER)
-            .filter(|name| {
-                name.bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-            })
-            .map(|name| Self(name.to_owned()))
-            .ok_or(ErrorCode::INVALID_OPTION_VALUE)
-    }
-}
-
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Setting {
     Directory(Bytes),
     LogGroup(Bytes),
     Format(Format),
-    Identifier(Identifier),
+    Identifier(String),
     PartialSuffix(Bytes),
+    RollBytes(i64),
+    MostBytes(i64),
 }
 
+#[derive(Clone)]
 struct Settings {
     directory: Option<PathBuf>,
-    log_group: Option<String>,
+    group: Option<String>,
     format: Format,
-    identifier: Option<Identifier>,
+    identifier: Option<String>,
     partial_suffix: String,
+    roll_bytes: usize,
+    most_bytes: u64,
+}
+
+pub fn format(name: &[u8]) -> Result<Setting, ErrorCode> {
+    let name = String::from_utf8_lossy(name);
+    let format = name.parse().map(Setting::Format);
+    format.map_err(|_| ErrorCode::INVALID_OPTION_VALUE)
+}
+
+pub fn identifier(name: &[u8]) -> Result<Setting, ErrorCode> {
+    let is_plain = |byte: &u8| byte.is_ascii_alphanumeric() || *byte == b'_';
+    std::str::from_utf8(name)
+        .ok()
+        .filter(|name| name.len() <= LONGEST_IDENTIFIER && name.as_bytes().iter().all(is_plain))
+        .map(|name| Setting::Identifier(name.to_owned()))
+        .ok_or(ErrorCode::INVALID_OPTION_VALUE)
+}
+
+pub fn configure(setting: Setting) {
+    lock(&SETTINGS).apply(setting);
 }
 
 impl Settings {
     const fn new() -> Self {
         Self {
             directory: None,
-            log_group: None,
+            group: None,
             format: Format::Xml,
             identifier: None,
             partial_suffix: String::new(),
+            roll_bytes: ROLL,
+            most_bytes: LIMIT,
         }
     }
 
@@ -135,166 +85,106 @@ impl Settings {
         let text = |value: Bytes| String::from_utf8_lossy(&value).into_owned();
         match setting {
             Setting::Directory(path) => {
-                let named = PathBuf::from(OsStr::from_bytes(&path));
                 self.directory = Some(match path.is_empty() {
                     true => PathBuf::from("."),
-                    false => named,
+                    false => PathBuf::from(text(path)),
                 });
             }
-            Setting::LogGroup(name) => self.log_group = Some(text(name)),
+            Setting::LogGroup(name) => self.group = Some(text(name)),
             Setting::Format(format) => self.format = format,
-            Setting::Identifier(identifier) => self.identifier = Some(identifier),
+            Setting::Identifier(name) => self.identifier = Some(name).filter(|it| !it.is_empty()),
             Setting::PartialSuffix(suffix) => self.partial_suffix = text(suffix),
+            Setting::RollBytes(bytes) => self.roll_bytes = bytes as usize,
+            Setting::MostBytes(bytes) => self.most_bytes = bytes as u64,
         }
     }
 
-    fn open(&self, directory: &Path, address: IpAddr) -> io::Result<Log> {
-        let origin = self
-            .identifier
-            .as_ref()
-            .map(|identifier| identifier.0.clone())
-            .filter(|identifier| !identifier.is_empty())
-            .unwrap_or_else(|| process::id().to_string());
-        let process_name = format!("trace.{}.{origin}", address.to_string().replace(':', "_"));
-        self.finish_strays(directory, &process_name)?;
-        let started = now();
-        let unique = format!("{:06x}", started.subsec_nanos() & 0xff_ffff);
-        let finished = directory.join(format!(
-            "{process_name}.{}.{unique}.0.1.{}",
-            started.as_secs(),
-            self.format.extension()
-        ));
-        let partial = appended(&finished, &self.partial_suffix);
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&partial)?;
-        file.write_all(self.format.header().as_bytes())?;
-        Ok(Log {
-            file,
-            partial,
-            finished,
+    fn open(&self, address: Address) -> Option<EventLog> {
+        let directory = self.directory.clone()?;
+        let opened = EventLog::open(LogSettings {
+            directory,
+            base: "trace".to_owned(),
+            address: Some(address),
+            identifier: Some(
+                self.identifier
+                    .clone()
+                    .unwrap_or_else(|| std::process::id().to_string()),
+            ),
+            group: self.group.clone().unwrap_or_else(|| "default".to_owned()),
             format: self.format,
-            machine: format!("{address}:{}", process::id()),
-            log_group: self
-                .log_group
-                .clone()
-                .unwrap_or_else(|| "default".to_owned()),
-        })
-    }
-
-    fn finish_strays(&self, directory: &Path, process_name: &str) -> io::Result<()> {
-        fs::read_dir(directory)?
-            .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
-            .filter(|name| name.starts_with(process_name) && !self.partial_suffix.is_empty())
-            .try_for_each(|name| {
-                name.strip_suffix(&self.partial_suffix)
-                    .map_or(Ok(()), |finished| {
-                        fs::rename(directory.join(&name), directory.join(finished))
-                    })
-            })
+            least_severity: Severity::Info,
+            roll_bytes: self.roll_bytes,
+            most_bytes: self.most_bytes,
+            partial_suffix: self.partial_suffix.clone(),
+        });
+        opened
+            .inspect_err(|error| eprintln!("could not open the trace log: {error}"))
+            .ok()
     }
 }
 
-fn appended(path: &Path, suffix: &str) -> PathBuf {
-    let mut name = path.as_os_str().to_owned();
-    name.push(suffix);
-    PathBuf::from(name)
+fn reached_from(cluster: &Cluster) -> Option<SocketAddr> {
+    let coordinator = cluster.coordinators.first()?.to_string();
+    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+    socket.connect(coordinator.trim_end_matches(":tls")).ok()?;
+    socket.local_addr().ok()
 }
 
-fn now() -> std::time::Duration {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-}
-
-fn local_address(cluster: &ConnectionString) -> IpAddr {
-    UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))
-        .and_then(|socket| {
-            socket.connect(cluster.coordinator())?;
-            socket.local_addr()
-        })
-        .map_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED), |address| address.ip())
-}
-
-struct Log {
-    file: File,
-    partial: PathBuf,
-    finished: PathBuf,
-    format: Format,
-    machine: String,
-    log_group: String,
-}
-
-impl Log {
-    fn record(&mut self, name: &str, details: &[(&str, String)]) -> io::Result<()> {
-        let fields: Vec<_> = [
-            ("Severity", "10".to_owned()),
-            ("Time", format!("{:.6}", now().as_secs_f64())),
-            ("Type", name.to_owned()),
-            ("Machine", self.machine.clone()),
-        ]
-        .into_iter()
-        .chain(details.iter().cloned())
-        .chain([("LogGroup", self.log_group.clone())])
-        .collect();
-        self.file.write_all(self.format.event(&fields).as_bytes())
-    }
-
-    fn finish(mut self) -> io::Result<()> {
-        self.record("ClientStop", &[])?;
-        self.file.write_all(self.format.footer().as_bytes())?;
-        fs::rename(&self.partial, &self.finished)
+fn own_address(cluster: &Cluster) -> Address {
+    let ip = reached_from(cluster).map(|address| address.ip());
+    Address {
+        flags: 0,
+        ip: match ip {
+            Some(std::net::IpAddr::V4(ip)) => Ip::Four(ip.to_bits()),
+            Some(std::net::IpAddr::V6(ip)) => Ip::Six(ip.octets()),
+            None => Ip::Four(0),
+        },
+        port: 0,
+        origin: Origin::Literal,
     }
 }
 
-enum Trace {
-    Idle(Settings),
-    Writing(Log),
-    Finished,
-}
+#[derive(Clone, Default)]
+pub struct Diary(Rc<RefCell<Option<EventLog>>>);
 
-pub fn configure(setting: Result<Setting, ErrorCode>) -> Result<(), ErrorCode> {
-    setting.map(|setting| match &mut *lock(&TRACE) {
-        Trace::Idle(settings) => settings.apply(setting),
-        Trace::Writing(_) | Trace::Finished => (),
-    })
-}
-
-pub fn begin(cluster: &ConnectionString) {
-    let mut trace = lock(&TRACE);
-    let opened = match &*trace {
-        Trace::Idle(settings) => settings
-            .directory
-            .as_ref()
-            .map(|directory| settings.open(directory, local_address(cluster))),
-        Trace::Writing(_) | Trace::Finished => None,
-    };
-    match opened {
-        Some(Ok(mut log)) => {
-            let details = [
-                ("Version", "7.3.63".to_owned()),
-                ("PackageName", "crustacean".to_owned()),
-                ("ApiVersion", network::api_version().to_string()),
-            ];
-            report(log.record("ClientStart", &details));
-            *trace = Trace::Writing(log);
+impl Diary {
+    pub fn begin(&self, cluster: &Cluster) {
+        let is_open = self.0.borrow().is_some();
+        if !is_open {
+            let settings = lock(&SETTINGS).clone();
+            self.0.replace(settings.open(own_address(cluster)));
         }
-        Some(Err(error)) => {
-            report(Err(error));
-            *trace = Trace::Finished;
+    }
+
+    pub fn started(cluster: &Cluster) -> Event {
+        Event::info(c"ClientStart")
+            .detail(c"Version", "7.3.63")
+            .detail(c"PackageName", "7.3")
+            .detail(c"ApiVersion", i64::from(network::api_version()))
+            .detail(c"ConnectionString", cluster.to_string())
+    }
+
+    pub fn finish(&self) {
+        let log = self.0.take();
+        drop(log);
+    }
+}
+
+impl Journal for Diary {
+    fn notices(&self, severity: Severity) -> bool {
+        let log = self.0.borrow();
+        log.as_ref().is_some_and(|log| log.notices(severity))
+    }
+
+    fn write(&self, time: f64, event: Event) {
+        if let Some(log) = self.0.borrow().as_ref() {
+            log.write(time, event);
         }
-        None => (),
     }
-}
 
-pub fn finish() {
-    match std::mem::replace(&mut *lock(&TRACE), Trace::Finished) {
-        Trace::Writing(log) => report(log.finish()),
-        Trace::Idle(_) | Trace::Finished => (),
+    fn flush(&self, time: f64) {
+        if let Some(log) = self.0.borrow().as_ref() {
+            log.flush(time);
+        }
     }
-}
-
-fn report(outcome: io::Result<()>) {
-    let _ = outcome.inspect_err(|error| eprintln!("could not write the trace log: {error}"));
 }

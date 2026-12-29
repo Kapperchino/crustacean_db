@@ -24,7 +24,9 @@ use crustacean_wire::{
         proxy::{
             CommitId, GetReadVersionReply, GlobalConfigReply, HealthMetricsReply, KeyLocationsReply,
         },
-        storage::{GetKeyReply, GetKeyValuesReply, GetValueReply, WatchValueReply},
+        storage::{
+            GetKeyReply, GetKeyValuesReply, GetMappedKeyValuesReply, GetValueReply, WatchValueReply,
+        },
     },
     reply::{ReplyPromise, Request},
 };
@@ -65,7 +67,7 @@ macro_rules! penalized {
     };
 }
 
-penalized!(GetValueReply GetKeyReply GetKeyValuesReply);
+penalized!(GetValueReply GetKeyReply GetKeyValuesReply GetMappedKeyValuesReply);
 
 impl Weighed for GetReadVersionReply {
     fn weight(&self) -> Weight {

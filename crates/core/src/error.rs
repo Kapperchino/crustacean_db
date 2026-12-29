@@ -69,8 +69,10 @@ impl ErrorCode {
     pub const CHANGE_FEED_POPPED: Self = Self(1066);
     pub const BLOB_WORKER_FULL: Self = Self(1077);
     pub const REMOTE_KVS_CANCELLED: Self = Self(1067);
+    pub const UNEXPECTED_ENCODING_TYPE: Self = Self(1073);
     pub const GRV_PROXY_MEMORY_LIMIT_EXCEEDED: Self = Self(1078);
     pub const STORAGE_TOO_MANY_FEED_STREAMS: Self = Self(1080);
+    pub const STORAGE_ENGINE_NOT_INITIALIZED: Self = Self(1081);
     pub const BLOB_GRANULE_REQUEST_FAILED: Self = Self(1079);
     pub const UNKNOWN_STORAGE_ENGINE: Self = Self(1082);
     pub const DUPLICATE_SNAPSHOT_REQUEST: Self = Self(1083);
@@ -173,6 +175,7 @@ impl ErrorCode {
     pub const INVALID_TENANT_NAME: Self = Self(2134);
     pub const TENANT_PREFIX_ALLOCATOR_CONFLICT: Self = Self(2135);
     pub const TENANTS_DISABLED: Self = Self(2136);
+    pub const MANAGEMENT_CLUSTER_INVALID_ACCESS: Self = Self(2167);
     pub const ILLEGAL_TENANT_ACCESS: Self = Self(2138);
     pub const INVALID_TENANT_GROUP_NAME: Self = Self(2139);
     pub const INVALID_TENANT_CONFIGURATION: Self = Self(2140);
@@ -207,6 +210,7 @@ impl ErrorCode {
     pub const ENCRYPT_UPDATE_CIPHER: Self = Self(2705);
     pub const ENCRYPT_INVALID_ID: Self = Self(2706);
     pub const ENCRYPT_KEYS_FETCH_FAILED: Self = Self(2707);
+    pub const ENCRYPT_MODE_MISMATCH: Self = Self(2710);
     pub const ENCRYPT_KEY_CHECK_VALUE_MISMATCH: Self = Self(2711);
     pub const ENCRYPT_MAX_BASE_CIPHER_LEN: Self = Self(2712);
     pub const UNKNOWN_ERROR: Self = Self(4000);

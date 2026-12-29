@@ -1,0 +1,100 @@
+--- x/fdbserver/RemoteIKeyValueStore.actor.cpp
++++ x/fdbserver/RemoteIKeyValueStore.actor.cpp
+@@ -54,6 +54,7 @@
+ 	void invalidate() { kvStore = nullptr; }
+ };
+ 
++#ifndef CRUSTACEAN
+ ACTOR void sendCommitReply(IKVSCommitRequest commitReq, IKeyValueStore* kvStore, Future<Void> onClosed) {
+ 	try {
+ 		choose {
+@@ -235,6 +236,9 @@
+ 	    self, OpenKVStoreRequest(storeType, filename, logID, memoryLimit, checkChecksums, checkIntegrity));
+ 	return self;
+ }
++#else
++#include "CrustaceanRemoteStore.h"
++#endif
+ 
+ Future<Void> runFlowProcess(std::string const& name, Endpoint endpoint) {
+ 	TraceEvent(SevInfo, "RunFlowProcessStart").log();
+--- x/fdbserver/include/fdbserver/RemoteIKeyValueStore.actor.h
++++ x/fdbserver/include/fdbserver/RemoteIKeyValueStore.actor.h
+@@ -301,6 +301,10 @@
+ 	}
+ };
+ 
++#ifndef CRUSTACEAN
++#else
++Future<Void> runIKVS(OpenKVStoreRequest const& request, IKVSInterface const& interf);
++#endif
+ ACTOR Future<Void> runIKVS(OpenKVStoreRequest openReq, IKVSInterface ikvsInterface);
+ 
+ struct KeyValueStoreProcess : FlowProcess {
+@@ -325,6 +329,7 @@
+ 	StringRef name() const override { return _name; }
+ 	StringRef serializedInterface() const override { return serializedIf; }
+ 
++#ifndef CRUSTACEAN
+ 	ACTOR static Future<Void> _run(KeyValueStoreProcess* self) {
+ 		state ActorCollection actors(true);
+ 		TraceEvent("WaitingForOpenKVStoreRequest").log();
+@@ -349,6 +354,9 @@
+ 	}
+ 
+ 	Future<Void> run() override { return _run(this); }
++#else
++	Future<Void> run() override;
++#endif
+ 
+ 	static StringRef _name;
+ };
+@@ -367,8 +375,13 @@
+ 		return initialized;
+ 	}
+ 
++#ifndef CRUSTACEAN
+ 	Future<Void> getError() const override { return getErrorImpl(this, returnCode); }
+ 	Future<Void> onClosed() const override { return onCloseImpl(this); }
++#else
++	Future<Void> getError() const override;
++	Future<Void> onClosed() const override;
++#endif
+ 
+ 	void dispose() override {
+ 		TraceEvent(SevDebug, "RemoteIKVSDisposeRequest").backtrace();
+@@ -394,6 +407,7 @@
+ 		interf.clear.send(IKVSClearRequest{ range, ReplyPromise<Void>() });
+ 	}
+ 
++#ifndef CRUSTACEAN
+ 	Future<Void> commit(bool sequential = false) override {
+ 		Future<IKVSCommitReply> commitReply =
+ 		    interf.commit.getReply(IKVSCommitRequest{ sequential, ReplyPromise<IKVSCommitReply>() });
+@@ -403,6 +417,10 @@
+ 	Future<Optional<Value>> readValue(KeyRef key, Optional<ReadOptions> options = Optional<ReadOptions>()) override {
+ 		return readValueImpl(this, IKVSGetValueRequest{ key, options, ReplyPromise<Optional<Value>>() });
+ 	}
++#else
++	Future<Void> commit(bool sequential = false) override;
++	Future<Optional<Value>> readValue(KeyRef key, Optional<ReadOptions> options = Optional<ReadOptions>()) override;
++#endif
+ 
+ 	Future<Optional<Value>> readValuePrefix(KeyRef key,
+ 	                                        int maxLength,
+@@ -426,6 +444,7 @@
+ 		kvsProcess = ObjectReader::fromStringRef<RemoteKVSProcessInterface>(intf, IncludeVersion());
+ 	}
+ 
++#ifndef CRUSTACEAN
+ 	ACTOR static Future<Void> commitAndGetStorageBytes(RemoteIKeyValueStore* self,
+ 	                                                   Future<IKVSCommitReply> commitReplyFuture) {
+ 		IKVSCommitReply commitReply = wait(commitReplyFuture);
+@@ -490,6 +509,7 @@
+ 		}
+ 		return Void();
+ 	}
++#endif
+ 
+ 	Future<EncryptionAtRestMode> encryptionMode() override {
+ 		return EncryptionAtRestMode(EncryptionAtRestMode::DISABLED);

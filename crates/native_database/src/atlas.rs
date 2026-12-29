@@ -1,11 +1,12 @@
 use std::{
-    cell::RefCell,
-    collections::HashMap,
+    cell::{Cell, RefCell},
+    collections::{BTreeMap, HashMap},
     rc::{Rc, Weak},
 };
 
 use bytes::Bytes;
 use crustacean_balancing::team::{Distance, Freshness};
+use crustacean_core::address::Address;
 use crustacean_native_client::{
     chart::{Chart, Direction, Located, Order, Side},
     patience::{Absences, Health, Verdict},
@@ -26,11 +27,14 @@ pub mod channel {
     pub const VALUE: u32 = 0;
     pub const KEY: u32 = 1;
     pub const RANGE: u32 = 2;
+    pub const SHARD_STATE: u32 = 3;
     pub const METRICS: u32 = 4;
     pub const SPLIT_METRICS: u32 = 5;
     pub const STORAGE_METRICS: u32 = 6;
     pub const WATCH: u32 = 10;
     pub const HOT_RANGES: u32 = 11;
+    pub const SPLIT_RANGE: u32 = 12;
+    pub const MAPPED_RANGE: u32 = 14;
 }
 
 #[derive(Clone)]
@@ -44,7 +48,8 @@ impl PartialEq for Keepers {
 
 pub struct Atlas {
     network: NativeNetwork,
-    datacenter: Option<Bytes>,
+    datacenter: RefCell<Option<Bytes>>,
+    most: Cell<usize>,
     chart: RefCell<Chart<Keepers>>,
     servers: RefCell<HashMap<Uid, Weak<Interface>>>,
     absences: RefCell<Absences>,
@@ -54,11 +59,21 @@ impl Atlas {
     pub fn new(network: &NativeNetwork, datacenter: Option<Bytes>) -> Self {
         Self {
             network: network.clone(),
-            datacenter,
+            datacenter: RefCell::new(datacenter),
+            most: Cell::new(MOST_LOCATIONS),
             chart: RefCell::default(),
             servers: RefCell::default(),
             absences: RefCell::default(),
         }
+    }
+
+    pub fn limit(&self, most: usize) {
+        self.most.set(most);
+    }
+
+    pub fn relocate(&self, datacenter: Option<Bytes>) {
+        self.datacenter.replace(datacenter);
+        self.chart.take();
     }
 
     pub fn find(&self, key: &Bytes, side: Side) -> Option<Located<Keepers>> {
@@ -95,8 +110,18 @@ impl Atlas {
             })
     }
 
+    pub fn known_servers(&self) -> BTreeMap<Uid, Address> {
+        let servers = self.servers.borrow();
+        let known = servers.iter().filter_map(|(id, held)| {
+            let server = held.upgrade()?;
+            Some((*id, server.place().contact.primary))
+        });
+        known.collect()
+    }
+
     fn distance(&self, server: &StorageServerInterface) -> Distance {
-        let own = self.datacenter.as_ref();
+        let own = self.datacenter.borrow();
+        let own = own.as_ref();
         match own.is_some() && own == datacenter(&server.locality).as_ref() {
             true => Distance::SameDatacenter,
             false => Distance::Distant,
@@ -107,7 +132,7 @@ impl Atlas {
         let host = self.network.station();
         let mut chart = self.chart.borrow_mut();
         (0..EVICTIONS_PER_LOCATION).for_each(|_| {
-            if chart.len() > MOST_LOCATIONS {
+            if chart.len() > self.most.get() {
                 let evicted = host.between(0..chart.len() as i64);
                 chart.evict(evicted as usize);
             }

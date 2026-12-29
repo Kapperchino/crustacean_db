@@ -15,6 +15,18 @@ pub const NO_SPAN: SpanContext = SpanContext {
     flags: 0,
 };
 
+pub fn fresh_span() -> SpanContext {
+    SpanContext {
+        trace: Uid::random(),
+        span: fresh_token(),
+        flags: 0,
+    }
+}
+
+pub fn fresh_token() -> u64 {
+    Uid::random().first
+}
+
 pub const NOBODY: TenantInfo = TenantInfo {
     id: NO_TENANT,
     token: None,

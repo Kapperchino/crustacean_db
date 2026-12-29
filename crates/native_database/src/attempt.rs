@@ -15,25 +15,27 @@ use crustacean_core::{
     version::{Version, Versionstamp},
 };
 use crustacean_native_client::{
-    admission::Writer,
+    admission::{Addressing, Writer},
     chart::Direction as Heading,
+    cost::Tariff,
     departure::{Afterlife, Committing, Departure, Watches, commit},
     entrance::{
-        Anchor as Side, Answer, Bound, Caller, Claim, Extent, KeyErrand, OwnWrites, RangeErrand,
-        Scan, Sizes, Stage, Verdict,
+        Anchor as Side, Answer, Bound, Caller, Claim, Extent, Isolation as Regard, KeyErrand,
+        OwnWrites, RangeErrand, Scan, Sizes, Stage, Verdict,
     },
-    journey::{Outcome, Trip},
+    journey::{Opening, Outcome, Trip},
     lifetime::{
         self, Expectation, Reaction, Sighting, Watched as Observed, Written as Overwritten,
     },
     limits::{Amount, Limits as Bounds},
     race::{first, unless_interrupted},
     read_version::{Arrival, arrive},
+    throttle::Gate,
 };
 use crustacean_native_network::station::Native;
 use crustacean_read_your_writes::{
     change::Change,
-    conflicts::{Conflicts, Stretch, Tolerance, read_for_key},
+    conflicts::{Bounds as Asked, Conflicts, Stretch, Tolerance, read_for_key},
     ledger::{Isolation, Ledger, Outlook, Reading},
     page::{Page, Query, Rest},
     scan::Source,
@@ -42,13 +44,16 @@ use crustacean_read_your_writes::{
 };
 use crustacean_runtime::{
     fault::Fault,
-    host::{Hosted, Operation},
+    host::{Host, Hosted, Operation},
     promise::{Promise, Promised},
     shared::Shared,
     tasks::TaskId,
 };
 use crustacean_special_keys::draft::Change as Edit;
-use crustacean_wire::{domain::Flag, interface::proxy::MutationRecord};
+use crustacean_wire::{
+    domain::Flag,
+    interface::{common::SpanContext, proxy::MutationRecord, storage::Mapped},
+};
 use futures::{
     FutureExt,
     future::{ready, try_join_all},
@@ -57,11 +62,18 @@ use futures::{
 use crate::{
     database::NativeDatabase,
     drafts::Drafts,
-    knobs::{API_VERSION, LIMITS, REPLY_BYTES},
-    options::{Lock, Options, Reach, SpecialKeys},
+    harvest::{MappedPage, Plain, Through, bytes_of, page_of},
+    holdings::holders,
+    knobs::{LIMITS, REPLY_BYTES},
+    legacy,
+    listing::server_contact,
+    message::fresh_span,
+    options::{CommitGuard, Lock, Options, Port, Reach, SpecialKeys},
     order::{MUTATION_SIZE, Order, RANGE_SIZE},
     special::Sitting,
     submission::Submission,
+    surveying::{estimated_bytes, split_points},
+    tenant::{Domain, NativeTenant, domain_of},
     transaction::NativeTransaction,
     vantage::Vantage,
     versions::{Answer as Reply, CAUSAL_READ_RISKY},
@@ -69,7 +81,14 @@ use crate::{
 };
 
 const UNLIMITED: i32 = -1;
+const TARIFF: Tariff = Tariff {
+    page: 4_096,
+    writes_per_read: 4.0,
+    sample: 0,
+    partial_shard: 0,
+};
 const CANCELLED: Fault = Fault::genuine(ErrorCode::TRANSACTION_CANCELLED);
+const THROTTLED: Fault = Fault::genuine(ErrorCode::TAG_THROTTLED);
 const MISUSED: Fault = Fault::genuine(ErrorCode::USED_DURING_COMMIT);
 const NO_MODULE: Fault = Fault::genuine(ErrorCode::SPECIAL_KEYS_NO_MODULE_FOUND);
 
@@ -85,15 +104,18 @@ struct Sight {
     triggered: Promise<()>,
 }
 
-#[derive(Default)]
 struct Freight {
     options: RefCell<Options>,
     version: RefCell<Option<Shared<Version>>>,
     order: RefCell<Order>,
+    cost: Cell<i64>,
+    span: RefCell<SpanContext>,
+    held_back: Cell<f64>,
 }
 
 pub struct Attempt {
     database: NativeDatabase,
+    tenant: Option<NativeTenant>,
     dialect: Dialect,
     own_writes: Cell<OwnWrites>,
     snapshots: Cell<i32>,
@@ -107,6 +129,7 @@ pub struct Attempt {
     stamp: Promise<Bytes>,
     committed: Cell<Version>,
     conflicts: RefCell<Vec<KeyRange>>,
+    size: Cell<i64>,
     drafts: RefCell<Drafts>,
     refusal: RefCell<Option<Bytes>>,
 }
@@ -137,7 +160,12 @@ impl Arrival for Landing {
         .boxed_local()
     }
 
-    fn note(&self) {}
+    fn note(&self) {
+        let reply = self.reply.borrow();
+        let seconds = reply.iter().map(|reply| reply.tag_throttled_duration);
+        let held_back = &self.attempt.freight.held_back;
+        held_back.set(held_back.get() + seconds.sum::<f64>());
+    }
 
     fn is_locked_out(&self) -> bool {
         let reply = self.reply.borrow();
@@ -150,7 +178,10 @@ impl Arrival for Landing {
     }
 
     fn is_throttled(&self) -> bool {
-        false
+        let options = self.attempt.options();
+        let restraint = self.attempt.database.restraint();
+        let gate = restraint.after_reply(options.urgency, &options.tag_names(), self.now());
+        gate == Gate::Throttled
     }
 
     fn count_throttled(&self) {}
@@ -167,7 +198,10 @@ impl Origin {
         let trip = trip(query, direction);
         async move {
             let vantage = attempt.vantage().await?;
-            vantage.range(trip).await.map(Page::from)
+            let page = vantage.range(Plain, trip).await?.page();
+            let bytes = page.rows.iter().map(|row| row.key.len() + row.value.len());
+            attempt.count_read(bytes.sum());
+            Ok(page)
         }
         .boxed_local()
     }
@@ -176,7 +210,13 @@ impl Origin {
 impl Source for Origin {
     fn value(&self, key: &Bytes) -> Operation<Option<Bytes>> {
         let (attempt, key) = (self.0.clone(), key.clone());
-        async move { attempt.vantage().await?.value(key).await }.boxed_local()
+        async move {
+            let bytes = key.len();
+            let value = attempt.vantage().await?.value(key).await?;
+            attempt.count_read(bytes + value.as_ref().map_or(0, Bytes::len));
+            Ok(value)
+        }
+        .boxed_local()
     }
 
     fn forward(&self, query: &Query) -> Operation<Page> {
@@ -204,6 +244,20 @@ fn trip(query: &Query, direction: Direction) -> Trip {
     }
 }
 
+fn within(page: Page, direction: Direction, last: &Bytes) -> Page {
+    let is_beyond = page.rows.last().is_some_and(|row| row.key >= *last);
+    match (direction, is_beyond) {
+        (Direction::Forward, true) => {
+            let rows = page.rows.iter().filter(|row| row.key < *last);
+            Page {
+                rows: rows.cloned().collect::<Vec<_>>().into(),
+                ..Page::default()
+            }
+        }
+        _ => page,
+    }
+}
+
 fn outcome(page: &Page) -> Outcome {
     let key = |row: Option<&Row>| row.map(|row| row.key.clone());
     Outcome {
@@ -216,6 +270,18 @@ fn outcome(page: &Page) -> Outcome {
         more: page.rest == Rest::More,
         from_start: page.extremes.begin,
         to_end: page.extremes.end,
+    }
+}
+
+fn scan(query: &Query) -> Scan<'_> {
+    Scan {
+        begin: bound(&query.begin),
+        end: bound(&query.end),
+        extent: Extent {
+            rows: query.limits.rows.unwrap_or(UNLIMITED),
+            least_rows: query.limits.least_rows,
+            bytes: query.limits.bytes.unwrap_or(UNLIMITED),
+        },
     }
 }
 
@@ -245,23 +311,38 @@ fn change_of(code: u32, key: &Bytes, operand: &Bytes) -> Result<Change, Fault> {
 }
 
 impl Attempt {
-    pub fn begin(database: &NativeDatabase, dialect: Dialect, options: Options) -> Rc<Self> {
+    pub fn begin(
+        database: &NativeDatabase,
+        dialect: Dialect,
+        tenant: Option<NativeTenant>,
+        options: Options,
+    ) -> Rc<Self> {
         let freight = Freight {
             options: RefCell::new(options),
-            ..Freight::default()
+            version: RefCell::default(),
+            order: RefCell::default(),
+            cost: Cell::default(),
+            span: RefCell::new(fresh_span()),
+            held_back: Cell::default(),
         };
-        Self::carrying(database, dialect, Rc::new(freight))
+        Self::carrying(database, dialect, tenant, Rc::new(freight))
     }
 
-    fn carrying(database: &NativeDatabase, dialect: Dialect, freight: Rc<Freight>) -> Rc<Self> {
+    fn carrying(
+        database: &NativeDatabase,
+        dialect: Dialect,
+        tenant: Option<NativeTenant>,
+        freight: Rc<Freight>,
+    ) -> Rc<Self> {
         Rc::new(Self {
             database: database.clone(),
+            tenant,
             own_writes: Cell::new(match dialect {
                 Dialect::Native => OwnWrites::Ignored,
                 Dialect::ReadsItsWrites => OwnWrites::Shown,
             }),
             dialect,
-            snapshots: Cell::new(1),
+            snapshots: Cell::new(database.conduct().snapshots()),
             freight,
             ledger: Rc::default(),
             committing: Cell::new(Stage::Open),
@@ -272,13 +353,23 @@ impl Attempt {
             stamp: Promise::default(),
             committed: Cell::new(Version::NONE),
             conflicts: RefCell::default(),
+            size: Cell::default(),
             drafts: RefCell::default(),
             refusal: RefCell::default(),
         })
     }
 
+    pub fn span(&self) -> SpanContext {
+        self.freight.span.borrow().clone()
+    }
+
+    pub fn trace_as(&self, span: SpanContext) {
+        self.freight.span.replace(span);
+    }
+
     pub fn beneath(&self) -> Rc<Self> {
-        Self::carrying(&self.database, Dialect::Native, self.freight.clone())
+        let (tenant, freight) = (self.tenant.clone(), self.freight.clone());
+        Self::carrying(&self.database, Dialect::Native, tenant, freight)
     }
 
     pub fn database(&self) -> &NativeDatabase {
@@ -341,17 +432,25 @@ impl Attempt {
         let mut held = self.freight.version.borrow_mut();
         let asked = held.get_or_insert_with(|| {
             let options = self.options();
-            let landing = Landing {
-                attempt: self.clone(),
-                answer: self.database.ask_version(options.terms().with(risks)),
-                lock: options.lock,
-                reply: Rc::default(),
-            };
-            Shared::launch(async move {
-                arrive(landing.clone()).await?;
-                let reply = landing.reply.take();
-                reply.map(|reply| reply.version).ok_or(Fault::INTERNAL)
-            })
+            let (tags, now) = (options.tag_names(), self.database.host().now());
+            let restraint = self.database.restraint();
+            match restraint.before_request(options.urgency, &tags, now) {
+                Gate::Throttled => Shared::launch(ready(Err(THROTTLED))),
+                Gate::Open => {
+                    let terms = options.terms().with(risks);
+                    let landing = Landing {
+                        attempt: self.clone(),
+                        answer: self.database.ask_version(terms, tags.clone()),
+                        lock: options.lock,
+                        reply: Rc::default(),
+                    };
+                    Shared::launch(async move {
+                        arrive(landing.clone()).await?;
+                        let reply = landing.reply.take();
+                        reply.map(|reply| reply.version).ok_or(Fault::INTERNAL)
+                    })
+                }
+            }
         });
         asked.clone()
     }
@@ -377,15 +476,32 @@ impl Attempt {
         known.and_then(Result::ok).unwrap_or_default()
     }
 
+    pub fn tenant(&self) -> Option<&NativeTenant> {
+        self.tenant.as_ref()
+    }
+
+    pub async fn domain(&self) -> Result<Domain, Fault> {
+        let addressing = self.options().addressing;
+        self.database.admit(self.tenant.as_ref(), addressing)?;
+        match addressing {
+            Addressing::Raw => Ok(Domain::Cluster),
+            Addressing::Plain => domain_of(self.tenant.as_ref()).await,
+        }
+    }
+
     async fn vantage(self: &Rc<Self>) -> Result<Vantage, Fault> {
         let version = self.version().promised().await?;
+        let domain = self.domain().await?;
+        self.database.validate(version)?;
         let options = self.options();
-        self.database.admit_without_tenant(options.addressing)?;
         Ok(Vantage {
             database: self.database.clone(),
             version,
+            tags: options.packed_read_tags(),
             options: options.read,
             generation: options.generation,
+            domain,
+            span: self.span(),
         })
     }
 
@@ -431,7 +547,7 @@ impl Attempt {
             own_writes: self.own_writes.get(),
             claim: options.next_claim,
             writer: Writer {
-                api_version: API_VERSION,
+                api_version: self.database.api_version(),
                 addressing: options.addressing,
                 first_forbidden_key: options.first_forbidden_key(),
                 limits: LIMITS,
@@ -439,7 +555,95 @@ impl Attempt {
             end_of_reads: options.end_of_reads(),
             sizes: SIZES,
         };
-        self.accepted(ask(&caller).answer)
+        let Verdict { answer, weight } = ask(&caller);
+        let accepted = self.accepted(answer)?;
+        self.size.set(self.size.get() + weight);
+        Ok(accepted)
+    }
+
+    fn call<T: Clone + 'static>(
+        self: &Rc<Self>,
+        judged: Result<Answer, Fault>,
+        work: impl Future<Output = Result<T, Fault>> + 'static,
+    ) -> Operation<T> {
+        match judged {
+            Err(fault) => ready(Err(fault)).boxed_local(),
+            Ok(_) => self.read(work),
+        }
+    }
+
+    pub fn addresses(self: &Rc<Self>, key: Bytes) -> Operation<Vec<String>> {
+        let (attempt, port) = (self.clone(), self.options().port);
+        let work = async move {
+            let version = attempt.version().promised().await?;
+            let key = attempt.domain().await?.key(&key);
+            let holders = holders(attempt.database.clone(), key, version).await?;
+            let address = |server| match (server_contact(server).primary, port) {
+                (address, Port::Included) => address.to_string(),
+                (address, Port::Omitted) => address.ip.to_string(),
+            };
+            Ok(holders.iter().map(address).collect())
+        };
+        self.call(self.judge(|caller| caller.call()), work)
+    }
+
+    pub fn estimated_bytes(self: &Rc<Self>, range: &KeyRange) -> Operation<i64> {
+        let (attempt, range) = (self.clone(), range.clone());
+        let work = async move {
+            let domain = attempt.domain().await?;
+            estimated_bytes(attempt.database.clone(), range, domain).await
+        };
+        self.call(self.judge(|caller| caller.call()), work)
+    }
+
+    pub fn split_points(
+        self: &Rc<Self>,
+        range: &KeyRange,
+        chunk_size: i64,
+    ) -> Operation<Vec<Bytes>> {
+        let (begin, end) = (range.begin(), range.end());
+        let judged = self.judge(|caller| caller.range(RangeErrand::Survey, begin, end));
+        let (attempt, range) = (self.clone(), range.clone());
+        let work = async move {
+            let domain = attempt.domain().await?;
+            split_points(attempt.database.clone(), range, chunk_size, domain).await
+        };
+        self.call(judged, work)
+    }
+
+    pub fn set_version(&self, version: Version) -> Result<(), Fault> {
+        match (self.has_version(), version > Version(0)) {
+            (true, _) => Err(Fault::genuine(ErrorCode::READ_VERSION_ALREADY_SET)),
+            (false, false) => Err(Fault::genuine(ErrorCode::VERSION_INVALID)),
+            (false, true) => {
+                self.start_at(version);
+                Ok(())
+            }
+        }
+    }
+
+    pub fn held_back(&self) -> f64 {
+        self.freight.held_back.get()
+    }
+
+    pub fn cost(&self) -> i64 {
+        self.freight.cost.get()
+    }
+
+    fn count_read(&self, bytes: usize) {
+        let cost = TARIFF.read(bytes as u64) as i64;
+        self.freight.cost.set(self.freight.cost.get() + cost);
+    }
+
+    fn count_write(&self, bytes: usize) {
+        let cost = TARIFF.write(bytes as u64) as i64;
+        self.freight.cost.set(self.freight.cost.get() + cost);
+    }
+
+    pub fn size(&self) -> i64 {
+        let read = self.ledger.take_read_size() as i64;
+        self.size.set(self.size.get() + read);
+        self.size.get()
     }
 
     fn accepted(self: &Rc<Self>, answer: Answer) -> Result<Answer, Fault> {
@@ -447,11 +651,15 @@ impl Attempt {
             Answer::Refused(code) | Answer::Impossible(code) => Err(Fault::genuine(code)),
             Answer::AlreadyReset => Err(self.interrupted().unwrap_or(CANCELLED)),
             Answer::UsedDuringCommit => {
-                self.interrupt(MISUSED);
+                if self.freight.options.borrow().guard == CommitGuard::Strict {
+                    self.interrupt(MISUSED);
+                }
                 Err(MISUSED)
             }
-            Answer::SpecialKeys if self.dialect == Dialect::ReadsItsWrites => {
-                Ok(Answer::SpecialKeys)
+            answer @ (Answer::SpecialKeys | Answer::Legacy(_))
+                if self.dialect == Dialect::ReadsItsWrites =>
+            {
+                Ok(answer)
             }
             Answer::SpecialKeys | Answer::Legacy(_) => Err(NO_MODULE),
             answer => Ok(answer),
@@ -525,6 +733,7 @@ impl Attempt {
             Err(fault) => ready(Err(fault)).boxed_local(),
             Ok(Answer::Proceed) => self.fetch(key, isolation),
             Ok(Answer::SpecialKeys) => Sitting::of(self).get(key),
+            Ok(Answer::Legacy(key)) => legacy::value(self.database.clone(), key).boxed_local(),
             Ok(_) => ready(Ok(None)).boxed_local(),
         }
     }
@@ -567,20 +776,12 @@ impl Attempt {
         direction: Direction,
         isolation: Isolation,
     ) -> Operation<Page> {
-        let extent = Extent {
-            rows: query.limits.rows.unwrap_or(UNLIMITED),
-            least_rows: query.limits.least_rows,
-            bytes: query.limits.bytes.unwrap_or(UNLIMITED),
-        };
-        let scan = Scan {
-            begin: bound(&query.begin),
-            end: bound(&query.end),
-            extent,
-        };
+        let scan = scan(&query);
         match self.judge(|caller| caller.scan(&scan)) {
             Err(fault) => ready(Err(fault)).boxed_local(),
             Ok(Answer::Proceed) => self.travel(query, direction, isolation),
             Ok(Answer::SpecialKeys) => Sitting::of(self).scan(&query, direction),
+            Ok(Answer::Legacy(_)) => legacy::workers(self.database.clone()).boxed_local(),
             Ok(_) => ready(Ok(Page::default())).boxed_local(),
         }
     }
@@ -596,16 +797,97 @@ impl Attempt {
             OwnWrites::Ignored => {
                 let attempt = self.clone();
                 self.read(async move {
+                    let query = attempt.bounded(query, direction, isolation).await?;
                     let page = Origin(attempt.clone()).page(&query, direction).await?;
                     if isolation == Isolation::Serializable {
                         let shard = trip(&query, direction).conflict(&outcome(&page));
                         let range = KeyRange::new(shard.begin, shard.end);
                         attempt.depend(range.map_err(Fault::genuine));
                     }
-                    Ok(page)
+                    Ok(within(page, direction, &attempt.last_key()))
                 })
             }
         }
+    }
+
+    async fn bounded(
+        self: &Rc<Self>,
+        query: Query,
+        direction: Direction,
+        isolation: Isolation,
+    ) -> Result<Query, Fault> {
+        match (direction, query.end.offset) {
+            (Direction::Reverse, 2..) => {
+                let end = query.end;
+                let found = self.vantage().await?.key(end.clone().into()).await?;
+                if isolation == Isolation::Serializable {
+                    self.depend(read_for_key(&end, &found));
+                }
+                let end = KeySelector::first_at_or_after(found.min(self.last_key()));
+                Ok(Query { end, ..query })
+            }
+            _ => Ok(query),
+        }
+    }
+
+    pub fn scan_mapped(
+        self: &Rc<Self>,
+        query: Query,
+        mapper: Bytes,
+        direction: Direction,
+        isolation: Isolation,
+    ) -> Operation<MappedPage> {
+        let scan = scan(&query);
+        let isolation = match isolation {
+            Isolation::Snapshot => Regard::Snapshot,
+            Isolation::Serializable => Regard::Serializable,
+        };
+        match self.judge(|caller| caller.scan_mapped(&scan, isolation)) {
+            Err(fault) => ready(Err(fault)).boxed_local(),
+            Ok(Answer::Proceed) => {
+                let (attempt, harvest) = (self.clone(), Through { mapper });
+                let query = Query {
+                    begin: query.begin.normalized(),
+                    end: query.end.normalized(),
+                    limits: query.limits,
+                };
+                self.read(async move {
+                    let isolation = Isolation::Snapshot;
+                    let bounded = attempt.bounded(query.clone(), direction, isolation).await?;
+                    let vantage = attempt.vantage().await?;
+                    let page = vantage.range(harvest, trip(&bounded, direction)).await?;
+                    attempt.count_read(page.sheaves.iter().map(bytes_of).sum());
+                    attempt.note_mapped(&query, direction, &page)?;
+                    Ok(page)
+                })
+            }
+            Ok(_) => ready(Ok(MappedPage::starting(Opening::Inside))).boxed_local(),
+        }
+    }
+
+    fn note_mapped(
+        &self,
+        query: &Query,
+        direction: Direction,
+        page: &MappedPage,
+    ) -> Result<(), Fault> {
+        let last = self.last_key();
+        let note = |begin: &KeySelector, end: &KeySelector, page: &Page, direction| {
+            let last = &last;
+            let bounds = Asked { begin, end, last };
+            let range = bounds.read(page, direction)?;
+            self.ledger.read(&range, Tolerance::NoWrites)
+        };
+        note(&query.begin, &query.end, &page.page(), direction)?;
+        page.sheaves
+            .iter()
+            .try_for_each(|sheaf| match &sheaf.mapped {
+                Mapped::Value(value) => self.ledger.read_key(&value.key, Tolerance::NoWrites),
+                Mapped::Range(range) => {
+                    let found = page_of(&range.result);
+                    note(&range.begin, &range.end, &found, Direction::Forward)
+                }
+            })
     }
 
     fn take_claim(&self) -> Claim {
@@ -640,6 +922,10 @@ impl Attempt {
     pub fn set(self: &Rc<Self>, key: Bytes, value: Bytes) -> Result<(), Fault> {
         match self.judge(|caller| caller.set(&key, &value)) {
             Ok(Answer::SpecialKeys) => Sitting::of(self).set(key, value),
+            Ok(Answer::Legacy(key)) => {
+                let seconds = self.options().patience;
+                legacy::command(&self.database, key, &value, seconds)
+            }
             judged => {
                 let claim = self.take_claim();
                 judged?;
@@ -808,7 +1094,7 @@ impl Attempt {
     }
 
     pub fn post(&self, key: Bytes, value: Option<Bytes>) -> Operation<()> {
-        match Watch::new(&self.database, key, value) {
+        match Watch::new(&self.database, self.tenant.clone(), key, value) {
             Err(fault) => ready(Err(fault)).boxed_local(),
             Ok(watch) => {
                 self.watches.borrow_mut().push(watch.clone());
@@ -827,6 +1113,8 @@ impl Attempt {
         let steps = self.ledger.replay(&everything.map_err(Fault::genuine)?)?;
         let mut order = self.freight.order.borrow_mut();
         order.replay(&steps)?;
+        let written = order.mutations.iter();
+        written.for_each(|record| self.count_write(record.first.len() + record.second.len()));
         let reads = self.ledger.read_ranges();
         reads.iter().for_each(|range| order.depend(range));
         Ok(())
@@ -990,7 +1278,12 @@ impl Observed for Observation {
     fn watch(&self) -> Result<Operation<()>, Fault> {
         let Observing { attempt, sight, .. } = &*self.0;
         let value = sight.read.borrow().clone().flatten();
-        let watch = Watch::new(&attempt.database, sight.key.clone(), value)?;
+        let watch = Watch::new(
+            &attempt.database,
+            attempt.tenant.clone(),
+            sight.key.clone(),
+            value,
+        )?;
         attempt.watches.borrow_mut().push(watch.clone());
         let triggered = sight.triggered.promised();
         Ok(async move {
@@ -1031,13 +1324,8 @@ impl Committing for Voyage {
                 ready(Err(Fault::genuine(ErrorCode::TRANSACTION_TOO_LARGE))).boxed_local()
             }
             Departure::Leaving => {
-                let admitted = attempt.database.admit_without_tenant(options.addressing);
                 let submission = Submission::new(attempt, order);
-                async move {
-                    admitted?;
-                    submission.submit().await
-                }
-                .boxed_local()
+                async move { submission.submit().await }.boxed_local()
             }
         }
     }

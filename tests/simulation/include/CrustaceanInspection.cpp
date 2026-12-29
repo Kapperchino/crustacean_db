@@ -32,11 +32,6 @@ struct CrustaceanPosture {
 	CrustaceanMaybe unbalanced;
 };
 
-Optional<StorageWiggleMetrics> toWiggle(const CrustaceanMaybe& stored) {
-	return stored.read<Value>().map(
-	    [](const Value& value) { return ObjectReader::fromStringRef<StorageWiggleMetrics>(value, IncludeVersion()); });
-}
-
 void demand(const DatabaseConfiguration& configuration,
             CrustaceanDemand* demand,
             CrustaceanCollector<CrustaceanKey> datacenters) {
@@ -63,11 +58,6 @@ uint64_t crustacean_inspect_lock(DatabaseContext*, CrustaceanNotebook, Crustacea
 uint64_t crustacean_inspect_primary_datacenter(DatabaseContext*, CrustaceanNotebook, size_t rows, CrustaceanCompletion);
 uint64_t crustacean_inspect_previous_coordinators(DatabaseContext*, CrustaceanCompletion);
 uint64_t crustacean_inspect_consistency_scan(DatabaseContext*, CrustaceanNotebook, CrustaceanCompletion);
-uint64_t crustacean_inspect_wiggles(DatabaseContext*,
-                                    CrustaceanKey primary,
-                                    CrustaceanKey remote,
-                                    int32_t first,
-                                    CrustaceanCompletion);
 uint64_t crustacean_inspect_latency(DatabaseContext*, CrustaceanNotebook, CrustaceanCompletion);
 uint64_t crustacean_inspect_layers(DatabaseContext*, CrustaceanNotebook, CrustaceanCompletion);
 
@@ -86,9 +76,6 @@ JsonBuilderObject* crustacean_inspection_document(CrustaceanKey section) {
 }
 Optional<Value>* crustacean_inspection_value(CrustaceanMaybe value) {
 	return new Optional<Value>(value.read<Value>());
-}
-CrustaceanWiggleFigures* crustacean_inspection_wiggles(CrustaceanMaybe primary, CrustaceanMaybe remote) {
-	return new CrustaceanWiggleFigures(toWiggle(primary), toWiggle(remote));
 }
 double crustacean_inspection_stopwatch() {
 	return g_network->timer_monotonic();
@@ -186,12 +173,6 @@ Future<Optional<Value>> crustaceanPreviousCoordinators(const Database& database)
 }
 Future<Optional<Value>> crustaceanConsistencyScan(const Database& database) {
 	return inspect<Optional<Value>>(crustacean_inspect_consistency_scan, database, CrustaceanNotebook());
-}
-Future<CrustaceanWiggleFigures> crustaceanReadWiggles(const Database& database, bool first) {
-	const Key primary = perpetualStorageWiggleStatsPrefix.withSuffix("primary"_sr);
-	const Key remote = perpetualStorageWiggleStatsPrefix.withSuffix("remote"_sr);
-	return inspect<CrustaceanWiggleFigures>(
-	    crustacean_inspect_wiggles, database, toCrustacean(primary), toCrustacean(remote), int32_t(first));
 }
 Future<JsonBuilderObject> crustaceanLatency(const Database& database, CrustaceanNotebook notebook) {
 	return inspect<JsonBuilderObject>(crustacean_inspect_latency, database, notebook);
