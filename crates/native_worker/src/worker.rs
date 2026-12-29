@@ -43,6 +43,7 @@ use crate::{
     machine::MachineId,
     order::Order,
     registration::Introduction,
+    storage::hiring::NativeStorage,
     suitability::LogTrial,
 };
 
@@ -147,12 +148,16 @@ impl Worker {
             host.report(ignored);
         });
         let stores = folder.stores(&host)?;
-        if !stores.is_empty() && order.company.logs == LogTrial::Refused {
+        let (kept, others): (Vec<_>, Vec<_>) = stores
+            .iter()
+            .cloned()
+            .partition(|store| NativeStorage::keeps(order.company.storage, store));
+        if !others.is_empty() && order.company.logs == LogTrial::Refused {
             let foreign = Event::error(c"DataFolderHoldsStores")
                 .unnamed()
                 .detail(c"DataFolder", folder.path())
                 .detail(c"Stores", stores.len())
-                .detail(c"First", stores[0].file.clone());
+                .detail(c"First", others[0].file.clone());
             host.report(foreign);
             Err(Fault::genuine(ErrorCode::UNSUPPORTED_OPERATION))?;
         }
@@ -189,10 +194,12 @@ impl Worker {
             busyness: Rc::default(),
             ratekeeper: Watched::new(None),
             logs: Watched::default(),
+            storage: Watched::default(),
         });
         let doors = Doors(household.clone());
         let logs = NativeLogs::new(&doors, disk.clone());
-        let worker = doors.open(&logs);
+        let storage = NativeStorage::new(&doors, disk.clone());
+        let worker = doors.open(&logs, &storage);
         let id = Doors::id(&worker);
         household.worker.set(id).unwrap_or_default();
         household.begin(Beginning {
@@ -211,7 +218,8 @@ impl Worker {
             })
             .into(),
         });
-        logs.restore(stores).await?;
+        storage.restore(kept).await?;
+        logs.restore(others).await?;
         let broadcasts = Broadcasts::open(&network, stream(doors.own()));
         let interface = knobs::listen(&doors, &broadcasts);
         let council = Council {

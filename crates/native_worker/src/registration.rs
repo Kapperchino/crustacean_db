@@ -29,6 +29,7 @@ use crate::{
     class::Class,
     household::Household,
     insistence::{insist, unless_gone},
+    storage::offering,
     suitability::{PLAYABLE, Suitability},
 };
 
@@ -88,6 +89,7 @@ impl Introduction {
         };
         let standing = papers.standing.borrow().clone();
         let logs = papers.household.logs.get();
+        let storage = papers.household.storage.get();
         let class = Class::coded(standing.class.class);
         let unsuitable = match papers.household.company.suits(class) {
             Suitability::Suitable => None,
@@ -95,8 +97,8 @@ impl Introduction {
         };
         RegisterWorkerRequest {
             worker: papers.worker.clone(),
-            initial_class: logs.class(papers.household.class.chosen()),
-            class: logs.class(standing.class),
+            initial_class: storage.class(logs.class(papers.household.class.chosen())),
+            class: storage.class(logs.class(standing.class)),
             priority: standing.priority,
             generation: papers.generation.get(),
             distributor: None,
@@ -109,6 +111,7 @@ impl Introduction {
                 .into_iter()
                 .chain(unsuitable)
                 .chain(logs.issue().map(Into::into))
+                .chain(offering::issue(storage).map(Into::into))
                 .collect(),
             incompatible_peers: Vec::new(),
             reply,
@@ -209,7 +212,8 @@ impl Desk for Introduction {
         let cluster = household.cluster_id.next_change();
         let ratekeeper = household.ratekeeper.next_change();
         let logs = household.logs.next_change();
-        select_all([leader, cluster, ratekeeper, logs])
+        let storage = household.storage.next_change();
+        select_all([leader, cluster, ratekeeper, logs, storage])
             .map(|(changed, ..)| changed)
             .boxed_local()
     }

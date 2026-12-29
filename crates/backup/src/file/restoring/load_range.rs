@@ -7,6 +7,7 @@ use crustacean_runtime::{
     event::{Event, Repetition, Severity},
     fault::Fault,
     host::{Host, Odds, Operation, Setting, Site},
+    last_first::LastFirst,
 };
 use futures::future::try_join_all;
 
@@ -54,7 +55,7 @@ struct Loading<'a, D: Depot> {
     file: RestoreFile,
     block: Block,
     tenants: Option<D::Tenants>,
-    checks: RefCell<Vec<Operation<()>>>,
+    checks: RefCell<LastFirst<Operation<()>>>,
 }
 
 struct Contents<'a> {
@@ -185,9 +186,9 @@ impl<D: Depot> Loading<'_, D> {
         let contents = Contents::try_from(rows)?;
         let mut originals = Vec::new();
         for wanted in &goal.ranges {
-            let begin = contents.begin.clone().max(wanted.begin().clone());
-            let end = contents.end.clone().min(wanted.end().clone());
-            if begin < end {
+            if contents.begin < wanted.end() && wanted.begin() < contents.end {
+                let begin = contents.begin.clone().max(wanted.begin().clone());
+                let end = contents.end.clone().min(wanted.end().clone());
                 let original = KeyRange::new(begin, end).map_err(Fault::genuine)?;
                 originals.push(original.clone());
                 self.load_piece(&Piece {

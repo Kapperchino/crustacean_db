@@ -125,7 +125,7 @@ pub struct NativeLogs {
     establishments: RefCell<Vec<Establishment>>,
 }
 
-fn kind_of(store: StoreKind) -> Option<Kind> {
+pub fn kind_of(store: StoreKind) -> Option<Kind> {
     match store {
         StoreKind::SsdBtreeV1 => Some(Kind::BTreeV1),
         StoreKind::Memory => Some(Kind::Memory),

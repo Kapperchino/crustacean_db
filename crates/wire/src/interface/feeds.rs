@@ -75,6 +75,7 @@ table!(ChangeFeedVersionUpdateRequest = 6795746 => {
 });
 
 requests! {
+    ChangeFeedStreamRequest -> ChangeFeedStreamReply,
     ChangeFeedPopRequest -> Void,
     OverlappingChangeFeedsRequest -> OverlappingChangeFeedsReply,
     ChangeFeedVersionUpdateRequest -> ChangeFeedVersionUpdateReply,

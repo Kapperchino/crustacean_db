@@ -56,7 +56,7 @@ impl Service {
     fn log_metrics(&self) -> Operation<()> {
         let ledger = Ledger {
             kind: c"TLogMetrics",
-            topic: "TLogMetrics",
+            topic: "TLogMetrics".into(),
             id: self.era.berth.id,
         };
         let (house, generation) = (self.house.clone(), self.era.generation.clone());

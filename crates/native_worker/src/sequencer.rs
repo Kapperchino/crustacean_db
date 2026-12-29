@@ -502,7 +502,7 @@ impl NativeSequencer {
         );
         let ledger = Ledger {
             kind: c"MasterMetrics",
-            topic: "MasterMetrics",
+            topic: "MasterMetrics".into(),
             id,
         };
         let named = self.household.locality.entries.iter();

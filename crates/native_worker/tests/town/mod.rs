@@ -108,6 +108,12 @@ impl Program {
                 "coordinator" => &[],
                 "master" => &["--elsewhere", "data_distributor,consistency_scan"],
                 "log" => &["--elsewhere", "unset", "--unproven-log", "redwood"],
+                "storage" => &[
+                    "--elsewhere",
+                    "stateless,log,unset",
+                    "--unproven-storage",
+                    "redwood",
+                ],
                 _ => &["--elsewhere", "unset"],
             },
             Self::Original => &[],

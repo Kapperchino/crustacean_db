@@ -31,6 +31,7 @@ use futures::FutureExt;
 use crate::log::keeper::Sheet;
 
 use super::{
+    archive::Facts,
     keeper::boundaries,
     ledger::Count,
     rows,
@@ -93,6 +94,15 @@ pub struct Reading {
 }
 
 impl Reading {
+    pub fn recollect(&self, facts: &Facts) {
+        let protocol = facts.log_protocol.unwrap_or_default();
+        self.protocol.set(Protocol(protocol as u64));
+        let primary = facts.primary_locality.map(Locality);
+        primary
+            .into_iter()
+            .for_each(|primary| self.primary.set(primary));
+    }
+
     pub fn adopt_tag(&self, tag: Tag, held: Vec<Tenure>) {
         self.tag.set(Some(tag));
         self.every.replace(held.clone());

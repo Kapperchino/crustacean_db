@@ -1,6 +1,7 @@
 use std::rc::Rc;
 
 use crustacean_core::{
+    error::ErrorCode,
     tag::{Locality, Tag},
     version::Version,
 };
@@ -15,7 +16,7 @@ use crustacean_log_cursor::{
 };
 use crustacean_log_system::{
     history::{Generation, History, LogFormat, LogSet, Reach as Extent, Status, Uid as LogId},
-    peek::{ForWorker, Source as Origin, Tagged},
+    peek::{ForWorker, FormerTag, Retagged, Source as Origin, Tagged},
     placement::{Placement, Realm as Region},
     pops::{Drain, Goal, Kind, Pops},
     program::{Cursor, Gathering, Leg, Pace, Program, Reading, Step, Stretch},
@@ -281,6 +282,25 @@ impl Realm {
         };
         peek.open_all(tags, &mut program);
         self.run(program)
+    }
+
+    pub fn peek_retagged(
+        &self,
+        tag: Tag,
+        begin: Version,
+        former: &[FormerTag],
+    ) -> Result<Shared<Sheet>, Fault> {
+        let mut program = Program::default();
+        let history = self.history();
+        let peek = Retagged {
+            history: &history,
+            tag,
+            begin,
+            former,
+        };
+        peek.open(&mut program)
+            .map_err(|_| Fault::genuine(ErrorCode::WORKER_REMOVED))?;
+        Ok(self.run(program))
     }
 
     pub fn peek_for_worker(

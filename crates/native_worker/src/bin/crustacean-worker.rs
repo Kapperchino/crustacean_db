@@ -22,7 +22,10 @@ const USAGE: &str = "crustacean-worker -p <address> -C <cluster file> -d <data f
                      -L <log folder> -c <class> \
                      [--elsewhere <classes of other processes>] [--locality-<key> <value>]\n\
                      Transaction logs are on trial: class log needs --unproven-log redwood and a \
-                     cluster with log_engine=ssd-redwood-1. Encrypted Redwood files are refused.";
+                     cluster with log_engine=ssd-redwood-1. Encrypted Redwood files are refused.\n\
+                     Storage is on trial too: class storage needs --unproven-storage redwood and a \
+                     database made or changed with `configure ssd-redwood-1'; the default engine of \
+                     a new database is refused.";
 const FAILURE: i32 = 1;
 
 fn remark(steps: &[Step]) {
@@ -65,11 +68,10 @@ fn work(order: Order) -> std::io::Result<Result<Reboot, Fault>> {
 }
 
 fn announced(order: Order) -> Order {
-    order
-        .company
-        .logs
-        .notice()
+    let trials = [order.company.logs.notice(), order.company.storage.notice()];
+    trials
         .into_iter()
+        .flatten()
         .for_each(|notice| eprint!("{notice}"));
     order
 }

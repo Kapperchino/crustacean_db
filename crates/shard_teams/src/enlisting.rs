@@ -519,6 +519,12 @@ struct Pending<C> {
     answer: Eventual<Rc<C>>,
 }
 
+enum Alarm {
+    Reaction,
+    Later(Eventual<()>),
+    Silent,
+}
+
 struct Recruiter<A: Agency> {
     agency: A,
     missing: i32,
@@ -526,7 +532,7 @@ struct Recruiter<A: Agency> {
     pairs: Crew,
     pairing: Rc<Pairing>,
     check: Check,
-    checked: futures::future::Fuse<Operation<()>>,
+    alarm: Alarm,
     pending: Option<Pending<A::Candidate>>,
     crowds: BTreeMap<Address, usize>,
 }
@@ -534,7 +540,7 @@ struct Recruiter<A: Agency> {
 impl<A: Agency> Recruiter<A> {
     fn new(agency: A) -> Self {
         Self {
-            checked: agency.ready().fuse(),
+            alarm: Alarm::Reaction,
             agency,
             missing: 0,
             underway: Rc::default(),
@@ -560,7 +566,7 @@ impl<A: Agency> Recruiter<A> {
 
     fn check_if(&mut self, needed: Answer) {
         if (self.check, needed) == (Check::Settled, Answer::Yes) {
-            self.checked = self.agency.ready().fuse();
+            self.alarm = Alarm::Reaction;
         }
     }
 
@@ -657,7 +663,15 @@ impl<A: Agency> Recruiter<A> {
         }
     }
 
-    async fn step(&mut self) -> Result<Step<A::Candidate>, Fault> {
+    fn alarmed(&self) -> Operation<()> {
+        match &self.alarm {
+            Alarm::Reaction => self.agency.ready(),
+            Alarm::Later(later) => later.clone().into_future().boxed_local(),
+            Alarm::Silent => pending().boxed_local(),
+        }
+    }
+
+    async fn step(&self) -> Result<Step<A::Candidate>, Fault> {
         let mut found = match &self.pending {
             Some(pending) => pending.answer.clone().into_future().boxed_local(),
             None => pending().boxed_local(),
@@ -669,7 +683,7 @@ impl<A: Agency> Recruiter<A> {
                 changed.map(|()| Step::ControllerChanged)
             }
             changed = self.agency.health_changed().fuse() => changed.map(|()| Step::HealthChanged),
-            checked = &mut self.checked => checked.map(|()| Step::Checked),
+            checked = self.alarmed().fuse() => checked.map(|()| Step::Checked),
             restarted = self.agency.restarted().fuse() => restarted.map(|()| Step::Restarted),
         }
     }
@@ -696,7 +710,7 @@ impl<A: Agency> Recruiter<A> {
         });
         self.agency
             .enlist(candidate, Role::Twin, self.pairing.clone());
-        self.checked = self.agency.ready().fuse();
+        self.alarm = Alarm::Reaction;
     }
 
     fn assign(&mut self, candidate: &A::Candidate, team_exists: Answer) {
@@ -730,7 +744,7 @@ impl<A: Agency> Recruiter<A> {
         let interval = self.agency.check_interval();
         let later = self.agency.host().pause(interval, Priority::DEFAULT_DELAY);
         self.check = Check::Pending;
-        self.checked = later.fuse();
+        self.alarm = Alarm::Later(Eventual::launch(later));
     }
 
     fn cancel(&mut self) {
@@ -787,7 +801,7 @@ impl<A: Agency> Recruiter<A> {
             }
             Response::Rest => {
                 self.check = Check::Settled;
-                self.checked = pending().boxed_local().fuse();
+                self.alarm = Alarm::Silent;
                 Aftermath::Continuing
             }
         }

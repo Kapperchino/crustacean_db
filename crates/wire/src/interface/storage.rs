@@ -4,7 +4,7 @@ use crustacean_core::{
     error::ErrorCode,
     key::KeyRange,
     protocol::{Continuation, Row},
-    selector::KeySelector,
+    selector::{Anchor, KeySelector},
     version::Version,
 };
 
@@ -286,6 +286,7 @@ requests! {
     GetValueRequest -> GetValueReply,
     GetKeyRequest -> GetKeyReply,
     GetKeyValuesRequest -> GetKeyValuesReply,
+    KeyValuesStreamRequest -> KeyValuesStreamReply,
     GetMappedKeyValuesRequest -> GetMappedKeyValuesReply,
     WatchValueRequest -> WatchValueReply,
     WaitMetricsRequest -> StorageMetrics,
@@ -321,7 +322,11 @@ impl Balanced for GetKeyReply {
     fn failed(error: ErrorCode) -> Self {
         Self {
             error: Some(error),
-            ..Self::found(KeySelector::first_at_or_after(Bytes::new()))
+            ..Self::found(KeySelector {
+                key: Bytes::new(),
+                anchor: Anchor::BeforeKey,
+                offset: 0,
+            })
         }
     }
 }
@@ -343,7 +348,7 @@ impl Balanced for GetKeyValuesReply {
             penalty: PENALTY,
             error: Some(error),
             rows: Rows(Vec::new()),
-            version: Version::default(),
+            version: Version::NONE,
             more: Continuation::Exhausted,
             cached: Flag::Off,
         }
@@ -356,7 +361,7 @@ impl Balanced for GetMappedKeyValuesReply {
             penalty: PENALTY,
             error: Some(error),
             rows: Vec::new(),
-            version: Version::default(),
+            version: Version::NONE,
             more: Continuation::Exhausted,
             cached: Flag::Off,
         }

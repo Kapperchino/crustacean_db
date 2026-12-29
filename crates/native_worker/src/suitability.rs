@@ -6,6 +6,8 @@ use crustacean_launch::{
     settings::{Settings, Step, Topic},
 };
 
+use crustacean_worker::engine::Engine;
+
 use crate::class::Class;
 
 pub const PLAYABLE: [Class; 5] = [
@@ -18,6 +20,7 @@ pub const PLAYABLE: [Class; 5] = [
 
 const ELSEWHERE: &str = "--elsewhere";
 const UNPROVEN_LOG: &str = "--unproven-log";
+const UNPROVEN_STORAGE: &str = "--unproven-storage";
 
 type Alternatives = &'static [Class];
 
@@ -48,10 +51,52 @@ impl FromStr for LogTrial {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StorageTrial {
+    #[default]
+    Refused,
+    Redwood,
+    MemoryToo,
+}
+
+impl StorageTrial {
+    pub fn plays(self, kind: Engine) -> bool {
+        matches!(
+            (self, kind),
+            (Self::Redwood | Self::MemoryToo, Engine::Redwood) | (Self::MemoryToo, Engine::Memory)
+        )
+    }
+
+    pub fn notice(self) -> Option<&'static str> {
+        match self {
+            Self::Refused => None,
+            Self::Redwood | Self::MemoryToo => Some(
+                "WARNING: this process stores data on trial. Use it only for data you can lose. It \
+                 needs a database with `configure ssd-redwood-1' and refuses any other engine; the \
+                 default engine of a new database, ssd, is one of those. It serves neither change \
+                 feeds nor encryption at rest.\n",
+            ),
+        }
+    }
+}
+
+impl FromStr for StorageTrial {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, String> {
+        match text {
+            "redwood" => Ok(Self::Redwood),
+            "memory" => Ok(Self::MemoryToo),
+            _ => Err(format!("{UNPROVEN_STORAGE} takes `redwood', not `{text}'")),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Company {
     elsewhere: Vec<Class>,
     pub logs: LogTrial,
+    pub storage: StorageTrial,
 }
 
 impl Company {
@@ -65,13 +110,19 @@ impl Company {
                 &[Class::Stateless, Class::Unset],
                 &[Class::Storage, Class::Unset],
             ],
+            Class::Storage => &[
+                &[Class::Stateless, Class::Unset],
+                &[Class::Log, Class::Transaction, Class::Unset],
+            ],
             _ => &[],
         }
     }
 
     fn plays(&self, class: Class) -> bool {
         let is_log = matches!(class, Class::Log | Class::Transaction);
-        PLAYABLE.contains(&class) || (is_log && self.logs != LogTrial::Refused)
+        PLAYABLE.contains(&class)
+            || (is_log && self.logs != LogTrial::Refused)
+            || (class == Class::Storage && self.storage != StorageTrial::Refused)
     }
 
     pub fn suits(&self, class: Class) -> Suitability {
@@ -89,6 +140,7 @@ impl Company {
         match (self.suits(class), class) {
             (Suitability::Suitable, _) => None,
             (Suitability::Unplayable, Class::Log | Class::Transaction) => Some(unproven(class)),
+            (Suitability::Unplayable, Class::Storage) => Some(unproven_storage()),
             (Suitability::Unplayable, _) => Some(unplayable(class)),
             (Suitability::Lonely(_), _) => Some(lonely(class)),
         }
@@ -134,13 +186,16 @@ impl Spoken {
     pub fn heard(words: &[String]) -> Result<Self, String> {
         let company = extracted(words, ELSEWHERE)?;
         let logs = extracted(&company.words, UNPROVEN_LOG)?;
+        let storage = extracted(&logs.words, UNPROVEN_STORAGE)?;
         let elsewhere = company.value.as_deref().map(others);
         let trial = logs.value.as_deref().map(str::parse);
+        let storage_trial = storage.value.as_deref().map(str::parse);
         Ok(Self {
-            words: logs.words,
+            words: storage.words,
             company: Company {
                 elsewhere: elsewhere.transpose()?.unwrap_or_default(),
                 logs: trial.transpose()?.unwrap_or_default(),
+                storage: storage_trial.transpose()?.unwrap_or_default(),
             },
         })
     }
@@ -244,6 +299,15 @@ fn unproven(class: Class) -> String {
          `configure ssd' sets the log engine back to ssd-2, which this program cannot use. \
          Encrypted Redwood files are refused",
         class.name()
+    )
+}
+
+fn unproven_storage() -> String {
+    format!(
+        "this program does not store data as a process of class `storage' yet: its storage server \
+         is still being tested. To try it on data you can lose, add {UNPROVEN_STORAGE} redwood; \
+         the database must use Redwood then (`configure ssd-redwood-1'), the default engine of a \
+         new database does not work"
     )
 }
 

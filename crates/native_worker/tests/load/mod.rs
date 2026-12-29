@@ -46,7 +46,7 @@ pub const HEAVY: Weight = Weight {
     kept: 32,
 };
 
-struct Quiet;
+pub struct Quiet;
 
 impl Journal for Quiet {
     fn notices(&self, _severity: Severity) -> bool {

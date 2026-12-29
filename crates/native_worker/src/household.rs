@@ -70,6 +70,7 @@ pub struct Household {
     pub busyness: Rc<Cell<f64>>,
     pub ratekeeper: Watched<Option<RatekeeperInterface>>,
     pub logs: Watched<Standing>,
+    pub storage: Watched<Standing>,
 }
 
 fn identity(controller: &ControllerInterface) -> Uid {

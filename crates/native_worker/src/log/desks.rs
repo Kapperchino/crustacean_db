@@ -51,7 +51,7 @@ pub struct Slot<Q: Request> {
 }
 
 impl<Q: Request + 'static> Slot<Q> {
-    fn new(inbox: Inbox<Q>) -> Self {
+    pub fn new(inbox: Inbox<Q>) -> Self {
         Self {
             inbox: Rc::new(inbox),
             taken: Rc::default(),
@@ -66,6 +66,11 @@ impl<Q: Request + 'static> Slot<Q> {
             Ok(())
         }
         .boxed_local()
+    }
+
+    pub fn look<T>(&self, look: impl FnOnce(&Q) -> T) -> T {
+        let taken = self.taken.borrow();
+        look(&taken.as_ref().expect("a request was heard").request)
     }
 
     pub fn take(&self) -> Asked<Q> {

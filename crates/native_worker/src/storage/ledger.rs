@@ -149,6 +149,10 @@ impl<H: Host> Ledger<H> {
         self.counters.total(count as usize)
     }
 
+    pub fn rate(&self, count: Count) -> f64 {
+        self.counters.rate(self.host.now(), count as usize)
+    }
+
     pub fn took(&self, latency: Latency, seconds: f64) {
         self.latencies[latency as usize].add(seconds);
     }

@@ -104,13 +104,13 @@ async fn keep_popping<P: RemoteDesk>(
     logs: P::Logs,
     replies: &mut Replies,
 ) -> Result<(), Fault> {
-    let mut changed = proxy.changed();
     let mut turn = Turn::Ask;
     while turn != Turn::Leave {
         turn = match turn {
             Turn::Ask => {
                 *replies = try_join_all([]);
                 *replies = try_join_all(logs.versions().into_iter().rev());
+                let mut changed = proxy.changed();
                 match select(&mut *replies, &mut changed).await {
                     Either::Right((change, _)) => change.map(|()| Turn::Leave)?,
                     Either::Left((versions, _)) => {
@@ -132,7 +132,7 @@ async fn keep_popping<P: RemoteDesk>(
             Turn::Rest => {
                 let interval = proxy.tuning().remote_log_interval;
                 let rested = proxy.host().pause(interval, Priority::DEFAULT_DELAY);
-                match select(rested, &mut changed).await {
+                match select(rested, proxy.changed()).await {
                     Either::Left((rested, _)) => rested.map(|()| Turn::Ask)?,
                     Either::Right((change, _)) => change.map(|()| Turn::Leave)?,
                 }

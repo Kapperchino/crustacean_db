@@ -379,7 +379,7 @@ impl Office for Counterpart {
 fn report_metrics(station: &Rc<Station>, router: &Rc<Relay>, recruited: u64) -> Operation<()> {
     let ledger = Ledger {
         kind: c"LogRouterMetrics",
-        topic: "LogRouterMetrics",
+        topic: "LogRouterMetrics".into(),
         id: station.id,
     };
     let readable = station.household.tuning.longest_version_step;

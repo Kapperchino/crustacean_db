@@ -272,7 +272,7 @@ impl ResolverOffice for NativeResolver {
         self.crew.add(refresh(host.clone(), Role::Resolver, id));
         let ledger = Ledger {
             kind: c"ResolverMetrics",
-            topic: "ResolverMetrics",
+            topic: "ResolverMetrics".into(),
             id,
         };
         let resolver = self.resolver.clone();

@@ -394,6 +394,15 @@ impl<H: Host> FeedKeeper for Amendment<'_, H> {
     fn record_feed(&self, _: Option<Version>) {}
 }
 
+pub fn assigns(value: &[u8]) -> bool {
+    let assignment = read_assignment(value);
+    assignment.is_some_and(|assignment| assignment.custody == Custody::Kept)
+}
+
+pub fn shards_of(id: Uid) -> Vec<u8> {
+    boundaries(id)[1..].to_vec()
+}
+
 pub fn boundaries(id: Uid) -> Rc<[u8]> {
     [BOUNDARIES, &rows::identity(id), b"/"].concat().into()
 }

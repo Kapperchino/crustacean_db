@@ -38,7 +38,7 @@ pub struct Puller<C: Cluster> {
     state: Rc<State<C>>,
     position: Version,
     cursor: Option<CursorOf<C>>,
-    logs_changed: Operation<()>,
+    logs_changed: Promised<()>,
     chunk: ChunkOf<C>,
 }
 
@@ -53,7 +53,7 @@ impl<C: Cluster> Puller<C> {
             state,
             position,
             cursor: None,
-            logs_changed: Promised::settled(Ok(())).boxed_local(),
+            logs_changed: Promised::settled(Ok(())),
             chunk: Default::default(),
         }
     }
@@ -92,7 +92,7 @@ impl<C: Cluster> Puller<C> {
             Some(cursor) => cursor.more(),
             None => Promised::never().boxed_local(),
         };
-        let mut first = select(more, &mut self.logs_changed);
+        let mut first = select(more, self.logs_changed.clone());
         let at_once = poll!(&mut first);
         let leave: fn(_) -> Unfinished = match at_once {
             Poll::Ready(_) => Some,
@@ -114,7 +114,7 @@ impl<C: Cluster> Puller<C> {
             .logs
             .get()
             .map(|logs| logs.peek(self.position, self.state.assignment.tag));
-        self.logs_changed = self.state.logs.next_change().boxed_local();
+        self.logs_changed = self.state.logs.next_change();
         drop(unfinished);
     }
 

@@ -2,6 +2,7 @@ use std::str::FromStr;
 
 use crustacean_grv_proxy::proxy::TagThrottling;
 use crustacean_ratekeeper::backlog::Buffer;
+use crustacean_storage_server::intake::Limits;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Knob {
@@ -34,11 +35,17 @@ pub struct Tuning {
     pub batch_log_queue: Buffer,
     pub spill_threshold: i64,
     pub spill_bytes: i64,
+    pub storage_brake: Limits,
 }
 
 impl Default for Tuning {
     fn default() -> Self {
         Self {
+            storage_brake: Limits {
+                queue_bytes: 1_500_000_000,
+                spare_bytes: 5_000_000,
+                spare_versions: 250_000,
+            },
             conflict_window: 5_000_000,
             resolver_state_limit: 1_000_000,
             sample_unit: 20_000,
@@ -186,6 +193,27 @@ impl Tuning {
                 batch_log_queue: Buffer {
                     spring,
                     ..self.batch_log_queue
+                },
+                ..self
+            }),
+            "storage_hard_limit_bytes" => read(value).map(|queue_bytes| Self {
+                storage_brake: Limits {
+                    queue_bytes,
+                    ..self.storage_brake
+                },
+                ..self
+            }),
+            "storage_hard_limit_bytes_overage" => read(value).map(|spare_bytes| Self {
+                storage_brake: Limits {
+                    spare_bytes,
+                    ..self.storage_brake
+                },
+                ..self
+            }),
+            "storage_hard_limit_version_overage" => read(value).map(|spare_versions| Self {
+                storage_brake: Limits {
+                    spare_versions,
+                    ..self.storage_brake
                 },
                 ..self
             }),

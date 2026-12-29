@@ -66,4 +66,6 @@ table!(FetchCheckpointKeyValuesRequest = 13804354 => {
 
 requests! {
     GetCheckpointRequest -> CheckpointMetadata,
+    FetchCheckpointRequest -> FetchCheckpointReply,
+    FetchCheckpointKeyValuesRequest -> FetchCheckpointKeyValuesReply,
 }

@@ -33,7 +33,8 @@ use crate::{
     ratekeeper,
     resolver::NativeResolver,
     sequencer::NativeSequencer,
-    suitability::LogTrial,
+    storage::hiring::NativeStorage,
+    suitability::{LogTrial, StorageTrial},
 };
 
 const MOST_FAILURE_WATCHES: usize = 250;
@@ -169,8 +170,9 @@ impl Doors {
         place
     }
 
-    pub fn open(&self, logs: &Rc<NativeLogs>) -> WorkerInterface {
+    pub fn open(&self, logs: &Rc<NativeLogs>, storage: &Rc<NativeStorage>) -> WorkerInterface {
         let logs = logs.clone();
+        let storage = storage.clone();
         let routing = self.clone();
         let household = self.0.clone();
         let usual = Priority::DEFAULT_ENDPOINT;
@@ -220,7 +222,14 @@ impl Doors {
             resolver: self.attend(Priority::WORKER, move |asked| {
                 NativeResolver::recruit(&recruiting, asked)
             }),
-            storage: self.turn_away::<InitializeStorageRequest>(Role::StorageServer),
+            storage: match household.company.storage {
+                StorageTrial::Refused => {
+                    self.turn_away::<InitializeStorageRequest>(Role::StorageServer)
+                }
+                StorageTrial::Redwood | StorageTrial::MemoryToo => {
+                    self.attend(Priority::WORKER, move |asked| storage.recruit(asked))
+                }
+            },
             log_router: match household.company.logs {
                 LogTrial::Refused => self.turn_away::<InitializeLogRouterRequest>(Role::LogRouter),
                 LogTrial::Redwood | LogTrial::MemoryToo => self

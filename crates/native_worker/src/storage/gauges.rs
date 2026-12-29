@@ -208,6 +208,10 @@ impl Gauges {
         }
     }
 
+    pub fn restored(&self) -> Promised<()> {
+        self.restored.promised()
+    }
+
     pub fn relief(&self) -> Option<Promised<()>> {
         let is_crowded = self.clears.borrow().boundaries() > self.most_clears;
         (is_crowded && !self.restored.is_settled()).then(|| self.restored.promised())

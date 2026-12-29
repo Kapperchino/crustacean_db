@@ -307,7 +307,7 @@ impl NativeGrvProxy {
         samples.for_each(|sample| booth.crew.add(sample.log(host.clone())));
         let ledger = Ledger {
             kind: c"GrvProxyMetrics",
-            topic: "GrvProxyMetrics",
+            topic: "GrvProxyMetrics".into(),
             id: self.voice.id,
         };
         let (known, selling) = (Rc::downgrade(booth), selling.clone());

@@ -1,4 +1,4 @@
-use std::{cell::Cell, ffi::CStr, rc::Rc};
+use std::{borrow::Cow, cell::Cell, ffi::CStr, rc::Rc};
 
 use crustacean_event_log::number::general;
 use crustacean_runtime::{event::Event, fault::Fault, host::Host, priority::Priority};
@@ -87,10 +87,10 @@ impl Counter {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct Ledger {
     pub kind: &'static CStr,
-    pub topic: &'static str,
+    pub topic: Cow<'static, str>,
     pub id: Uid,
 }
 
@@ -111,6 +111,10 @@ impl Counters {
         self.counters[index].add(now, amount);
     }
 
+    pub fn rate(&self, now: f64, index: usize) -> f64 {
+        self.counters[index].rate(now)
+    }
+
     pub fn total(&self, index: usize) -> i64 {
         self.counters[index].total()
     }
@@ -127,7 +131,7 @@ impl Counters {
             let id = [ledger.id.first, ledger.id.second];
             let metrics = Event::info(ledger.kind).about(id);
             let metrics = further(self.noted_in(metrics, host.now()));
-            host.report(metrics.tracked(ledger.topic.to_owned()));
+            host.report(metrics.tracked(ledger.topic.to_string()));
             host.pause(INTERVAL, Priority::FLUSH_TRACE).await?;
         }
     }
