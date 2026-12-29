@@ -31,7 +31,6 @@ use futures::{FutureExt, TryFutureExt};
 
 use crate::{
     flow::{Outcome, RawCompletion, RawOperation, finished, sought, started},
-    foresight::operation,
     host::FlowHost,
     memory::{Collector, Items, Span, flagged},
 };
@@ -271,7 +270,7 @@ fn to_change(kind: u8, operand: Bytes) -> Result<Change, Fault> {
         SET_VALUE => Ok(Change::Set(Some(operand))),
         STAMPED_KEY => Ok(Change::StampedKey(operand)),
         STAMPED_VALUE => Ok(Change::StampedValue(operand)),
-        _ => operation(kind)
+        _ => AtomicOp::coded(kind)
             .map(|op| Change::Atomic { op, operand })
             .ok_or(Fault::genuine(ErrorCode::CLIENT_INVALID_OPERATION)),
     }

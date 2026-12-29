@@ -58,21 +58,32 @@ impl Counter {
         });
     }
 
-    pub fn described(&self, now: f64) -> String {
+    pub fn rate(&self, now: f64) -> f64 {
         let course = self.course.get();
-        let recent = course.recent as f64;
         let elapsed = now - course.since;
-        let rate = match elapsed > 0.0 {
-            true => recent / elapsed,
+        match elapsed > 0.0 {
+            true => course.recent as f64 / elapsed,
             false => 0.0,
-        };
+        }
+    }
+
+    pub fn roughness(&self) -> f64 {
+        let course = self.course.get();
         let stretch = course.changed_at - course.rough_since;
-        let roughness = match stretch == 0.0 {
+        match stretch == 0.0 {
             true => -1.0,
-            false => course.squares / stretch * recent / stretch - 1.0,
-        };
-        let total = course.total + course.recent;
-        format!("{} {} {total}", general(rate), general(roughness))
+            false => course.squares / stretch * course.recent as f64 / stretch - 1.0,
+        }
+    }
+
+    pub fn total(&self) -> i64 {
+        let course = self.course.get();
+        course.total + course.recent
+    }
+
+    pub fn described(&self, now: f64) -> String {
+        let [rate, roughness] = [self.rate(now), self.roughness()].map(general);
+        format!("{rate} {roughness} {}", self.total())
     }
 }
 
@@ -98,6 +109,10 @@ impl Counters {
 
     pub fn add(&self, now: f64, index: usize, amount: i64) {
         self.counters[index].add(now, amount);
+    }
+
+    pub fn total(&self, index: usize) -> i64 {
+        self.counters[index].total()
     }
 
     pub async fn log(

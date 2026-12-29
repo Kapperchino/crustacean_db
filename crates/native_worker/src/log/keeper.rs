@@ -35,6 +35,12 @@ use crate::{insistence::insist, voice::Voice};
 #[derive(Clone)]
 pub struct Sheet(Bytes);
 
+impl Sheet {
+    pub fn share(&self, part: &[u8]) -> Bytes {
+        self.0.slice_ref(part)
+    }
+}
+
 impl Page for Sheet {
     fn compose(contents: &[u8]) -> Self {
         Self(Bytes::copy_from_slice(contents))

@@ -1,4 +1,4 @@
-use std::{ffi::CStr, iter::successors};
+use std::{ffi::CStr, iter::successors, ops::Deref};
 
 use bytes::Bytes;
 use crustacean_core::{error::ErrorCode, key::KeyRange, selector::KeySelector, version::Version};
@@ -113,7 +113,7 @@ impl Tenure {
 }
 
 pub trait Query: Clock {
-    fn window(&self) -> &Window;
+    fn window(&self) -> impl Deref<Target = Window>;
     fn read_version(&self) -> Version;
     fn open(&self);
     fn turn(&self) -> Operation<()>;

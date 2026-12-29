@@ -20,6 +20,24 @@ pub enum AtomicOp {
 }
 
 impl AtomicOp {
+    pub fn coded(code: u8) -> Option<Self> {
+        match code {
+            2 => Some(Self::Add),
+            6 => Some(Self::LegacyAnd),
+            7 => Some(Self::Or),
+            8 => Some(Self::Xor),
+            9 => Some(Self::AppendIfFits),
+            12 => Some(Self::Max),
+            13 => Some(Self::LegacyMin),
+            16 => Some(Self::ByteMin),
+            17 => Some(Self::ByteMax),
+            18 => Some(Self::Min),
+            19 => Some(Self::And),
+            20 => Some(Self::CompareAndClear),
+            _ => None,
+        }
+    }
+
     pub fn combine(self, earlier: &Bytes, later: &Bytes) -> Option<Bytes> {
         match self {
             Self::AppendIfFits | Self::CompareAndClear => None,

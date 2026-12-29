@@ -213,14 +213,14 @@ pub enum Flaw {
     Mismatched { stored: u32, computed: u32 },
 }
 
-impl Flaw {
-    fn event(self) -> Event {
+impl From<Flaw> for Event {
+    fn from(flaw: Flaw) -> Self {
         let event = |reason: &str| {
-            Event::error(c"MutationRefUnexpectedError").detail(c"Reason", reason.to_string())
+            Self::error(c"MutationRefUnexpectedError").detail(c"Reason", reason.to_string())
         };
-        match self {
-            Self::Unterminated => event("Param1 is not end with \\x00 for single key clear range"),
-            Self::Mismatched { stored, computed } => event("Mutation checksum mismatch")
+        match flaw {
+            Flaw::Unterminated => event("Param1 is not end with \\x00 for single key clear range"),
+            Flaw::Mismatched { stored, computed } => event("Mutation checksum mismatch")
                 .detail(c"ExistingChecksum", i64::from(stored))
                 .detail(c"NewChecksum", i64::from(computed)),
         }
@@ -267,7 +267,12 @@ impl Decoded {
     pub fn checked(self, host: &impl Host) -> Change {
         self.flaw
             .into_iter()
-            .flat_map(|flaw| [flaw.event(), Event::error(c"MutationRefCorruptionDetected")])
+            .flat_map(|flaw| {
+                [
+                    Event::from(flaw),
+                    Event::error(c"MutationRefCorruptionDetected"),
+                ]
+            })
             .for_each(|event| host.report(event));
         self.change
     }

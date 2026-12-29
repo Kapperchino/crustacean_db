@@ -1,5 +1,6 @@
 use std::{
     ffi::{CStr, c_char, c_void},
+    ops::Deref,
     ptr::NonNull,
 };
 
@@ -153,7 +154,7 @@ impl Clock for FlowQuery {
 }
 
 impl Query for FlowQuery {
-    fn window(&self) -> &Window {
+    fn window(&self) -> impl Deref<Target = Window> {
         unsafe { &*crustacean_cache_query_window(self.raw()).cast() }
     }
 

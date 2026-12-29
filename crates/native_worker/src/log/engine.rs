@@ -22,7 +22,7 @@ use crustacean_storage::{
     queue::DiskQueue,
     ring::{Disposal, Health, Paths, Tuning},
     snapshot::{Compression, Replacement},
-    table::{Change, Limits, Order, Row},
+    table::{Change, Limits, Order, Row, Scan},
 };
 use futures::{FutureExt, future::pending};
 
@@ -44,6 +44,7 @@ pub trait Engine: Storage {
     fn failure(&self) -> Operation<()>;
     fn close(&self, disposal: Disposal) -> Operation<()>;
     fn bytes(&self) -> i64;
+    fn page(&self, range: &KeyRange, limits: Limits, order: Order) -> Operation<Scan>;
 }
 
 pub fn queue<V: Volume>(
@@ -164,6 +165,11 @@ impl<V: Volume> Engine for Memory<V> {
     fn bytes(&self) -> i64 {
         self.journal.stored()
     }
+
+    fn page(&self, range: &KeyRange, limits: Limits, order: Order) -> Operation<Scan> {
+        let range = range.clone();
+        self.recovered(move |store| store.scan(&range, limits, order))
+    }
 }
 
 pub struct Redwood<G: Ground> {
@@ -224,5 +230,9 @@ impl<G: Ground> Engine for Redwood<G> {
 
     fn bytes(&self) -> i64 {
         self.store.bytes()
+    }
+
+    fn page(&self, range: &KeyRange, limits: Limits, order: Order) -> Operation<Scan> {
+        self.store.page(range, limits, order)
     }
 }

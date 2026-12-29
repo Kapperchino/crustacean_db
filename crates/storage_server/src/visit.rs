@@ -1,4 +1,4 @@
-use std::ffi::CStr;
+use std::{ffi::CStr, ops::Deref};
 
 use bytes::Bytes;
 use crustacean_core::{
@@ -76,6 +76,18 @@ pub trait Rows {
     fn extent(&self) -> Extent;
 }
 
+impl Rows for crustacean_storage::table::Scan {
+    type Row = crustacean_storage::table::Row;
+
+    fn rows(&self) -> &[Self::Row] {
+        &self.rows
+    }
+
+    fn extent(&self) -> Extent {
+        self.extent
+    }
+}
+
 pub trait Tray {
     type Row: Stored;
     type Rows: Rows;
@@ -90,7 +102,7 @@ pub trait Visit: Clock {
     type Value: AsRef<[u8]>;
     type Tray: Tray;
     fn tuning(&self) -> Tuning;
-    fn window(&self) -> &Window;
+    fn window(&self) -> impl Deref<Target = Window>;
     fn may_shrink_search(&self) -> bool;
     fn stored_value(&self, key: &Bytes) -> Operation<Option<Self::Value>>;
     fn loaded(&self, bytes: i64);

@@ -85,6 +85,10 @@ impl<S> Default for Registry<S> {
 }
 
 impl<S: Signal> Registry<S> {
+    pub fn clear(&self) {
+        drop(self.watched.take());
+    }
+
     pub fn judge(&self, claim: &Claim) -> Verdict {
         let watched = self.watched.borrow();
         match watched.get(&claim.subject).map(|watched| &watched.claim) {

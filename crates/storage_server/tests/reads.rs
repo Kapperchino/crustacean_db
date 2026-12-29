@@ -2,7 +2,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,
     ffi::CStr,
-    ops::Range,
+    ops::{Deref, Range},
     rc::Rc,
 };
 
@@ -332,7 +332,7 @@ impl Visit for Visitor {
             page_bytes: 150,
         }
     }
-    fn window(&self) -> &Window {
+    fn window(&self) -> impl Deref<Target = Window> {
         &self.world.window
     }
     fn may_shrink_search(&self) -> bool {

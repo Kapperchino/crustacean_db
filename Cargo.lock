@@ -760,6 +760,7 @@ dependencies = [
 name = "crustacean-native-worker"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "bytes",
  "crustacean-backup",
  "crustacean-commit-proxy",
@@ -771,6 +772,7 @@ dependencies = [
  "crustacean-log",
  "crustacean-log-cursor",
  "crustacean-log-system",
+ "crustacean-native-client",
  "crustacean-native-coordinator",
  "crustacean-native-database",
  "crustacean-native-files",
@@ -785,6 +787,8 @@ dependencies = [
  "crustacean-runtime",
  "crustacean-sequencer",
  "crustacean-storage",
+ "crustacean-storage-server",
+ "crustacean-tenancy",
  "crustacean-transport",
  "crustacean-wire",
  "crustacean-worker",

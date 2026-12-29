@@ -1,5 +1,6 @@
 use std::{
     ffi::{CStr, c_char, c_void},
+    ops::Deref,
     ptr::NonNull,
 };
 
@@ -497,7 +498,7 @@ impl Visit for FlowVisit {
         }
     }
 
-    fn window(&self) -> &Window {
+    fn window(&self) -> impl Deref<Target = Window> {
         unsafe { &*crustacean_storage_visit_window(self.raw()).cast::<Window>() }
     }
 

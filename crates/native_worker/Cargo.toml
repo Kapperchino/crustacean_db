@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+anyhow.workspace = true
 bytes.workspace = true
 crustacean-backup.workspace = true
 crustacean-commit-proxy.workspace = true
@@ -15,6 +16,7 @@ crustacean-launch.workspace = true
 crustacean-log.workspace = true
 crustacean-log-cursor.workspace = true
 crustacean-log-system.workspace = true
+crustacean-native-client.workspace = true
 crustacean-native-coordinator.workspace = true
 crustacean-native-database.workspace = true
 crustacean-native-files.workspace = true
@@ -29,6 +31,8 @@ crustacean-resolver.workspace = true
 crustacean-runtime.workspace = true
 crustacean-sequencer.workspace = true
 crustacean-storage.workspace = true
+crustacean-storage-server.workspace = true
+crustacean-tenancy.workspace = true
 crustacean-transport.workspace = true
 crustacean-wire.workspace = true
 crustacean-worker.workspace = true

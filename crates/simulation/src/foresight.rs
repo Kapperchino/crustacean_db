@@ -14,24 +14,6 @@ use crate::{
     memory::{Items, Span},
 };
 
-pub fn operation(code: u8) -> Option<AtomicOp> {
-    match code {
-        2 => Some(AtomicOp::Add),
-        6 => Some(AtomicOp::LegacyAnd),
-        7 => Some(AtomicOp::Or),
-        8 => Some(AtomicOp::Xor),
-        9 => Some(AtomicOp::AppendIfFits),
-        12 => Some(AtomicOp::Max),
-        13 => Some(AtomicOp::LegacyMin),
-        16 => Some(AtomicOp::ByteMin),
-        17 => Some(AtomicOp::ByteMax),
-        18 => Some(AtomicOp::Min),
-        19 => Some(AtomicOp::And),
-        20 => Some(AtomicOp::CompareAndClear),
-        _ => None,
-    }
-}
-
 #[repr(C)]
 pub struct RawMutation {
     first: Items<u8>,
@@ -51,7 +33,7 @@ impl RawMutation {
 
     pub(crate) unsafe fn to_request(&self) -> Request {
         let (first, second) = unsafe { (self.first.to_bytes(), self.second.to_bytes()) };
-        match (self.code, operation(self.code)) {
+        match (self.code, AtomicOp::coded(self.code)) {
             (Self::SET, _) => Request::Known(Mutation::Set {
                 key: first,
                 value: second,

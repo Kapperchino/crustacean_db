@@ -21,7 +21,7 @@ use crustacean_redwood_tree::{
     search::Appetite,
     shelf::{Settings as Manners, Shelf as Desk, SweepLimits},
     split::Slack,
-    store::{Prefetching, Range, Sink, read_range, read_value},
+    store::{Ending, Prefetching, Range, Sink, read_range, read_value},
 };
 use crustacean_runtime::{
     event::Event,
@@ -29,8 +29,8 @@ use crustacean_runtime::{
     host::Operation,
     promise::{Promise, Promised},
 };
-use crustacean_storage::table::{Limits, Order, Row};
-use futures::{FutureExt, future::select};
+use crustacean_storage::table::{Extent, Limits, Order, Row, Scan};
+use futures::{FutureExt, TryFutureExt, future::select};
 
 use crate::{
     ground::{Ground, Site},
@@ -241,6 +241,11 @@ impl<G: Ground> NativeStore<G> {
     }
 
     pub fn scan(&self, range: &KeyRange, limits: Limits, order: Order) -> Operation<Vec<Row>> {
+        let page = self.page(range, limits, order);
+        page.map_ok(|page| page.rows).boxed_local()
+    }
+
+    pub fn page(&self, range: &KeyRange, limits: Limits, order: Order) -> Operation<Scan> {
         let (tree, range) = (self.tree(), range.clone());
         self.noting(async move {
             let tree = tree?;
@@ -259,8 +264,14 @@ impl<G: Ground> NativeStore<G> {
                 },
                 prefetching: Prefetching::Siblings,
             };
-            read_range(search, range, &mut basket).await?;
-            Ok(basket.0)
+            let ending = read_range(search, range, &mut basket).await?;
+            Ok(Scan {
+                rows: basket.0,
+                extent: match ending {
+                    Ending::Exhausted => Extent::Exhausted,
+                    Ending::Satisfied => Extent::Limited,
+                },
+            })
         })
     }
 

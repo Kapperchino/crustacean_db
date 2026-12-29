@@ -18,6 +18,26 @@ pub trait Stored {
     fn value(&self) -> &[u8];
 }
 
+impl Stored for crustacean_core::protocol::Row {
+    fn key(&self) -> &[u8] {
+        &self.key
+    }
+
+    fn value(&self) -> &[u8] {
+        &self.value
+    }
+}
+
+impl Stored for crustacean_storage::table::Row {
+    fn key(&self) -> &[u8] {
+        &self.key
+    }
+
+    fn value(&self) -> &[u8] {
+        &self.value
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Allowance {
     pub rows: usize,

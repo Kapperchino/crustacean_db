@@ -83,14 +83,13 @@ pub struct LatencyBands {
 
 impl LatencyBands {
     pub fn new(name: &'static CStr, id: Uid, limits: &[f64], now: f64) -> Rc<Self> {
-        let mut limits: Vec<f64> = limits
-            .iter()
-            .copied()
-            .filter(|limit| *limit > 0.0)
-            .collect();
-        limits.push(f64::INFINITY);
-        limits.sort_by(f64::total_cmp);
-        limits.dedup();
+        let wanted = limits.iter().copied().filter(|limit| *limit > 0.0);
+        let mut limits = vec![f64::INFINITY];
+        wanted.for_each(|limit| {
+            if !limits.contains(&limit) {
+                limits.push(limit);
+            }
+        });
         let bands = limits.into_iter().map(|limit| Band {
             limit,
             name: CString::new(format!("Band{limit:.6}")).unwrap_or_default(),
@@ -106,8 +105,13 @@ impl LatencyBands {
     }
 
     pub fn add(&self, now: f64, seconds: f64) {
-        let band = self.bands.iter().find(|band| seconds < band.limit);
+        let wider = self.bands.iter().filter(|band| seconds < band.limit);
+        let band = wider.min_by(|one, other| one.limit.total_cmp(&other.limit));
         band.into_iter().for_each(|band| band.counter.add(now, 1));
+    }
+
+    pub fn filter(&self, now: f64) {
+        self.filtered.add(now, 1);
     }
 
     fn described(&self, now: f64) -> Event {

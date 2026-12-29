@@ -23,6 +23,7 @@ pub mod resolving;
 pub mod samples;
 pub mod sequencer;
 pub mod shelf;
+pub mod storage;
 pub mod suitability;
 pub mod tuning;
 pub mod voice;
