@@ -60,6 +60,16 @@ pub struct Query {
     pub limits: Limits,
 }
 
+impl Query {
+    pub fn normalized(self) -> Self {
+        Self {
+            begin: self.begin.normalized(),
+            end: self.end.normalized(),
+            limits: self.limits,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Rest {
     #[default]

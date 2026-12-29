@@ -836,7 +836,7 @@ impl Attempt {
         let scan = scan(&query);
         match self.judge(|caller| caller.scan(&scan)) {
             Err(fault) => ready(Err(fault)).boxed_local(),
-            Ok(Answer::Proceed) => self.travel(query, direction, isolation),
+            Ok(Answer::Proceed) => self.travel(query.normalized(), direction, isolation),
             Ok(Answer::SpecialKeys) => Sitting::of(self).scan(&query, direction),
             Ok(Answer::Legacy(_)) => legacy::workers(self.database.clone()).boxed_local(),
             Ok(_) => ready(Ok(Page::default())).boxed_local(),
@@ -903,11 +903,7 @@ impl Attempt {
             Err(fault) => ready(Err(fault)).boxed_local(),
             Ok(Answer::Proceed) => {
                 let (attempt, harvest) = (self.clone(), Through { mapper });
-                let query = Query {
-                    begin: query.begin.normalized(),
-                    end: query.end.normalized(),
-                    limits: query.limits,
-                };
+                let query = query.normalized();
                 self.read(async move {
                     let isolation = Isolation::Snapshot;
                     let bounded = attempt.bounded(query.clone(), direction, isolation).await?;
