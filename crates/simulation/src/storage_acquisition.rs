@@ -1,97 +1,122 @@
-use std::ptr::NonNull;
+use std::{
+    cell::RefCell,
+    convert::Infallible,
+    ptr::NonNull,
+    rc::{Rc, Weak},
+};
 
-use crustacean_core::version::Version;
+use crustacean_backup::uid::Uid;
+use crustacean_core::{key::KeyRange, version::Version};
 use crustacean_exported::exported;
-use crustacean_runtime::{fault::Fault, host::Operation};
-use crustacean_storage_server::acquisition::{
-    Budget, Mishap, Phase, Reach, Server, Shard, Source, acquire,
+use crustacean_runtime::{eventual::Eventual, fault::Fault, host::Operation};
+use crustacean_storage_server::{
+    acquisition::{Budget, Mishap, Reach, Server, Shard, Source, acquire},
+    arriving::{Arriving, publish, split},
 };
 use futures::{FutureExt, TryFutureExt};
 
 use crate::{
-    flow::{Outcome, RawCompletion, RawOperation, finished, started},
+    flow::{Outcome, RawOperation, finished, started},
     host::FlowHost,
+    memory::{Items, Span},
+    storage_range_reading::warn_about,
+    storage_surveyor::{FlowSurveyor, RawServer},
 };
 
 #[repr(C)]
-pub struct RawShard {
+pub struct RawFetch {
     _opaque: [u8; 0],
 }
 
 unsafe extern "C-unwind" {
-    fn crustacean_storage_acquisition_drop(shard: *mut RawShard);
-    fn crustacean_storage_acquisition_server(shard: *mut RawShard) -> u32;
-    fn crustacean_storage_acquisition_version(shard: *mut RawShard) -> i64;
-    fn crustacean_storage_acquisition_durable(shard: *mut RawShard) -> i64;
+
+    fn crustacean_storage_server_redeliver(server: *mut RawServer, update: *const RawUpdate);
+    fn crustacean_update_new(version: i64) -> *mut RawUpdate;
+    fn crustacean_update_drop(update: *mut RawUpdate);
+    fn crustacean_unique_id() -> Uid;
+    fn crustacean_storage_acquisition_new(
+        server: *mut RawServer,
+        id: Uid,
+        range: Span,
+    ) -> *mut RawFetch;
+    fn crustacean_storage_acquisition_narrow(fetch: *mut RawFetch, range: Span);
+    fn crustacean_storage_acquisition_boundary(fetch: *mut RawFetch) -> Items<u8>;
+    fn crustacean_storage_acquisition_note_split(fetch: *mut RawFetch, withheld: usize);
+    fn crustacean_storage_acquisition_trust_locality(fetch: *mut RawFetch);
+    fn crustacean_storage_acquisition_report_copied(fetch: *mut RawFetch);
+    fn crustacean_storage_acquisition_inject(
+        fetch: *mut RawFetch,
+        version: i64,
+        updates: Items<*const RawUpdate>,
+    );
+    fn crustacean_storage_acquisition_report_success(fetch: *mut RawFetch);
+    fn crustacean_storage_acquisition_drop(fetch: *mut RawFetch);
+    fn crustacean_storage_acquisition_server(fetch: *mut RawFetch) -> u32;
+    fn crustacean_storage_acquisition_version(fetch: *mut RawFetch) -> i64;
+    fn crustacean_storage_acquisition_durable(fetch: *mut RawFetch) -> i64;
     fn crustacean_storage_acquisition_reached(
-        shard: *mut RawShard,
+        fetch: *mut RawFetch,
         version: i64,
     ) -> *mut RawOperation;
     fn crustacean_storage_acquisition_made_durable(
-        shard: *mut RawShard,
+        fetch: *mut RawFetch,
         version: i64,
     ) -> *mut RawOperation;
-    fn crustacean_storage_acquisition_enter(shard: *mut RawShard, phase: Phase);
-    fn crustacean_storage_acquisition_server_started(shard: *mut RawShard) -> *mut RawOperation;
-    fn crustacean_storage_acquisition_forget_feed_removals(shard: *mut RawShard);
-    fn crustacean_storage_acquisition_announce(shard: *mut RawShard);
-    fn crustacean_storage_acquisition_last_available(shard: *mut RawShard) -> i64;
-    fn crustacean_storage_acquisition_take_slot(shard: *mut RawShard) -> *mut RawOperation;
-    fn crustacean_storage_acquisition_hold_slot(shard: *mut RawShard);
-    fn crustacean_storage_acquisition_release_slot(shard: *mut RawShard);
-    fn crustacean_storage_acquisition_source(shard: *mut RawShard) -> *mut RawOperation;
-    fn crustacean_storage_acquisition_feeds_listed(shard: *mut RawShard) -> *mut RawOperation;
-    fn crustacean_storage_acquisition_lock(shard: *mut RawShard) -> *mut RawOperation;
-    fn crustacean_storage_acquisition_unlock(shard: *mut RawShard);
-    fn crustacean_storage_acquisition_forget_locations(shard: *mut RawShard);
-    fn crustacean_storage_acquisition_open_read(shard: *mut RawShard);
-    fn crustacean_storage_acquisition_last_read(shard: *mut RawShard) -> i64;
-    fn crustacean_storage_acquisition_suffers(shard: *mut RawShard, mishap: Mishap) -> u32;
-    fn crustacean_storage_acquisition_newest_committed(shard: *mut RawShard) -> *mut RawOperation;
-    fn crustacean_storage_acquisition_report_lost_version(shard: *mut RawShard, outcome: Outcome);
-    fn crustacean_storage_acquisition_read_at(shard: *mut RawShard, version: i64);
-    fn crustacean_storage_acquisition_restored_source(shard: *mut RawShard) -> *mut RawOperation;
+    fn crustacean_storage_acquisition_server_started(fetch: *mut RawFetch) -> *mut RawOperation;
+    fn crustacean_storage_acquisition_forget_feed_removals(fetch: *mut RawFetch);
+    fn crustacean_storage_acquisition_announce(fetch: *mut RawFetch);
+    fn crustacean_storage_acquisition_last_available(fetch: *mut RawFetch) -> i64;
+    fn crustacean_storage_acquisition_take_slot(fetch: *mut RawFetch) -> *mut RawOperation;
+    fn crustacean_storage_acquisition_hold_slot(fetch: *mut RawFetch);
+    fn crustacean_storage_acquisition_release_slot(fetch: *mut RawFetch);
+    fn crustacean_storage_acquisition_source(fetch: *mut RawFetch) -> *mut RawOperation;
+    fn crustacean_storage_acquisition_feeds_listed(fetch: *mut RawFetch) -> *mut RawOperation;
+    fn crustacean_storage_acquisition_lock(fetch: *mut RawFetch) -> *mut RawOperation;
+    fn crustacean_storage_acquisition_unlock(fetch: *mut RawFetch);
+    fn crustacean_storage_acquisition_forget_locations(fetch: *mut RawFetch);
+    fn crustacean_storage_acquisition_open_read(fetch: *mut RawFetch);
+    fn crustacean_storage_acquisition_suffers(fetch: *mut RawFetch, mishap: Mishap) -> u32;
+    fn crustacean_storage_acquisition_newest_committed(fetch: *mut RawFetch) -> *mut RawOperation;
+    fn crustacean_storage_acquisition_report_lost_version(fetch: *mut RawFetch, outcome: Outcome);
+    fn crustacean_storage_acquisition_read_at(fetch: *mut RawFetch, version: i64);
+    fn crustacean_storage_acquisition_restored_source(fetch: *mut RawFetch) -> *mut RawOperation;
     fn crustacean_storage_acquisition_restored_version(
-        shard: *mut RawShard,
+        fetch: *mut RawFetch,
         version: i64,
     ) -> *mut RawOperation;
-    fn crustacean_storage_acquisition_read_servers(shard: *mut RawShard);
-    fn crustacean_storage_acquisition_read_backup(shard: *mut RawShard, version: i64);
-    fn crustacean_storage_acquisition_expect_blocks(shard: *mut RawShard);
-    fn crustacean_storage_acquisition_budget(shard: *mut RawShard) -> u32;
-    fn crustacean_storage_acquisition_budget_changed(shard: *mut RawShard) -> *mut RawOperation;
-    fn crustacean_storage_acquisition_next_block(shard: *mut RawShard) -> *mut RawOperation;
+    fn crustacean_storage_acquisition_read_servers(fetch: *mut RawFetch);
+    fn crustacean_storage_acquisition_read_backup(fetch: *mut RawFetch, version: i64);
+    fn crustacean_storage_acquisition_expect_blocks(fetch: *mut RawFetch);
+    fn crustacean_storage_acquisition_budget(fetch: *mut RawFetch) -> u32;
+    fn crustacean_storage_acquisition_budget_changed(fetch: *mut RawFetch) -> *mut RawOperation;
+    fn crustacean_storage_acquisition_next_block(fetch: *mut RawFetch) -> *mut RawOperation;
     fn crustacean_storage_acquisition_store_block(
-        shard: *mut RawShard,
+        fetch: *mut RawFetch,
         version: i64,
     ) -> *mut RawOperation;
-    fn crustacean_storage_acquisition_sample_block(shard: *mut RawShard);
-    fn crustacean_storage_acquisition_reach(shard: *mut RawShard) -> u32;
-    fn crustacean_storage_acquisition_report_failed_block(shard: *mut RawShard, outcome: Outcome);
-    fn crustacean_storage_acquisition_ignore_locality(shard: *mut RawShard);
+    fn crustacean_storage_acquisition_sample_block(fetch: *mut RawFetch);
+    fn crustacean_storage_acquisition_reach(fetch: *mut RawFetch) -> u32;
+    fn crustacean_storage_acquisition_report_failed_block(fetch: *mut RawFetch, outcome: Outcome);
+    fn crustacean_storage_acquisition_ignore_locality(fetch: *mut RawFetch);
     fn crustacean_storage_acquisition_report_attempts(
-        shard: *mut RawShard,
+        fetch: *mut RawFetch,
         attempts: u32,
         version: i64,
     );
-    fn crustacean_storage_acquisition_retry_delay(shard: *mut RawShard) -> f64;
-    fn crustacean_storage_acquisition_split(shard: *mut RawShard);
-    fn crustacean_storage_acquisition_complete(shard: *mut RawShard);
-    fn crustacean_storage_acquisition_fetch_feeds(shard: *mut RawShard, until: i64);
-    fn crustacean_storage_acquisition_expect_data(shard: *mut RawShard, version: i64);
-    fn crustacean_storage_acquisition_data_arrived(shard: *mut RawShard) -> *mut RawOperation;
-    fn crustacean_storage_acquisition_feeds_fetched(shard: *mut RawShard) -> *mut RawOperation;
-    fn crustacean_storage_acquisition_turn_in_update(shard: *mut RawShard) -> *mut RawOperation;
-    fn crustacean_storage_acquisition_transfer(shard: *mut RawShard, version: i64);
-    fn crustacean_storage_acquisition_fetch_new_feeds(shard: *mut RawShard, after: i64, until: i64);
-    fn crustacean_storage_acquisition_inject_updates(shard: *mut RawShard, version: i64);
-    fn crustacean_storage_acquisition_new_feeds_fetched(shard: *mut RawShard) -> *mut RawOperation;
-    fn crustacean_storage_acquisition_make_available(shard: *mut RawShard, version: i64);
-    fn crustacean_storage_acquisition_finish(shard: *mut RawShard);
-    fn crustacean_storage_acquisition_report_end(shard: *mut RawShard, outcome: Outcome);
-    fn crustacean_storage_acquisition_discard_stored(shard: *mut RawShard);
-    fn crustacean_storage_acquisition_discard_applied(shard: *mut RawShard);
-    fn crustacean_storage_acquisition_fail(shard: *mut RawShard, outcome: Outcome);
+    fn crustacean_storage_acquisition_retry_delay(fetch: *mut RawFetch) -> f64;
+    fn crustacean_storage_acquisition_fetch_feeds(fetch: *mut RawFetch, until: i64);
+    fn crustacean_storage_acquisition_expect_data(fetch: *mut RawFetch, version: i64);
+    fn crustacean_storage_acquisition_data_arrived(fetch: *mut RawFetch) -> *mut RawOperation;
+    fn crustacean_storage_acquisition_feeds_fetched(fetch: *mut RawFetch) -> *mut RawOperation;
+    fn crustacean_storage_acquisition_turn_in_update(fetch: *mut RawFetch) -> *mut RawOperation;
+    fn crustacean_storage_acquisition_transfer(fetch: *mut RawFetch, version: i64);
+    fn crustacean_storage_acquisition_fetch_new_feeds(fetch: *mut RawFetch, after: i64, until: i64);
+    fn crustacean_storage_acquisition_new_feeds_fetched(fetch: *mut RawFetch) -> *mut RawOperation;
+    fn crustacean_storage_acquisition_make_available(fetch: *mut RawFetch, version: i64);
+    fn crustacean_storage_acquisition_report_end(fetch: *mut RawFetch, outcome: Outcome);
+    fn crustacean_storage_acquisition_discard_stored(fetch: *mut RawFetch);
+    fn crustacean_storage_acquisition_discard_applied(fetch: *mut RawFetch);
+    fn crustacean_storage_acquisition_fail(fetch: *mut RawFetch, outcome: Outcome);
 }
 
 fn failed(fault: &Fault) -> Outcome {
@@ -105,28 +130,90 @@ fn source(raw: u64) -> Source {
     }
 }
 
-struct FlowShard {
-    shard: NonNull<RawShard>,
-    host: FlowHost,
+#[repr(C)]
+pub struct RawUpdate {
+    _opaque: [u8; 0],
 }
 
-impl FlowShard {
-    fn raw(&self) -> *mut RawShard {
-        self.shard.as_ptr()
+pub struct FlowUpdate(NonNull<RawUpdate>);
+
+impl From<NonNull<RawUpdate>> for FlowUpdate {
+    fn from(update: NonNull<RawUpdate>) -> Self {
+        Self(update)
     }
 }
 
-impl Drop for FlowShard {
+impl FlowUpdate {
+    pub fn open(version: Version) -> Self {
+        let update = unsafe { crustacean_update_new(version.0) };
+        Self(NonNull::new(update).expect("a new update exists"))
+    }
+
+    pub fn as_ptr(&self) -> *mut RawUpdate {
+        self.0.as_ptr()
+    }
+}
+
+impl Drop for FlowUpdate {
+    fn drop(&mut self) {
+        unsafe { crustacean_update_drop(self.as_ptr()) };
+    }
+}
+
+pub type FlowArriving = Arriving<FlowUpdate>;
+
+struct FlowFetch {
+    fetch: NonNull<RawFetch>,
+    surveyor: FlowSurveyor,
+    landing: RefCell<Weak<FlowArriving>>,
+    warning: RefCell<Eventual<Infallible>>,
+    host: FlowHost,
+}
+
+impl FlowFetch {
+    fn new(surveyor: FlowSurveyor, landing: &Weak<FlowArriving>, range: &KeyRange) -> Self {
+        let fetch_id = unsafe { crustacean_unique_id() };
+        let warning = warn_about(landing.clone());
+        let fetch = unsafe {
+            crustacean_storage_acquisition_new(surveyor.as_ptr(), fetch_id, range.into())
+        };
+        Self {
+            fetch: NonNull::new(fetch).expect("a new fetch exists"),
+            surveyor,
+            landing: RefCell::new(landing.clone()),
+            warning: RefCell::new(warning),
+            host: surveyor.host(),
+        }
+    }
+
+    fn raw(&self) -> *mut RawFetch {
+        self.fetch.as_ptr()
+    }
+}
+
+impl Drop for FlowFetch {
     fn drop(&mut self) {
         unsafe { crustacean_storage_acquisition_drop(self.raw()) };
     }
 }
 
-impl Shard for FlowShard {
+pub fn arrive(surveyor: FlowSurveyor, range: KeyRange) -> Rc<FlowArriving> {
+    Arriving::begin(range.clone(), |landing| {
+        Eventual::launch(acquire(FlowFetch::new(surveyor, &landing, &range)))
+    })
+}
+
+impl Shard for FlowFetch {
     type Host = FlowHost;
+    type Contents = FlowUpdate;
 
     fn host(&self) -> &FlowHost {
         &self.host
+    }
+
+    fn landing(&self) -> Result<Rc<FlowArriving>, Fault> {
+        let landing = self.landing.borrow().upgrade();
+        landing.ok_or_else(|| Fault::violated("a shard outlives its fetch"))
     }
 
     fn server(&self) -> Server {
@@ -150,10 +237,6 @@ impl Shard for FlowShard {
 
     fn made_durable(&self, version: Version) -> Operation<()> {
         finished(unsafe { crustacean_storage_acquisition_made_durable(self.raw(), version.0) })
-    }
-
-    fn enter(&self, phase: Phase) {
-        unsafe { crustacean_storage_acquisition_enter(self.raw(), phase) };
     }
 
     fn server_started(&self) -> Operation<()> {
@@ -211,10 +294,6 @@ impl Shard for FlowShard {
 
     fn open_read(&self) {
         unsafe { crustacean_storage_acquisition_open_read(self.raw()) };
-    }
-
-    fn last_read(&self) -> Version {
-        Version(unsafe { crustacean_storage_acquisition_last_read(self.raw()) })
     }
 
     fn suffers(&self, mishap: Mishap) -> bool {
@@ -306,12 +385,29 @@ impl Shard for FlowShard {
         unsafe { crustacean_storage_acquisition_retry_delay(self.raw()) }
     }
 
-    fn split(&self) {
-        unsafe { crustacean_storage_acquisition_split(self.raw()) };
+    fn split(&self) -> Result<(), Fault> {
+        let landing = self.landing()?;
+        let withheld = landing.take_withheld();
+        let boundary = unsafe { crustacean_storage_acquisition_boundary(self.raw()).to_bytes() };
+        let earlier = split(self.surveyor.estate(), &self.surveyor, landing, &boundary)?;
+        self.landing.replace(Rc::downgrade(&earlier));
+        let warning = warn_about(Rc::downgrade(&earlier));
+        drop(self.warning.replace(warning));
+        unsafe { crustacean_storage_acquisition_narrow(self.raw(), earlier.range().into()) };
+        for update in withheld {
+            let update = update.contents.as_ptr();
+            unsafe { crustacean_storage_server_redeliver(self.surveyor.as_ptr(), update) };
+        }
+        unsafe { crustacean_storage_acquisition_note_split(self.raw(), earlier.withholds()) };
+        Ok(())
     }
 
-    fn complete(&self) {
-        unsafe { crustacean_storage_acquisition_complete(self.raw()) };
+    fn trust_locality(&self) {
+        unsafe { crustacean_storage_acquisition_trust_locality(self.raw()) };
+    }
+
+    fn report_copied(&self) {
+        unsafe { crustacean_storage_acquisition_report_copied(self.raw()) };
     }
 
     fn fetch_feeds(&self, until: Version) {
@@ -342,8 +438,14 @@ impl Shard for FlowShard {
         unsafe { crustacean_storage_acquisition_fetch_new_feeds(self.raw(), after.0, until.0) };
     }
 
-    fn inject_updates(&self, version: Version) {
-        unsafe { crustacean_storage_acquisition_inject_updates(self.raw(), version.0) };
+    fn inject(&self, version: Version, updates: Vec<FlowUpdate>) {
+        let updates: Vec<*const RawUpdate> = updates
+            .iter()
+            .map(|update| update.as_ptr().cast_const())
+            .collect();
+        unsafe {
+            crustacean_storage_acquisition_inject(self.raw(), version.0, Items::from(&updates[..]))
+        };
     }
 
     fn new_feeds_fetched(&self) -> Operation<()> {
@@ -354,8 +456,12 @@ impl Shard for FlowShard {
         unsafe { crustacean_storage_acquisition_make_available(self.raw(), version.0) };
     }
 
-    fn finish(&self) {
-        unsafe { crustacean_storage_acquisition_finish(self.raw()) };
+    fn publish(&self) -> Result<(), Fault> {
+        publish(self.surveyor.estate(), &self.surveyor, self.landing()?)
+    }
+
+    fn report_success(&self) {
+        unsafe { crustacean_storage_acquisition_report_success(self.raw()) };
     }
 
     fn report_end(&self, fault: &Fault) {
@@ -376,16 +482,21 @@ impl Shard for FlowShard {
 }
 
 #[exported]
-pub unsafe extern "C-unwind" fn crustacean_storage_acquisition_run(
-    shard: NonNull<RawShard>,
-    server: *const [u64; 2],
-    completion: RawCompletion,
-) -> u64 {
-    let shard = FlowShard {
-        shard,
-        host: FlowHost {
-            id: unsafe { *server },
-        },
-    };
-    completion.run::<()>(acquire(shard))
+pub unsafe extern "C-unwind" fn crustacean_arrival_begin(
+    surveyor: FlowSurveyor,
+    span: Span,
+) -> *const FlowArriving {
+    Rc::into_raw(arrive(surveyor, unsafe { span.to_range() }))
+}
+
+#[exported]
+pub unsafe extern "C-unwind" fn crustacean_arrival_withhold(
+    arriving: &FlowArriving,
+    version: i64,
+) -> Outcome {
+    let version = Version(version);
+    arriving
+        .withhold(version, || FlowUpdate::open(version), FlowUpdate::as_ptr)
+        .map(|update| update as u64)
+        .into()
 }

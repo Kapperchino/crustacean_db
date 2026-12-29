@@ -1,8 +1,6 @@
 use crustacean_core::{error::ErrorCode, key::KeyRange, version::Version};
 use crustacean_exported::exported;
 use crustacean_storage_server::{
-    feed::Audience,
-    moving_ranges::{self, Touch},
     pace::{Admission, LagLimits, QueueLimits, Verdict},
     replies,
     tag_pops::{Pop, Reach, Tenure},
@@ -107,45 +105,4 @@ pub unsafe extern "C-unwind" fn crustacean_storage_pop(
         held: popped.held,
         every_tag_after: popped.every_tag_after.0,
     }
-}
-
-#[exported]
-pub unsafe extern "C-unwind" fn crustacean_moving_ranges_admit(
-    ranges: Items<Span>,
-    range: Span,
-) -> Outcome {
-    let ranges: Vec<KeyRange> = unsafe { ranges.as_slice() }
-        .iter()
-        .map(|range| unsafe { range.to_range() })
-        .collect();
-    let admitted = moving_ranges::admit(&ranges, &unsafe { range.to_range() });
-    Outcome::from(admitted.map(|admission| match admission {
-        moving_ranges::Admission::Known => 0,
-        moving_ranges::Admission::Added(place) => place as u64 + 1,
-    }))
-}
-
-fn affected(ranges: &[Span], touch: Touch) -> Outcome {
-    let audiences = ranges
-        .iter()
-        .map(|range| unsafe { Audience::new(range.begin.as_slice(), range.end.as_slice()) });
-    let affected = moving_ranges::affected(audiences, touch);
-    Outcome::from(affected.map(|range| range.map_or(0, |range| range as u64 + 1)))
-}
-
-#[exported]
-pub unsafe extern "C-unwind" fn crustacean_moving_ranges_key(
-    ranges: Items<Span>,
-    key: Items<u8>,
-) -> Outcome {
-    unsafe { affected(ranges.as_slice(), Touch::Key(key.as_slice())) }
-}
-
-#[exported]
-pub unsafe extern "C-unwind" fn crustacean_moving_ranges_clear(
-    ranges: Items<Span>,
-    cleared: Span,
-) -> Outcome {
-    let (begin, end) = unsafe { (cleared.begin.as_slice(), cleared.end.as_slice()) };
-    unsafe { affected(ranges.as_slice(), Touch::Clear { begin, end }) }
 }

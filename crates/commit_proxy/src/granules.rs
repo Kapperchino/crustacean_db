@@ -10,9 +10,10 @@ use crustacean_runtime::{
     event::Reporter,
     fault::Fault,
     host::{Host, Operation},
+    last_first::gathered,
     priority::Priority,
 };
-use futures::{FutureExt, future::try_join_all};
+use futures::FutureExt;
 
 use crate::{
     fields::Fields,
@@ -145,7 +146,7 @@ async fn find<P: GranuleDesk>(
         found.extend(granule);
         Ok(())
     })?;
-    try_join_all(lookups)
+    gathered(lookups)
         .await?
         .into_iter()
         .try_for_each(|listing| {

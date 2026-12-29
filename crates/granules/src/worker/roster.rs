@@ -4,9 +4,8 @@ use crustacean_blob::{
     evaluation::{ALL_KEYS_END, Stamp},
     fence::{Activity, Holding},
     territory::USER_KEYS_END,
-    tiling::Tiling,
 };
-use crustacean_core::key::KeyRange;
+use crustacean_core::{key::KeyRange, tiling::Tiling};
 use crustacean_runtime::eventual::Eventual;
 
 use crate::worker::{

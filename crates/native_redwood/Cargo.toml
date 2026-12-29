@@ -1,0 +1,23 @@
+[package]
+name = "crustacean-native-redwood"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow.workspace = true
+bytes.workspace = true
+crustacean-core.workspace = true
+crustacean-native-files.workspace = true
+crustacean-redwood-pager.workspace = true
+crustacean-redwood-tree.workspace = true
+crustacean-runtime.workspace = true
+crustacean-storage.workspace = true
+crustacean-wire.workspace = true
+futures.workspace = true
+
+[dev-dependencies]
+crustacean-reactor.workspace = true
+crustacean-native-database.workspace = true
+crustacean-native-network.workspace = true
+crustacean-backup.workspace = true
+crustacean-transport.workspace = true

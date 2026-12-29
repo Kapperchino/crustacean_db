@@ -9,7 +9,10 @@ use crustacean_native_coordinator::audience::{Elected, Foyer};
 use crustacean_native_network::station::{Native, NativeNetwork};
 use crustacean_runtime::{crew::Crew, promise::Promise, trigger::Watched};
 use crustacean_wire::{
-    interface::{common::LocalityData, database_info::ServerDbInfo, worker::ControllerInterface},
+    interface::{
+        common::LocalityData, database_info::ServerDbInfo, ratekeeper::RatekeeperInterface,
+        worker::ControllerInterface,
+    },
     packet::decode,
     uid::Uid,
 };
@@ -18,7 +21,7 @@ use crustacean_worker::{
     role::{Beginning, Ending, Role, Roster},
 };
 
-use crate::{class::Class, folder::DataFolder, tuning::Tuning};
+use crate::{class::Class, folder::DataFolder, suitability::Company, tuning::Tuning};
 
 const VERSION: usize = 8;
 
@@ -52,6 +55,7 @@ pub struct Household {
     pub folder: DataFolder,
     pub cluster_file: PathBuf,
     pub class: Class,
+    pub company: Company,
     pub locality: LocalityData,
     pub news: Watched<Option<News>>,
     pub cluster_id: Watched<Option<Uid>>,
@@ -62,6 +66,7 @@ pub struct Household {
     pub worker: OnceCell<Uid>,
     pub tuning: Tuning,
     pub busyness: Rc<Cell<f64>>,
+    pub ratekeeper: Watched<Option<RatekeeperInterface>>,
 }
 
 fn identity(controller: &ControllerInterface) -> Uid {

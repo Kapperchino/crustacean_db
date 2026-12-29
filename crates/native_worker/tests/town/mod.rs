@@ -63,8 +63,9 @@ fn unescaped(text: &str) -> String {
 
 fn parsed(line: &str) -> Option<Event> {
     let fields = line.trim().strip_prefix("<Event ")?.strip_suffix("/>")?;
-    let parts = fields.split("\" ").map(|part| part.trim_end_matches('"'));
-    let fields = parts.filter_map(|part| part.split_once("=\""));
+    let parts = fields.split("\" ");
+    let fields = parts.filter_map(|part| part.split_once('='));
+    let fields = fields.map(|(name, value)| (name, value.trim_matches('"')));
     Some(
         fields
             .map(|(name, value)| (name.trim().to_owned(), unescaped(value)))
@@ -101,10 +102,14 @@ pub fn eventually_seen<S: std::fmt::Debug, T>(
 }
 
 impl Program {
-    fn allowances(self) -> &'static [&'static str] {
+    fn assurances(self, class: &str) -> &'static [&'static str] {
         match self {
-            Self::Native => &[],
-            Self::Original => &SCARCE_DISK,
+            Self::Native => match class {
+                "coordinator" => &[],
+                "master" => &["--elsewhere", "data_distributor,consistency_scan"],
+                _ => &["--elsewhere", "unset"],
+            },
+            Self::Original => &[],
         }
     }
 
@@ -122,7 +127,8 @@ impl Program {
             .current_dir(folder)
             .args(["-p", &place(port), "-d", &format!("data-{port}")])
             .args(["-C", &format!("cluster-{port}"), "-L", ".", "-c", class])
-            .args(self.allowances())
+            .args(SCARCE_DISK)
+            .args(self.assurances(class))
             .args(knobs)
             .stdout(output.try_clone().unwrap())
             .stderr(output)

@@ -5,18 +5,22 @@ use std::{
     rc::Rc,
 };
 
-use crustacean_core::{error::ErrorCode, version::Version};
+use bytes::Bytes;
+use crustacean_core::{error::ErrorCode, key::KeyRange, version::Version};
 use crustacean_runtime::{
     event::Event,
+    eventual::Eventual,
     fault::Fault,
     host::{Host, Odds, Operation, Setting, Site},
     priority::Priority,
 };
-use crustacean_storage_server::acquisition::{
-    Budget, Mishap, Phase, Reach, Server, Shard, Source, acquire,
+use crustacean_storage_server::{
+    acquisition::{Budget, Mishap, Reach, Server, Shard, Source, acquire},
+    arriving::Arriving,
+    delivery::Phase as Landing,
 };
 use futures::{
-    FutureExt,
+    FutureExt, TryFutureExt,
     future::{LocalBoxFuture, pending, ready},
 };
 
@@ -84,6 +88,7 @@ struct Script {
     newest: i64,
     stuck: Option<&'static str>,
     broken: Option<&'static str>,
+    withheld: Vec<i64>,
 }
 
 impl Default for Script {
@@ -101,6 +106,7 @@ impl Default for Script {
             newest: 50,
             stuck: None,
             broken: None,
+            withheld: Vec::new(),
         }
     }
 }
@@ -108,11 +114,16 @@ impl Default for Script {
 struct Scripted {
     host: Machine,
     script: RefCell<Script>,
-    last_read: Cell<i64>,
+    landing: Rc<Arriving<i64>>,
+    phase: Cell<Landing>,
 }
 
 impl Scripted {
     fn note(&self, entry: impl Into<String>) {
+        let phase = self.landing.phase();
+        if self.phase.replace(phase) != phase {
+            self.host.0.borrow_mut().push(format!("enter {phase:?}"));
+        }
         self.host.0.borrow_mut().push(entry.into());
     }
 
@@ -129,6 +140,7 @@ impl Scripted {
 
 impl Shard for Scripted {
     type Host = Machine;
+    type Contents = i64;
 
     fn host(&self) -> &Machine {
         &self.host
@@ -150,8 +162,8 @@ impl Shard for Scripted {
         self.note(format!("durable {}", version.0));
         self.answer("durable")
     }
-    fn enter(&self, phase: Phase) {
-        self.note(format!("enter {phase:?}"));
+    fn landing(&self) -> Result<Rc<Arriving<i64>>, Fault> {
+        Ok(self.landing.clone())
     }
     fn server_started(&self) -> Operation<()> {
         self.answer("start")
@@ -188,9 +200,6 @@ impl Shard for Scripted {
     fn open_read(&self) {
         self.note("open");
     }
-    fn last_read(&self) -> Version {
-        Version(self.last_read.get())
-    }
     fn suffers(&self, mishap: Mishap) -> bool {
         match mishap {
             Mishap::StaleVersion => self.script.borrow().stale,
@@ -198,14 +207,13 @@ impl Shard for Scripted {
         }
     }
     fn newest_committed(&self) -> Operation<Version> {
-        self.note("newest");
-        ready(Ok(Version(self.script.borrow().newest))).boxed_local()
+        let newest = Version(self.script.borrow().newest);
+        self.answer("newest").map_ok(move |()| newest).boxed_local()
     }
     fn report_lost_version(&self, fault: &Fault) {
         self.note(format!("lost version {}", fault.code.0));
     }
     fn read_at(&self, version: Version) {
-        self.last_read.set(version.0);
         self.note(format!("read at {}", version.0));
     }
     fn restored_source(&self) -> Operation<Source> {
@@ -255,10 +263,13 @@ impl Shard for Scripted {
     fn retry_delay(&self) -> f64 {
         0.01
     }
-    fn split(&self) {
+    fn split(&self) -> Result<(), Fault> {
         self.note("split");
+        Ok(())
     }
-    fn complete(&self) {
+    fn trust_locality(&self) {}
+    fn report_copied(&self) {
+        assert!(self.landing.is_copied());
         self.note("complete");
     }
     fn fetch_feeds(&self, until: Version) {
@@ -282,7 +293,8 @@ impl Shard for Scripted {
     fn fetch_new_feeds(&self, after: Version, until: Version) {
         self.note(format!("new feeds {}..{}", after.0, until.0));
     }
-    fn inject_updates(&self, version: Version) {
+    fn inject(&self, version: Version, updates: Vec<i64>) {
+        assert_eq!(updates, self.script.borrow().withheld);
         self.note(format!("inject {}", version.0));
     }
     fn new_feeds_fetched(&self) -> Operation<()> {
@@ -291,9 +303,11 @@ impl Shard for Scripted {
     fn make_available(&self, version: Version) {
         self.note(format!("available {}", version.0));
     }
-    fn finish(&self) {
+    fn publish(&self) -> Result<(), Fault> {
         self.note("finish");
+        Ok(())
     }
+    fn report_success(&self) {}
     fn report_end(&self, fault: &Fault) {
         self.note(format!("end {}", fault.code.0));
     }
@@ -310,12 +324,29 @@ impl Shard for Scripted {
 
 fn play(script: Script) -> (Option<Result<(), Fault>>, Vec<String>) {
     let log = Log::default();
+    let everything = KeyRange::new(Bytes::new(), Bytes::from_static(b"\xff")).unwrap();
+    let landing = Arriving::begin(everything, |_| Eventual::ready(()));
+    script.withheld.iter().for_each(|version| {
+        let withheld = landing.withhold(Version(*version), || *version, |_| ());
+        assert_eq!(withheld, Ok(()));
+    });
+    let witness = landing.clone();
     let shard = Scripted {
         host: Machine(log.clone()),
         script: RefCell::new(script),
-        last_read: Cell::new(0),
+        landing,
+        phase: Cell::new(Landing::AwaitsPrevious),
     };
-    let outcome = acquire(shard).now_or_never();
+    let mut fetch = acquire(shard).boxed_local();
+    let outcome = (&mut fetch).now_or_never();
+    if outcome.is_none() {
+        assert_eq!(
+            Rc::strong_count(&witness),
+            2,
+            "a waiting fetch lets go of its shard"
+        );
+    }
+    drop(fetch);
     let log = log.borrow().clone();
     (outcome, log)
 }
@@ -558,4 +589,39 @@ fn cancelling_during_shutdown_leaves_the_data_alone() {
         ..Script::default()
     });
     assert_eq!(after(&log, "store"), ["end 1101", "fail 1101"]);
+}
+
+#[test]
+fn updates_withheld_during_the_copy_are_injected() {
+    let (outcome, log) = play(Script {
+        withheld: vec![90, 91],
+        ..Script::default()
+    });
+    assert_eq!(outcome, Some(Ok(())));
+    assert_eq!(after(&log, "inject 11")[0], "new feeds");
+}
+
+#[test]
+fn a_waiting_fetch_never_keeps_its_shard() {
+    let steps = [
+        "start",
+        "slot",
+        "feeds listed",
+        "lock",
+        "newest",
+        "store",
+        "arrived",
+        "feeds",
+        "turn",
+        "new feeds",
+        "durable",
+    ];
+    for step in steps {
+        let (outcome, _) = play(Script {
+            stuck: Some(step),
+            stale: step == "newest",
+            ..Script::default()
+        });
+        assert_eq!(outcome, None, "{step}");
+    }
 }

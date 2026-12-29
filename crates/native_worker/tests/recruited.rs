@@ -303,6 +303,7 @@ async fn churn(database: &NativeDatabase, seconds: f64, seed: u64) -> Turmoil {
 
 #[derive(Clone, Copy)]
 struct Part {
+    company: &'static [&'static str],
     class: &'static str,
     role: &'static str,
     called: &'static str,
@@ -310,12 +311,14 @@ struct Part {
 }
 
 const RESOLVER: Part = Part {
+    company: &["unset"],
     class: "resolution",
     role: "resolver",
     called: "Resolver",
     metrics: "ResolverMetrics",
 };
 const SEQUENCER: Part = Part {
+    company: &["unset", "data_distributor", "consistency_scan"],
     class: "master",
     role: "master",
     called: "MasterServer",
@@ -323,6 +326,7 @@ const SEQUENCER: Part = Part {
 };
 
 const READ_VERSIONS: Part = Part {
+    company: &["unset"],
     class: "grv_proxy",
     role: "grv_proxy",
     called: "GrvProxyServer",
@@ -442,7 +446,7 @@ fn is_counted(town: &Town, member: usize, part: Part) -> bool {
 
 fn follow_the_rules(part: Part) {
     let lives = PROGRAMS.map(|program| {
-        let mut town = Town::found(&["unset"]);
+        let mut town = Town::found(part.company);
         let member = town.join(program, part.class);
         eventually(60, "the recruitment", || plays(&town, member, part));
         assert!(!town.roles(&town.status(), 0).contains(part.role));
@@ -465,7 +469,7 @@ fn follow_the_rules(part: Part) {
 
 fn come_back(part: Part) {
     PROGRAMS.iter().for_each(|program| {
-        let mut town = Town::found(&["unset"]);
+        let mut town = Town::found(part.company);
         let member = town.join(*program, part.class);
         eventually(60, "the recruitment", || plays(&town, member, part));
         let town = Rc::new(RefCell::new(town));
@@ -506,7 +510,7 @@ fn share_the_keys(
     }: Cast,
 ) {
     let balancing = ["--knob_min_balance_difference", "20000"];
-    let mut town = Town::found(&["unset"]);
+    let mut town = Town::found(SEQUENCER.company);
     let head = town.join_with(sequencer, SEQUENCER.class, &balancing);
     let members = resolvers.map(|program| town.join(program, RESOLVER.class));
     town.console("configure resolvers=2");

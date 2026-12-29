@@ -8,9 +8,9 @@ use crustacean_runtime::{
     event::{Event, Reporter, Severity},
     fault::Fault,
     host::{Host, Setting},
+    last_first::gathered,
     priority::Priority,
 };
-use futures::future::try_join_all;
 
 use crate::{
     child::Child,
@@ -290,7 +290,7 @@ impl<H: Host> Replay<H> {
                     .await?;
             }
         }
-        try_join_all(pops).await?;
+        gathered(pops).await?;
         host.report(
             Event::info(c"ResetIgnorePopRequest").detail(c"IgnorePopDeadline", gate.deadline()),
         );

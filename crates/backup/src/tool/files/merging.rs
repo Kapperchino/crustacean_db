@@ -2,7 +2,7 @@ use std::{collections::VecDeque, ops::Range};
 
 use bytes::Bytes;
 use crustacean_core::version::Version;
-use crustacean_runtime::{event::Severity, fault::Fault, host::Host};
+use crustacean_runtime::{event::Severity, fault::Fault, host::Host, last_first::gathered};
 use futures::future::try_join_all;
 
 use crate::{
@@ -210,7 +210,7 @@ impl<'a, S: Shelf> Merged<'a, S> {
         files: Vec<LogEntry>,
         versions: &Range<Version>,
     ) -> Result<Self, Fault> {
-        let opened = try_join_all(files.iter().map(|file| shelf.open(&file.name))).await?;
+        let opened = gathered(files.iter().map(|file| shelf.open(&file.name))).await?;
         let mut streams: Vec<_> = opened
             .into_iter()
             .zip(files)

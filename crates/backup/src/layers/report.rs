@@ -1,8 +1,7 @@
 use bytes::Bytes;
 use crustacean_core::{key::KeyRange, version::Version};
 use crustacean_encryption::json::{Json, Member, Spelling};
-use crustacean_runtime::{fault::Fault, host::Host};
-use futures::future::try_join_all;
+use crustacean_runtime::{fault::Fault, host::Host, last_first::gathered};
 
 use crate::{
     database::{Database, Dialect, Isolation, Privilege, Row, Selection, Transaction},
@@ -224,7 +223,7 @@ impl<H: Host> Reporter<'_, H> {
         let backups = claims
             .into_iter()
             .map(|entry| Backup::read(transaction, entry.key));
-        let (backups, paused) = futures::try_join!(try_join_all(backups), paused)?;
+        let (backups, paused) = futures::try_join!(gathered(backups), paused)?;
         self.write_workers(&mut layer, paused);
         let tags = section(&mut layer, "tags.$latest");
         backups.iter().for_each(|backup| {
@@ -269,7 +268,7 @@ impl<H: Host> Reporter<'_, H> {
         let found = names
             .into_iter()
             .map(|(tag, log)| Replica::read(&destination, tag, log));
-        let (found, paused) = futures::try_join!(try_join_all(found), paused)?;
+        let (found, paused) = futures::try_join!(gathered(found), paused)?;
         self.write_workers(&mut layer, paused);
         let tags = section(&mut layer, "tags.$latest");
         found.iter().for_each(|replica| {

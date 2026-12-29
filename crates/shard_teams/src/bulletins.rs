@@ -9,14 +9,11 @@ use crustacean_runtime::{
     eventual::Eventual,
     fault::Fault,
     host::{Host, Operation},
+    last_first::gathered,
     priority::Priority,
 };
 use crustacean_shard_movement::reports::printable;
-use futures::{
-    FutureExt,
-    future::{Fuse, try_join_all},
-    select_biased,
-};
+use futures::{FutureExt, future::Fuse, select_biased};
 
 use crate::{fitness::Ban, tracker::Answer, vitals::TransactionOf};
 
@@ -351,7 +348,7 @@ pub async fn mourn(obituary: impl Obituary) -> Result<(), Fault> {
             size
         })
         .collect();
-    let lost: i64 = try_join_all(sizes).await?.into_iter().sum();
+    let lost: i64 = gathered(sizes).await?.into_iter().sum();
     host.report(
         Event::new(Severity::Alarm, c"DDZeroServerLeftInTeam")
             .detail(c"Team", obituary.description())

@@ -16,6 +16,7 @@ use crustacean_runtime::{
     event::{Event, Reporter, Severity},
     fault::Fault,
     host::Operation,
+    last_first::{gathered, settled},
     priority::Priority,
     promise::{Promise, Promised},
 };
@@ -655,7 +656,7 @@ impl<H: Volume> Ring<H> {
             .chain(whole.map(|side| (side, 0)))
             .map(|(side, position)| self.truncate(side, position))
             .collect();
-        try_join_all(truncates).await?;
+        gathered(truncates).await?;
         match bad.side {
             Side::Newer => {}
             Side::Older => {
@@ -693,7 +694,7 @@ impl<H: Volume> Ring<H> {
         turn.ready.clone().await?;
         let pushed = self.push(pages).await?;
         turn.pushing.settle(Ok(()));
-        join_all(pushed.writes)
+        settled(pushed.writes)
             .await
             .into_iter()
             .collect::<Result<(), Fault>>()?;

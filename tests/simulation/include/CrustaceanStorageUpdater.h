@@ -399,8 +399,7 @@ CrustaceanOutcome crustacean_storage_updater_construct_data(CrustaceanStorageCha
 		std::string key;
 		std::vector<uint8_t> value(valSize);
 		const auto isServed = [&] {
-			auto shard = self->data->shards.rangeContaining(StringRef(key)).value();
-			return shard && (shard->adding || shard->moveInShard || shard->readWrite);
+			return self->data->shards.at(StringRef(key)).assigned();
 		};
 		const auto advance = [&](uint32_t number) {
 			key = prefix.toString() + std::string(number / 0xff, '\0') + char(number % 0xff);

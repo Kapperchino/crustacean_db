@@ -3,9 +3,10 @@ use crustacean_core::key::{KeyRange, successor};
 use crustacean_runtime::{
     fault::Fault,
     host::{Host, Odds, Operation, Site},
+    last_first::gathered,
     priority::Priority,
 };
-use futures::{TryFutureExt, future::try_join_all};
+use futures::TryFutureExt;
 
 use crate::{choice::choose, scan::Stored};
 
@@ -185,7 +186,7 @@ pub async fn recover_sample(store: impl SampleStore) -> Result<(), Fault> {
         .map(|ends| KeyRange::new(ends[0].clone(), ends[1].clone()).map_err(Fault::genuine))
         .collect::<Result<Vec<_>, _>>()?;
     let count = pieces.len();
-    try_join_all(
+    gathered(
         pieces
             .into_iter()
             .map(|piece| load(&store, piece, Purpose::Piece)),

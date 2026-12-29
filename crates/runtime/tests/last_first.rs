@@ -3,7 +3,7 @@ use std::{cell::RefCell, rc::Rc};
 use crustacean_core::error::ErrorCode;
 use crustacean_runtime::{
     fault::Fault,
-    last_first::{LastFirst, every},
+    last_first::{LastFirst, every, gathered, settled},
 };
 use futures::{FutureExt, executor::block_on, future::pending};
 
@@ -51,4 +51,44 @@ fn every_work_tells_its_value_in_order() {
     let failed = [Ok(1), Err(failure)].map(|outcome| async move { outcome });
     assert_eq!(told, Ok(vec![1, 2, 3]));
     assert_eq!(block_on(every(failed)), Err(failure));
+}
+
+#[test]
+fn borrowed_works_leave_from_last_to_first() {
+    let left = Rc::new(RefCell::new(Vec::new()));
+    let numbers = [1, 2, 3];
+    let held = |number: &u8| {
+        let leaving = Leaving(*number, left.clone());
+        async move {
+            let _leaving = leaving;
+            pending::<Result<(), Fault>>().await
+        }
+    };
+    let mut works = gathered(numbers.iter().map(held)).boxed_local();
+    assert!(works.as_mut().now_or_never().is_none());
+    drop(works);
+    assert_eq!(left.take(), [3, 2, 1]);
+    let mut works = settled(numbers.iter().map(held)).boxed_local();
+    assert!(works.as_mut().now_or_never().is_none());
+    drop(works);
+    assert_eq!(left.take(), [3, 2, 1]);
+}
+
+#[test]
+fn borrowed_works_tell_their_values_in_order() {
+    let numbers = [1, 2, 3];
+    let told = block_on(gathered(
+        numbers.iter().map(|number| async move { Ok(*number) }),
+    ));
+    let failure = Fault::genuine(ErrorCode::TIMED_OUT);
+    let outcomes = [Ok(1), Err(failure)];
+    let failed = block_on(gathered(
+        outcomes.iter().map(|outcome| async move { *outcome }),
+    ));
+    let endured = block_on(settled(
+        outcomes.iter().map(|outcome| async move { *outcome }),
+    ));
+    assert_eq!(told, Ok(vec![1, 2, 3]));
+    assert_eq!(failed, Err(failure));
+    assert_eq!(endured, outcomes);
 }

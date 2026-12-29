@@ -5,9 +5,10 @@ use crustacean_runtime::{
     event::{Event, Length, Severity},
     fault::Fault,
     host::{Host, Setting},
+    last_first::settled,
     priority::Priority,
 };
-use futures::{future::join_all, try_join};
+use futures::try_join;
 
 use crate::{
     database::{Blank, Database, Dialect, Privilege, Transaction},
@@ -169,7 +170,7 @@ impl<M: Mover> Auditor<'_, M> {
                 .iter()
                 .map(move |server| self.check(transaction, keys, *server))
         });
-        join_all(checks).await
+        settled(checks).await
     }
 
     pub async fn before(

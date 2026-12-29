@@ -9,6 +9,7 @@ use crustacean_runtime::{
     event::{Event, Severity},
     fault::Fault,
     host::{Host, Odds, Operation, Site},
+    last_first::settled,
     priority::Priority,
 };
 use futures::{
@@ -108,12 +109,12 @@ async fn added_sources<M: Mover>(
         true => Vec::new(),
         false => {
             let anything = Version(0);
-            let held = join_all(
+            let held = settled(
                 sources
                     .iter()
                     .map(|server| serving(mover, server, &keys, anything)),
             );
-            let fetched = join_all(
+            let fetched = settled(
                 destinations
                     .iter()
                     .map(|server| serving(mover, server, &keys, goal.version)),
@@ -195,7 +196,7 @@ impl<M: Mover> Launch<M> {
         });
         let checks: Vec<_> = checks.collect();
         drop(servers);
-        Ok(join_all(checks).await)
+        Ok(settled(checks).await)
     }
 
     async fn batch(

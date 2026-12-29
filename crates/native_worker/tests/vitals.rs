@@ -162,8 +162,8 @@ fn a_native_process_measures_what_an_original_one_measures() {
     let mut town = Town::found(&["unset"]);
     let sampler = Sampler::start();
     let members = [
-        town.join(Program::Original, "router"),
-        town.join(Program::Native, "router"),
+        town.join(Program::Original, "coordinator"),
+        town.join(Program::Native, "coordinator"),
     ];
     disturb(&town);
     let courses = |kind| members.map(|member| Course::of(&town, member, kind));

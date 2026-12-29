@@ -6,10 +6,11 @@ use crustacean_runtime::{
     event::Severity,
     fault::Fault,
     host::{Host, Operation},
+    last_first::gathered,
     priority::Priority,
     witness::witnessed,
 };
-use futures::future::{Either, select, try_join_all};
+use futures::future::{Either, select};
 
 use crate::{
     actor::Actor,
@@ -379,7 +380,7 @@ async fn prepare(
         Preparation::None => Ok(()),
         Preparation::Clear => copies.iter().try_for_each(|copy| transaction.clear(copy)),
         Preparation::Verify => {
-            let found = try_join_all(copies.iter().map(|copy| transaction.scan(copy, 1))).await?;
+            let found = gathered(copies.iter().map(|copy| transaction.scan(copy, 1))).await?;
             match found.into_iter().all(|rows| Vec::from(rows).is_empty()) {
                 true => Ok(()),
                 false => Err(NOT_EMPTY),

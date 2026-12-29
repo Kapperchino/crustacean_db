@@ -1,6 +1,4 @@
-use crustacean_core::{key::KeyRange, version::Version};
-
-use crate::tiling::Tiling;
+use crustacean_core::{key::KeyRange, tiling::Tiling, version::Version};
 
 pub const ALL_KEYS_END: bytes::Bytes = bytes::Bytes::from_static(b"\xff\xff");
 

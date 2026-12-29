@@ -20,6 +20,7 @@ pub mod smoother;
 pub mod store;
 pub mod system;
 pub mod tag;
+pub mod tiling;
 pub mod timeline;
 pub mod treap;
 pub mod tuple;

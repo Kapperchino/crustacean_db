@@ -12,10 +12,11 @@ use crustacean_runtime::{
     event::{Event, Severity},
     fault::Fault,
     host::{Host, Operation, Setting},
+    last_first::gathered,
     priority::Priority,
     trigger::Watched,
 };
-use futures::future::{select, try_join, try_join_all};
+use futures::future::{select, try_join};
 
 use super::{
     asset::{Asset, Rebasing},
@@ -607,7 +608,7 @@ impl<F: Fleet> Controller<F> {
             ));
             self.pause(self.knobs.launch_seconds).await?;
         }
-        if let Err(fault) = try_join_all(launched).await {
+        if let Err(fault) = gathered(launched).await {
             let kind = c"FastRestoreControllerDispatchVersionBatchesUnexpectedError";
             blame(self.host(), unsigned(Severity::Error, kind), fault);
         }
@@ -638,7 +639,7 @@ impl<F: Fleet> Controller<F> {
                     );
                     self.raise(&skyline, file, self.fleet().rows_range(order, file))
                 });
-                try_join_all(raised).await?;
+                gathered(raised).await?;
                 Ok(skyline.into_inner())
             }
             (Skyline::FromRows, _) => {

@@ -12,8 +12,9 @@ use crustacean_runtime::{
     event::{Event, Severity},
     fault::Fault,
     host::Host,
+    last_first::settled,
 };
-use futures::future::{join_all, try_join_all};
+use futures::future::try_join_all;
 
 use crate::{
     database::{Blank, Database, Dialect, Transaction},
@@ -61,7 +62,7 @@ async fn holders<M: Mover>(
         .map(|server| mover.server_id(server))
         .collect();
     drop(servers);
-    let checks = join_all(checks).await;
+    let checks = settled(checks).await;
     Ok(ids
         .into_iter()
         .zip(checks)

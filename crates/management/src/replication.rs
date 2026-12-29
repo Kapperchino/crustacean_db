@@ -4,8 +4,12 @@ use crustacean_backup::{
     wire::{Reader, Writer},
 };
 use crustacean_core::key::KeyRange;
-use crustacean_runtime::{fault::Fault, host::Operation};
-use futures::{FutureExt, future::select_all, future::try_join_all};
+use crustacean_runtime::{
+    fault::Fault,
+    host::Operation,
+    last_first::{LastFirst, gathered},
+};
+use futures::{FutureExt, future::select_all};
 
 use crate::{
     change::Revision,
@@ -63,7 +67,7 @@ pub fn replicas(stored: &[u8]) -> Result<i32, Fault> {
 async fn look(
     surveyor: &impl Surveyor,
     transaction: &impl Transaction,
-    watches: &mut Vec<Operation<()>>,
+    watches: &mut LastFirst<Operation<()>>,
 ) -> Result<Progress, Fault> {
     READER
         .iter()
@@ -76,7 +80,7 @@ async fn look(
         .iter()
         .map(|datacenter| replicas_key(datacenter))
         .collect::<Vec<_>>();
-    let stored = try_join_all(keys.iter().map(|key| transaction.get(key))).await?;
+    let stored = gathered(keys.iter().map(|key| transaction.get(key))).await?;
     watches.clear();
     let lacking = keys
         .iter()
@@ -88,12 +92,10 @@ async fn look(
                 .then_some(key))
         })
         .collect::<Result<Vec<_>, Fault>>()?;
-    watches.extend(
-        lacking
-            .into_iter()
-            .flatten()
-            .map(|key| transaction.watch(key)),
-    );
+    lacking
+        .into_iter()
+        .flatten()
+        .for_each(|key| watches.push(transaction.watch(key)));
     let enough = layout.usable_regions == 1 && watches.len() < layout.datacenters.len();
     match watches.is_empty() || enough {
         true => Ok(Progress::Replicated),
@@ -113,7 +115,7 @@ pub async fn await_replication(
     database: impl Database,
 ) -> Result<(), Fault> {
     let transaction = database.begin(Dialect::ReadsItsWrites);
-    let mut watches = Vec::new();
+    let mut watches = LastFirst::default();
     let mut progress = Progress::Replicating;
     while progress == Progress::Replicating {
         let looked = look(&surveyor, &transaction, &mut watches);

@@ -48,10 +48,13 @@ impl KeySelector {
         self.anchor == Anchor::BeforeKey && self.offset == 1
     }
 
+    pub fn goes_backward(&self) -> bool {
+        self.anchor == Anchor::BeforeKey && self.offset <= 0
+    }
+
     pub fn starts_within(&self, range: &KeyRange) -> bool {
-        let depends_on_earlier_keys = self.anchor == Anchor::BeforeKey && self.offset <= 0;
         self.key >= *range.begin()
-            && match depends_on_earlier_keys {
+            && match self.goes_backward() {
                 true => self.key <= *range.end(),
                 false => self.key < *range.end(),
             }

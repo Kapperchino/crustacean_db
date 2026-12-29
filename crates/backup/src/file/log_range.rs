@@ -6,6 +6,7 @@ use crustacean_runtime::{
     event::{Repetition, Severity},
     fault::Fault,
     host::{Host, Odds, Site},
+    last_first::gathered,
     permits::Permits,
     priority::Priority as Urgency,
 };
@@ -149,7 +150,7 @@ pub async fn execute<D: Depot>(
                 let chunks = chunks.clone();
                 async move {
                     let end = Fault::genuine(ErrorCode::END_OF_STREAM);
-                    let outcome = try_join_all(readers).await;
+                    let outcome = gathered(readers).await;
                     chunks.send(Err(outcome.err().unwrap_or(end)));
                     Ok(())
                 }

@@ -1,15 +1,24 @@
-use std::ptr::NonNull;
+use std::{ptr::NonNull, rc::Rc};
 
-use crustacean_core::version::Version;
+use crustacean_core::{key::KeyRange, version::Version};
 use crustacean_exported::exported;
-use crustacean_runtime::{fault::Fault, host::Operation};
-use crustacean_storage_server::shard_fetch::{
-    Occupancy, Phase, Remains, Transfer, Updates, clean_up, move_shard,
+use crustacean_runtime::{eventual::Eventual, fault::Fault, host::Operation};
+use crustacean_storage_server::{
+    estate::Deed,
+    moving_in::holds,
+    moving_updates::{Horizon, Page},
+    shard_assignment::Holding,
+    shard_fetch::{Held, Occupancy, Remains, Transfer, clean_up, move_shard},
 };
 
 use crate::{
     flow::{Outcome, RawCompletion, RawOperation, finished},
     host::FlowHost,
+    memory::{Collector, Span, collected},
+    storage_acquisition::{FlowUpdate, RawUpdate},
+    storage_estate::{FlowArrival, FlowEstate, RawShard},
+    storage_moves::{FlowCheckpoint, FlowMoving, FlowShelf, RawCheckpoint},
+    storage_surveyor::{FlowSurveyor, RawServer},
 };
 
 #[repr(C)]
@@ -18,9 +27,45 @@ pub struct RawTransfer {
 }
 
 unsafe extern "C-unwind" {
+    fn crustacean_storage_transfer_new(
+        server: *mut RawServer,
+        moving: *const FlowMoving,
+    ) -> *mut RawTransfer;
+    fn crustacean_storage_transfer_open_log(source: *mut RawTransfer) -> i64;
+    fn crustacean_storage_transfer_report_falling_back(source: *mut RawTransfer, version: i64);
+    fn crustacean_storage_transfer_fetch_instead(
+        source: *mut RawTransfer,
+        range: Span,
+        version: i64,
+    ) -> Outcome;
+    fn crustacean_storage_transfer_report_changed(source: *mut RawTransfer, shard: RawShard);
+    fn crustacean_storage_transfer_report_checkpoints(source: *mut RawTransfer, elapsed: f64);
+    fn crustacean_storage_transfer_take_checkpoints(
+        source: *mut RawTransfer,
+        found: Collector<NonNull<RawCheckpoint>>,
+    );
+    fn crustacean_storage_transfer_report_ingested(source: *mut RawTransfer, elapsed: f64);
+    fn crustacean_storage_transfer_batch_limit() -> usize;
+    fn crustacean_storage_transfer_report_batch(
+        source: *mut RawTransfer,
+        version: i64,
+        first: i64,
+        last: i64,
+        count: usize,
+    );
+    fn crustacean_storage_transfer_inject(
+        source: *mut RawTransfer,
+        version: i64,
+        update: *const RawUpdate,
+    );
+    fn crustacean_storage_transfer_log_readable(
+        source: *mut RawTransfer,
+        shard: RawShard,
+    ) -> Outcome;
+    fn crustacean_storage_transfer_report_progress(source: *mut RawTransfer);
+    fn crustacean_storage_transfer_report_replaced(source: *mut RawTransfer, shard: RawShard);
+    fn crustacean_storage_transfer_finish_opening(source: *mut RawTransfer) -> Outcome;
     fn crustacean_storage_transfer_drop(source: *mut RawTransfer);
-    fn crustacean_storage_transfer_phase(source: *mut RawTransfer) -> u32;
-    fn crustacean_storage_transfer_enter(source: *mut RawTransfer, phase: u32);
     fn crustacean_storage_transfer_persist(source: *mut RawTransfer);
     fn crustacean_storage_transfer_made_durable(
         source: *mut RawTransfer,
@@ -45,43 +90,41 @@ unsafe extern "C-unwind" {
         attempt: u32,
     );
     fn crustacean_storage_transfer_retry_delay(source: *mut RawTransfer) -> f64;
-    fn crustacean_storage_transfer_fall_back(source: *mut RawTransfer, found: *mut i64) -> Outcome;
-    fn crustacean_storage_transfer_adopt_checkpoints(source: *mut RawTransfer, elapsed: f64);
     fn crustacean_storage_transfer_report_fetched(source: *mut RawTransfer);
     fn crustacean_storage_transfer_report_ingestion(source: *mut RawTransfer);
     fn crustacean_storage_transfer_restore(source: *mut RawTransfer) -> *mut RawOperation;
     fn crustacean_storage_transfer_report_ingest_failure(source: *mut RawTransfer, fault: Outcome);
     fn crustacean_storage_transfer_report_restored(source: *mut RawTransfer);
     fn crustacean_storage_transfer_adopt_data(source: *mut RawTransfer) -> Outcome;
-    fn crustacean_storage_transfer_announce_data(source: *mut RawTransfer, elapsed: f64);
     fn crustacean_storage_transfer_report_updating(source: *mut RawTransfer);
     fn crustacean_storage_transfer_turn_in_update(source: *mut RawTransfer) -> *mut RawOperation;
     fn crustacean_storage_transfer_open_version(
         source: *mut RawTransfer,
         found: *mut i64,
     ) -> Outcome;
-    fn crustacean_storage_transfer_inject(
-        source: *mut RawTransfer,
-        version: i64,
-        found: *mut u32,
-    ) -> Outcome;
-    fn crustacean_storage_transfer_persist_readiness(
-        source: *mut RawTransfer,
-        found: *mut i64,
-    ) -> Outcome;
-    fn crustacean_storage_transfer_persist_progress(source: *mut RawTransfer);
     fn crustacean_storage_transfer_reached(
         source: *mut RawTransfer,
         version: i64,
     ) -> *mut RawOperation;
     fn crustacean_storage_transfer_report_updated(source: *mut RawTransfer, elapsed: f64);
-    fn crustacean_storage_transfer_make_readable(source: *mut RawTransfer) -> Outcome;
     fn crustacean_storage_transfer_report_update_failure(source: *mut RawTransfer, fault: Outcome);
 }
 
 struct FlowTransfer {
     source: NonNull<RawTransfer>,
+    surveyor: FlowSurveyor,
+    moving: Rc<FlowMoving>,
     host: FlowHost,
+}
+
+pub fn transfer(surveyor: FlowSurveyor, moving: Rc<FlowMoving>) -> Eventual<()> {
+    let source = unsafe { crustacean_storage_transfer_new(surveyor.as_ptr(), Rc::as_ptr(&moving)) };
+    Eventual::launch(move_shard(FlowTransfer {
+        source: NonNull::new(source).expect("a new transfer exists"),
+        surveyor,
+        moving,
+        host: surveyor.host(),
+    }))
 }
 
 impl FlowTransfer {
@@ -98,26 +141,29 @@ impl Drop for FlowTransfer {
 
 impl Transfer for FlowTransfer {
     type Host = FlowHost;
+    type Arrival = FlowArrival;
+    type Checkpoint = FlowCheckpoint;
+    type Store = FlowShelf;
+    type Surveyor = FlowSurveyor;
 
     fn host(&self) -> &FlowHost {
         &self.host
     }
 
-    fn phase(&self) -> Phase {
-        match unsafe { crustacean_storage_transfer_phase(self.raw()) } {
-            0 => Phase::Pending,
-            1 => Phase::Fetching,
-            2 => Phase::Ingesting,
-            3 => Phase::ApplyingUpdates,
-            4 => Phase::Settling,
-            5 => Phase::Complete,
-            6 => Phase::Cancelled,
-            _ => Phase::Failed,
-        }
+    fn moving(&self) -> &FlowMoving {
+        &self.moving
     }
 
-    fn enter(&self, phase: Phase) {
-        unsafe { crustacean_storage_transfer_enter(self.raw(), phase as u32) };
+    fn premises(&self) -> &FlowEstate {
+        self.surveyor.estate()
+    }
+
+    fn surveyor(&self) -> &FlowSurveyor {
+        &self.surveyor
+    }
+
+    fn open_log(&self) -> Version {
+        Version(unsafe { crustacean_storage_transfer_open_log(self.raw()) })
     }
 
     fn persist(&self) {
@@ -186,14 +232,28 @@ impl Transfer for FlowTransfer {
         unsafe { crustacean_storage_transfer_retry_delay(self.raw()) }
     }
 
-    fn fall_back(&self) -> Result<Version, Fault> {
-        let mut found = 0;
-        unsafe { crustacean_storage_transfer_fall_back(self.raw(), &raw mut found) }.finished()?;
-        Ok(Version(found))
+    fn report_falling_back(&self, version: Version) {
+        unsafe { crustacean_storage_transfer_report_falling_back(self.raw(), version.0) };
     }
 
-    fn adopt_checkpoints(&self, elapsed: f64) {
-        unsafe { crustacean_storage_transfer_adopt_checkpoints(self.raw(), elapsed) };
+    fn fetch_instead(&self, range: &KeyRange, version: Version) -> Result<(), Fault> {
+        let raw = self.raw();
+        unsafe { crustacean_storage_transfer_fetch_instead(raw, range.into(), version.0) }
+            .finished()
+    }
+
+    fn report_changed(&self, held: &Held<Self>) {
+        unsafe { crustacean_storage_transfer_report_changed(self.raw(), held.into()) };
+    }
+
+    fn report_checkpoints(&self, elapsed: f64) {
+        unsafe { crustacean_storage_transfer_report_checkpoints(self.raw(), elapsed) };
+    }
+
+    fn take_checkpoints(&self) -> Vec<FlowCheckpoint> {
+        collected(|found| unsafe {
+            crustacean_storage_transfer_take_checkpoints(self.raw(), found);
+        })
     }
 
     fn report_fetched(&self) {
@@ -220,8 +280,8 @@ impl Transfer for FlowTransfer {
         unsafe { crustacean_storage_transfer_adopt_data(self.raw()) }.finished()
     }
 
-    fn announce_data(&self, elapsed: f64) {
-        unsafe { crustacean_storage_transfer_announce_data(self.raw(), elapsed) };
+    fn report_ingested(&self, elapsed: f64) {
+        unsafe { crustacean_storage_transfer_report_ingested(self.raw(), elapsed) };
     }
 
     fn report_updating(&self) {
@@ -239,25 +299,40 @@ impl Transfer for FlowTransfer {
         Ok(Version(found))
     }
 
-    fn inject(&self, version: Version) -> Result<Updates, Fault> {
-        let mut found = 0;
-        unsafe { crustacean_storage_transfer_inject(self.raw(), version.0, &raw mut found) }
-            .finished()?;
-        Ok(match found {
-            0 => Updates::None,
-            _ => Updates::More,
-        })
+    fn horizon(&self) -> Horizon {
+        self.surveyor.horizon()
     }
 
-    fn persist_readiness(&self) -> Result<Version, Fault> {
-        let mut found = 0;
-        unsafe { crustacean_storage_transfer_persist_readiness(self.raw(), &raw mut found) }
-            .finished()?;
-        Ok(Version(found))
+    fn batch_limit(&self) -> usize {
+        unsafe { crustacean_storage_transfer_batch_limit() }
     }
 
-    fn persist_progress(&self) {
-        unsafe { crustacean_storage_transfer_persist_progress(self.raw()) };
+    fn report_batch(&self, version: Version, batch: &[Page<Rc<FlowUpdate>>]) {
+        let versions = || batch.iter().map(|page| page.version.0);
+        let (first, last) = (versions().next(), versions().next_back());
+        unsafe {
+            crustacean_storage_transfer_report_batch(
+                self.raw(),
+                version.0,
+                first.unwrap_or(version.0),
+                last.unwrap_or(version.0),
+                batch.len(),
+            )
+        };
+    }
+
+    fn inject(&self, version: Version, update: Page<Rc<FlowUpdate>>) {
+        let contents = update.contents.as_ptr();
+        unsafe { crustacean_storage_transfer_inject(self.raw(), version.0, contents) };
+    }
+
+    fn log_readable(&self, range: &KeyRange, deed: Deed) -> Result<(), Fault> {
+        let shard = RawShard::described(range, Holding::Readable, deed);
+        unsafe { crustacean_storage_transfer_log_readable(self.raw(), shard) }.finished()
+    }
+
+    fn report_progress(&self) {
+        unsafe { crustacean_storage_transfer_report_progress(self.raw()) };
     }
 
     fn reached(&self, version: Version) -> Operation<()> {
@@ -268,27 +343,17 @@ impl Transfer for FlowTransfer {
         unsafe { crustacean_storage_transfer_report_updated(self.raw(), elapsed) };
     }
 
-    fn make_readable(&self) -> Result<(), Fault> {
-        unsafe { crustacean_storage_transfer_make_readable(self.raw()) }.finished()
+    fn report_replaced(&self, held: &Held<Self>) {
+        unsafe { crustacean_storage_transfer_report_replaced(self.raw(), held.into()) };
+    }
+
+    fn finish_opening(&self) -> Result<(), Fault> {
+        unsafe { crustacean_storage_transfer_finish_opening(self.raw()) }.finished()
     }
 
     fn report_update_failure(&self, fault: &Fault) {
         unsafe { crustacean_storage_transfer_report_update_failure(self.raw(), (*fault).into()) };
     }
-}
-
-#[exported]
-pub unsafe extern "C-unwind" fn crustacean_storage_transfer_run(
-    source: NonNull<RawTransfer>,
-    server: *const [u64; 2],
-    completion: RawCompletion,
-) -> u64 {
-    completion.run(move_shard(FlowTransfer {
-        source,
-        host: FlowHost {
-            id: unsafe { *server },
-        },
-    }))
 }
 
 #[repr(C)]
@@ -305,13 +370,13 @@ unsafe extern "C-unwind" {
     ) -> *mut RawOperation;
     fn crustacean_storage_remains_version(source: *mut RawRemains) -> i64;
     fn crustacean_storage_remains_clear_updates(source: *mut RawRemains) -> i64;
-    fn crustacean_storage_remains_occupancy(source: *mut RawRemains) -> u32;
     fn crustacean_storage_remains_clear_record(source: *mut RawRemains);
-    fn crustacean_storage_remains_forget(source: *mut RawRemains);
 }
 
 struct FlowRemains {
     source: NonNull<RawRemains>,
+    surveyor: FlowSurveyor,
+    moving: Rc<FlowMoving>,
 }
 
 impl FlowRemains {
@@ -344,10 +409,7 @@ impl Remains for FlowRemains {
     }
 
     fn occupancy(&self) -> Occupancy {
-        match unsafe { crustacean_storage_remains_occupancy(self.raw()) } {
-            0 => Occupancy::Held,
-            _ => Occupancy::Vacant,
-        }
+        holds(self.surveyor.estate(), &self.moving)
     }
 
     fn clear_record(&self) {
@@ -355,14 +417,24 @@ impl Remains for FlowRemains {
     }
 
     fn forget(&self) {
-        unsafe { crustacean_storage_remains_forget(self.raw()) };
+        self.surveyor.moves().forget(self.moving.id());
     }
 }
 
 #[exported]
 pub unsafe extern "C-unwind" fn crustacean_storage_remains_run(
     source: NonNull<RawRemains>,
+    surveyor: FlowSurveyor,
+    moving: *const FlowMoving,
     completion: RawCompletion,
 ) -> u64 {
-    completion.run(clean_up(FlowRemains { source }))
+    let moving = unsafe {
+        Rc::increment_strong_count(moving);
+        Rc::from_raw(moving)
+    };
+    completion.run(clean_up(FlowRemains {
+        source,
+        surveyor,
+        moving,
+    }))
 }

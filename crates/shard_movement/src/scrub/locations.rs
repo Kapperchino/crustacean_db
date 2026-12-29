@@ -7,8 +7,8 @@ use crustacean_runtime::{
     event::{Event, Length, Repetition, Severity},
     fault::Fault,
     host::{Host, Setting},
+    last_first::gathered,
 };
-use futures::future::try_join_all;
 
 use crate::{
     database::{Blank, Database, Dialect, Privilege, Transaction},
@@ -306,7 +306,7 @@ impl<O: Office> LocationSurvey<O> {
         let readings = holdings
             .iter()
             .map(|holding| deeds.property(holding.server, keys));
-        let properties = try_join_all(readings.collect::<Vec<_>>()).await?;
+        let properties = gathered(readings).await?;
         let mut claimed = extent.keys.clone();
         for Property {
             extent: seen,

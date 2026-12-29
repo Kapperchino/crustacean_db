@@ -2,17 +2,17 @@
 #include "CrustaceanFlow.h"
 #include "CrustaceanGranuleFetching.h"
 #include "CrustaceanIncoming.h"
+#include "CrustaceanMarks.h"
 #include "CrustaceanStorageFeeds.h"
 
-enum class CrustaceanAcquisitionPhase : uint32_t { Fetching, FetchingFeeds, Waiting };
+
 enum class CrustaceanAcquisitionMishap : uint32_t { StaleVersion, LostVersion };
 enum class CrustaceanAcquisitionReach : uint32_t { Nothing, Part, Everything };
 
 class CrustaceanStorageAcquisition : NonCopyable {
 public:
-	CrustaceanStorageAcquisition(StorageServer* data, AddingShard* shard)
-	  : data(data), shard(shard), id(deterministicRandom()->randomUniqueID()), interval("FetchKeys"), keys(shard->keys),
-	    warningLogger(logFetchKeysWarning(shard)), startTime(now()),
+	CrustaceanStorageAcquisition(StorageServer* data, UID id, KeyRangeRef range)
+	  : data(data), id(id), interval("FetchKeys"), keys(range), startTime(now()),
 	    metricReporter(id,
 	                   startTime,
 	                   keys,
@@ -27,11 +27,11 @@ public:
 	}
 
 	StorageServer* const data;
-	AddingShard* shard;
+	
 	const UID id;
 	TraceInterval interval;
 	KeyRange keys;
-	Future<Void> warningLogger;
+	
 	const double startTime;
 	Version fetchVersion = invalidVersion;
 	int64_t totalBytes = 0;
@@ -57,10 +57,44 @@ public:
 	Future<Void> arrived;
 	FetchInjectionInfo* batch = nullptr;
 	Future<Void> newFeedFetch;
-	StorageServerShard newShard;
 };
 
+
 extern "C" {
+void crustacean_storage_server_id(StorageServer* data, uint64_t* id) {
+	id[0] = data->thisServerID.first();
+	id[1] = data->thisServerID.second();
+}
+const CrustaceanEstate* crustacean_storage_server_estate(StorageServer* data) {
+	return data->shards.estate;
+}
+int32_t crustacean_storage_server_is_aware(StorageServer* data) {
+	return data->shardAware;
+}
+void crustacean_storage_server_announce(StorageServer* data, CrustaceanShard shard) {
+	TraceEvent(SevDebug, "NewShard", data->thisServerID)
+	    .detail("StorageServerShard", ShardInfo(shard).toStorageServerShard().toString());
+}
+void crustacean_storage_server_offer(StorageServer* data, CrustaceanSpan range) {
+	data->newestAvailableVersion.insert(KeyRangeRef(toRef(range.begin), toRef(range.end)), latestVersion);
+}
+void crustacean_storage_server_redeliver(StorageServer* data, const CrustaceanUpdate* update) {
+	splitMutations(data, data->shards, *update);
+}
+CrustaceanUpdate* crustacean_update_new(int64_t version) {
+	auto* update = new CrustaceanUpdate();
+	update->version = version;
+	update->isPrivateData = false;
+	return update;
+}
+void crustacean_update_drop(CrustaceanUpdate* update) {
+	delete update;
+}
+CrustaceanStorageAcquisition* crustacean_storage_acquisition_new(StorageServer* data,
+                                                                 CrustaceanProxyUid id,
+                                                                 CrustaceanSpan range) {
+	return new CrustaceanStorageAcquisition(data, toUid(id), KeyRangeRef(toRef(range.begin), toRef(range.end)));
+}
 void crustacean_storage_acquisition_drop(CrustaceanStorageAcquisition* self) {
 	delete self;
 }
@@ -79,19 +113,6 @@ CrustaceanOperation* crustacean_storage_acquisition_reached(CrustaceanStorageAcq
 CrustaceanOperation* crustacean_storage_acquisition_made_durable(CrustaceanStorageAcquisition* self, int64_t version) {
 	return awaited(self->data->durableVersion.whenAtLeast(version));
 }
-void crustacean_storage_acquisition_enter(CrustaceanStorageAcquisition* self, CrustaceanAcquisitionPhase phase) {
-	switch (phase) {
-	case CrustaceanAcquisitionPhase::Fetching:
-		self->shard->phase = AddingShard::Fetching;
-		return;
-	case CrustaceanAcquisitionPhase::FetchingFeeds:
-		self->shard->phase = AddingShard::FetchingCF;
-		return;
-	case CrustaceanAcquisitionPhase::Waiting:
-		self->shard->phase = AddingShard::Waiting;
-		return;
-	}
-}
 CrustaceanOperation* crustacean_storage_acquisition_server_started(CrustaceanStorageAcquisition* self) {
 	return awaited(self->data->coreStarted.getFuture() && delay(0));
 }
@@ -100,10 +121,10 @@ void crustacean_storage_acquisition_forget_feed_removals(CrustaceanStorageAcquis
 }
 void crustacean_storage_acquisition_announce(CrustaceanStorageAcquisition* self) {
 	StorageServer* data = self->data;
-	DEBUG_KEY_RANGE("fetchKeysBegin", data->version.get(), self->shard->keys, data->thisServerID);
+	DEBUG_KEY_RANGE("fetchKeysBegin", data->version.get(), self->keys, data->thisServerID);
 	TraceEvent(SevDebug, self->interval.begin(), data->thisServerID)
-	    .detail("KeyBegin", self->shard->keys.begin)
-	    .detail("KeyEnd", self->shard->keys.end)
+	    .detail("KeyBegin", self->keys.begin)
+	    .detail("KeyEnd", self->keys.end)
 	    .detail("Version", data->version.get())
 	    .detail("FKID", self->id);
 	self->survey = fetchChangeFeedMetadata(data, self->keys, self->destroyedFeeds, self->id, &self->surveyed);
@@ -166,9 +187,6 @@ void crustacean_storage_acquisition_open_read(CrustaceanStorageAcquisition* self
 	self->tr.trState->readOptions = self->readOptions;
 	self->tr.trState->taskID = TaskPriority::FetchKeys;
 }
-int64_t crustacean_storage_acquisition_last_read(CrustaceanStorageAcquisition* self) {
-	return self->shard->fetchVersion;
-}
 uint32_t crustacean_storage_acquisition_suffers(CrustaceanStorageAcquisition*, CrustaceanAcquisitionMishap mishap) {
 	switch (mishap) {
 	case CrustaceanAcquisitionMishap::StaleVersion:
@@ -184,16 +202,10 @@ void crustacean_storage_acquisition_report_lost_version(CrustaceanStorageAcquisi
 	TraceEvent(SevWarn, "FetchKeyGRVError", self->data->thisServerID).error(toError(outcome));
 }
 void crustacean_storage_acquisition_read_at(CrustaceanStorageAcquisition* self, int64_t version) {
-	AddingShard* shard = self->shard;
-	ASSERT(version >= shard->fetchVersion);
 	self->fetchVersion = version;
-	shard->fetchVersion = version;
 	TraceEvent(SevDebug, "FetchKeysUnblocked", self->data->thisServerID)
 	    .detail("FKID", self->interval.pairID)
 	    .detail("Version", version);
-	while (!shard->updates.empty() && shard->updates[0].version <= version) {
-		shard->updates.pop_front();
-	}
 	self->tr.setVersion(version);
 	self->results = PromiseStream<RangeResult>();
 	self->hold = Future<Void>();
@@ -306,41 +318,26 @@ void crustacean_storage_acquisition_report_attempts(CrustaceanStorageAcquisition
 double crustacean_storage_acquisition_retry_delay(CrustaceanStorageAcquisition*) {
 	return FLOW_KNOBS->PREVENT_FAST_SPIN_DELAY;
 }
-void crustacean_storage_acquisition_split(CrustaceanStorageAcquisition* self) {
-	StorageServer* data = self->data;
-	KeyRange fetched(KeyRangeRef(self->keys.begin, self->blockBegin));
-	KeyRange missing(KeyRangeRef(self->blockBegin, self->keys.end));
-	std::deque<Standalone<VerUpdateRef>> updates = std::move(self->shard->updates);
-	if (data->shardAware) {
-		StorageServerShard rightShard = data->shards[self->keys.begin]->toStorageServerShard();
-		rightShard.range = missing;
-		auto* leftShard = ShardInfo::addingSplitLeft(fetched, self->shard);
-		leftShard->populateShard(rightShard);
-		data->addShard(leftShard);
-		data->addShard(ShardInfo::newShard(data, rightShard));
-	} else {
-		data->addShard(ShardInfo::addingSplitLeft(fetched, self->shard));
-		data->addShard(ShardInfo::newAdding(data, missing));
-	}
-	self->shard = data->shards.rangeContaining(self->keys.begin).value()->adding.get();
-	self->warningLogger = logFetchKeysWarning(self->shard);
-	AddingShard* otherShard = data->shards.rangeContaining(self->blockBegin).value()->adding.get();
-	self->keys = self->shard->keys;
-	for (auto& update : updates) {
-		splitMutations(data, data->shards, update);
-	}
+CrustaceanKey crustacean_storage_acquisition_boundary(CrustaceanStorageAcquisition* self) {
+	return toCrustacean(self->blockBegin);
+}
+void crustacean_storage_acquisition_narrow(CrustaceanStorageAcquisition* self, CrustaceanSpan range) {
+	self->keys = KeyRangeRef(toRef(range.begin), toRef(range.end));
+}
+void crustacean_storage_acquisition_note_split(CrustaceanStorageAcquisition* self, size_t withheld) {
 	CODE_PROBE(true, "fetchkeys has more");
-	CODE_PROBE(self->shard->updates.size(), "Shard has updates");
-	ASSERT(otherShard->updates.empty());
+	CODE_PROBE(withheld, "Shard has updates");
 }
 
-void crustacean_storage_acquisition_complete(CrustaceanStorageAcquisition* self) {
+void crustacean_storage_acquisition_trust_locality(CrustaceanStorageAcquisition* self) {
 	StorageServer* data = self->data;
 	if (!data->cx->enableLocalityLoadBalance) {
 		data->cx->enableLocalityLoadBalance = EnableLocalityLoadBalance::True;
 		TraceEvent(SevWarnAlways, "FKReenableLB").detail("FKID", self->id);
 	}
-	self->shard->fetchComplete.send(Void());
+}
+void crustacean_storage_acquisition_report_copied(CrustaceanStorageAcquisition* self) {
+	StorageServer* data = self->data;
 	if (SERVER_KNOBS->SHARDED_ROCKSDB_DELAY_COMPACTION_FOR_DATA_MOVE) {
 		data->storage.markRangeAsActive(self->keys);
 	}
@@ -393,7 +390,7 @@ void crustacean_storage_acquisition_transfer(CrustaceanStorageAcquisition* self,
 	StorageServer* data = self->data;
 	TraceEvent(SevDebug, "FKUpdateBatch", data->thisServerID).detail("FKID", self->interval.pairID);
 	ASSERT(data->version.get() >= self->fetchVersion);
-	self->shard->transferredVersion = version;
+	
 	data->mutableData().createNewVersion(version);
 	ASSERT(version > data->storageVersion());
 	ASSERT(version == data->data().getLatestVersion());
@@ -423,35 +420,29 @@ void crustacean_storage_acquisition_fetch_new_feeds(CrustaceanStorageAcquisition
 	                                         newFeeds,
 	                                         self->readOptions);
 }
-void crustacean_storage_acquisition_inject_updates(CrustaceanStorageAcquisition* self, int64_t version) {
+void crustacean_storage_acquisition_inject(CrustaceanStorageAcquisition* self,
+                                           int64_t version,
+                                           CrustaceanItems<CrustaceanUpdate*> updates) {
 	StorageServer* data = self->data;
-	auto& updates = self->shard->updates;
 	FetchInjectionInfo* batch = self->batch;
 	TraceEvent(SevDebug, "FetchKeysHaveData", data->thisServerID)
 	    .detail("FKID", self->interval.pairID)
 	    .detail("Version", version)
 	    .detail("StorageVersion", data->storageVersion());
 	validate(data);
-	ASSERT(updates.empty() || updates[0].version > self->fetchVersion);
-	for (auto& update : updates) {
+	CODE_PROBE(batch->changes.size(), "Adding fetch data to a batch which already has changes");
+	for (size_t i = 0; i < updates.count; i++) {
+		CrustaceanUpdate& update = *updates.first[i];
 		update.version = version;
 		batch->arena.dependsOn(update.arena());
-	}
-	int startSize = batch->changes.size();
-	CODE_PROBE(startSize, "Adding fetch data to a batch which already has changes");
-	batch->changes.resize(batch->changes.size() + updates.size());
-	std::copy(updates.begin(), updates.end(), batch->changes.begin() + startSize);
-	Version latest = version;
-	for (auto change = batch->changes.begin() + startSize; change != batch->changes.end(); ++change) {
-		ASSERT(change->version >= latest);
-		latest = change->version;
+		batch->changes.push_back(update);
 		if (MUTATION_TRACKING_ENABLED) {
-			for (auto& m : change->mutations) {
-				DEBUG_MUTATION("fetchKeysFinalCommitInject", batch->changes[0].version, m, data->thisServerID);
+			for (auto& mutation : update.mutations) {
+				DEBUG_MUTATION(
+				    "fetchKeysFinalCommitInject", batch->changes[0].version, mutation, data->thisServerID);
 			}
 		}
 	}
-	updates.clear();
 }
 CrustaceanOperation* crustacean_storage_acquisition_new_feeds_fetched(CrustaceanStorageAcquisition* self) {
 	return awaited(self->newFeedFetch);
@@ -463,27 +454,16 @@ void crustacean_storage_acquisition_make_available(CrustaceanStorageAcquisition*
 	    .detail("Version", version)
 	    .detail("StorageVersion", data->storageVersion());
 	if (data->shardAware) {
-		self->newShard = data->shards[self->keys.begin]->toStorageServerShard();
-		ASSERT(self->newShard.range == self->keys);
-		ASSERT(self->newShard.getShardState() == StorageServerShard::ReadWritePending);
-		self->newShard.setShardState(StorageServerShard::ReadWrite);
-		updateStorageShard(data, self->newShard);
+		StorageServerShard readable = data->shards.at(self->keys.begin).toStorageServerShard();
+		ASSERT(readable.range == self->keys);
+		ASSERT(readable.getShardState() == StorageServerShard::ReadWritePending);
+		readable.setShardState(StorageServerShard::ReadWrite);
+		updateStorageShard(data, readable);
 	}
 	setAvailableStatus(data, self->keys, true);
 }
-void crustacean_storage_acquisition_finish(CrustaceanStorageAcquisition* self) {
+void crustacean_storage_acquisition_report_success(CrustaceanStorageAcquisition* self) {
 	StorageServer* data = self->data;
-	AddingShard* shard = self->shard;
-	ASSERT(data->shards[shard->keys.begin]->assigned() && data->shards[shard->keys.begin]->keys == shard->keys);
-	data->newestAvailableVersion.insert(shard->keys, latestVersion);
-	shard->readWrite.send(Void());
-	if (data->shardAware) {
-		data->addShard(ShardInfo::newShard(data, self->newShard));
-		coalescePhysicalShards(data, self->keys);
-	} else {
-		data->addShard(ShardInfo::newReadWrite(shard->keys, data));
-		coalesceShards(data, self->keys);
-	}
 	validate(data);
 	++data->counters.fetchExecutingCount;
 	data->counters.fetchExecutingMS += 1000 * (now() - self->executeStart);
@@ -520,15 +500,4 @@ void crustacean_storage_acquisition_fail(CrustaceanStorageAcquisition* self, Cru
 		self->data->otherError.sendError(error);
 	}
 }
-
-uint64_t crustacean_storage_acquisition_run(CrustaceanStorageAcquisition*,
-                                            const uint64_t server[2],
-                                            CrustaceanCompletion);
-}
-
-Future<Void> fetchKeys(StorageServer* data, AddingShard* shard) {
-	const uint64_t server[2] = { data->thisServerID.first(), data->thisServerID.second() };
-	return CrustaceanActor<Void>::run([&](CrustaceanCompletion completion) {
-		return crustacean_storage_acquisition_run(new CrustaceanStorageAcquisition(data, shard), server, completion);
-	});
 }

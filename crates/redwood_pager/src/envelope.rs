@@ -32,6 +32,8 @@ pub const PLAIN_OVERHEAD: usize = ENCODING_HEADER + DIGEST_BYTES;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Header,
+    Node,
+    WideNode,
     StandaloneQueue,
     ExtentQueue,
 }
@@ -40,6 +42,8 @@ impl Kind {
     fn code(self) -> u8 {
         match self {
             Self::Header => 0,
+            Self::Node => 2,
+            Self::WideNode => 3,
             Self::StandaloneQueue => 4,
             Self::ExtentQueue => 5,
         }
@@ -159,6 +163,11 @@ pub fn prepare(page: &mut [u8], kind: Kind, detail: u8) {
 
 pub fn payload_range(page: &[u8]) -> Range<usize> {
     payload_start(page)..page.len()
+}
+
+pub fn trace(page: &mut [u8], logical: PageId, parent: PageId) {
+    put(page, LOGICAL_ID_AT, logical.0.to_le_bytes());
+    put(page, PARENT_ID_AT, parent.0.to_le_bytes());
 }
 
 pub fn stamp(page: &mut [u8], id: PageId, version: Version, time: f64) {

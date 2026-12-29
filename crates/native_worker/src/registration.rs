@@ -6,7 +6,11 @@ use std::{
 
 use crustacean_core::version::Version;
 use crustacean_native_network::{cluster::Cluster, service::Place, station::Native};
-use crustacean_runtime::{fault::Fault, host::Operation};
+use crustacean_runtime::{
+    event::{Event, Severity},
+    fault::Fault,
+    host::{Host, Operation},
+};
 use crustacean_wire::{
     domain::Flag,
     interface::{
@@ -19,16 +23,18 @@ use crustacean_wire::{
 use crustacean_worker::registration::{
     ClusterFile, DatabaseInfo, Desk, DiskFiles, Mismatch, Particulars,
 };
-use futures::{FutureExt, future::select};
+use futures::{FutureExt, future::select_all};
 
 use crate::{
     class::Class,
     household::Household,
     insistence::{insist, unless_gone},
+    suitability::{PLAYABLE, Suitability},
 };
 
 const UNSET_FITNESS: u8 = 2;
 const UNKNOWN_DATACENTER: u8 = 3;
+const UNSUITABLE: &str = "unsuitable_process_class";
 const WRONG_FILE: &str = "incorrect_cluster_file_contents";
 
 struct Papers {
@@ -81,6 +87,11 @@ impl Introduction {
             Flag::Off => None,
         };
         let standing = papers.standing.borrow().clone();
+        let class = Class::coded(standing.class.class);
+        let unsuitable = match papers.household.company.suits(class) {
+            Suitability::Suitable => None,
+            Suitability::Unplayable | Suitability::Lonely(_) => Some(UNSUITABLE.into()),
+        };
         RegisterWorkerRequest {
             worker: papers.worker.clone(),
             initial_class: papers.household.class.chosen(),
@@ -88,12 +99,12 @@ impl Introduction {
             priority: standing.priority,
             generation: papers.generation.get(),
             distributor: None,
-            ratekeeper: None,
+            ratekeeper: papers.household.ratekeeper.get(),
             blob_manager: None,
             blob_migrator: None,
             encrypt_key_proxy: None,
             consistency_scan: None,
-            issues: wrong_file.into_iter().collect(),
+            issues: wrong_file.into_iter().chain(unsuitable).collect(),
             incompatible_peers: Vec::new(),
             reply,
             degraded: Flag::Off,
@@ -175,16 +186,25 @@ impl Desk for Introduction {
     fn accept(&self) -> String {
         let reply = self.0.reply.take().into_iter();
         reply.for_each(|reply| *self.0.standing.borrow_mut() = reply);
-        let class = self.0.standing.borrow().class.class;
-        Class::coded(class).name().to_owned()
+        let class = Class::coded(self.0.standing.borrow().class.class);
+        let name = class.name();
+        if self.0.household.company.suits(class) != Suitability::Suitable {
+            let unsuitable = Event::new(Severity::Alarm, c"UnsuitableProcessClass")
+                .unnamed()
+                .detail(c"ProcessClass", name)
+                .detail(c"Possible", PLAYABLE.map(Class::name).join(" "));
+            self.host().report(unsuitable);
+        }
+        name.to_owned()
     }
 
     fn changed(&self) -> Operation<()> {
         let household = &self.0.household;
         let leader = household.foyer.leader.next_change();
         let cluster = household.cluster_id.next_change();
-        select(leader, cluster)
-            .map(|changed| changed.factor_first().0)
+        let ratekeeper = household.ratekeeper.next_change();
+        select_all([leader, cluster, ratekeeper])
+            .map(|(changed, ..)| changed)
             .boxed_local()
     }
 }

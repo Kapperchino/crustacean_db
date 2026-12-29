@@ -1,12 +1,15 @@
 use std::cmp::Ordering;
 
-use crustacean_core::{error::ErrorCode, key::KeyRange};
+use crustacean_core::{
+    error::ErrorCode,
+    key::KeyRange,
+    tiling::{Tile, Tiling},
+};
 use crustacean_runtime::fault::Fault;
 
 use crate::{
     evaluation::{ALL_KEYS_END, Stamp},
     territory::USER_KEYS_END,
-    tiling::{Tile, Tiling},
     workforce::WorkerId,
 };
 

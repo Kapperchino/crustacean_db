@@ -16,13 +16,7 @@ public:
 		const bool satisfied = forReading() ? shard.isReadable() : shard.isFetched();
 		return satisfied ? CrustaceanStanding::Satisfied : CrustaceanStanding::Pending;
 	}
-	Future<Void> improved(ShardInfo const& shard) const {
-		ASSERT(shard.adding || shard.moveInShard);
-		if (shard.adding) {
-			return forReading() ? shard.adding->readWrite.getFuture() : shard.adding->fetchComplete.getFuture();
-		}
-		return forReading() ? shard.moveInShard->readWrite.getFuture() : shard.moveInShard->fetchComplete.getFuture();
-	}
+	
 
 	StorageServer* const data;
 	GetShardStateRequest request;
@@ -58,14 +52,18 @@ void crustacean_shard_inquiry_drop(CrustaceanShardInquiry* self) {
 	delete self;
 }
 void crustacean_shard_inquiry_standings(CrustaceanShardInquiry* self, CrustaceanCollector<CrustaceanStanding> found) {
-	for (auto shard : self->data->shards.intersectingRanges(self->request.keys)) {
-		found(self->standing(*shard.value()));
+	for (auto const& shard : self->data->shards.within(self->request.keys)) {
+		found(self->standing(shard));
 	}
 }
-void crustacean_shard_inquiry_await_shard(CrustaceanShardInquiry* self, size_t index) {
-	auto shard = self->data->shards.intersectingRanges(self->request.keys).begin();
-	std::advance(shard, index);
-	self->changes.push_back(self->improved(*shard.value()));
+const CrustaceanEstate* crustacean_shard_inquiry_estate(CrustaceanShardInquiry* self) {
+	return self->data->shards.estate;
+}
+CrustaceanSpan crustacean_shard_inquiry_range(CrustaceanShardInquiry* self) {
+	return toEstateSpan(self->request.keys);
+}
+int32_t crustacean_shard_inquiry_is_for_reading(CrustaceanShardInquiry* self) {
+	return self->forReading();
 }
 void crustacean_shard_inquiry_await_assignment(CrustaceanShardInquiry* self) {
 	self->changes.push_back(delay(SERVER_KNOBS->SHARD_READY_DELAY));
@@ -108,10 +106,9 @@ int32_t crustacean_sharded_engine_is_changing(StorageServer* data) {
 	return !data->pendingAddRanges.empty() || !data->pendingRemoveRanges.empty();
 }
 void crustacean_sharded_engine_assigned(StorageServer* data, CrustaceanCollector<CrustaceanHeldShard> found) {
-	for (auto shard : data->shards.ranges()) {
-		const std::string id =
-		    shard.value() && shard.value()->assigned() ? format("%016llx", shard.value()->shardId) : std::string();
-		found({ toHeldSpan(shard.range()), toCrustacean(StringRef(id)) });
+	for (auto const& shard : data->shards.all()) {
+		const std::string id = shard.assigned() ? format("%016llx", shard.shardId) : std::string();
+		found({ toHeldSpan(shard.range), toCrustacean(StringRef(id)) });
 	}
 }
 void crustacean_sharded_engine_stored(StorageServer* data, CrustaceanCollector<CrustaceanHeldShard> found) {

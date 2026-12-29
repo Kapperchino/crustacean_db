@@ -29,6 +29,13 @@ impl Listener {
             Self::Tally(tally) => tally.count(fault),
         }
     }
+
+    fn wakes(&self, waker: &Waker) -> bool {
+        match self {
+            Self::Task(known) => known.will_wake(waker),
+            Self::Tally(_) => false,
+        }
+    }
 }
 
 struct Listening {
@@ -148,6 +155,18 @@ impl<T> Shared<T> {
             .borrow_mut()
             .push(Listening { ticket, listener });
         ticket
+    }
+
+    fn renew(&self, ticket: u64, waker: &Waker) {
+        let mut listeners = self.listeners.borrow_mut();
+        let outdated = listeners
+            .binary_search_by_key(&ticket, |listening| listening.ticket)
+            .ok()
+            .map(|place| &mut listeners[place].listener)
+            .filter(|listener| !listener.wakes(waker))
+            .map(|listener| std::mem::replace(listener, Listener::Task(waker.clone())));
+        drop(listeners);
+        drop(outdated);
     }
 
     fn forget(&self, ticket: u64) {
@@ -364,15 +383,29 @@ impl Eventual<()> {
     }
 }
 
+impl<T> Listen<T> {
+    pub fn to(eventual: Eventual<T>) -> Self {
+        Self {
+            eventual,
+            registration: None,
+        }
+    }
+
+    pub fn anew(&self) -> Self {
+        Self::to(self.eventual.clone())
+    }
+
+    pub fn outcome(&self) -> Option<&Outcome<T>> {
+        self.eventual.outcome()
+    }
+}
+
 impl<T: Clone> IntoFuture for Eventual<T> {
     type Output = Outcome<T>;
     type IntoFuture = Listen<T>;
 
     fn into_future(self) -> Listen<T> {
-        Listen {
-            eventual: self,
-            registration: None,
-        }
+        Listen::to(self)
     }
 }
 
@@ -383,7 +416,13 @@ impl<T: Clone> Future for Listen<T> {
         let outcome = self.eventual.outcome().cloned();
         match (outcome, &self.registration) {
             (Some(outcome), _) => unless_doomed(|| Poll::Ready(outcome)),
-            (None, Some(_)) => Poll::Pending,
+            (None, Some(registration)) => {
+                registration
+                    .handle
+                    .shared
+                    .renew(registration.ticket, context.waker());
+                Poll::Pending
+            }
             (None, None) => {
                 let handle = self.eventual.0.clone();
                 let ticket = handle

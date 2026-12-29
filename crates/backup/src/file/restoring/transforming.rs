@@ -1,7 +1,6 @@
 use bytes::Bytes;
 use crustacean_core::key::KeyRange;
-use crustacean_runtime::{event::Severity, fault::Fault, host::Host};
-use futures::future::try_join_all;
+use crustacean_runtime::{event::Severity, fault::Fault, host::Host, last_first::gathered};
 
 use crate::{
     actor::Actor,
@@ -197,7 +196,7 @@ async fn write_all<D: Depot>(
             ))
         });
         let writes: Vec<Actor<()>> = writes.collect();
-        try_join_all(writes).await.map(|_| ())
+        gathered(writes).await.map(|_| ())
     };
     let mut written = Attempt::on(transaction).settle(attempt()).await;
     while let Err(fault) = written {

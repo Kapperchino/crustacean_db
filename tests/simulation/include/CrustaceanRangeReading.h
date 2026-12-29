@@ -33,10 +33,6 @@ public:
 	RangeResult rows;
 };
 
-struct CrustaceanSlowFetch {
-	int32_t phase;
-	CrustaceanSpan range;
-};
 
 extern "C" {
 void crustacean_range_reading_drop(CrustaceanRangeReading* self) {
@@ -142,13 +138,10 @@ void crustacean_granule_reading_fail(CrustaceanGranuleReading* self, CrustaceanO
 }
 uint64_t crustacean_granule_reading_run(CrustaceanGranuleReading*, CrustaceanCompletion);
 
-CrustaceanSlowFetch crustacean_slow_fetch_describe(AddingShard* shard) {
-	return { int32_t(shard->phase), toSpan(shard->keys.begin, shard->keys.end) };
-}
 double crustacean_slow_fetch_too_long() {
 	return SERVER_KNOBS->FETCH_KEYS_TOO_LONG_TIME_CRITERIA;
 }
-uint64_t crustacean_slow_fetch_run(AddingShard*, CrustaceanCompletion);
+
 }
 
 Future<Void> tryGetRange(PromiseStream<RangeResult> results, Transaction* transaction, KeyRange keys) {
@@ -166,9 +159,4 @@ Future<Void> tryGetRangeFromBlob(PromiseStream<RangeResult> results,
 		return crustacean_granule_reading_run(
 		    new CrustaceanGranuleReading(results, transaction, keys, version, connection), completion);
 	});
-}
-
-Future<Void> logFetchKeysWarning(AddingShard* shard) {
-	return CrustaceanActor<Void>::run(
-	    [&](CrustaceanCompletion completion) { return crustacean_slow_fetch_run(shard, completion); });
 }

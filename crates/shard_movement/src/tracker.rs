@@ -10,12 +10,12 @@ use crustacean_runtime::{
     assertion::asserting,
     event::{Event, Repetition, Value},
     fault::Fault,
+    last_first::{LastFirst, gathered},
     priority::Priority,
     promise::Promise,
     tasks::TaskId,
     trigger::Watched,
 };
-use futures::future::{try_join, try_join_all};
 
 use crate::{
     channel::Channel,
@@ -47,6 +47,11 @@ pub struct Relief {
     pub server: Id,
     pub teams: Vec<Team>,
     pub side: Side,
+}
+
+struct Newcomer {
+    is_system: bool,
+    size: Job<i64>,
 }
 
 pub struct ShardTracker<T: Territory> {
@@ -248,21 +253,26 @@ impl<T: Territory> ShardTracker<T> {
         keys: KeyRange,
         replaced_bytes: i64,
     ) -> Result<(), Fault> {
-        let (system, others): (Vec<_>, Vec<_>) = self
+        let newcomers: LastFirst<_> = self
             .gauges_within(&keys)
             .into_iter()
-            .map(|shard| (is_system(&shard.keys), Job::start(shard.gauge.first_size())))
-            .partition(|(system, _)| *system);
-        let sizes = |shards: Vec<(_, Job<i64>)>| async move {
-            try_join_all(shards.iter().map(|(_, size)| size.outcome()))
-                .await
-                .map(|sizes| sizes.iter().sum::<i64>())
-        };
-        let (others, system) = try_join(sizes(others), sizes(system)).await?;
+            .map(|shard| Newcomer {
+                is_system: is_system(&shard.keys),
+                size: Job::start(shard.gauge.first_size()),
+            })
+            .collect();
+        let sizes = gathered(newcomers.iter().map(|shard| shard.size.outcome())).await?;
+        let everything: i64 = sizes.iter().sum();
+        let system: i64 = newcomers
+            .iter()
+            .zip(&sizes)
+            .filter(|(shard, _)| shard.is_system)
+            .map(|(_, size)| size)
+            .sum();
         if let Some(turn) = self.territory.give_way(Priority::DATA_DISTRIBUTION) {
             turn.await?;
         }
-        self.grow(others + system - replaced_bytes);
+        self.grow(everything - replaced_bytes);
         self.system_bytes.set(self.system_bytes.get() + system);
         self.grow_system(&keys, -replaced_bytes);
         Ok(())

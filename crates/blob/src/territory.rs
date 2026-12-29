@@ -1,7 +1,5 @@
 use bytes::Bytes;
-use crustacean_core::key::KeyRange;
-
-use crate::tiling::Tiling;
+use crustacean_core::{key::KeyRange, tiling::Tiling};
 
 pub const USER_KEYS_END: Bytes = Bytes::from_static(b"\xff");
 

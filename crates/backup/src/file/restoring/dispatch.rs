@@ -8,9 +8,9 @@ use crustacean_runtime::{
     event::{Event, Repetition, Severity},
     fault::Fault,
     host::{Host, Odds, Site},
+    last_first::gathered,
     priority::Priority as Urgency,
 };
-use futures::future::try_join_all;
 
 use crate::{
     actor::Actor,
@@ -423,7 +423,7 @@ impl<D: Depot> Dispatch<'_, D> {
         let next = Actor::launch(async move {
             order_restore_dispatch(&shop, &transaction, &records, next).await
         });
-        try_join_all(spread.orders.into_iter().chain([next])).await?;
+        gathered(spread.orders.into_iter().chain([next])).await?;
         self.settle().await?;
         self.report(
             self.event_at_block()

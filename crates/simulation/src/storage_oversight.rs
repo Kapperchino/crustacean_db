@@ -1,9 +1,10 @@
-use std::ptr::NonNull;
+use std::{cell::RefCell, ptr::NonNull};
 
 use bytes::Bytes;
 use crustacean_exported::exported;
-use crustacean_runtime::host::Operation;
+use crustacean_runtime::{host::Operation, promise::Promised};
 use crustacean_storage_server::{
+    estate::Tenancy,
     oversight::{
         FetchRecords, FetchTuning, Holding, Holdings, Mapping, Running, ShardedEngine,
         compare_with_engine, report_fetches,
@@ -11,12 +12,16 @@ use crustacean_storage_server::{
     shard_inquiry::{ShardInquiry, Standing, inquire},
     tenant_span::{first_tenant_from, tenants_within},
 };
-use futures::TryFutureExt;
+use futures::{
+    FutureExt, TryFutureExt,
+    future::{try_join, try_join_all},
+};
 
 use crate::{
     flow::{RawCompletion, RawOperation, finished},
     host::FlowHost,
     memory::{Collector, Items, Span, collected, flagged},
+    storage_estate::FlowEstate,
 };
 
 #[repr(C)]
@@ -67,7 +72,10 @@ impl From<RawHolding> for Holding {
 unsafe extern "C-unwind" {
     fn crustacean_shard_inquiry_drop(source: *mut RawInquiry);
     fn crustacean_shard_inquiry_standings(source: *mut RawInquiry, found: Collector<Standing>);
-    fn crustacean_shard_inquiry_await_shard(source: *mut RawInquiry, index: usize);
+    fn crustacean_shard_inquiry_estate(source: *mut RawInquiry) -> *const FlowEstate;
+    fn crustacean_shard_inquiry_range(source: *mut RawInquiry) -> Span;
+    fn crustacean_shard_inquiry_is_for_reading(source: *mut RawInquiry) -> i32;
+
     fn crustacean_shard_inquiry_await_assignment(source: *mut RawInquiry);
     fn crustacean_shard_inquiry_settled(source: *mut RawInquiry) -> *mut RawOperation;
     fn crustacean_shard_inquiry_answer(source: *mut RawInquiry);
@@ -85,6 +93,7 @@ unsafe extern "C-unwind" {
 struct FlowInquiry {
     source: NonNull<RawInquiry>,
     host: FlowHost,
+    arrivals: RefCell<Vec<Promised<()>>>,
 }
 
 impl FlowInquiry {
@@ -109,13 +118,32 @@ impl ShardInquiry for FlowInquiry {
         collected(|found| unsafe { crustacean_shard_inquiry_standings(self.raw(), found) })
     }
     fn await_shard(&self, index: usize) {
-        unsafe { crustacean_shard_inquiry_await_shard(self.raw(), index) };
+        let range = unsafe { crustacean_shard_inquiry_range(self.raw()).to_range() };
+        let lots = unsafe { &*crustacean_shard_inquiry_estate(self.raw()) }.within(&range);
+        let for_reading = unsafe { crustacean_shard_inquiry_is_for_reading(self.raw()) } != 0;
+        match lots.get(index).map(|lot| &lot.shard.tenancy) {
+            Some(Tenancy::Arriving(arriving)) => {
+                self.arrivals.borrow_mut().push(match for_reading {
+                    true => arriving.opened(),
+                    false => arriving.copied(),
+                });
+            }
+            Some(Tenancy::MovingIn(mover)) => {
+                self.arrivals.borrow_mut().push(match for_reading {
+                    true => mover.moving().opened(),
+                    false => mover.moving().copied(),
+                });
+            }
+            Some(Tenancy::Unassigned | Tenancy::Readable) | None => {}
+        }
     }
     fn await_assignment(&self) {
         unsafe { crustacean_shard_inquiry_await_assignment(self.raw()) };
     }
     fn settled(&self) -> Operation<()> {
-        finished(unsafe { crustacean_shard_inquiry_settled(self.raw()) })
+        let others = finished(unsafe { crustacean_shard_inquiry_settled(self.raw()) });
+        let arrivals = try_join_all(self.arrivals.take());
+        try_join(arrivals, others).map_ok(|_| ()).boxed_local()
     }
     fn answer(&self) {
         unsafe { crustacean_shard_inquiry_answer(self.raw()) };
@@ -204,7 +232,11 @@ pub unsafe extern "C-unwind" fn crustacean_shard_inquiry_run(
     let host = FlowHost {
         id: unsafe { *server },
     };
-    completion.run::<()>(inquire(FlowInquiry { source, host }))
+    completion.run::<()>(inquire(FlowInquiry {
+        source,
+        host,
+        arrivals: RefCell::default(),
+    }))
 }
 
 #[exported]

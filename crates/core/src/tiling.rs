@@ -1,8 +1,8 @@
-use bytes::Bytes;
-use crustacean_core::{
+use crate::{
     balanced::{Balanced, Position},
     key::KeyRange,
 };
+use bytes::Bytes;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Tile<'a, V> {
@@ -37,6 +37,14 @@ impl<V: Clone> Tiling<V> {
         begin
             .and_then(|begin| self.since(begin).next())
             .or_else(|| self.all().last())
+            .expect("tiles cover every key")
+    }
+
+    pub fn before(&self, key: &Bytes) -> Tile<'_, V> {
+        let begin = self.tiles.last_before(key).map(|entry| entry.key);
+        begin
+            .and_then(|begin| self.since(begin).next())
+            .or_else(|| self.all().next())
             .expect("tiles cover every key")
     }
 

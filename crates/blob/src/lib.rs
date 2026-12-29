@@ -27,6 +27,5 @@ pub mod snapshot;
 pub mod splitting;
 pub mod sweep;
 pub mod territory;
-pub mod tiling;
 pub mod updater;
 pub mod workforce;

@@ -83,193 +83,8 @@ static const KeyRangeRef persistPendingCheckpointKeys =
 static const std::string serverCheckpointFolder = "serverCheckpoints";
 static const std::string checkpointBytesSampleTempFolder = "/metadata_temp";
 static const std::string fetchedCheckpointFolder = "fetchedCheckpoints";
-#include "CrustaceanMovingUpdates.h"
-struct MoveInShard {
-	std::shared_ptr<MoveInShardMetaData> meta;
-	struct StorageServer* server;
-	std::shared_ptr<MoveInUpdates> updates;
-	bool isRestored;
-	Version transferredVersion;
-
-	Future<Void> fetchClient; // holds FetchShard() actor
-	Promise<Void> fetchComplete;
-	Promise<Void> readWrite;
-
-	Severity logSev = static_cast<Severity>(SERVER_KNOBS->PHYSICAL_SHARD_MOVE_LOG_SEVERITY);
-
-	MoveInShard() = default;
-	MoveInShard(StorageServer* server, const UID& id, const UID& dataMoveId, const Version version, MoveInPhase phase);
-	MoveInShard(StorageServer* server, const UID& id, const UID& dataMoveId, const Version version);
-	MoveInShard(StorageServer* server, MoveInShardMetaData meta);
-	~MoveInShard();
-
-	UID id() const { return this->meta->id; }
-	UID dataMoveId() const { return this->meta->dataMoveId; }
-	void setPhase(const MoveInPhase& phase) { this->meta->setPhase(phase); }
-	MoveInPhase getPhase() const { return this->meta->getPhase(); }
-	const std::vector<KeyRange>& ranges() const { return this->meta->ranges; }
-	const std::vector<CheckpointMetaData>& checkpoints() const { return this->meta->checkpoints; }
-	std::string destShardIdString() const { return this->meta->destShardIdString(); }
-	void addRange(const KeyRangeRef range);
-	void removeRange(const KeyRangeRef range);
-	void cancel(const MoveInFailed failed = MoveInFailed::False);
-	bool isDataTransferred() const { return meta->getPhase() >= MoveInPhase::ApplyingUpdates; }
-	bool isDataAndCFTransferred() const { throw not_implemented(); }
-	bool failed() const { return this->getPhase() == MoveInPhase::Cancel || this->getPhase() == MoveInPhase::Error; }
-	void setHighWatermark(const Version version) { this->meta->highWatermark = version; }
-	Version getHighWatermark() const { return this->meta->highWatermark; }
-
-	void addMutation(Version version,
-	                 bool fromFetch,
-	                 MutationRef const& mutation,
-	                 MutationRefAndCipherKeys const& encryptedMutation);
-
-	KeyRangeRef getAffectedRange(const MutationRef& mutation) const;
-
-	std::string toString() const { return meta != nullptr ? meta->toString() : "Empty"; }
-};
-
-struct AddingShard : NonCopyable {
-	KeyRange keys;
-	Future<Void> fetchClient; // holds FetchKeys() actor
-	Promise<Void> fetchComplete;
-	Promise<Void> readWrite;
-	std::deque<Standalone<VerUpdateRef>> updates;
-
-	struct StorageServer* server;
-	Version transferredVersion;
-	Version fetchVersion;
-	enum Phase {
-		WaitPrevious,
-		Fetching,
-		FetchingCF,
-		Waiting
-	};
-
-	Phase phase;
-
-	AddingShard(StorageServer* server, KeyRangeRef const& keys);
-	AddingShard(AddingShard* prev, KeyRange const& keys)
-	  : keys(keys), fetchClient(prev->fetchClient), server(prev->server), transferredVersion(prev->transferredVersion),
-	    fetchVersion(prev->fetchVersion), phase(prev->phase) {}
-	~AddingShard() {
-		if (!fetchComplete.isSet())
-			fetchComplete.send(Void());
-		if (!readWrite.isSet())
-			readWrite.send(Void());
-	}
-
-	void addMutation(Version version,
-	                 bool fromFetch,
-	                 MutationRef const& mutation,
-	                 MutationRefAndCipherKeys const& encryptedMutation);
-
-	bool isDataTransferred() const { return phase >= FetchingCF; }
-	bool isDataAndCFTransferred() const { return phase >= Waiting; }
-};
-
-class ShardInfo : public ReferenceCounted<ShardInfo>, NonCopyable {
-	ShardInfo(KeyRange keys, std::unique_ptr<AddingShard>&& adding, StorageServer* readWrite)
-	  : adding(std::move(adding)), readWrite(readWrite), keys(keys), shardId(0LL), desiredShardId(0LL), version(0) {}
-	ShardInfo(KeyRange keys, std::shared_ptr<MoveInShard> moveInShard)
-	  : adding(nullptr), readWrite(nullptr), moveInShard(moveInShard), keys(keys),
-	    shardId(moveInShard->meta->destShardId()), desiredShardId(moveInShard->meta->destShardId()),
-	    version(moveInShard->meta->createVersion) {}
-
-public:
-	std::unique_ptr<AddingShard> adding;
-	struct StorageServer* readWrite;
-	std::shared_ptr<MoveInShard> moveInShard; // The shard is being moved in via physical-shard-move.
-	KeyRange keys;
-	uint64_t changeCounter;
-	uint64_t shardId;
-	uint64_t desiredShardId;
-	Version version;
-
-	static ShardInfo* newNotAssigned(KeyRange keys) { return new ShardInfo(keys, nullptr, nullptr); }
-	static ShardInfo* newReadWrite(KeyRange keys, StorageServer* data) { return new ShardInfo(keys, nullptr, data); }
-	static ShardInfo* newAdding(StorageServer* data, KeyRange keys) {
-		return new ShardInfo(keys, std::make_unique<AddingShard>(data, keys), nullptr);
-	}
-	static ShardInfo* addingSplitLeft(KeyRange keys, AddingShard* oldShard) {
-		return new ShardInfo(keys, std::make_unique<AddingShard>(oldShard, keys), nullptr);
-	}
-
-	static ShardInfo* newShard(StorageServer* data, const StorageServerShard& shard);
-
-	CrustaceanShardTenure tenure() const {
-		return isReadable()    ? CrustaceanShardTenure::Readable
-		       : !assigned()   ? CrustaceanShardTenure::Unassigned
-		       : moveInShard   ? tenureOf(moveInShard->getPhase())
-		       : adding->phase == AddingShard::Waiting ? CrustaceanShardTenure::AddedButUnread
-		                                               : CrustaceanShardTenure::Adding;
-	}
-	static CrustaceanShardTenure tenureOf(MoveInPhase phase) {
-		return phase == MoveInPhase::ReadWritePending ? CrustaceanShardTenure::MovedButUnread
-		       : phase == MoveInPhase::Complete       ? CrustaceanShardTenure::MovedIn
-		                                              : CrustaceanShardTenure::MovingIn;
-	}
-
-	StorageServerShard toStorageServerShard() const {
-		const auto description = crustacean_shard_describe(tenure());
-		return StorageServerShard(keys,
-		                          version,
-		                          shardId,
-		                          desiredShardId,
-		                          StorageServerShard::ShardState(description.state),
-		                          description.isNamed ? moveInShard->id() : Optional<UID>());
-	}
-
-	void populateShard(const StorageServerShard& shard) {
-		this->version = shard.version;
-		this->shardId = shard.id;
-		this->desiredShardId = shard.desiredId;
-	}
-	void absorb(const ShardInfo& next) {
-		keys = KeyRangeRef(keys.begin, next.keys.end);
-		version = std::max(version, next.version);
-	}
-
-	void validate() const {
-	}
-
-	bool isReadable() const { return readWrite != nullptr; }
-	bool notAssigned() const { return !readWrite && !adding && !moveInShard; }
-	bool assigned() const { return readWrite || adding || moveInShard; }
-	bool isInVersionedData() const {
-		return readWrite || (adding && adding->isDataTransferred()) ||
-		       (moveInShard && moveInShard->isDataTransferred());
-	}
-	bool isCFInVersionedData() const { return readWrite || (adding && adding->isDataAndCFTransferred()); }
-	bool isReadWritePending() const {
-		return isCFInVersionedData() || (moveInShard && (moveInShard->getPhase() == MoveInPhase::ReadWritePending ||
-		                                                 moveInShard->getPhase() == MoveInPhase::Complete));
-	}
-	void addMutation(Version version,
-	                 bool fromFetch,
-	                 MutationRef const& mutation,
-	                 MutationRefAndCipherKeys const& encryptedMutation);
-	bool isFetched() const {
-		return readWrite || (adding && adding->fetchComplete.isSet()) ||
-		       (moveInShard && moveInShard->fetchComplete.isSet());
-	}
-
-	std::string debugDescribeState() const {
-		if (notAssigned()) {
-			return "NotAssigned";
-		} else if (adding && !adding->isDataAndCFTransferred()) {
-			return "AddingFetchingCF";
-		} else if (adding && !adding->isDataTransferred()) {
-			return "AddingFetching";
-		} else if (adding) {
-			return "AddingTransferred";
-		} else if (moveInShard) {
-			return moveInShard->meta->toString();
-		} else {
-			return "ReadWrite";
-		}
-	}
-};
+#include "CrustaceanStorageMoves.h"
+#include "CrustaceanEstate.h"
 
 struct StorageServerDisk {
 	explicit StorageServerDisk(struct StorageServer* data, IKeyValueStore* storage) : data(data), storage(storage) {}
@@ -470,76 +285,6 @@ struct BusiestWriteTagContext {
 	  : busiestWriteTagTrackingKey(thisServerID.toString() + "/BusiestWriteTag"), ratekeeperID(UID()),
 	    busiestWriteTagEventHolder(makeReference<EventCacheHolder>(busiestWriteTagTrackingKey)), lastUpdateTime(-1) {}
 };
-class SSPhysicalShard {
-public:
-	SSPhysicalShard(const int64_t id) : id(id) {}
-
-	void addRange(Reference<ShardInfo> shard);
-	void removeRange(Reference<ShardInfo> shard);
-	void removeRange(KeyRangeRef range);
-
-	bool supportCheckpoint() const;
-
-	bool hasRange(Reference<ShardInfo> shard) const;
-
-private:
-	const int64_t id;
-	std::vector<Reference<ShardInfo>> ranges;
-};
-
-void SSPhysicalShard::addRange(Reference<ShardInfo> shard) {
-	TraceEvent(SevVerbose, "SSPhysicalShardAddShard")
-	    .detail("ShardID", format("%016llx", this->id))
-	    .detail("Assigned", !shard->notAssigned())
-	    .detail("Range", shard->keys);
-	ASSERT(!shard->notAssigned());
-
-	removeRange(shard->keys);
-
-	ranges.push_back(shard);
-}
-
-void SSPhysicalShard::removeRange(Reference<ShardInfo> shard) {
-	TraceEvent(SevVerbose, "SSPhysicalShardRemoveShard")
-	    .detail("ShardID", format("%016llx", this->id))
-	    .detail("Assigned", !shard->notAssigned())
-	    .detail("Range", shard->keys);
-
-	for (int i = 0; i < this->ranges.size(); ++i) {
-		const auto& r = this->ranges[i];
-		if (r.getPtr() == shard.getPtr()) {
-			this->ranges[i] = this->ranges.back();
-			this->ranges.pop_back();
-			return;
-		}
-	}
-}
-
-void SSPhysicalShard::removeRange(KeyRangeRef range) {
-	TraceEvent(SevVerbose, "SSPhysicalShardRemoveRange")
-	    .detail("ShardID", format("%016llx", this->id))
-	    .detail("Range", range);
-	for (int i = 0; i < this->ranges.size();) {
-		const auto& r = this->ranges[i];
-		if (r->keys.intersects(range)) {
-			this->ranges[i] = this->ranges.back();
-			this->ranges.pop_back();
-		} else {
-			++i;
-		}
-	}
-}
-
-bool SSPhysicalShard::hasRange(Reference<ShardInfo> shard) const {
-	for (int i = 0; i < this->ranges.size(); ++i) {
-		if (this->ranges[i].getPtr() == shard.getPtr()) {
-			return true;
-		}
-	}
-
-	return false;
-}
-
 struct TenantSSInfo {
 	constexpr static FileIdentifier file_identifier = 3253114;
 	TenantAPI::TenantLockState lockState;
@@ -624,7 +369,6 @@ public:
 	void checkTenantEntry(Version version, TenantInfo tenant, bool lockAware);
 
 	std::vector<StorageServerShard> getStorageServerShards(KeyRangeRef range);
-	std::shared_ptr<MoveInShard> getMoveInShard(const UID& dataMoveId, const Version version);
 
 	class CurrentRunningFetchKeys {
 		std::unordered_map<UID, double> startTimeMap;
@@ -741,9 +485,7 @@ public:
 
 	StorageServerDisk storage;
 
-	KeyRangeMap<Reference<ShardInfo>> shards;
-	std::unordered_map<int64_t, SSPhysicalShard> physicalShards;
-	uint64_t shardChangeCounter; // max( shards->changecounter )
+	CrustaceanShards shards;
 
 	KeyRangeMap<bool> cachedRangeMap; // indicates if a key-range is being cached
 
@@ -819,7 +561,7 @@ public:
 
 	FlowLock serveFetchCheckpointParallelismLock;
 
-	std::unordered_map<UID, std::shared_ptr<MoveInShard>> moveInShards;
+	CrustaceanMoveRegister moveInShards;
 
 	Reference<PriorityMultiLock> ssLock;
 	std::vector<int> readPriorityRanks;
@@ -1092,7 +834,7 @@ public:
 	                                                           0,
 	                                                           50)),
 	    tag(invalidTag), poppedAllAfter(std::numeric_limits<Version>::max()), cpuUsage(0.0), diskUsage(0.0),
-	    storage(this, storage), shardChangeCounter(0), lastTLogVersion(0), lastVersionWithData(0), restoredVersion(0),
+	    storage(this, storage), lastTLogVersion(0), lastVersionWithData(0), restoredVersion(0),
 	    prevVersion(0), rebootAfterDurableVersion(std::numeric_limits<Version>::max()),
 	    primaryLocality(tagLocalityInvalid), knownCommittedVersion(0), versionLag(0), logProtocol(0),
 	    thisServerID(ssi.id()), tssInQuarantine(false), db(db), actors(false),
@@ -1137,48 +879,7 @@ public:
 		this->storage.kvCommits = &counters.kvCommits;
 
 	}
-	void addRangeToPhysicalShard(Reference<ShardInfo> newRange) {
-		if (!shardAware || newRange->notAssigned()) {
-			return;
-		}
-
-		auto [it, ignored] =
-		    physicalShards.insert(std::make_pair(newRange->desiredShardId, SSPhysicalShard(newRange->desiredShardId)));
-		it->second.addRange(newRange);
-	}
-
-	void removeRangeFromPhysicalShard(Reference<ShardInfo> range) {
-		if (!range.isValid() || !shardAware || range->notAssigned()) {
-			return;
-		}
-
-		auto it = physicalShards.find(range->desiredShardId);
-		ASSERT(it != physicalShards.end());
-		it->second.removeRange(range);
-	}
-	void addShard(ShardInfo* newShard) {
-		ASSERT(!newShard->keys.empty());
-		newShard->changeCounter = ++shardChangeCounter;
-
-		if (shardAware && newShard->notAssigned()) {
-			auto sh = shards.intersectingRanges(newShard->keys);
-			for (auto it = sh.begin(); it != sh.end(); ++it) {
-				if (it->value().isValid() && !it->value()->notAssigned()) {
-					TraceEvent(SevVerbose, "StorageServerAddShardClear")
-					    .detail("NewShardRange", newShard->keys)
-					    .detail("Range", it->value()->keys)
-					    .detail("ShardID", format("%016llx", it->value()->desiredShardId))
-					    .detail("NewShardID", format("%016llx", newShard->desiredShardId))
-					    .detail("NewShardActualID", format("%016llx", newShard->shardId));
-					removeRangeFromPhysicalShard(it->value());
-				}
-			}
-		}
-
-		Reference<ShardInfo> rShard(newShard);
-		shards.insert(newShard->keys, rShard);
-		addRangeToPhysicalShard(rShard);
-	}
+	void addShard(ShardInfo const& shard) { shards.place(shard, shardAware); }
 	void addMutation(Version version,
 	                 bool fromFetch,
 	                 MutationRef const& mutation,
@@ -1207,29 +908,17 @@ public:
 	void clearSSWithTssPair() { ssPairID = Optional<UID>(); }
 	Version storageVersion() const { return oldestVersion.get(); }
 
-	bool isReadable(KeyRangeRef const& keys) const override {
-		auto sh = shards.intersectingRanges(keys);
-		for (auto i = sh.begin(); i != sh.end(); ++i)
-			if (!i->value()->isReadable())
-				return false;
-		return true;
-	}
-
-	void checkChangeCounter(uint64_t oldShardChangeCounter, KeyRef const& key) {
-		if (oldShardChangeCounter != shardChangeCounter && shards[key]->changeCounter > oldShardChangeCounter) {
+	bool isReadable(KeyRangeRef const& keys) const override { return shards.isReadable(keys); }
+	void checkChangeCounter(uint64_t since, KeyRef const& key) {
+		if (since != shards.changes() && shards.at(key).changeCounter > since) {
 			CODE_PROBE(true, "shard change during getValueQ");
 			throw wrong_shard_server();
 		}
 	}
-
-	void checkChangeCounter(uint64_t oldShardChangeCounter, KeyRangeRef const& keys) {
-		if (oldShardChangeCounter != shardChangeCounter) {
-			auto sh = shards.intersectingRanges(keys);
-			for (auto i = sh.begin(); i != sh.end(); ++i)
-				if (i->value()->changeCounter > oldShardChangeCounter) {
-					CODE_PROBE(true, "shard change during range operation");
-					throw wrong_shard_server();
-				}
+	void checkChangeCounter(uint64_t since, KeyRangeRef const& keys) {
+		if (!shards.hasKept(keys, since)) {
+			CODE_PROBE(true, "shard change during range operation");
+			throw wrong_shard_server();
 		}
 	}
 
@@ -1457,34 +1146,29 @@ void validate(StorageServer* data, bool force = false) {
 			data->newestAvailableVersion.validateCoalesced();
 			data->newestDirtyVersion.validateCoalesced();
 
-			for (auto s = data->shards.ranges().begin(); s != data->shards.ranges().end(); ++s) {
+			for (ShardInfo const& shard : data->shards.all()) {
 				TraceEvent(SevVerbose, "ValidateShard", data->thisServerID)
-				    .detail("Range", s->range())
-				    .detail("ShardID", format("%016llx", s->value()->shardId))
-				    .detail("DesiredShardID", format("%016llx", s->value()->desiredShardId))
-				    .detail("ShardRange", s->value()->keys)
-				    .detail("ShardState", s->value()->debugDescribeState())
+				    .detail("Range", shard.range)
+				    .detail("ShardID", format("%016llx", shard.shardId))
+				    .detail("DesiredShardID", format("%016llx", shard.desiredShardId))
+				    .detail("ShardRange", shard.keys)
+				    .detail("ShardState", shard.debugDescribeState())
 				    .log();
-				ASSERT(s->value()->keys == s->range());
-				ASSERT(!s->value()->keys.empty());
+				ASSERT(shard.keys == shard.range);
+				ASSERT(!shard.keys.empty());
 				if (data->shardAware) {
-					s->value()->validate();
-					if (!s->value()->notAssigned()) {
-						auto it = data->physicalShards.find(s->value()->desiredShardId);
-						ASSERT(it != data->physicalShards.end());
-						ASSERT(it->second.hasRange(s->value()));
-					}
+					ASSERT(shard.notAssigned() || data->shards.holds(shard.keys.begin));
 				}
 			}
 
-			for (auto s = data->shards.ranges().begin(); s != data->shards.ranges().end(); ++s) {
-				if (s->value()->isReadable()) {
-					auto ar = data->newestAvailableVersion.intersectingRanges(s->range());
+			for (ShardInfo const& shard : data->shards.all()) {
+				if (shard.isReadable()) {
+					auto ar = data->newestAvailableVersion.intersectingRanges(shard.range);
 					for (auto a = ar.begin(); a != ar.end(); ++a) {
 						TraceEvent(SevVerbose, "ValidateShardReadable", data->thisServerID)
-						    .detail("Range", s->range())
-						    .detail("ShardRange", s->value()->keys)
-						    .detail("ShardState", s->value()->debugDescribeState())
+						    .detail("Range", shard.range)
+						    .detail("ShardRange", shard.keys)
+						    .detail("ShardState", shard.debugDescribeState())
 						    .detail("AvailableRange", a->range())
 						    .detail("AvailableVersion", a->value())
 						    .log();
@@ -1498,17 +1182,16 @@ void validate(StorageServer* data, bool force = false) {
 			       (data->debug_inApplyUpdate && data->data().getLatestVersion() > data->version.get()));
 
 			auto latest = data->data().atLatest();
-			for (auto s = data->shards.ranges().begin(); s != data->shards.ranges().end(); ++s) {
-				ShardInfo* shard = s->value().getPtr();
-				if (!shard->isInVersionedData()) {
-					auto beginNext = latest.lower_bound(s->begin());
-					auto endNext = latest.lower_bound(s->end());
+			for (ShardInfo const& shard : data->shards.all()) {
+				if (!shard.isInVersionedData()) {
+					auto beginNext = latest.lower_bound(shard.range.begin);
+					auto endNext = latest.lower_bound(shard.range.end);
 					if (beginNext != endNext) {
 						TraceEvent(SevError, "VF", data->thisServerID)
 						    .detail("LastValidTime", data->debug_lastValidateTime)
-						    .detail("KeyBegin", s->begin())
-						    .detail("KeyEnd", s->end())
-						    .detail("DbgState", shard->debugDescribeState())
+						    .detail("KeyBegin", shard.range.begin)
+						    .detail("KeyEnd", shard.range.end)
+						    .detail("DbgState", shard.debugDescribeState())
 						    .detail("FirstKey", beginNext.key())
 						    .detail("LastKey", endNext != latest.end() ? endNext.key() : "End"_sr)
 						    .detail("FirstInsertV", beginNext.insertVersion())
@@ -1517,13 +1200,13 @@ void validate(StorageServer* data, bool force = false) {
 					ASSERT(beginNext == endNext);
 				}
 
-				if (shard->assigned() && data->shardAware) {
+				if (shard.assigned() && data->shardAware) {
 					TraceEvent(SevVerbose, "ValidateAssignedShard", data->thisServerID)
-					    .detail("Range", shard->keys)
-					    .detailf("ShardID", "%016llx", shard->shardId)
-					    .detailf("DesiredShardID", "%016llx", shard->desiredShardId)
-					    .detail("State", shard->debugDescribeState());
-					ASSERT(shard->shardId != 0UL && shard->desiredShardId != 0UL);
+					    .detail("Range", shard.keys)
+					    .detailf("ShardID", "%016llx", shard.shardId)
+					    .detailf("DesiredShardID", "%016llx", shard.desiredShardId)
+					    .detail("State", shard.debugDescribeState());
+					ASSERT(shard.shardId != 0UL && shard.desiredShardId != 0UL);
 				}
 			}
 
@@ -1579,26 +1262,12 @@ void StorageServer::checkTenantEntry(Version version, TenantInfo tenantInfo, boo
 
 std::vector<StorageServerShard> StorageServer::getStorageServerShards(KeyRangeRef range) {
 	std::vector<StorageServerShard> res;
-	for (auto t : this->shards.intersectingRanges(range)) {
-		res.push_back(t.value()->toStorageServerShard());
+	for (ShardInfo const& shard : this->shards.within(range)) {
+		res.push_back(shard.toStorageServerShard());
 	}
 	return res;
 }
 
-std::shared_ptr<MoveInShard> StorageServer::getMoveInShard(const UID& dataMoveId, const Version version) {
-	for (auto& [id, moveInShard] : this->moveInShards) {
-		if (moveInShard->dataMoveId() == dataMoveId && moveInShard->meta->createVersion == version) {
-			return moveInShard;
-		}
-	}
-
-	const UID id = deterministicRandom()->randomUniqueID();
-	std::shared_ptr<MoveInShard> shard = std::make_shared<MoveInShard>(this, id, dataMoveId, version);
-	auto [it, inserted] = this->moveInShards.emplace(id, shard);
-	ASSERT(inserted);
-	TraceEvent(SevDebug, "SSNewMoveInShard", this->thisServerID).detail("MoveInShard", shard->toString());
-	return shard;
-}
 
 #include "CrustaceanStorageWatches.h"
 #include "CrustaceanStorageCheckpoints.h"
@@ -1705,32 +1374,8 @@ static inline void copyOptionalValue(Arena* a,
 	}
 }
 
-KeyRange getShardKeyRange(StorageServer* data, const KeySelectorRef& sel)
-{
-	auto i = sel.isBackward() ? data->shards.rangeContainingKeyBefore(sel.getKey())
-	                          : data->shards.rangeContaining(sel.getKey());
-	auto fullRange = data->shards.ranges();
-	if (!i->value()->isReadable())
-		throw wrong_shard_server();
-	ASSERT(selectorInRange(sel, i->range()));
-	Key begin, end;
-	if (sel.isBackward()) {
-		end = i->range().end;
-		while (i != fullRange.begin() && i.value()->isReadable()) {
-			begin = i->range().begin;
-			--i;
-		}
-		if (i.value()->isReadable()) {
-			begin = i->range().begin;
-		}
-	} else {
-		begin = i->range().begin;
-		while (i != fullRange.end() && i.value()->isReadable()) {
-			end = i->range().end;
-			++i;
-		}
-	}
-	return KeyRangeRef(begin, end);
+KeyRange getShardKeyRange(StorageServer* data, const KeySelectorRef& sel) {
+	return data->shards.servedAround(sel);
 }
 
 struct AuditGetShardInfoRes {
@@ -1743,8 +1388,8 @@ struct AuditGetShardInfoRes {
 };
 AuditGetShardInfoRes getThisServerShardInfo(StorageServer* data, KeyRange range) {
 	std::vector<KeyRange> ownRange;
-	for (auto& t : data->shards.intersectingRanges(range)) {
-		KeyRange alignedRange = t.value()->keys & range;
+	for (ShardInfo const& shard : data->shards.within(range)) {
+		KeyRange alignedRange = shard.keys & range;
 		if (alignedRange.empty()) {
 			TraceEvent(g_network->isSimulated() ? SevError : SevWarnAlways,
 			           "SSAuditStorageReadShardInfoEmptyAlignedRange",
@@ -1754,12 +1399,12 @@ AuditGetShardInfoRes getThisServerShardInfo(StorageServer* data, KeyRange range)
 		}
 		TraceEvent(SevVerbose, "SSAuditStorageGetThisServerShardInfo", data->thisServerID)
 		    .detail("AlignedRange", alignedRange)
-		    .detail("Range", t.value()->keys)
+		    .detail("Range", shard.keys)
 		    .detail("AtVersion", data->version.get())
 		    .detail("AuditServer", data->thisServerID)
-		    .detail("ReadWrite", t.value()->readWrite ? "True" : "False")
-		    .detail("Adding", t.value()->adding ? "True" : "False");
-		if (t.value()->assigned()) {
+		    .detail("ReadWrite", shard.isReadable() ? "True" : "False")
+		    .detail("Adding", shard.isArriving() ? "True" : "False");
+		if (shard.assigned()) {
 			ownRange.push_back(alignedRange);
 		}
 	}
@@ -1905,16 +1550,16 @@ bool changeDurableVersion(StorageServer* data, Version desiredDurableVersion) {
 
 void removeDataRange(StorageServer* ss,
                      StorageServer::LogEntry mLV,
-                     KeyRangeMap<Reference<ShardInfo>>& shards,
+                     CrustaceanShards const& shards,
                      KeyRangeRef range) {
 
 	MutationRef clearRange(MutationRef::ClearRange, range.begin, range.end);
 	clearRange = ss->addMutationToMutationLog(mLV, clearRange);
 
 	auto& data = ss->mutableData();
-	for (auto r = shards.rangeContaining(range.end); r != shards.ranges().end() && !r->value()->isInVersionedData();
-	     ++r)
-		range = KeyRangeRef(range.begin, r->end());
+	while (range.end != allKeys.end && !shards.at(range.end).isInVersionedData()) {
+		range = KeyRangeRef(range.begin, shards.at(range.end).range.end);
+	}
 
 	Optional<KeyRef> overhang = data.overhang(range.end);
 	if (overhang.present()) {
@@ -1930,56 +1575,34 @@ void updateStorageShard(StorageServer* self, StorageServerShard shard);
 
 #include "CrustaceanStorageMerging.h"
 
-template <class T>
-void addMutation(T& target,
-                 Version version,
-                 bool fromFetch,
-                 MutationRef const& mutation,
-                 MutationRefAndCipherKeys const& encryptedMutation) {
-	target.addMutation(version, fromFetch, mutation, encryptedMutation);
-}
-
-template <class T>
-void addMutation(Reference<T>& target,
-                 Version version,
-                 bool fromFetch,
-                 MutationRef const& mutation,
-                 MutationRefAndCipherKeys const& encryptedMutation) {
-	addMutation(*target, version, fromFetch, mutation, encryptedMutation);
-}
-
-template <class T>
-void splitMutations(StorageServer* data, KeyRangeMap<T>& map, VerUpdateRef const& update) {
-	for (int i = 0; i < update.mutations.size(); i++) {
-		splitMutation(data, map, update.mutations[i], MutationRefAndCipherKeys(), update.version, update.version);
+void splitMutation(StorageServer* data,
+                   CrustaceanShards const& shards,
+                   MutationRef const& mutation,
+                   MutationRefAndCipherKeys const& encrypted,
+                   Version version,
+                   bool fromFetch) {
+	ASSERT(mutation.type == MutationRef::ClearRange || isSingleKeyMutation((MutationRef::Type)mutation.type));
+	if (mutation.type != MutationRef::ClearRange) {
+		if (!SHORT_CIRCUT_ACTUAL_STORAGE || !normalKeys.contains(mutation.param1)) {
+			shards.at(mutation.param1).addMutation(data, version, fromFetch, mutation, encrypted);
+		}
+	} else if (!SHORT_CIRCUT_ACTUAL_STORAGE || !normalKeys.contains(KeyRangeRef(mutation.param1, mutation.param2))) {
+		const KeyRangeRef cleared(mutation.param1, mutation.param2);
+		for (ShardInfo& shard : shards.within(cleared)) {
+			const KeyRangeRef part = cleared & shard.range;
+			shard.addMutation(data,
+			                  version,
+			                  fromFetch,
+			                  MutationRef((MutationRef::Type)mutation.type, part.begin, part.end),
+			                  encrypted);
+		}
 	}
 }
 
-template <class T>
-void splitMutation(StorageServer* data,
-                   KeyRangeMap<T>& map,
-                   MutationRef const& m,
-                   MutationRefAndCipherKeys const& encryptedMutation,
-                   Version ver,
-                   bool fromFetch) {
-	if (isSingleKeyMutation((MutationRef::Type)m.type)) {
-		if (!SHORT_CIRCUT_ACTUAL_STORAGE || !normalKeys.contains(m.param1))
-			addMutation(map.rangeContaining(m.param1)->value(), ver, fromFetch, m, encryptedMutation);
-	} else if (m.type == MutationRef::ClearRange) {
-		KeyRangeRef mKeys(m.param1, m.param2);
-		if (!SHORT_CIRCUT_ACTUAL_STORAGE || !normalKeys.contains(mKeys)) {
-			auto r = map.intersectingRanges(mKeys);
-			for (auto i = r.begin(); i != r.end(); ++i) {
-				KeyRangeRef k = mKeys & i->range();
-				addMutation(i->value(),
-				            ver,
-				            fromFetch,
-				            MutationRef((MutationRef::Type)m.type, k.begin, k.end),
-				            encryptedMutation);
-			}
-		}
-	} else
-		ASSERT(false); // Unknown mutation type in splitMutations
+void splitMutations(StorageServer* data, CrustaceanShards const& shards, VerUpdateRef const& update) {
+	for (MutationRef const& mutation : update.mutations) {
+		splitMutation(data, shards, mutation, MutationRefAndCipherKeys(), update.version, update.version);
+	}
 }
 
 class FetchKeysMetricReporter {
@@ -2052,18 +1675,6 @@ std::tuple<KeyRange, Version, Version, Version> decodeChangeFeedSSValue(ValueRef
 #include "CrustaceanStorageFeedPop.h"
 #include "CrustaceanStorageAcquisition.h"
 
-AddingShard::AddingShard(StorageServer* server, KeyRangeRef const& keys)
-  : keys(keys), server(server), transferredVersion(invalidVersion), fetchVersion(invalidVersion), phase(WaitPrevious) {
-	fetchClient = fetchKeys(server, this);
-}
-
-void updateMoveInShardMetaData(StorageServer* data, MoveInShard* shard) {
-	data->storage.writeKeyValue(KeyValueRef(persistMoveInShardKey(shard->id()), moveInShardValue(*shard->meta)));
-	TraceEvent(shard->logSev, "UpdatedMoveInShardMetaData", data->thisServerID)
-	    .detail("Shard", shard->toString())
-	    .detail("ShardKey", persistMoveInShardKey(shard->id()))
-	    .detail("DurableVersion", data->durableVersion.get());
-}
 
 void changeServerKeysWithPhysicalShards(StorageServer* data,
                                         const KeyRangeRef& keys,
@@ -2075,128 +1686,27 @@ void changeServerKeysWithPhysicalShards(StorageServer* data,
 
 #include "CrustaceanStorageTransfer.h"
 
-#include "CrustaceanMovingUpdatesDesk.h"
 
-MoveInShard::MoveInShard(StorageServer* server,
-                         const UID& id,
-                         const UID& dataMoveId,
-                         const Version version,
-                         MoveInPhase phase)
-  : meta(std::make_shared<MoveInShardMetaData>(id, dataMoveId, std::vector<KeyRange>(), version, phase)),
-    server(server), updates(std::make_shared<MoveInUpdates>(id,
-                                                            version,
-                                                            server,
-                                                            server->storage.getKeyValueStore(),
-                                                            MoveInUpdatesSpilled::False)),
-    isRestored(true) {
-	if (phase != MoveInPhase::Pending) {
-		fetchClient = fetchShard(server, this);
-	} else {
-		fetchClient = Void();
-	}
-}
-
-MoveInShard::MoveInShard(StorageServer* server, const UID& id, const UID& dataMoveId, const Version version)
-  : MoveInShard(server, id, dataMoveId, version, MoveInPhase::Fetching) {}
-
-MoveInShard::MoveInShard(StorageServer* server, MoveInShardMetaData meta)
-  : meta(std::make_shared<MoveInShardMetaData>(meta)), server(server),
-    updates(std::make_shared<MoveInUpdates>(meta.id,
-                                            meta.highWatermark,
-                                            server,
-                                            server->storage.getKeyValueStore(),
-                                            MoveInUpdatesSpilled::True)),
-    isRestored(true) {
-	if (getPhase() != MoveInPhase::Pending) {
-		fetchClient = fetchShard(server, this);
-	} else {
-		fetchClient = Void();
-	}
-}
-
-MoveInShard::~MoveInShard() {
-	if (!fetchComplete.isSet()) {
-		fetchComplete.send(Void());
-	}
-	if (!readWrite.isSet()) {
-		readWrite.send(Void());
-	}
-}
-
-void MoveInShard::addRange(const KeyRangeRef range) {
-	std::vector<KeyRange>& ranges = this->meta->ranges;
-	const std::vector<CrustaceanSpan> spans = toSpans(ranges);
-	const CrustaceanOutcome place = crustacean_moving_ranges_admit({ spans.data(), spans.size() },
-	                                                               { toCrustacean(range.begin), toCrustacean(range.end) });
-	demand(place);
-	if (place.value) {
-		ranges.insert(ranges.begin() + (place.value - 1), range);
-	}
-}
-
-void MoveInShard::cancel(const MoveInFailed failed) {
-	const Version version = this->server->data().getLatestVersion();
-	TraceEvent(SevDebug, "MoveInCancelled", this->server->thisServerID)
-	    .detail("MoveInShard", this->meta->toString())
-	    .detail("Version", version);
-	if (this->getPhase() == MoveInPhase::Error || this->getPhase() == MoveInPhase::Cancel) {
-		return;
-	}
-	if (failed) {
-		this->setPhase(MoveInPhase::Error);
-		this->meta->error = "Error";
-	} else {
-		this->setPhase(MoveInPhase::Cancel);
-		this->meta->error = "Cancelled";
-	}
-	this->updates->abandon();
-	auto&& mLV = this->server->addVersionToMutationLog(version);
-	this->server->addMutationToMutationLog(
-	    mLV, MutationRef(MutationRef::SetValue, persistMoveInShardKey(this->id()), moveInShardValue(*this->meta)));
-}
-
-KeyRangeRef MoveInShard::getAffectedRange(const MutationRef& mutation) const {
-	const std::vector<CrustaceanSpan> spans = toSpans(this->meta->ranges);
-	const CrustaceanKey first = toCrustacean(mutation.param1);
-	const CrustaceanOutcome place =
-	    mutation.type == MutationRef::ClearRange
-	        ? crustacean_moving_ranges_clear({ spans.data(), spans.size() }, { first, toCrustacean(mutation.param2) })
-	    : isSingleKeyMutation((MutationRef::Type)mutation.type)
-	        ? crustacean_moving_ranges_key({ spans.data(), spans.size() }, first)
-	        : CrustaceanOutcome{ 0, CrustaceanState::Ready, 0, 0 };
-	demand(place);
-	return place.value ? KeyRangeRef(this->meta->ranges[place.value - 1]) : KeyRangeRef();
-}
-ShardInfo* ShardInfo::newShard(StorageServer* data, const StorageServerShard& shard) {
+ShardInfo ShardInfo::newShard(StorageServer* data, const StorageServerShard& shard) {
 	TraceEvent(SevDebug, "NewShard", data->thisServerID).detail("StorageServerShard", shard.toString());
-	ShardInfo* res = nullptr;
-	switch (shard.getShardState()) {
-	case StorageServerShard::NotAssigned:
-		res = newNotAssigned(shard.range);
-		break;
-	case StorageServerShard::Adding:
-		res = newAdding(data, shard.range);
-		break;
-	case StorageServerShard::ReadWritePending:
+	const StorageServerShard::ShardState state = shard.getShardState();
+	if (state == StorageServerShard::ReadWritePending) {
 		TraceEvent(SevDebug, "CancellingAlmostReadyMoveInShard").detail("StorageServerShard", shard.toString());
-		ASSERT(!shard.moveInShardId.present());
-		res = newAdding(data, shard.range);
-		break;
-	case StorageServerShard::MovingIn: {
-		ASSERT(shard.moveInShardId.present());
-		const auto it = data->moveInShards.find(shard.moveInShardId.get());
-		ASSERT(it != data->moveInShards.end());
-		res = new ShardInfo(shard.range, it->second);
-		break;
 	}
-	case StorageServerShard::ReadWrite:
-		res = newReadWrite(shard.range, data);
-		break;
-	default:
-		TraceEvent(SevError, "UnknownShardState").detail("StorageServerShard", shard.toString());
+	ASSERT(shard.moveInShardId.present() || state != StorageServerShard::MovingIn);
+	ASSERT(!shard.moveInShardId.present() || state != StorageServerShard::ReadWritePending);
+	const bool fetched = state == StorageServerShard::Adding || state == StorageServerShard::ReadWritePending;
+	ShardInfo created = fetched ? newAdding(data, shard.range)
+	                            : ShardInfo(shard.range,
+	                                        state == StorageServerShard::MovingIn    ? MovingIn
+	                                        : state == StorageServerShard::ReadWrite ? Readable
+	                                                                                 : Unassigned);
+	if (state == StorageServerShard::MovingIn) {
+		created.moving = crustacean_moves_find(data->moveInShards.moves, toCrustacean(shard.moveInShardId.get()));
+		ASSERT(created.moving);
 	}
-	res->populateShard(shard);
-	return res;
+	created.populateShard(shard);
+	return created;
 }
 #include "CrustaceanStorageAssignment.h"
 
@@ -2318,7 +1828,7 @@ static void persistMark(StorageServer* self,
 static void persistFlag(StorageServer* self, KeyRef prefix, KeyRangeRef keys, bool here, bool (ShardInfo::*isMarked)() const) {
 	ASSERT(!keys.empty());
 	const auto flag = [](bool isSet) { return isSet ? "1"_sr : "0"_sr; };
-	const auto beyond = [&]() { return Value(flag(((*self->shards.rangeContaining(keys.end)->value()).*isMarked)())); };
+	const auto beyond = [&]() { return Value(flag((self->shards.at(keys.end).*isMarked)())); };
 	persistMark(self, prefix, keys, flag(here), keys.end == allKeys.end ? Optional<Value>() : beyond());
 }
 
@@ -2333,7 +1843,7 @@ void setAvailableStatus(StorageServer* self, KeyRangeRef keys, bool available) {
 static Optional<Value> shardBeyond(StorageServer* data, KeyRef key, Version version) {
 	Optional<Value> stored;
 	if (key != allKeys.end) {
-		StorageServerShard next = data->shards.rangeContaining(key)->value()->toStorageServerShard();
+		StorageServerShard next = data->shards.at(key).toStorageServerShard();
 		if (next.getShardState() == StorageServerShard::ReadWritePending) {
 			next.setShardState(StorageServerShard::ReadWrite);
 		}

@@ -83,6 +83,9 @@ fn a_walk_starts_at_the_key_asked_for() {
     assert_eq!(until("0"), None);
     assert_eq!(until("6"), Some("5"));
     assert_eq!(until("9"), Some("9"));
+    let before = |at| tree.last_before(&key(at)).map(|entry| *entry.value);
+    assert_eq!(before("1"), None);
+    assert_eq!(before("9"), Some("7"));
     assert_eq!(tree.len(), 5);
     assert_eq!(tree.at_mut(&key("4")), None);
     tree.at_mut(&key("3"))

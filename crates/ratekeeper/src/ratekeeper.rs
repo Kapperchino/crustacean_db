@@ -10,12 +10,13 @@ use crustacean_runtime::{
     event::{Event, Reporter, Severity},
     fault::Fault,
     host::{Host, Operation, Setting},
+    last_first::gathered,
     priority::Priority,
     promise::{Promise, Promised},
 };
 use futures::{
     FutureExt, TryFutureExt,
-    future::{LocalBoxFuture, select_all, try_join, try_join_all},
+    future::{LocalBoxFuture, select_all, try_join},
 };
 
 use crate::{
@@ -841,7 +842,7 @@ impl<H: Host, W: World> Ratekeeper<H, W> {
         {
             self.keeper_mut().blob.unblock(self.host.now());
         }
-        let versions = try_join_all(answers).await?;
+        let versions = gathered(answers).await?;
         let silent = versions.iter().position(Option::is_none);
         watch.vitality = match silent {
             Some(_) => Vitality::Failing,

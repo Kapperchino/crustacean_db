@@ -6,11 +6,12 @@ use crustacean_runtime::{
     event::{Event, Severity},
     fault::Fault,
     host::{Host, Operation},
+    last_first::gathered,
     priority::Priority,
 };
 use futures::{
     FutureExt,
-    future::{Either, select, try_join, try_join_all},
+    future::{Either, select, try_join},
 };
 
 use crate::{
@@ -300,7 +301,7 @@ async fn store<C: Cluster>(state: Rc<State<C>>, savings: Savings) -> Result<(), 
                     try_join(previous, is_ready)
                 })
                 .collect();
-            let stored = reads.fill(try_join_all(requested).boxed_local()).await?;
+            let stored = reads.fill(gathered(requested).boxed_local()).await?;
             savings
                 .iter()
                 .zip(stored)

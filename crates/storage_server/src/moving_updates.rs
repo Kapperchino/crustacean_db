@@ -1,8 +1,9 @@
-use std::{cell::RefCell, collections::VecDeque, ops::Range};
+use std::{cell::RefCell, collections::VecDeque, ops::Range, rc::Rc};
 
 use crustacean_core::{error::ErrorCode, key::KeyRange, version::Version};
 use crustacean_runtime::{
     event::{Event, Severity},
+    eventual::Eventual,
     fault::Fault,
     host::{Host, Operation},
 };
@@ -66,7 +67,7 @@ pub struct Updates<C> {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Delivery<C> {
-    pub contents: Vec<C>,
+    pub pages: Vec<Page<C>>,
     pub missing: Option<Range<Version>>,
 }
 
@@ -146,12 +147,12 @@ impl<C: Clone> Updates<C> {
     pub fn next(&mut self, limit: usize, horizon: Horizon) -> Result<Delivery<C>, Fault> {
         match (self.standing, self.keeping) {
             (Standing::Abandoned, _) => Ok(Delivery {
-                contents: Vec::new(),
+                pages: Vec::new(),
                 missing: None,
             }),
             (Standing::Receiving, Keeping::Spilled) => self.next_restored(horizon.latest),
             (Standing::Receiving, Keeping::InMemory) => Ok(Delivery {
-                contents: self.next_recent(limit, horizon.durable),
+                pages: self.next_recent(limit, horizon.durable),
                 missing: None,
             }),
         }
@@ -166,7 +167,7 @@ impl<C: Clone> Updates<C> {
             Loading::Failed => Err(Fault::genuine(ErrorCode::OPERATION_CANCELLED)),
         }?;
         Ok(Delivery {
-            contents: restored.into_iter().map(|page| page.contents).collect(),
+            pages: restored,
             missing,
         })
     }
@@ -186,7 +187,7 @@ impl<C: Clone> Updates<C> {
         }
     }
 
-    fn next_recent(&mut self, limit: usize, durable: Version) -> Vec<C> {
+    fn next_recent(&mut self, limit: usize, durable: Version) -> Vec<Page<C>> {
         let delivered = self.delivered;
         let taken = self
             .recent
@@ -203,7 +204,7 @@ impl<C: Clone> Updates<C> {
         let fresh = |page: &&Page<C>| page.version > delivered;
         let next = || self.recent.iter().take(taken).filter(fresh);
         let last = next().last().map_or(delivered, |page| page.version);
-        let contents = next().map(|page| page.contents.clone()).collect();
+        let pages = next().cloned().collect();
         let durable_pages = self
             .recent
             .iter()
@@ -212,7 +213,7 @@ impl<C: Clone> Updates<C> {
             .count();
         self.recent.drain(..durable_pages);
         self.delivered = last;
-        contents
+        pages
     }
 
     fn started(&mut self) {
@@ -273,13 +274,47 @@ pub trait UpdateStore {
     fn severity(&self) -> Severity;
     fn keys(&self, versions: &Range<Version>) -> KeyRange;
     fn read(&self, keys: &KeyRange) -> Operation<Loaded<Self::Contents>>;
-    fn start(&self, versions: Range<Version>);
 }
 
-pub fn start_loading(store: &impl UpdateStore, versions: Range<Version>) {
-    store.updates().borrow_mut().started();
-    store.start(versions);
-    store.updates().borrow_mut().returned();
+pub struct Backlog<S> {
+    loading: RefCell<Option<Eventual<()>>>,
+    store: Rc<S>,
+}
+
+impl<S: UpdateStore + 'static> Backlog<S> {
+    pub fn new(store: S) -> Self {
+        Self {
+            loading: RefCell::default(),
+            store: Rc::new(store),
+        }
+    }
+
+    pub fn updates(&self) -> &RefCell<Updates<S::Contents>> {
+        self.store.updates()
+    }
+
+    pub fn load(&self, versions: Range<Version>) {
+        let store = self.store.clone();
+        self.updates().borrow_mut().started();
+        let loading = Eventual::launch(async move { load(&*store, versions).await });
+        let earlier = self.loading.replace(Some(loading));
+        drop(earlier);
+        self.updates().borrow_mut().returned();
+    }
+
+    pub fn spill(&self, limit: usize, durable: Version) {
+        let spilled = || self.updates().borrow_mut().spill(limit, durable);
+        std::iter::from_fn(spilled).for_each(|event| self.store.host().report(event));
+    }
+
+    pub fn deliver(&self, limit: usize, horizon: Horizon) -> Result<Vec<Page<S::Contents>>, Fault> {
+        let delivery = self.updates().borrow_mut().next(limit, horizon)?;
+        delivery
+            .missing
+            .into_iter()
+            .for_each(|versions| self.load(versions));
+        Ok(delivery.pages)
+    }
 }
 
 pub async fn load(store: &impl UpdateStore, versions: Range<Version>) -> Result<(), Fault> {
@@ -332,22 +367,4 @@ impl<C> Loaded<C> {
             .detail(c"VersionCount", pages.len())
             .detail(c"LastBatch", is_last)
     }
-}
-
-pub fn spill_over(store: &impl UpdateStore, limit: usize, durable: Version) {
-    std::iter::from_fn(|| store.updates().borrow_mut().spill(limit, durable))
-        .for_each(|event| store.host().report(event));
-}
-
-pub fn deliver<S: UpdateStore>(
-    store: &S,
-    limit: usize,
-    horizon: Horizon,
-) -> Result<Vec<S::Contents>, Fault> {
-    let delivery = store.updates().borrow_mut().next(limit, horizon)?;
-    delivery
-        .missing
-        .into_iter()
-        .for_each(|versions| start_loading(store, versions));
-    Ok(delivery.contents)
 }

@@ -102,7 +102,7 @@ public:
 		    .detail("AuditRange", req.range)
 		    .detail("AuditServer", data->thisServerID)
 		    .detail("CompleteRange", res.range)
-		    .detail("ClaimRange", claim)
+		    .detail("ClaimRange", KeyRange())
 		    .detail("RangeToReadEnd", req.range.end)
 		    .detail("LastRateLimiterWaitTime", pace.lastWait)
 		    .detail("RateLimiterTotalWaitTime", pace.totalWait);

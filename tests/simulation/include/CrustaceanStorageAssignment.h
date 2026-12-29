@@ -12,9 +12,11 @@ struct CrustaceanShardStretch {
 	CrustaceanSpan range;
 	int64_t newest;
 };
-struct CrustaceanShardParcel {
+struct CrustaceanTerrain {
 	CrustaceanSpan range;
-	uint32_t holding;
+	CrustaceanProxyUid movement;
+	int32_t aware;
+	int32_t moves;
 };
 
 class CrustaceanTerritory : NonCopyable {
@@ -33,7 +35,9 @@ public:
 	Version change() const { return version + 1; }
 	uint64_t target() const { return movement.first(); }
 	KeyRangeRef range(CrustaceanSpan span) const { return KeyRangeRef(toRef(span.begin), toRef(span.end)); }
-	KeyRangeRef pieceRange(size_t index) const { return static_cast<KeyRangeRef>(pieces[index]); }
+	CrustaceanTerrain terrain() const {
+		return { toEstateSpan(keys), toCrustacean(movement), data->shardAware, moves };
+	}
 	Severity severity() const { return static_cast<Severity>(SERVER_KNOBS->PHYSICAL_SHARD_MOVE_LOG_SEVERITY); }
 	void update(KeyRangeRef keys, uint64_t id, StorageServerShard::ShardState state) {
 		updated.push_back(StorageServerShard(keys, change(), id, target(), state));
@@ -54,24 +58,10 @@ public:
 	const UID movement;
 	const bool physical;
 	const bool moves;
-	std::vector<Reference<ShardInfo>> previous;
-	decltype(std::declval<StorageServer>().shards.getAffectedRangesAfterInsertion(
-	    std::declval<KeyRangeRef>(),
-	    std::declval<Reference<ShardInfo>>())) pieces;
-	std::unordered_map<UID, std::shared_ptr<MoveInShard>> movesIn;
 	std::vector<StorageServerShard> updated;
 	int acquired = 0;
 	std::vector<std::pair<Key, KeyRange>> feeds;
 };
-
-static uint32_t toHolding(ShardInfo const& shard) {
-	return shard.notAssigned() ? 0 : shard.isReadable() ? 3 : shard.adding ? 1 : 2;
-}
-static ShardInfo* newShardOf(CrustaceanTerritory* self, KeyRangeRef range, uint32_t holding) {
-	return holding == 0   ? ShardInfo::newNotAssigned(range)
-	       : holding == 1 ? ShardInfo::newAdding(self->data, range)
-	                      : ShardInfo::newReadWrite(range, self->data);
-}
 
 extern "C" {
 CrustaceanOutcome crustacean_storage_territory_validate(CrustaceanTerritory* self) {
@@ -88,18 +78,6 @@ void crustacean_storage_territory_count(CrustaceanTerritory* self) {
 		++self->data->counters.changeServerKeysUnassigned;
 	}
 }
-size_t crustacean_storage_territory_pieces(CrustaceanTerritory* self) {
-	auto shards = self->data->shards.intersectingRanges(self->keys);
-	for (auto shard = shards.begin(); shard != shards.end(); ++shard) {
-		self->previous.push_back(shard->value());
-	}
-	self->pieces = self->data->shards.getAffectedRangesAfterInsertion(self->keys, Reference<ShardInfo>());
-	return self->pieces.size();
-}
-uint32_t crustacean_storage_territory_piece(CrustaceanTerritory* self, size_t index) {
-	Reference<ShardInfo> const& shard = self->pieces[index].value;
-	return shard.isValid() ? toHolding(*shard) + 1 : 0;
-}
 CrustaceanOutcome crustacean_storage_territory_check_removal(CrustaceanTerritory* self, CrustaceanSpan span) {
 	return attempted([&] {
 		ASSERT(self->data->newestAvailableVersion[toRef(span.begin)] == latestVersion);
@@ -111,20 +89,6 @@ void crustacean_storage_territory_offer(CrustaceanTerritory* self, CrustaceanSpa
 }
 void crustacean_storage_territory_deny_metrics(CrustaceanTerritory* self) {
 	self->data->metrics.notifyNotReadable(self->keys);
-}
-CrustaceanOutcome crustacean_storage_territory_merge(CrustaceanTerritory* self) {
-	return attempted([&] {
-		const KeyRangeRef affected(self->pieces[0].begin, self->pieces[self->pieces.size() - 1].end);
-		if (self->physical) {
-			coalescePhysicalShards(self->data, affected);
-		} else {
-			coalesceShards(self->data, affected);
-		}
-	});
-}
-void crustacean_storage_territory_release(CrustaceanTerritory* self) {
-	self->previous.clear();
-	self->pieces.clear();
 }
 CrustaceanOutcome crustacean_storage_territory_remove(CrustaceanTerritory* self, CrustaceanSpan span) {
 	return attempted([&] {
@@ -161,8 +125,8 @@ size_t crustacean_storage_territory_feeds(CrustaceanTerritory* self) {
 	return self->feeds.size();
 }
 uint32_t crustacean_storage_territory_feed_custody(CrustaceanTerritory* self, size_t index) {
-	auto shards = self->data->shards.intersectingRanges(self->feeds[index].second);
-	return std::none_of(shards.begin(), shards.end(), [](auto shard) { return shard->value()->assigned(); });
+	const std::vector<ShardInfo> shards = self->data->shards.within(self->feeds[index].second);
+	return std::none_of(shards.begin(), shards.end(), [](ShardInfo const& shard) { return shard.assigned(); });
 }
 void crustacean_storage_territory_remove_feed(CrustaceanTerritory* self, size_t index) {
 	StorageServer* data = self->data;
@@ -213,26 +177,10 @@ void crustacean_storage_territory_forget_history(CrustaceanTerritory* self) {
 	TraceEvent(SevVerbose, "ShardAssignmentHistoryClear", self->data->thisServerID);
 }
 
-uint32_t crustacean_storage_territory_difference(CrustaceanTerritory* self) {
-	auto shards = self->data->shards.intersectingRanges(self->keys);
-	auto different = std::find_if(
-	    shards.begin(), shards.end(), [&](auto shard) { return self->assigned != shard->value()->assigned(); });
-	if (different == shards.end()) {
-		return 0;
-	}
+void crustacean_storage_territory_report_difference(CrustaceanTerritory* self, CrustaceanSpan span) {
 	TraceEvent("CSKRangeDifferent", self->data->thisServerID)
-	    .detail("KeyBegin", different->range().begin)
-	    .detail("KeyEnd", different->range().end);
-	return 1;
-}
-CrustaceanOutcome crustacean_storage_territory_check_piece(CrustaceanTerritory* self, size_t index) {
-	return attempted([&] { ASSERT(self->pieceRange(index) == self->keys); });
-}
-CrustaceanOutcome crustacean_storage_territory_split(CrustaceanTerritory* self, size_t index, uint32_t holding) {
-	return attempted([&] {
-		ASSERT(holding != 2);
-		self->data->addShard(newShardOf(self, self->pieceRange(index), holding));
-	});
+	    .detail("KeyBegin", toRef(span.begin))
+	    .detail("KeyEnd", toRef(span.end));
 }
 CrustaceanOutcome crustacean_storage_territory_stretches(CrustaceanTerritory* self,
                                                          void* context,
@@ -244,15 +192,6 @@ CrustaceanOutcome crustacean_storage_territory_stretches(CrustaceanTerritory* se
 			receive(context, { { toCrustacean(range.begin), toCrustacean(range.end) }, stretch->value() });
 		}
 	});
-}
-CrustaceanOutcome crustacean_storage_territory_place(CrustaceanTerritory* self,
-                                                     CrustaceanSpan span,
-                                                     uint32_t holding) {
-	return attempted([&] { self->data->addShard(newShardOf(self, self->range(span), holding)); });
-}
-uint32_t crustacean_storage_territory_fetching(CrustaceanTerritory* self, CrustaceanSpan span) {
-	auto& shard = self->data->shards[toRef(span.begin)];
-	return !shard->assigned() || shard->keys != self->range(span);
 }
 void crustacean_storage_territory_trigger_watches(CrustaceanTerritory* self, CrustaceanSpan span) {
 	self->data->watches.triggerRange(toRef(span.begin), toRef(span.end));
@@ -281,44 +220,42 @@ void crustacean_storage_territory_report_change(CrustaceanTerritory* self) {
 CrustaceanOutcome crustacean_storage_territory_check_version(CrustaceanTerritory* self) {
 	return attempted([&] { ASSERT(self->data->data().getLatestVersion() == self->change()); });
 }
-void crustacean_storage_territory_report_piece(CrustaceanTerritory* self, size_t index) {
+void crustacean_storage_territory_report_piece(CrustaceanTerritory* self, CrustaceanShard shard) {
 	TraceEvent(self->severity(), "OverlappingPhysicalShard", self->data->thisServerID)
-	    .detail("PhysicalShard", self->pieces[index].value->toStorageServerShard().toString());
+	    .detail("PhysicalShard", ShardInfo(shard).toStorageServerShard().toString());
 }
-uint32_t crustacean_storage_territory_piece_extent(CrustaceanTerritory* self, size_t index) {
-	return self->pieceRange(index) != self->keys;
+void crustacean_storage_territory_complain_extent(CrustaceanTerritory* self, CrustaceanSpan span) {
+	TraceEvent(SevError, "PhysicalShardStateError")
+	    .detail("SubError", "RangeDifferent")
+	    .detail("CurrentRange", self->range(span))
+	    .detail("ModifiedRange", self->keys)
+	    .detail("Assigned", self->assigned)
+	    .detail("DataMoveId", self->movement)
+	    .detail("Version", self->version);
 }
-void crustacean_storage_territory_complain(CrustaceanTerritory* self, size_t index, uint32_t complaint) {
+void crustacean_storage_territory_complain(CrustaceanTerritory* self, CrustaceanShard shard, uint32_t complaint) {
 	static const char* const names[] = {
 		"RangeDifferent", "UnassignEmptyRange", "UpdateAddingShard", "UpdateMoveInShard"
 	};
-	TraceEvent event(SevError, "PhysicalShardStateError");
-	event.detail("SubError", names[complaint]);
-	if (complaint == 0) {
-		event.detail("CurrentRange", self->pieceRange(index))
-		    .detail("ModifiedRange", self->keys)
-		    .detail("Assigned", self->assigned);
-	} else {
-		event.detail("Assigned", self->assigned).detail("ModifiedRange", self->keys);
-	}
-	event.detail("DataMoveId", self->movement).detail("Version", self->version);
-	if (complaint != 0) {
-		event.detail("ConflictingShard", self->pieces[index].value->shardId)
-		    .detail("DesiredShardId", self->pieces[index].value->desiredShardId);
-	}
+	TraceEvent(SevError, "PhysicalShardStateError")
+	    .detail("SubError", names[complaint])
+	    .detail("Assigned", self->assigned)
+	    .detail("ModifiedRange", self->keys)
+	    .detail("DataMoveId", self->movement)
+	    .detail("Version", self->version)
+	    .detail("ConflictingShard", shard.shard)
+	    .detail("DesiredShardId", shard.desired);
 }
-void crustacean_storage_territory_cancel_piece(CrustaceanTerritory* self, size_t index) {
-	std::shared_ptr<MoveInShard> const& move = self->pieces[index].value->moveInShard;
-	move->cancel();
-	self->movesIn.emplace(move->id(), move);
-}
-CrustaceanOutcome crustacean_storage_territory_resize(CrustaceanTerritory* self, size_t index, uint32_t holding) {
+CrustaceanOutcome crustacean_storage_territory_resize(CrustaceanTerritory* self,
+                                                      CrustaceanShard piece,
+                                                      CrustaceanSpan span,
+                                                      uint32_t holding) {
 	static const char* const names[] = {
 		"SSSplitShardNotAssigned", "SSSplitShardAdding", "SSCancelMoveInShard", "SSSplitShardReadable"
 	};
 	return attempted([&] {
-		StorageServerShard shard = self->pieces[index].value->toStorageServerShard();
-		shard.range = self->pieceRange(index);
+		StorageServerShard shard = ShardInfo(piece).toStorageServerShard();
+		shard.range = self->range(span);
 		self->data->addShard(ShardInfo::newShard(self->data, shard));
 		TraceEvent(holding == 2 ? SevVerbose : self->severity(), names[holding], self->data->thisServerID)
 		    .detail("Range", self->keys)
@@ -327,27 +264,16 @@ CrustaceanOutcome crustacean_storage_territory_resize(CrustaceanTerritory* self,
 		    .detail("ResultingShard", shard.toString());
 	});
 }
-CrustaceanOutcome crustacean_storage_territory_parcels(CrustaceanTerritory* self,
-                                                       void* context,
-                                                       void (*receive)(void*, CrustaceanShardParcel)) {
-	return attempted([&] {
-		auto shards = self->data->shards.intersectingRanges(self->keys);
-		for (auto shard = shards.begin(); shard != shards.end(); ++shard) {
-			const KeyRangeRef range = self->keys & shard->range();
-			receive(context, { { toCrustacean(range.begin), toCrustacean(range.end) }, toHolding(*shard->value()) });
-		}
-	});
-}
 CrustaceanOutcome crustacean_storage_territory_report_parcel(CrustaceanTerritory* self, CrustaceanSpan span) {
 	return attempted([&] {
-		auto shard = self->data->shards.rangeContaining(toRef(span.begin));
+		const ShardInfo shard = self->data->shards.at(toRef(span.begin));
 		TraceEvent(self->severity(), "CSKPhysicalShard", self->data->thisServerID)
 		    .detail("Range", self->range(span))
-		    .detail("ExistingShardRange", shard->range())
-		    .detail("Available", shard->value()->isReadable())
+		    .detail("ExistingShardRange", shard.range)
+		    .detail("Available", shard.isReadable())
 		    .detail("NowAssigned", self->assigned)
-		    .detail("ShardState", shard->value()->debugDescribeState());
-		ASSERT(self->keys.contains(shard->range()));
+		    .detail("ShardState", shard.debugDescribeState());
+		ASSERT(self->keys.contains(shard.range));
 	});
 }
 void crustacean_storage_territory_empty(CrustaceanTerritory* self, CrustaceanSpan span) {
@@ -356,12 +282,9 @@ void crustacean_storage_territory_empty(CrustaceanTerritory* self, CrustaceanSpa
 	    .detail("Range", self->range(span))
 	    .detail("Version", self->change());
 	self->update(self->range(span), self->target(), StorageServerShard::ReadWrite);
-	if (data->physicalShards.find(self->target()) == data->physicalShards.end()) {
+	if (!data->shards.isOccupied(self->target())) {
 		data->pendingAddRanges[self->change()].emplace_back(self->target(), self->range(span));
 	}
-}
-void crustacean_storage_territory_cancel_move(CrustaceanTerritory* self, CrustaceanSpan span) {
-	self->data->shards[toRef(span.begin)]->moveInShard->cancel();
 }
 void crustacean_storage_territory_unassign(CrustaceanTerritory* self, CrustaceanSpan span) {
 	self->updated.push_back(StorageServerShard::notAssigned(self->range(span), self->change()));
@@ -382,20 +305,19 @@ CrustaceanOutcome crustacean_storage_territory_found(CrustaceanTerritory* self, 
 		self->reportShard("SSInitialShard", range);
 	});
 }
-CrustaceanOutcome crustacean_storage_territory_acquire(CrustaceanTerritory* self, CrustaceanSpan span) {
+CrustaceanOutcome crustacean_storage_territory_acquire(CrustaceanTerritory* self,
+                                                       CrustaceanSpan span,
+                                                       const CrustaceanProxyUid* movedBy) {
 	return attempted([&] {
 		StorageServer* data = self->data;
 		const KeyRangeRef range = self->range(span);
-		if (self->moves) {
-			std::shared_ptr<MoveInShard> move = data->getMoveInShard(self->movement, self->change());
-			move->addRange(range);
-			self->movesIn.emplace(move->id(), move);
+		if (movedBy) {
 			self->updated.push_back(StorageServerShard(range,
 			                                           self->change(),
 			                                           self->target(),
 			                                           self->target(),
 			                                           StorageServerShard::MovingIn,
-			                                           move->id()));
+			                                           toUid(*movedBy)));
 		} else {
 			self->update(range, self->target(), StorageServerShard::Adding);
 			data->pendingAddRanges[self->change()].emplace_back(self->target(), range);
@@ -409,9 +331,6 @@ CrustaceanOutcome crustacean_storage_territory_acquire(CrustaceanTerritory* self
 		    .detail("NewShard", self->updated.back().toString());
 	});
 }
-uint32_t crustacean_storage_territory_agreement(CrustaceanTerritory* self, CrustaceanSpan span) {
-	return self->data->shards[toRef(span.begin)]->desiredShardId != self->target();
-}
 CrustaceanOutcome crustacean_storage_territory_conflict(CrustaceanTerritory* self, CrustaceanSpan span) {
 	return attempted([&] {
 		StorageServer* data = self->data;
@@ -419,21 +338,21 @@ CrustaceanOutcome crustacean_storage_territory_conflict(CrustaceanTerritory* sel
 		    .detail("DataMoveID", self->movement)
 		    .detail("Range", self->range(span))
 		    .detailf("TargetShard", "%016llx", self->target())
-		    .detailf("CurrentShard", "%016llx", data->shards[toRef(span.begin)]->desiredShardId)
+		    .detailf("CurrentShard", "%016llx", data->shards.at(toRef(span.begin)).desiredShardId)
 		    .detail("IsTSS", data->isTss())
 		    .detail("Version", self->change());
 		throw data->isTss() && g_network->isSimulated() ? please_reboot() : data_move_conflict();
 	});
 }
 void crustacean_storage_territory_report_agreement(CrustaceanTerritory* self, CrustaceanSpan span) {
-	auto& shard = self->data->shards[toRef(span.begin)];
+	const ShardInfo shard = self->data->shards.at(toRef(span.begin));
 	TraceEvent(SevInfo, "CSKMoveInToSameShard", self->data->thisServerID)
 	    .detail("DataMoveID", self->movement)
 	    .detailf("TargetShard", "%016llx", self->target())
 	    .detail("MoveRange", self->keys)
 	    .detail("Range", self->range(span))
-	    .detail("ExistingShardRange", shard->keys)
-	    .detail("ShardDebugString", shard->debugDescribeState())
+	    .detail("ExistingShardRange", shard.keys)
+	    .detail("ShardDebugString", shard.debugDescribeState())
 	    .detail("Version", self->change());
 }
 void crustacean_storage_territory_fall_back(CrustaceanTerritory* self, CrustaceanSpan span) {
@@ -444,7 +363,7 @@ void crustacean_storage_territory_fall_back(CrustaceanTerritory* self, Crustacea
 }
 void crustacean_storage_territory_keep(CrustaceanTerritory* self, CrustaceanSpan span) {
 	const KeyRangeRef range = self->range(span);
-	self->update(range, self->data->shards[range.begin]->shardId, StorageServerShard::ReadWrite);
+	self->update(range, self->data->shards.at(range.begin).shardId, StorageServerShard::ReadWrite);
 	self->reportShard("SSAssignShardAlreadyAvailable", range);
 }
 CrustaceanOutcome crustacean_storage_territory_place_all(CrustaceanTerritory* self) {
@@ -454,15 +373,17 @@ CrustaceanOutcome crustacean_storage_territory_place_all(CrustaceanTerritory* se
 			data->addShard(ShardInfo::newShard(data, shard));
 			updateStorageShard(data, shard);
 		}
-		auto&& log = data->addVersionToMutationLog(data->data().getLatestVersion());
-		for (auto const& [id, move] : self->movesIn) {
-			data->addMutationToMutationLog(
-			    log, MutationRef(MutationRef::SetValue, persistMoveInShardKey(id), moveInShardValue(*move->meta)));
-		}
+		data->addVersionToMutationLog(data->data().getLatestVersion());
 	});
 }
-CrustaceanOutcome crustacean_storage_territory_reassign(CrustaceanTerritory*, CrustaceanReassignment);
-CrustaceanOutcome crustacean_storage_territory_reassign_physical(CrustaceanTerritory*, CrustaceanReassignment);
+CrustaceanOutcome crustacean_storage_territory_reassign(CrustaceanTerritory*,
+                                                        StorageServer*,
+                                                        CrustaceanTerrain,
+                                                        CrustaceanReassignment);
+CrustaceanOutcome crustacean_storage_territory_reassign_physical(CrustaceanTerritory*,
+                                                                 StorageServer*,
+                                                                 CrustaceanTerrain,
+                                                                 CrustaceanReassignment);
 }
 
 void changeServerKeys(StorageServer* data,
@@ -473,7 +394,10 @@ void changeServerKeys(StorageServer* data,
 	ASSERT(!keys.empty());
 	CrustaceanTerritory territory(data, keys, assigned, version, context, UID(), false, false);
 	demand(crustacean_storage_territory_reassign(
-	    &territory, { assigned, uint32_t(context), version, data->initialClusterVersion }));
+	    &territory,
+	    data,
+	    territory.terrain(),
+	    { assigned, uint32_t(context), version, data->initialClusterVersion }));
 }
 
 void changeServerKeysWithPhysicalShards(StorageServer* data,
@@ -486,5 +410,8 @@ void changeServerKeysWithPhysicalShards(StorageServer* data,
 	ASSERT(!keys.empty());
 	CrustaceanTerritory territory(data, keys, assigned, version, context, movement, true, moves);
 	demand(crustacean_storage_territory_reassign_physical(
-	    &territory, { assigned, uint32_t(context), version, data->initialClusterVersion }));
+	    &territory,
+	    data,
+	    territory.terrain(),
+	    { assigned, uint32_t(context), version, data->initialClusterVersion }));
 }

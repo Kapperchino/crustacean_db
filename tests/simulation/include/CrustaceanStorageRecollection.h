@@ -223,7 +223,23 @@ public:
 	void restoreMove(KeyValueRef row) {
 		const MoveInShardMetaData meta = decodeMoveInShardValue(row.value);
 		TraceEvent(SevInfo, "RestoreMoveInShard", data->thisServerID).detail("MoveInShard", meta.toString());
-		data->moveInShards.emplace(meta.id, std::make_shared<MoveInShard>(data, meta));
+		std::vector<CrustaceanSpan> ranges;
+		for (const auto& range : meta.ranges) {
+			ranges.push_back(toEstateSpan(range));
+		}
+		std::vector<CheckpointMetaData*> checkpoints;
+		for (const auto& checkpoint : meta.checkpoints) {
+			checkpoints.push_back(new CheckpointMetaData(checkpoint));
+		}
+		demand(crustacean_moves_restore(data,
+		                                { toCrustacean(meta.id),
+		                                  toCrustacean(meta.dataMoveId),
+		                                  { ranges.data(), ranges.size() },
+		                                  meta.createVersion,
+		                                  meta.highWatermark,
+		                                  uint32_t(meta.getPhase()),
+		                                  { checkpoints.data(), checkpoints.size() },
+		                                  meta.startTime }));
 	}
 	void restore(CrustaceanArchiveTable table, KeyValueRef row) {
 		switch (table) {
@@ -286,12 +302,12 @@ public:
 		data->bytesRestored += stored.get().expectedSize();
 	}
 
-	void traceExisting(const char* name, const char* state, KeyRangeRef range, bool holding, ShardInfo* shard) {
+	void traceExisting(const char* name, const char* state, KeyRangeRef range, bool holding, ShardInfo const& shard) {
 		TraceEvent(SevVerbose, name, data->thisServerID)
 		    .detail("Range", range)
 		    .detail(state, holding)
-		    .detail("IntersectingShardRange", shard->keys)
-		    .detail("IntersectingShardState", shard->debugDescribeState())
+		    .detail("IntersectingShardRange", shard.keys)
+		    .detail("IntersectingShardState", shard.debugDescribeState())
 		    .log();
 	}
 	CrustaceanArchiveShare readShare(size_t row, KeyRangeRef range) {
@@ -301,14 +317,13 @@ public:
 		    .detail("Range", range)
 		    .detail("StorageShard", shard.toString());
 		const StorageServerShard::ShardState state = shard.getShardState();
-		auto existing = data->shards.intersectingRanges(range);
-		for (auto it = existing.begin(); it != existing.end(); ++it) {
+		for (auto const& existing : data->shards.within(range)) {
 			TraceEvent(SevVerbose, "RestoreShardsIntersectingRange", data->thisServerID)
 			    .detail("StorageShard", shard.toString())
-			    .detail("IntersectingShardRange", it->value()->keys)
-			    .detail("IntersectingShardState", it->value()->debugDescribeState())
+			    .detail("IntersectingShardRange", existing.keys)
+			    .detail("IntersectingShardState", existing.debugDescribeState())
 			    .log();
-			ASSERT(it->value()->notAssigned());
+			ASSERT(existing.notAssigned());
 		}
 		switch (state) {
 		case StorageServerShard::NotAssigned:
@@ -321,18 +336,31 @@ public:
 			return CrustaceanArchiveShare::Partial;
 		}
 	}
+	void placePart(KeyRangeRef range, StorageServerShard part) {
+		TraceEvent(SevVerbose, "RestoreShardsAddShard", data->thisServerID)
+		    .detail("Shard", shard.toString())
+		    .detail("Range", range);
+		part.range = range;
+		data->addShard(ShardInfo::newShard(data, part));
+	}
 	void placeShare() {
-		auto ranges = data->shards.getAffectedRangesAfterInsertion(shard.range, Reference<ShardInfo>());
-		for (int i = 0; i < ranges.size(); i++) {
-			const KeyRangeRef range = ranges[i];
-			TraceEvent(SevVerbose, "RestoreShardsAddShard", data->thisServerID)
-			    .detail("Shard", shard.toString())
-			    .detail("Range", range);
-			StorageServerShard placed = range == shard.range ? shard : ranges[i].value->toStorageServerShard();
-			placed.range = range;
-			data->addShard(ShardInfo::newShard(data, placed));
+		const ShardInfo before = data->shards.at(shard.range.begin);
+		const bool ends = shard.range.end == allKeys.end;
+		const ShardInfo after = ends ? before : data->shards.at(shard.range.end);
+		const KeyRange first = KeyRangeRef(before.range.begin, shard.range.begin);
+		const KeyRange last = ends ? KeyRange() : KeyRange(KeyRangeRef(shard.range.end, after.range.end));
+		const bool splits = !ends && after.range.begin != shard.range.end;
+		const StorageServerShard earlier = before.toStorageServerShard();
+		const StorageServerShard later = after.toStorageServerShard();
+		if (!first.empty()) {
+			placePart(first, earlier);
+		}
+		placePart(shard.range, shard);
+		if (splits) {
+			placePart(last, later);
 		}
 	}
+
 
 	StorageServer* const data;
 	IKeyValueStore* const storage;
@@ -484,11 +512,10 @@ CrustaceanOutcome crustacean_storage_archive_check_available(CrustaceanStorageAr
                                                              uint32_t isAvailable) {
 	return attempted([&] {
 		const KeyRangeRef range = rangeOf(span);
-		auto existing = self->data->shards.intersectingRanges(range);
-		for (auto it = existing.begin(); it != existing.end(); ++it) {
+		for (auto const& existing : self->data->shards.within(range)) {
 			self->traceExisting(
-			    "RestoreShardsValidateAvailable", "Available", range, isAvailable, it->value().getPtr());
-			ASSERT(!isAvailable || (it->value()->isReadable() &&
+			    "RestoreShardsValidateAvailable", "Available", range, isAvailable, existing);
+			ASSERT(!isAvailable || (existing.isReadable() &&
 			                        self->data->newestAvailableVersion.allEqual(range, latestVersion)));
 		}
 	});
@@ -498,10 +525,9 @@ CrustaceanOutcome crustacean_storage_archive_check_assigned(CrustaceanStorageArc
                                                             uint32_t isAssigned) {
 	return attempted([&] {
 		const KeyRangeRef range = rangeOf(span);
-		auto existing = self->data->shards.intersectingRanges(range);
-		for (auto it = existing.begin(); it != existing.end(); ++it) {
-			self->traceExisting("RestoreShardsValidateAssigned", "Assigned", range, isAssigned, it->value().getPtr());
-			ASSERT_EQ(it->value()->assigned(), bool(isAssigned));
+		for (auto const& existing : self->data->shards.within(range)) {
+			self->traceExisting("RestoreShardsValidateAssigned", "Assigned", range, isAssigned, existing);
+			ASSERT_EQ(existing.assigned(), bool(isAssigned));
 			ASSERT(isAssigned || self->data->newestAvailableVersion.allEqual(range, invalidVersion));
 		}
 	});

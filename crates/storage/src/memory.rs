@@ -398,16 +398,17 @@ impl<H: Host> MemoryStore<H> {
     }
 
     async fn recover(&self) -> Result<(), Fault> {
-        let mut outcome = self.attempt_recovery().await;
+        let mut resume = Bytes::new();
+        let mut outcome = self.attempt_recovery(&mut resume).await;
         while outcome.is_err_and(|fault| fault.code == ErrorCode::DISK_ADAPTER_RESET) {
             self.state.borrow_mut().table = Table::default();
-            outcome = self.attempt_recovery().await;
+            outcome = self.attempt_recovery(&mut resume).await;
         }
         outcome
     }
 
-    async fn attempt_recovery(&self) -> Result<(), Fault> {
-        asserting(self.replay())
+    async fn attempt_recovery(&self, resume: &mut Bytes) -> Result<(), Fault> {
+        asserting(self.replay(resume))
             .await
             .inspect_err(|fault| self.report_failure(*fault))
     }
@@ -424,10 +425,10 @@ impl<H: Host> MemoryStore<H> {
             .report(Event::new(severity, c"ErrorDuringRecovery").because(fault));
     }
 
-    async fn replay(&self) -> Result<(), Fault> {
+    async fn replay(&self, resume: &mut Bytes) -> Result<(), Fault> {
         let Context { host, journal, .. } = &self.context;
         let started = host.now();
-        let mut replay = Replay::starting_at(journal.next_read());
+        let mut replay = Replay::starting_at(journal.next_read(), resume.clone());
         let mut reminder = host.pause(REMINDER_SECONDS, Priority::DEFAULT_DELAY);
         host.report(Event::info(c"KVSMemRecoveryStarted").detail(
             c"SnapshotEndLocation",
@@ -436,6 +437,7 @@ impl<H: Host> MemoryStore<H> {
         let mut reading = journal.read().await?;
         while let Reading::Continue(arrival) = reading {
             self.accept(arrival, &mut replay)?;
+            resume.clone_from(&replay.committed().resume);
             if (&mut reminder).now_or_never().is_some() {
                 host.report(
                     replay

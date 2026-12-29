@@ -3,6 +3,7 @@ use crustacean_core::version::Version;
 use crustacean_runtime::{
     fault::Fault,
     host::{Host, Odds, Operation, Site},
+    last_first::gathered,
     priority::Priority,
 };
 use futures::future::try_join_all;
@@ -86,7 +87,7 @@ impl Fleet {
     }
 
     async fn settled(self) -> Result<Self, Fault> {
-        try_join_all(self.under_way).await?;
+        gathered(self.under_way).await?;
         Ok(Self::default())
     }
 

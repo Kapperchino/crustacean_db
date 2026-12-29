@@ -11,6 +11,7 @@ use crustacean_runtime::{
     event::{Repetition, Severity},
     fault::Fault,
     host::{Host, Odds, Setting, Site},
+    last_first::gathered,
     priority::Priority as Urgency,
 };
 
@@ -438,8 +439,8 @@ impl<D: Depot> Dispatcher<'_, D> {
             .into();
         let (size, _, _, ()) = futures::try_join!(
             self.records.batch_size().demand(transaction),
-            futures::future::try_join_all(begins),
-            futures::future::try_join_all(ends),
+            gathered(begins),
+            gathered(ends),
             self.shop.keep_running(transaction, self.task),
         )?;
         match size == batch.new_size {
@@ -491,7 +492,7 @@ impl<D: Depot> Dispatcher<'_, D> {
                     .detail(c"EndKey", Printable(range.end()).to_string()),
             );
         }
-        futures::future::try_join_all(added).await?;
+        gathered(added).await?;
         transaction.commit().await
     }
 

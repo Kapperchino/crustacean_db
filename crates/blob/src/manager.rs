@@ -1,4 +1,10 @@
-use crustacean_core::{error::ErrorCode, key::KeyRange, range_map::RangeMap, version::Version};
+use crustacean_core::{
+    error::ErrorCode,
+    key::KeyRange,
+    range_map::RangeMap,
+    tiling::{Tile, Tiling},
+    version::Version,
+};
 use crustacean_runtime::fault::Fault;
 
 use crate::{
@@ -8,7 +14,6 @@ use crate::{
     },
     merging::{Candidate, Identity, Mergers},
     territory::{Change, Listing, Standing, Territory},
-    tiling::{Tile, Tiling},
     workforce::{WorkerId, Workforce},
 };
 

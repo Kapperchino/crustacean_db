@@ -139,8 +139,8 @@ impl Bench {
 pub fn two_workers(second: Program) -> (Town, Vec<usize>) {
     let mut town = Town::found(&["unset"]);
     let members = vec![
-        town.join(Program::Original, "router"),
-        town.join(second, "router"),
+        town.join(Program::Original, "coordinator"),
+        town.join(second, "coordinator"),
     ];
     eventually(60, "both workers", || {
         let status = town.status();

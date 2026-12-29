@@ -13,6 +13,7 @@ use crustacean_runtime::{
     event::{Event, Repetition, Severity},
     fault::Fault,
     host::{Host, Setting},
+    last_first::gathered,
     notified::Notified,
     priority::Priority,
     promise::Promised,
@@ -748,7 +749,7 @@ impl<E: Surroundings> Writing<E> {
             self.step("Wait on applying clear range mutations to DB")
                 .detail(c"FutureClearRanges", clearing.len()),
         );
-        try_join_all(clearing).await?;
+        gathered(clearing).await?;
         let staged = self.batch.staging.borrow().staged();
         self.host().report(
             self.step("Getting and computing staging keys")
@@ -948,7 +949,7 @@ impl<E: Surroundings> Writing<E> {
         claim_privileges(transaction)?;
         let reads: Vec<_> = keys.iter().map(|key| transaction.get(key)).collect();
         self.batch.count(Tally::FetchedKeys, keys.len() as i64);
-        reading.fill(try_join_all(reads).boxed_local()).await
+        reading.fill(gathered(reads).boxed_local()).await
     }
 
     async fn apply(&self) -> Result<(), Fault> {

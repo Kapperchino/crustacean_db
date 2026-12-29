@@ -12,6 +12,7 @@ use crustacean_runtime::{
     event::{Event, Severity},
     fault::Fault,
     host::{Host, Operation},
+    last_first::gathered,
     priority::Priority,
     promise::{Promise, Promised},
     trigger::Watched,
@@ -982,7 +983,7 @@ impl<L: Shipping> Loader<L> {
             ship(packing.unload());
         }
         let count = packing.packed;
-        try_join_all(shipments).await?;
+        gathered(shipments).await?;
         self.count_shipping(batch, -1);
         let finished = self.0.role.finished_batch();
         self.host().report(shipment.finished(finished, count));

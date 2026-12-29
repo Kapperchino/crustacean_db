@@ -10,6 +10,7 @@ use crustacean_runtime::{
     event::{Event, Reporter},
     fault::Fault,
     host::Host,
+    last_first::gathered,
     permits::Permit,
     priority::Priority,
 };
@@ -17,7 +18,7 @@ use crustacean_storage::{
     excerpt::Extent,
     table::{Limits, Row},
 };
-use futures::future::{Either, select, try_join_all};
+use futures::future::{Either, select};
 
 use crate::{
     child::Child,
@@ -569,7 +570,7 @@ impl<H: Host> Peek<H> {
             .into_iter()
             .map(|extent| Child::spawn(self.generation.shared.queue.clone().read(extent)))
             .collect();
-        try_join_all(reads).await
+        gathered(reads).await
     }
 
     async fn relevant(&self, entry: Entry) -> Result<Vec<Bytes>, Fault> {

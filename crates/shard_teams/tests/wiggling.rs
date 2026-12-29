@@ -4,6 +4,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::VecDeque,
     rc::Rc,
+    task::Poll,
 };
 
 use bench::Bench;
@@ -25,7 +26,7 @@ use crustacean_shard_teams::{
 use futures::{
     FutureExt,
     executor::block_on,
-    future::{pending, ready},
+    future::{lazy, pending, poll_fn, ready},
 };
 
 const FIRST: ServerId = ServerId { high: 1, low: 10 };
@@ -75,6 +76,13 @@ enum Act {
     Opened,
     Rested,
     Unsuited,
+    Listened,
+}
+
+#[derive(Clone, Copy)]
+enum Haste {
+    Instant,
+    Slow,
 }
 
 struct Field {
@@ -94,6 +102,7 @@ struct Field {
     checks: Cell<u32>,
     tempo: Tempo,
     censuses: RefCell<VecDeque<Census>>,
+    haste: Haste,
 }
 
 impl Default for Field {
@@ -115,6 +124,7 @@ impl Default for Field {
             checks: Cell::default(),
             tempo: TEMPO,
             censuses: RefCell::default(),
+            haste: Haste::Instant,
         }
     }
 }
@@ -125,6 +135,24 @@ struct Plot(Rc<Field>);
 impl Plot {
     fn act(&self, act: Act) {
         self.0.acts.borrow_mut().push(act);
+    }
+
+    fn paced(&self, work: Operation<()>) -> Operation<()> {
+        match self.0.haste {
+            Haste::Instant => work,
+            Haste::Slow => {
+                let mut turns = 0..1;
+                poll_fn(move |context| match turns.next() {
+                    Some(_) => {
+                        context.waker().wake_by_ref();
+                        Poll::Pending
+                    }
+                    None => Poll::Ready(()),
+                })
+                .then(|()| work)
+                .boxed_local()
+            }
+        }
     }
 
     fn done(&self, act: Act) -> Operation<()> {
@@ -289,7 +317,15 @@ impl Garden for Plot {
         self.0.pause.set(pause);
     }
     fn pause_changed(&self) -> Operation<()> {
-        pending().boxed_local()
+        match self.0.haste {
+            Haste::Instant => pending().boxed_local(),
+            Haste::Slow => {
+                let plot = self.clone();
+                lazy(move |_| plot.act(Act::Listened))
+                    .then(|()| pending())
+                    .boxed_local()
+            }
+        }
     }
     fn course(&self) -> Course {
         let left = self.0.turns.get();
@@ -381,13 +417,13 @@ impl Garden for Plot {
         self.done(Act::Erased(server))
     }
     fn calm(&self) -> Operation<()> {
-        ready(Ok(())).boxed_local()
+        self.paced(ready(Ok(())).boxed_local())
     }
     fn begin(&self) -> Operation<()> {
         self.done(Act::Began)
     }
     fn exclude(&self, server: ServerId) -> Operation<()> {
-        self.done(Act::Excluded(server))
+        self.paced(self.done(Act::Excluded(server)))
     }
     fn include_all(&self) {
         self.act(Act::Included);
@@ -493,6 +529,27 @@ fn a_server_is_emptied_and_the_next_one_requested() {
             "PerpetualStorageWiggleFinish"
         ]
     );
+}
+
+#[test]
+fn the_pause_is_listened_to_anew_once_the_wiggle_began() {
+    let plot = plot(Field {
+        announced: RefCell::new(VecDeque::from([FIRST])),
+        turns: Cell::new(1),
+        haste: Haste::Slow,
+        ..Field::default()
+    });
+    assert_eq!(block_on(wiggle(plot.clone())), Ok(()));
+    let expected = [
+        Act::Asked,
+        Act::Listened,
+        Act::Began,
+        Act::Excluded(FIRST),
+        Act::Marked(Pause::Running),
+        Act::Listened,
+        Act::Included,
+    ];
+    assert_eq!(plot.acts(), expected);
 }
 
 #[test]

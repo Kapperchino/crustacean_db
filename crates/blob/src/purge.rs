@@ -1,13 +1,14 @@
 use std::collections::{BTreeSet, VecDeque};
 
 use bytes::Bytes;
-use crustacean_core::{error::ErrorCode, key::KeyRange, range_map::RangeMap, version::Version};
+use crustacean_core::{
+    error::ErrorCode, key::KeyRange, range_map::RangeMap, tiling::Tiling, version::Version,
+};
 use crustacean_runtime::fault::Fault;
 
 use crate::{
     evaluation::ALL_KEYS_END,
     lineage::{Ancestor, GranuleId, Record},
-    tiling::Tiling,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]

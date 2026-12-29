@@ -1,7 +1,7 @@
 use std::{cell::RefCell, rc::Rc};
 
 use crustacean_core::key::KeyRange;
-use crustacean_runtime::{event::Event, fault::Fault};
+use crustacean_runtime::{event::Event, fault::Fault, last_first::LastFirst};
 use futures::future::try_join_all;
 
 use crate::{identity::Id, jobs::Job, partition::Partition, world::World};
@@ -67,7 +67,7 @@ impl<W: World> MoveLedger<W> {
     }
 
     pub async fn clear(self: Rc<Self>, keys: KeyRange) -> Result<(), Fault> {
-        let observed: Vec<Observed> = self
+        let observed: LastFirst<Observed> = self
             .conflicts(&keys, Id::NONE)
             .into_iter()
             .map(|conflict| self.start_clearing(conflict, &keys))

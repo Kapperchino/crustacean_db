@@ -33,9 +33,9 @@ pub struct Replay {
 }
 
 impl Replay {
-    pub fn starting_at(location: Location) -> Self {
+    pub fn starting_at(location: Location, resume: Bytes) -> Self {
         let marks = Marks {
-            resume: Bytes::new(),
+            resume,
             ends: Ends::both(location),
         };
         Self {

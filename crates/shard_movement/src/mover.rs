@@ -7,9 +7,9 @@ use crustacean_runtime::{
     event::{Event, Severity},
     fault::Fault,
     host::{Host, Hosted, Operation},
+    last_first::gathered,
     priority::Priority,
 };
-use futures::future::try_join_all;
 
 use crate::{
     database::{Database, Direction, Isolation, Privilege, Selection, Transaction},
@@ -175,7 +175,7 @@ pub async fn listings(
     servers: impl IntoIterator<Item = Id>,
 ) -> Result<Vec<Option<Bytes>>, Fault> {
     let keys = servers.into_iter().map(|id| owned_by(SERVER_LIST, id));
-    try_join_all(keys.map(|key| transaction.get(&key))).await
+    gathered(keys.map(|key| transaction.get(&key))).await
 }
 
 pub fn report_failure<M: Mover>(mover: &M, event: Event, fault: Fault) {

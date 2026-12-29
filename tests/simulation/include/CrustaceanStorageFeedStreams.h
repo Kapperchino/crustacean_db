@@ -62,7 +62,7 @@ CrustaceanOperation* crustacean_storage_feed_read_reached(CrustaceanFeedRead* se
 	return awaited(self->data->version.whenAtLeast(version));
 }
 CrustaceanOutcome crustacean_storage_feed_read_check(CrustaceanFeedRead* self) {
-	self->changeCounter = self->data->shardChangeCounter;
+	self->changeCounter = self->data->shards.changes();
 	if (!self->data->isReadable(self->request.range)) {
 		return failed(wrong_shard_server());
 	}

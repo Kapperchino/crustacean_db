@@ -183,7 +183,7 @@ CrustaceanOutcome crustacean_storage_mapped_begin(CrustaceanStorageMappedRead* r
 }
 uint32_t crustacean_storage_mapped_whereabouts(CrustaceanStorageMappedRead* read, size_t place) {
 	auto const& lookup = read->lookups[place];
-	return !lookup.isRange && !read->data->shards[lookup.mapped]->isReadable();
+	return !lookup.isRange && !read->data->shards.at(lookup.mapped).isReadable();
 }
 CrustaceanOperation* crustacean_storage_mapped_ask_here(CrustaceanStorageMappedRead* read, size_t place) {
 	auto& lookup = read->lookups[place];

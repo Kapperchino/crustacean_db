@@ -455,10 +455,10 @@ impl<G: Garden> Wiggler<G> {
         );
     }
 
-    async fn await_calm(&mut self, changes: &mut Changes) -> Result<Turn, Fault> {
+    async fn await_calm(&self) -> Result<Turn, Fault> {
         select_biased! {
             calm = self.garden.calm().fuse() => calm.map(|()| Turn::Settled),
-            changed = &mut changes.pause => changed.map(|()| Turn::Interrupted),
+            changed = self.garden.pause_changed().fuse() => changed.map(|()| Turn::Interrupted),
         }
     }
 
@@ -530,7 +530,7 @@ impl<G: Garden> Wiggler<G> {
                 self.hold(server);
                 Turn::Settled
             }
-            (Some(server), Pause::Running) => self.start(server, &mut changes).await?,
+            (Some(server), Pause::Running) => self.start(server).await?,
         };
         match turn {
             Turn::Interrupted => Ok(Course::Underway),
@@ -541,8 +541,8 @@ impl<G: Garden> Wiggler<G> {
         }
     }
 
-    async fn start(&mut self, server: ServerId, changes: &mut Changes) -> Result<Turn, Fault> {
-        let turn = self.await_calm(changes).await?;
+    async fn start(&mut self, server: ServerId) -> Result<Turn, Fault> {
+        let turn = self.await_calm().await?;
         if let Turn::Settled = turn {
             self.uproot(server).await?;
         }

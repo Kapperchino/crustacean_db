@@ -1,3 +1,4 @@
+mod bench;
 mod town;
 
 use std::{
@@ -6,6 +7,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+use bench::{two_workers, visit};
+use crustacean_core::error::ErrorCode;
+use crustacean_native_network::service::Remote;
+use crustacean_wire::{interface::recruitment::InitializeDataDistributorRequest, uid::Uid};
 use serde_json::Value;
 use town::{Program, Town, eventually, place};
 
@@ -56,13 +61,13 @@ fn await_worker(town: &mut Town, member: usize) -> Value {
 fn status_describes_a_native_worker_like_an_original_one() {
     let [original, native] = PROGRAMS.map(|program| {
         let mut town = Town::found(&["unset"]);
-        let member = town.join(program, "router");
+        let member = town.join(program, "coordinator");
         let listed = await_worker(&mut town, member);
         let host = town.listed(&town.status(), 0).unwrap();
         ["fault_domain", "machine_id", "version"]
             .iter()
             .for_each(|name| assert_eq!(listed[name], host[name], "{program:?} {name}"));
-        assert_eq!(listed["class_type"], "router");
+        assert_eq!(listed["class_type"], "coordinator");
         assert_eq!(listed["class_source"], "command_line");
         assert_eq!(listed["messages"], Value::Array(Vec::new()));
         listed
@@ -75,7 +80,7 @@ fn status_describes_a_native_worker_like_an_original_one() {
 fn a_worker_follows_the_cluster_through_a_new_controller() {
     PROGRAMS.iter().for_each(|program| {
         let mut town = Town::found(&["unset"]);
-        let member = town.join(*program, "router");
+        let member = town.join(*program, "coordinator");
         await_worker(&mut town, member);
         let changes = |town: &Town| {
             let events = town.events_of(member, "GotServerDBInfoChange");
@@ -101,7 +106,7 @@ fn a_worker_follows_the_cluster_through_a_new_controller() {
 fn news_reaches_more_workers_than_the_controller_tells() {
     let mut town = Town::found(&["unset"]);
     let members: Vec<usize> = (0..12)
-        .map(|_| town.join(Program::Native, "router"))
+        .map(|_| town.join(Program::Native, "coordinator"))
         .collect();
     let latest = |town: &Town, member: usize| {
         let events = town.events_of(member, "GotServerDBInfoChange");
@@ -133,15 +138,122 @@ fn news_reaches_more_workers_than_the_controller_tells() {
 #[test]
 #[ignore = "needs an original fdbserver and fdbcli"]
 fn a_role_it_cannot_play_is_refused_aloud() {
-    let mut town = Town::found(&["unset"]);
-    let member = town.join(Program::Native, "storage");
-    let refused = eventually(90, "a refused recruitment", || {
-        town.events_of(member, "RecruitmentRefused").pop()
+    let (town, members) = two_workers(Program::Native);
+    let answer = visit(&town, &members[1..], async |bench| {
+        let remote: Remote<InitializeDataDistributorRequest> = Remote::at(
+            &bench.network,
+            bench::place(&bench.workers[0].data_distributor),
+        );
+        let id = Uid {
+            first: 1,
+            second: 2,
+        };
+        let asked = remote.ask(|reply| InitializeDataDistributorRequest { id, reply });
+        asked.await.map(drop).map_err(|fault| fault.code)
     });
-    assert_eq!(refused["Role"], "StorageServer");
+    assert_eq!(answer, Err(ErrorCode::RECRUITMENT_FAILED));
+    let refused = eventually(20, "the refusal", || {
+        town.events_of(members[1], "RecruitmentRefused").pop()
+    });
+    assert_eq!(refused["Role"], "DataDistributor");
     assert_eq!(refused["Severity"], "30");
     town.keeps("hello", "world");
-    assert!(town.roles(&town.status(), member).is_empty());
+}
+
+#[test]
+fn unsuitable_classes_and_options_are_refused_at_the_start() {
+    let folder = std::env::temp_dir().join(format!("crustacean-refusals-{}", std::process::id()));
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("fdb.cluster"), "town:hall@127.0.0.1:1").unwrap();
+    let usual = ["-C", "fdb.cluster", "-d", "data", "-L", "."];
+    let address = ["-p", "127.0.0.1:2"];
+    let class = ["-c", "coordinator"];
+    let refusals: [(&[&str], &str); 19] = [
+        (&["-c", "storage"], "class `storage'"),
+        (&["-c", "stateless"], "class `stateless'"),
+        (&["-c", "router"], "class `router'"),
+        (&[], "class `unset'"),
+        (
+            &["-c", "master"],
+            "processes of class data_distributor and of class consistency_scan on another \
+             program, and confirm it with --elsewhere data_distributor,consistency_scan",
+        ),
+        (
+            &["-c", "master", "--elsewhere", "stateless"],
+            "--elsewhere data_distributor,consistency_scan",
+        ),
+        (
+            &["-c", "grv_proxy"],
+            "processes of class stateless or unset on another program",
+        ),
+        (
+            &["-c", "resolution", "--elsewhere", "nowhere"],
+            "unknown process class `nowhere'",
+        ),
+        (&["--elsewhere"], "needs process classes"),
+        (&["-r", "restore"], "only a server process"),
+        (&["--tls-certificate-file", "a.pem"], "cannot encrypt"),
+        (&["--tls-key-file", "a.pem"], "cannot encrypt"),
+        (
+            &["--trusted-subnet-a", "10.0.0.0/8"],
+            "cannot check who connects",
+        ),
+        (&["--config-path", "a/b"], "no local configuration"),
+        (&["--parentpid", "1"], "parent process"),
+        (&["-l", "127.0.0.1:3"], "only on its public address"),
+        (
+            &["--metrics-cluster", "fdb.cluster", "--metrics-prefix", "a"],
+            "writes no metrics",
+        ),
+        (&["--knob_min_balance_time", "soon"], "invalid value `soon'"),
+        (&["-p", "127.0.0.1:2:tls"], "cannot encrypt"),
+    ];
+    refusals.iter().for_each(|(options, expected)| {
+        let has = |name: &str| options.contains(&name);
+        let class: &[&str] = match has("-c") || options.is_empty() {
+            true => &[],
+            false => &class,
+        };
+        let address: &[&str] = match has("-p") {
+            true => &[],
+            false => &address,
+        };
+        let asked = std::process::Command::new(env!("CARGO_BIN_EXE_crustacean-worker"))
+            .current_dir(&folder)
+            .args(usual)
+            .args(class)
+            .args(address)
+            .args(*options)
+            .output()
+            .unwrap();
+        let said = String::from_utf8([asked.stdout, asked.stderr].concat()).unwrap();
+        assert!(said.contains(expected), "{options:?}: {said}");
+        assert_eq!(asked.status.code(), Some(1), "{options:?}");
+    });
+    assert!(!folder.join("data").exists());
+    fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
+#[ignore = "needs an original fdbserver and fdbcli"]
+fn a_class_given_later_shows_as_an_issue() {
+    let mut town = Town::found(&["unset"]);
+    let member = town.join(Program::Native, "coordinator");
+    await_worker(&mut town, member);
+    let own = place(town.members[member].port);
+    town.console(&format!("setclass {own} storage"));
+    eventually(60, "the issue in the status", || {
+        let listed = town.listed(&town.status(), member)?;
+        let mut messages = listed["messages"].as_array()?.iter();
+        let shown = messages.any(|message| message["name"] == "unsuitable_process_class");
+        shown.then_some(())
+    });
+    town.console(&format!("setclass {own} default"));
+    eventually(60, "a status without the issue", || {
+        let listed = town.listed(&town.status(), member)?;
+        listed["messages"].as_array()?.is_empty().then_some(())
+    });
+    town.keeps("hello", "world");
 }
 
 #[test]
@@ -149,7 +261,7 @@ fn a_role_it_cannot_play_is_refused_aloud() {
 fn the_console_can_kill_a_worker() {
     PROGRAMS.iter().for_each(|program| {
         let mut town = Town::found(&["unset"]);
-        let member = town.join(*program, "router");
+        let member = town.join(*program, "coordinator");
         await_worker(&mut town, member);
         let own = place(town.members[member].port);
         let killed = town.console(&format!("kill; kill {own}; sleep 1"));
@@ -167,7 +279,7 @@ fn a_folder_with_stores_is_not_touched() {
     let mut town = Town::found(&["unset"]);
     town.keeps("hello", "world");
     town.stop(0);
-    let member = town.join(Program::Native, "stateless");
+    let member = town.join(Program::Native, "coordinator");
     town.stop(member);
     let (taken, own) = (town.members[0].port, town.members[member].port);
     fs::remove_dir_all(town.folder.join(format!("data-{own}"))).unwrap_or_default();
@@ -188,7 +300,7 @@ fn a_folder_with_stores_is_not_touched() {
 fn a_worker_can_become_the_only_coordinator() {
     PROGRAMS.iter().for_each(|program| {
         let mut town = Town::found(&["unset"]);
-        let member = town.join(*program, "router");
+        let member = town.join(*program, "coordinator");
         await_worker(&mut town, member);
         town.keeps("hello", "world");
         let own = place(town.members[member].port);
@@ -216,7 +328,7 @@ fn a_worker_can_become_the_only_coordinator() {
 fn a_worker_comes_back_after_a_long_sleep() {
     PROGRAMS.iter().for_each(|program| {
         let mut town = Town::found(&["unset"]);
-        let member = town.join(*program, "router");
+        let member = town.join(*program, "coordinator");
         await_worker(&mut town, member);
         town.signal(member, "-STOP");
         eventually(60, "a cluster without the sleeper", || {

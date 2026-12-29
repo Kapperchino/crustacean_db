@@ -1,4 +1,4 @@
-use std::{convert::Infallible, mem::replace};
+use std::{convert::Infallible, mem::replace, rc::Rc};
 
 use crustacean_core::{error::ErrorCode, version::Version};
 use crustacean_runtime::{
@@ -6,6 +6,8 @@ use crustacean_runtime::{
     host::{Host, Operation},
     priority::Priority,
 };
+
+use crate::{arriving::Arriving, delivery};
 
 pub(crate) const PATIENCE: u32 = 100;
 const RAREST_REPORT: u32 = 1024;
@@ -25,6 +27,16 @@ enum Stage {
     Stored,
     Applied,
     Over,
+}
+
+impl From<Phase> for delivery::Phase {
+    fn from(phase: Phase) -> Self {
+        match phase {
+            Phase::Fetching => Self::Fetching,
+            Phase::FetchingFeeds => Self::FetchingFeeds,
+            Phase::Waiting => Self::Waiting,
+        }
+    }
 }
 
 impl From<Phase> for Stage {
@@ -112,6 +124,7 @@ impl Troubles {
 
 pub trait Shard: 'static {
     type Host: Host;
+    type Contents;
 
     fn host(&self) -> &Self::Host;
     fn server(&self) -> Server;
@@ -119,7 +132,7 @@ pub trait Shard: 'static {
     fn durable(&self) -> Version;
     fn reached(&self, version: Version) -> Operation<()>;
     fn made_durable(&self, version: Version) -> Operation<()>;
-    fn enter(&self, phase: Phase);
+    fn landing(&self) -> Result<Rc<Arriving<Self::Contents>>, Fault>;
 
     fn server_started(&self) -> Operation<()>;
     fn forget_feed_removals(&self);
@@ -135,7 +148,7 @@ pub trait Shard: 'static {
     fn forget_locations(&self);
 
     fn open_read(&self);
-    fn last_read(&self) -> Version;
+
     fn suffers(&self, mishap: Mishap) -> bool;
     fn newest_committed(&self) -> Operation<Version>;
     fn report_lost_version(&self, fault: &Fault);
@@ -155,9 +168,10 @@ pub trait Shard: 'static {
     fn ignore_locality(&self);
     fn report_attempts(&self, attempts: u32, version: Version);
     fn retry_delay(&self) -> f64;
-    fn split(&self);
+    fn split(&self) -> Result<(), Fault>;
 
-    fn complete(&self);
+    fn trust_locality(&self);
+    fn report_copied(&self);
     fn fetch_feeds(&self, until: Version);
     fn expect_data(&self, version: Version);
     fn data_arrived(&self) -> Operation<()>;
@@ -165,10 +179,11 @@ pub trait Shard: 'static {
     fn turn_in_update(&self) -> Operation<()>;
     fn transfer(&self, version: Version);
     fn fetch_new_feeds(&self, after: Version, until: Version);
-    fn inject_updates(&self, version: Version);
+    fn inject(&self, version: Version, updates: Vec<Self::Contents>);
     fn new_feeds_fetched(&self) -> Operation<()>;
     fn make_available(&self, version: Version);
-    fn finish(&self);
+    fn publish(&self) -> Result<(), Fault>;
+    fn report_success(&self);
 
     fn report_end(&self, fault: &Fault);
     fn discard_stored(&self);
@@ -219,9 +234,10 @@ impl<S: Shard> Acquisition<S> {
         self.publish().await
     }
 
-    fn enter(&mut self, phase: Phase) {
-        self.shard.enter(phase);
+    fn enter(&mut self, phase: Phase) -> Result<(), Fault> {
+        self.shard.landing()?.enter(phase.into());
         self.stage = phase.into();
+        Ok(())
     }
 
     async fn yield_turn(&self) -> Result<(), Fault> {
@@ -259,7 +275,7 @@ impl<S: Shard> Acquisition<S> {
             self.shard.feeds_listed().await?;
         }
         self.shard.lock().await?;
-        self.enter(Phase::Fetching);
+        self.enter(Phase::Fetching)?;
         self.shard.unlock();
         self.yield_turn().await?;
         self.shard.forget_locations();
@@ -275,7 +291,7 @@ impl<S: Shard> Acquisition<S> {
     async fn choose_version(&self, troubles: &mut Troubles) -> Result<Version, Fault> {
         let shard = &self.shard;
         shard.open_read();
-        let local = shard.last_read().max(shard.version());
+        let local = shard.landing()?.fetched().max(shard.version());
         if shard.suffers(Mishap::StaleVersion) {
             troubles.latest = Some(ErrorCode::TRANSACTION_TOO_OLD);
         }
@@ -285,6 +301,7 @@ impl<S: Shard> Acquisition<S> {
             }
             _ => local,
         };
+        shard.landing()?.fetch_at(version)?;
         shard.read_at(version);
         Ok(version)
     }
@@ -301,7 +318,7 @@ impl<S: Shard> Acquisition<S> {
             Err(fault) if fault.code != ErrorCode::OPERATION_CANCELLED => {
                 shard.report_lost_version(&fault);
                 troubles.latest = Some(fault.code);
-                Ok(shard.last_read())
+                Ok(shard.landing()?.fetched())
             }
             settled => settled,
         }
@@ -328,7 +345,7 @@ impl<S: Shard> Acquisition<S> {
                 Ok(Attempt::Failed)
             }
             Reach::Part => {
-                shard.split();
+                shard.split()?;
                 Ok(Attempt::Finished)
             }
             Reach::Everything => Ok(Attempt::Finished),
@@ -382,7 +399,9 @@ impl<S: Shard> Acquisition<S> {
 
     async fn wait_for_data(&self, version: Version) -> Result<(), Fault> {
         let shard = &self.shard;
-        shard.complete();
+        shard.trust_locality();
+        shard.landing()?.finish_copying();
+        shard.report_copied();
         shard.fetch_feeds(version.next());
         shard.expect_data(version);
         shard.release_slot();
@@ -392,24 +411,39 @@ impl<S: Shard> Acquisition<S> {
 
     async fn transfer(&mut self, version: Version) -> Result<(), Fault> {
         self.shard.turn_in_update().await?;
-        self.enter(Phase::FetchingFeeds);
+        self.enter(Phase::FetchingFeeds)?;
         let shard = &self.shard;
         let transferred = shard.version().next();
         shard.transfer(transferred);
         shard.fetch_new_feeds(version.next(), transferred);
-        shard.inject_updates(transferred);
+        self.inject(transferred)?;
         shard.new_feeds_fetched().await?;
         shard.forget_feed_removals();
         Ok(())
     }
 
+    fn inject(&self, version: Version) -> Result<(), Fault> {
+        let landing = self.shard.landing()?;
+        let withheld = landing.take_withheld();
+        match withheld.first() {
+            Some(first) if first.version <= landing.fetched() => {
+                Err(Fault::violated("only updates after the fetch are withheld"))
+            }
+            Some(_) | None => Ok(()),
+        }?;
+        let updates = withheld.into_iter().map(|update| update.contents);
+        self.shard.inject(version, updates.collect());
+        Ok(())
+    }
+
     async fn publish(&mut self) -> Result<(), Fault> {
-        self.enter(Phase::Waiting);
+        self.enter(Phase::Waiting)?;
         let available = self.shard.version().next();
         self.shard.make_available(available);
         self.shard.made_durable(available).await?;
         self.stage = Stage::Over;
-        self.shard.finish();
+        self.shard.publish()?;
+        self.shard.report_success();
         Ok(())
     }
 

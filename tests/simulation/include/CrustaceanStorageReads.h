@@ -459,10 +459,10 @@ CrustaceanOutcome crustacean_storage_request_admit_ends(CrustaceanStorageReadReq
 	return attempted([&] { request->admitEnds(toRef(begin), toRef(end)); });
 }
 uint64_t crustacean_storage_request_epoch(const CrustaceanStorageReadRequest* request) {
-	return request->data->shardChangeCounter;
+	return request->data->shards.changes();
 }
 uint32_t crustacean_storage_request_serves(CrustaceanStorageReadRequest* request, CrustaceanKey key) {
-	return request->data->shards[toRef(key)]->isReadable();
+	return request->data->shards.at(toRef(key)).isReadable();
 }
 CrustaceanOutcome crustacean_storage_request_served_around(CrustaceanStorageReadRequest* request,
                                                    CrustaceanStorageSelector sought,

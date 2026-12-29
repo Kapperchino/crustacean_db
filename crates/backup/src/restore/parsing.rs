@@ -6,10 +6,10 @@ use crustacean_runtime::{
     event::{Event, Severity},
     fault::Fault,
     host::{Host, Operation},
+    last_first::gathered,
     notified::Notified,
     priority::Priority,
 };
-use futures::future::try_join_all;
 
 use super::{
     asset::Asset,
@@ -291,7 +291,7 @@ impl<L: Loading> Parser<L> {
             .blocks()
             .map(|block| Actor::launch(self.clone().parse_block(file.source, block)))
             .collect();
-        try_join_all(blocks).await?;
+        gathered(blocks).await?;
         if file.source == Source::Log {
             self.parse_commits(&file.asset).await?;
         }

@@ -1,3 +1,4 @@
+#[allow(dead_code)]
 mod machine;
 
 use std::{cell::RefCell, rc::Rc};
@@ -11,7 +12,7 @@ use crustacean_storage::{
     queue::{DiskQueue, Recovery},
     ring::{Disposal, Health, Paths, Tuning},
 };
-use machine::{Dice, Machine, for_each_seed};
+use machine::{Dice, Disk, Machine, for_each_seed};
 
 const PAGE: i64 = PAGE_SIZE as i64;
 
@@ -364,7 +365,7 @@ fn a_failed_assertion_in_a_commit_fails_the_queue() {
     let machine = Machine::new(Dice::seeded(5));
     let queue = open(&machine, Checksum::Xxh3);
     recover(&machine, &queue).expect("a new queue opens");
-    machine.break_disk();
+    machine.turn(Disk::Broken);
     queue.push(b"contents");
     let first = queue.commit();
     queue.push(b"more contents");

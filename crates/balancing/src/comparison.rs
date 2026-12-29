@@ -2,10 +2,11 @@ use crustacean_runtime::{
     event::Event,
     fault::Fault,
     host::{Host, Operation},
+    last_first::settled,
     priority::Priority,
 };
 use futures::{
-    future::{Either, join_all, select},
+    future::{Either, select},
     try_join,
 };
 
@@ -89,7 +90,7 @@ async fn hear_both<E: Examination>(exam: &E, timeout: f64) -> Result<Pair<E::Ans
 }
 
 async fn poll<E: Examination>(exam: &E, primary: &E::Answer, twin: &E::Answer) -> Ballot {
-    let answers = join_all(exam.ask_others()).await;
+    let answers = settled(exam.ask_others()).await;
     answers
         .into_iter()
         .fold(Ballot::default(), |ballot, answer| {

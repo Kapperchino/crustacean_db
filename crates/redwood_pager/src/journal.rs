@@ -227,6 +227,13 @@ impl Cache {
 }
 
 impl Tally {
+    pub fn at_height(&mut self, height: usize) -> &mut Pages {
+        match height {
+            0 => &mut self.pager,
+            height => &mut self.heights[height.min(HEIGHTS) - 1],
+        }
+    }
+
     pub fn entries(&self) -> Vec<Entry> {
         let heights = std::iter::zip(1.., &self.heights);
         self.operations

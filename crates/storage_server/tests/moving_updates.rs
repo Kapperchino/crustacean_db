@@ -1,7 +1,4 @@
-use std::{
-    cell::{Cell, RefCell},
-    ops::Range,
-};
+use std::{cell::RefCell, ops::Range, rc::Rc};
 
 use crustacean_core::{error::ErrorCode, key::KeyRange, version::Version};
 use crustacean_runtime::{
@@ -9,9 +6,10 @@ use crustacean_runtime::{
     fault::Fault,
     host::{Host, Odds, Operation, Setting, Site},
     priority::Priority,
+    promise::Promise,
 };
 use crustacean_storage_server::moving_updates::{
-    Batch, Horizon, Keeping, Loaded, Page, UpdateStore, Updates, deliver, load, start_loading,
+    Backlog, Batch, Horizon, Keeping, Loaded, Page, UpdateStore, Updates,
 };
 use futures::{
     FutureExt,
@@ -97,7 +95,8 @@ fn contents(updates: &mut Updates<&'static str>, limit: usize, durable: i64) -> 
         durable: Version(durable),
         ..LATEST
     };
-    updates.next(limit, horizon).unwrap().contents
+    let pages = updates.next(limit, horizon).unwrap().pages;
+    pages.into_iter().map(|page| page.contents).collect()
 }
 
 #[test]
@@ -132,27 +131,11 @@ fn only_durable_updates_over_the_limit_are_spilled() {
     assert_eq!(delivery.missing, Some(Version(1)..Version(2)));
 }
 
+type Reading = Promise<Loaded<&'static str>>;
+
 struct Shelf {
     updates: RefCell<Updates<&'static str>>,
-    stored: RefCell<Vec<Result<Loaded<&'static str>, Fault>>>,
-    reads: Cell<usize>,
-}
-
-impl Shelf {
-    fn holding(
-        updates: Updates<&'static str>,
-        stored: Vec<Result<Loaded<&'static str>, Fault>>,
-    ) -> Self {
-        Self {
-            updates: RefCell::new(updates),
-            stored: RefCell::new(stored),
-            reads: Cell::new(0),
-        }
-    }
-
-    fn delivered(&self) -> Result<Vec<&'static str>, Fault> {
-        deliver(self, 100, LATEST)
-    }
+    reads: Rc<RefCell<Vec<Reading>>>,
 }
 
 impl UpdateStore for Shelf {
@@ -172,59 +155,97 @@ impl UpdateStore for Shelf {
         KeyRange::everything()
     }
     fn read(&self, _: &KeyRange) -> Operation<Loaded<&'static str>> {
-        self.reads.set(self.reads.get() + 1);
-        ready(self.stored.borrow_mut().remove(0)).boxed_local()
+        let reading = Reading::default();
+        let read = reading.promised();
+        self.reads.borrow_mut().push(reading);
+        read.boxed_local()
     }
-    fn start(&self, _: Range<Version>) {}
 }
 
-fn loaded(shelf: &Shelf, versions: Range<i64>) -> Result<(), Fault> {
-    let versions = Version(versions.start)..Version(versions.end);
-    load(shelf, versions).now_or_never().unwrap()
+struct Archive {
+    backlog: Backlog<Shelf>,
+    reads: Rc<RefCell<Vec<Reading>>>,
+}
+
+impl Archive {
+    fn since(delivered: i64) -> Self {
+        let reads = Rc::<RefCell<Vec<Reading>>>::default();
+        let updates = Updates::since(Version(delivered), Keeping::Spilled);
+        Self {
+            backlog: Backlog::new(Shelf {
+                updates: RefCell::new(updates),
+                reads: reads.clone(),
+            }),
+            reads,
+        }
+    }
+
+    fn load(&self, versions: Range<i64>) {
+        self.backlog
+            .load(Version(versions.start)..Version(versions.end));
+    }
+
+    fn answer(&self, loaded: Result<Loaded<&'static str>, Fault>) {
+        let reading = self.reads.borrow_mut().remove(0);
+        reading.settle(loaded);
+    }
+
+    fn delivered(&self) -> Result<Vec<&'static str>, Fault> {
+        let pages = self.backlog.deliver(100, LATEST)?;
+        Ok(pages.into_iter().map(|page| page.contents).collect())
+    }
+
+    fn has_next(&self) -> bool {
+        self.backlog.updates().borrow().has_next()
+    }
 }
 
 #[test]
 fn spilled_updates_are_restored_in_order() {
-    let partial = Loaded {
+    let archive = Archive::since(0);
+    archive.load(1..9);
+    assert_eq!(archive.delivered(), Ok(vec![]));
+    archive.answer(Ok(Loaded {
         pages: vec![page(1, "a"), page(2, "b")],
         batch: Batch::Partial,
-    };
-    let last = Loaded {
+    }));
+    assert_eq!(archive.delivered(), Ok(vec!["a", "b"]));
+    assert_eq!(archive.reads.borrow().len(), 1);
+    archive.answer(Ok(Loaded {
         pages: vec![page(3, "c"), page(4, "d")],
         batch: Batch::Last,
-    };
-    let kept = Updates::since(Version(0), Keeping::Spilled);
-    let shelf = Shelf::holding(kept, vec![Ok(partial), Ok(last)]);
-    start_loading(&shelf, Version(1)..Version(9));
-    assert_eq!(shelf.delivered(), Ok(vec![]));
-    assert_eq!(loaded(&shelf, 1..9), Ok(()));
-    assert_eq!(shelf.delivered(), Ok(vec!["a", "b"]));
-    assert_eq!(loaded(&shelf, 3..9), Ok(()));
-    assert_eq!(shelf.delivered(), Ok(vec!["c", "d"]));
-    assert!(!shelf.updates.borrow().has_next());
-    assert_eq!(shelf.reads.get(), 2);
+    }));
+    assert_eq!(archive.delivered(), Ok(vec!["c", "d"]));
+    assert!(!archive.has_next());
+    assert!(archive.reads.borrow().is_empty());
 }
 
 #[test]
 fn a_failed_restoration_stops_the_delivery() {
-    let failure = Err(Fault::genuine(ErrorCode::IO_ERROR));
-    let kept = Updates::since(Version(0), Keeping::Spilled);
-    let shelf = Shelf::holding(kept, vec![failure]);
-    start_loading(&shelf, Version(1)..Version(9));
+    let archive = Archive::since(0);
+    archive.load(1..9);
+    archive.answer(Err(Fault::genuine(ErrorCode::IO_ERROR)));
     assert_eq!(
-        loaded(&shelf, 1..9),
-        Err(Fault::genuine(ErrorCode::IO_ERROR))
-    );
-    assert_eq!(
-        shelf.delivered(),
+        archive.delivered(),
         Err(Fault::genuine(ErrorCode::OPERATION_CANCELLED))
     );
 }
 
 #[test]
 fn nothing_is_restored_from_an_empty_span() {
-    let kept = Updates::since(Version(9), Keeping::Spilled);
-    let shelf = Shelf::holding(kept, vec![]);
-    assert_eq!(loaded(&shelf, 9..9), Ok(()));
-    assert!(!shelf.updates.borrow().has_next());
+    let archive = Archive::since(9);
+    archive.load(9..9);
+    assert!(!archive.has_next());
+    assert!(archive.reads.borrow().is_empty());
+}
+
+#[test]
+fn an_abandoned_archive_stops_reading() {
+    let archive = Archive::since(0);
+    archive.load(1..9);
+    let Archive { backlog, reads } = archive;
+    drop(backlog);
+    let reading = reads.borrow_mut().remove(0);
+    assert_eq!(Rc::strong_count(&reads), 1);
+    reading.settle(Err(Fault::genuine(ErrorCode::IO_ERROR)));
 }

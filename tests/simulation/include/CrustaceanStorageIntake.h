@@ -113,9 +113,8 @@ public:
 
 	int64_t applyGenerated() {
 		auto const& [key, value] = data->constructedData.front();
-		auto shard = data->shards.rangeContaining(key).value();
 		int64_t applied = 0;
-		if (shard && (shard->adding || shard->moveInShard || shard->readWrite)) {
+		if (data->shards.at(key).assigned()) {
 			MutationRef mutation(MutationRef::SetValue, key, value);
 			updater.applyMutation(data, mutation, MutationRefAndCipherKeys(), generatedAt, false);
 			applied = count(mutation);
@@ -349,7 +348,7 @@ void crustacean_storage_intake_prepare(CrustaceanStorageIntake* intake) {
 	intake->messages = intake->cursor->cloneNoMore();
 }
 uint64_t crustacean_storage_intake_epoch(CrustaceanStorageIntake* intake) {
-	return intake->data->shardChangeCounter;
+	return intake->data->shards.changes();
 }
 CrustaceanOutcome crustacean_storage_intake_collect(CrustaceanStorageIntake* intake,
                                                     CrustaceanStorageIntakeContents* contents) {

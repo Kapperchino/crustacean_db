@@ -35,9 +35,6 @@ CrustaceanPopped crustacean_storage_pop(CrustaceanPop,
                                         CrustaceanItems<CrustaceanTagTenure> every,
                                         CrustaceanTag current,
                                         CrustaceanCollector<CrustaceanTag> popped);
-CrustaceanOutcome crustacean_moving_ranges_admit(CrustaceanItems<CrustaceanSpan> ranges, CrustaceanSpan range);
-CrustaceanOutcome crustacean_moving_ranges_key(CrustaceanItems<CrustaceanSpan> ranges, CrustaceanKey key);
-CrustaceanOutcome crustacean_moving_ranges_clear(CrustaceanItems<CrustaceanSpan> ranges, CrustaceanSpan cleared);
 }
 
 inline std::vector<CrustaceanTagTenure> toTenures(const std::vector<std::pair<Version, Tag>>& history) {
@@ -46,12 +43,4 @@ inline std::vector<CrustaceanTagTenure> toTenures(const std::vector<std::pair<Ve
 		tenures.push_back({ until, CrustaceanTag::from(tag) });
 	}
 	return tenures;
-}
-
-inline std::vector<CrustaceanSpan> toSpans(const std::vector<KeyRange>& ranges) {
-	std::vector<CrustaceanSpan> spans;
-	for (const KeyRange& range : ranges) {
-		spans.push_back({ toCrustacean(range.begin), toCrustacean(range.end) });
-	}
-	return spans;
 }

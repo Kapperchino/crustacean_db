@@ -718,6 +718,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "crustacean-native-redwood"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bytes",
+ "crustacean-backup",
+ "crustacean-core",
+ "crustacean-native-database",
+ "crustacean-native-files",
+ "crustacean-native-network",
+ "crustacean-reactor",
+ "crustacean-redwood-pager",
+ "crustacean-redwood-tree",
+ "crustacean-runtime",
+ "crustacean-storage",
+ "crustacean-transport",
+ "crustacean-wire",
+ "futures",
+]
+
+[[package]]
 name = "crustacean-native-vitals"
 version = "0.1.0"
 dependencies = [
@@ -746,17 +767,23 @@ dependencies = [
  "crustacean-event-log",
  "crustacean-grv-proxy",
  "crustacean-launch",
+ "crustacean-log",
+ "crustacean-log-cursor",
  "crustacean-log-system",
  "crustacean-native-coordinator",
  "crustacean-native-database",
  "crustacean-native-files",
  "crustacean-native-network",
+ "crustacean-native-redwood",
  "crustacean-native-vitals",
  "crustacean-ratekeeper",
  "crustacean-reactor",
+ "crustacean-redwood-pager",
+ "crustacean-redwood-tree",
  "crustacean-resolver",
  "crustacean-runtime",
  "crustacean-sequencer",
+ "crustacean-storage",
  "crustacean-transport",
  "crustacean-wire",
  "crustacean-worker",

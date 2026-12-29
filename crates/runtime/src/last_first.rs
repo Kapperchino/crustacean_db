@@ -1,4 +1,10 @@
-use std::ops::{Deref, DerefMut};
+use std::{
+    future::poll_fn,
+    ops::{Deref, DerefMut},
+    task::Poll,
+};
+
+use futures::future::{TryMaybeDone, maybe_done, try_maybe_done};
 
 use crate::{eventual::Eventual, fault::Fault};
 
@@ -55,4 +61,54 @@ pub async fn every<T: Clone + 'static>(
         .iter()
         .map(|work| work.outcome().cloned().unwrap_or(Err(Fault::INTERNAL)))
         .collect()
+}
+
+pub async fn settled<F: Future>(works: impl IntoIterator<Item = F>) -> Vec<F::Output> {
+    let mut running: LastFirst<_> = works
+        .into_iter()
+        .map(|work| Box::pin(maybe_done(work)))
+        .collect();
+    poll_fn(|context| {
+        let pending = running
+            .iter_mut()
+            .filter_map(|work| work.as_mut().poll(context).is_pending().then_some(()))
+            .count();
+        match pending {
+            0 => Poll::Ready(()),
+            _ => Poll::Pending,
+        }
+    })
+    .await;
+    running
+        .iter_mut()
+        .filter_map(|work| work.as_mut().take_output())
+        .collect()
+}
+
+pub async fn gathered<T, F>(works: impl IntoIterator<Item = F>) -> Result<Vec<T>, Fault>
+where
+    F: Future<Output = Result<T, Fault>>,
+{
+    let mut running: LastFirst<_> = works
+        .into_iter()
+        .map(|work| Box::pin(try_maybe_done(work)))
+        .collect();
+    poll_fn(|context| {
+        let pending = running.iter_mut().try_fold(0, |pending, work| {
+            match TryMaybeDone::poll(work.as_mut(), context) {
+                Poll::Pending => Ok(pending + 1),
+                Poll::Ready(outcome) => outcome.map(|()| pending),
+            }
+        });
+        match pending {
+            Ok(0) => Poll::Ready(Ok(())),
+            Ok(_) => Poll::Pending,
+            Err(fault) => Poll::Ready(Err(fault)),
+        }
+    })
+    .await?;
+    Ok(running
+        .iter_mut()
+        .filter_map(|work| work.as_mut().take_output())
+        .collect())
 }

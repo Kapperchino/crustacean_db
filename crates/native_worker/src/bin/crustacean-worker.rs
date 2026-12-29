@@ -1,11 +1,11 @@
 use std::{env, process, rc::Rc, thread, time::Duration};
 
 use crustacean_core::address::Contact;
-use crustacean_event_log::{
-    format::Format,
-    log::{EventLog, Settings},
+use crustacean_event_log::log::{EventLog, Settings};
+use crustacean_launch::{
+    settings::{Step, Topic},
+    stop::Stop,
 };
-use crustacean_launch::stop::Stop;
 use crustacean_native_files::disk::Disk;
 use crustacean_native_network::{rules::USUAL, station::Native};
 use crustacean_native_worker::{
@@ -19,10 +19,19 @@ use crustacean_runtime::{event::Severity, fault::Fault};
 use crustacean_transport::station::Role;
 
 const USAGE: &str = "crustacean-worker -p <address> -C <cluster file> -d <data folder> \
-                     -L <log folder> -c <class> [--locality-<key> <value>]";
+                     -L <log folder> -c <class> \
+                     [--elsewhere <classes of other processes>] [--locality-<key> <value>]";
 const FAILURE: i32 = 1;
 
+fn remark(steps: &[Step]) {
+    steps.iter().for_each(|step| match step.topic {
+        Topic::Complain => eprint!("{}", step.value),
+        _ => print!("{}", step.value),
+    });
+}
+
 fn work(order: Order) -> std::io::Result<Result<Reboot, Fault>> {
+    remark(&order.remarks);
     let folder = DataFolder::prepared(order.data_folder.clone())?;
     let log = Rc::new(EventLog::open(Settings {
         directory: order.log_folder.clone(),
@@ -30,7 +39,7 @@ fn work(order: Order) -> std::io::Result<Result<Reboot, Fault>> {
         address: Some(order.address),
         identifier: None,
         group: order.log_group.clone(),
-        format: Format::Xml,
+        format: order.format,
         least_severity: Severity::Info,
         roll_bytes: order.log_size as usize,
         most_bytes: order.log_total,

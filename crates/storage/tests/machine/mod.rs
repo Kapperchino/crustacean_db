@@ -24,6 +24,8 @@ use crustacean_storage::{
 use futures::future::LocalBoxFuture;
 
 const WORKERS: usize = 4;
+const LONGEST_STEP: u64 = 2000;
+const PRIORITY: Priority = Priority::DEFAULT_DELAY;
 
 pub fn for_each_seed(seeds: RangeInclusive<u64>, check: impl Fn(u64) + Sync) {
     let remaining = Mutex::new(seeds);
@@ -120,13 +122,24 @@ struct Contents {
 
 type Finish = Box<dyn FnOnce(&Machine)>;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq)]
 pub enum Disk {
     Working,
     Broken,
+    Full,
+    Unsyncable,
+    Deceitful,
+    Stalled { seconds: f64 },
+}
+
+struct Alarm {
+    due: f64,
+    finish: Finish,
 }
 
 struct State {
+    now: f64,
+    alarms: Vec<Alarm>,
     files: BTreeMap<String, Rc<RefCell<Contents>>>,
     waiting: Vec<Finish>,
     tasks: Vec<TaskId>,
@@ -146,6 +159,8 @@ impl Machine {
         Self {
             dice,
             state: Rc::new(RefCell::new(State {
+                now: 0.0,
+                alarms: Vec::new(),
                 files: BTreeMap::new(),
                 waiting: Vec::new(),
                 tasks: Vec::new(),
@@ -156,7 +171,25 @@ impl Machine {
         }
     }
 
+    fn advance(&self) {
+        let elapsed = self.dice.below(LONGEST_STEP) as f64 * 1e-6;
+        let mut state = self.state.borrow_mut();
+        let next = state.alarms.iter().map(|alarm| alarm.due).reduce(f64::min);
+        state.now = match (state.waiting.is_empty(), next) {
+            (true, Some(due)) => due.max(state.now),
+            _ => state.now + elapsed,
+        };
+        let now = state.now;
+        let due: Vec<_> = state
+            .alarms
+            .extract_if(.., |alarm| alarm.due <= now)
+            .map(|alarm| alarm.finish)
+            .collect();
+        state.waiting.extend(due);
+    }
+
     pub fn step(&self) -> bool {
+        self.advance();
         let finish = {
             let mut state = self.state.borrow_mut();
             let count = state.waiting.len() as u64;
@@ -188,8 +221,12 @@ impl Machine {
         self.spawn(work);
     }
 
-    pub fn break_disk(&self) {
-        self.state.borrow_mut().disk = Disk::Broken;
+    pub fn turn(&self, disk: Disk) {
+        self.state.borrow_mut().disk = disk;
+    }
+
+    fn disk(&self) -> Disk {
+        self.state.borrow().disk
     }
 
     pub fn errors(&self) -> Vec<Event> {
@@ -204,6 +241,7 @@ impl Machine {
         let (tasks, files) = {
             let mut state = self.state.borrow_mut();
             state.waiting.clear();
+            state.alarms.clear();
             (
                 std::mem::take(&mut state.tasks),
                 std::mem::take(&mut state.files),
@@ -332,21 +370,22 @@ impl File for MemoryFile {
     }
 
     fn write(&self, offset: i64, pages: PageRun) -> Operation<()> {
-        assert!(
-            self.machine.state.borrow().disk == Disk::Working,
-            "the disk takes writes"
-        );
-        self.change(
-            pages
-                .as_slice()
-                .iter()
-                .enumerate()
-                .map(|(index, contents)| Change::Write {
-                    page: page_index(offset) + index,
-                    contents: Box::new(contents.clone()),
-                })
-                .collect(),
-        )
+        let changes = pages
+            .as_slice()
+            .iter()
+            .enumerate()
+            .map(|(index, contents)| Change::Write {
+                page: page_index(offset) + index,
+                contents: Box::new(contents.clone()),
+            })
+            .collect();
+        match self.machine.disk() {
+            Disk::Broken => panic!("the disk takes writes"),
+            Disk::Full => self.machine.later(|_| Err(Fault::IO)),
+            Disk::Working | Disk::Unsyncable | Disk::Deceitful | Disk::Stalled { .. } => {
+                self.change(changes)
+            }
+        }
     }
 
     fn zero(&self, offset: i64, length: i64) -> Operation<()> {
@@ -367,6 +406,28 @@ impl File for MemoryFile {
     }
 
     fn sync(&self) -> Operation<()> {
+        match self.machine.disk() {
+            Disk::Working | Disk::Broken | Disk::Full => self.settle_changes(),
+            Disk::Unsyncable => self.machine.later(|_| Err(Fault::IO)),
+            Disk::Deceitful if self.is_named() => self.machine.later(|_| Ok(())),
+            Disk::Deceitful => self.settle_changes(),
+            Disk::Stalled { seconds } => {
+                let (stalled, settled) = (self.machine.pause(seconds, PRIORITY), self.clone());
+                Box::pin(async move {
+                    stalled.await?;
+                    settled.settle_changes().await
+                })
+            }
+        }
+    }
+}
+
+impl MemoryFile {
+    fn is_named(&self) -> bool {
+        self.contents.borrow().naming == Naming::Named
+    }
+
+    fn settle_changes(&self) -> Operation<()> {
         let contents = self.contents.clone();
         let covered: Vec<u64> = contents
             .borrow()
@@ -417,8 +478,16 @@ impl Host for Machine {
 
     fn set_priority(&self, _priority: Priority) {}
 
-    fn pause(&self, _seconds: f64, _priority: Priority) -> Operation<()> {
-        self.later(|_| Ok(()))
+    fn pause(&self, seconds: f64, _priority: Priority) -> Operation<()> {
+        let promise = Promise::default();
+        let promised = promise.promised();
+        let mut state = self.state.borrow_mut();
+        let due = state.now + seconds;
+        state.alarms.push(Alarm {
+            due,
+            finish: Box::new(move |_| promise.settle(Ok(()))),
+        });
+        Box::pin(promised)
     }
 
     fn pause_about(&self, seconds: f64, priority: Priority) -> Operation<()> {
@@ -440,7 +509,7 @@ impl Host for Machine {
     }
 
     fn now(&self) -> f64 {
-        0.0
+        self.state.borrow().now
     }
 
     fn misbehaves(&self, _site: Site, odds: Odds) -> bool {

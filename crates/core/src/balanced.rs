@@ -308,10 +308,18 @@ impl<V> Balanced<V> {
     }
 
     pub fn last_until(&self, key: &Bytes) -> Option<Entry<'_, V>> {
+        self.last_where(|known| known <= key)
+    }
+
+    pub fn last_before(&self, key: &Bytes) -> Option<Entry<'_, V>> {
+        self.last_where(|known| known < key)
+    }
+
+    fn last_where(&self, is_low: impl Fn(&Bytes) -> bool) -> Option<Entry<'_, V>> {
         let mut found = None;
         let mut branch = &self.0;
         while let Some(node) = branch {
-            branch = match node.key <= *key {
+            branch = match is_low(&node.key) {
                 true => {
                     found = Some(Entry {
                         key: &node.key,

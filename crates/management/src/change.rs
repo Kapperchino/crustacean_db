@@ -14,13 +14,10 @@ use crustacean_runtime::{
     eventual::Eventual,
     fault::Fault,
     host::{Host, Operation},
+    last_first::gathered,
     priority::Priority,
 };
-use futures::{
-    FutureExt,
-    future::{Fuse, try_join_all},
-    select_biased,
-};
+use futures::{FutureExt, future::Fuse, select_biased};
 
 use crate::{
     automatic::Plan,
@@ -316,7 +313,7 @@ async fn check_replicas(
     let counts: Vec<_> = active
         .map(|region| transaction.property(&replicas_key(&region.datacenter)))
         .collect();
-    let counts = deadline.allow(try_join_all(counts)).await?;
+    let counts = deadline.allow(gathered(counts)).await?;
     counts
         .iter()
         .all(Option::is_some)

@@ -241,7 +241,7 @@ fn urgency(flags: u32) -> Urgency {
     }
 }
 
-fn tag(text: &Bytes) -> Tag {
+pub fn tag(text: &Bytes) -> Tag {
     let mut hasher = DefaultHasher::new();
     text.hash(&mut hasher);
     Tag::new(text.clone(), hasher.finish())

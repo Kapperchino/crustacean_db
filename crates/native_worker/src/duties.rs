@@ -28,7 +28,7 @@ use crate::{
     doors::Doors,
     grv_proxy::NativeGrvProxy,
     household::{Household, Reboot},
-    information,
+    information, ratekeeper,
     resolver::NativeResolver,
     sequencer::NativeSequencer,
 };
@@ -175,6 +175,7 @@ impl Doors {
         let recruiting = self.clone();
         let crowning = self.clone();
         let selling = self.clone();
+        let keeping = self.clone();
         WorkerInterface {
             client: ClientWorkerInterface {
                 reboot: self.hear(Priority::READ_SOCKET, move |request| {
@@ -198,7 +199,9 @@ impl Doors {
             }),
             data_distributor: self
                 .turn_away::<InitializeDataDistributorRequest>(Role::DataDistributor),
-            ratekeeper: self.turn_away::<InitializeRatekeeperRequest>(Role::Ratekeeper),
+            ratekeeper: self.attend(Priority::WORKER, move |asked| {
+                ratekeeper::recruit(&keeping, asked)
+            }),
             blob_manager: self.turn_away::<InitializeBlobManagerRequest>(Role::BlobManager),
             blob_worker: self.turn_away::<InitializeBlobWorkerRequest>(Role::BlobWorker),
             consistency_scan: self

@@ -1,23 +1,23 @@
 use std::{
-    cell::RefCell,
     future::Future,
     pin::Pin,
-    rc::Rc,
-    task::{Context, Poll, Waker},
+    task::{Context, Poll},
 };
 
-use crate::{assertion::asserting, fault::Fault, host::Host, tasks::unless_doomed};
+use futures::FutureExt;
+
+use crate::{
+    assertion::asserting,
+    eventual::{Eventual, Listen, Settler},
+    fault::Fault,
+    host::Host,
+};
 
 type Outcome<T> = Result<T, Fault>;
 
-enum Slot<T> {
-    Waiting(Vec<Waker>),
-    Settled(Outcome<T>),
-}
+pub struct Promise<T>(Settler<T>);
 
-pub struct Promise<T>(Rc<RefCell<Slot<T>>>);
-
-pub struct Promised<T>(Rc<RefCell<Slot<T>>>);
+pub struct Promised<T>(Listen<T>);
 
 impl<T> Clone for Promise<T> {
     fn clone(&self) -> Self {
@@ -27,41 +27,27 @@ impl<T> Clone for Promise<T> {
 
 impl<T> Clone for Promised<T> {
     fn clone(&self) -> Self {
-        Self(self.0.clone())
+        Self(self.0.anew())
     }
 }
 
 impl<T> Default for Promise<T> {
     fn default() -> Self {
-        Self(Rc::new(RefCell::new(Slot::Waiting(Vec::new()))))
+        Self(Settler::default())
     }
 }
 
 impl<T> Promise<T> {
     pub fn promised(&self) -> Promised<T> {
-        Promised(self.0.clone())
+        Promised(Listen::to(self.0.eventual()))
     }
 
     pub fn settle(&self, outcome: Outcome<T>) {
-        self.waiters(outcome)
-            .into_iter()
-            .rev()
-            .for_each(Waker::wake);
+        self.0.settle(outcome);
     }
 
     pub fn is_settled(&self) -> bool {
-        matches!(*self.0.borrow(), Slot::Settled(_))
-    }
-
-    fn waiters(&self, outcome: Outcome<T>) -> Vec<Waker> {
-        let mut slot = self.0.borrow_mut();
-        let waiters = match &mut *slot {
-            Slot::Waiting(waiters) => Some(std::mem::take(waiters)),
-            Slot::Settled(_) => None,
-        };
-        waiters
-            .inspect(|_| *slot = Slot::Settled(outcome))
-            .unwrap_or_default()
+        self.0.is_settled()
     }
 }
 
@@ -71,16 +57,13 @@ impl<T> Promised<T> {
     }
 
     pub fn settled(outcome: Outcome<T>) -> Self {
-        Self(Rc::new(RefCell::new(Slot::Settled(outcome))))
+        Self(Listen::to(Eventual::settled(outcome)))
     }
 }
 
 impl<T: Clone> Promised<T> {
     pub fn outcome(&self) -> Option<Outcome<T>> {
-        match &*self.0.borrow() {
-            Slot::Waiting(_) => None,
-            Slot::Settled(outcome) => Some(outcome.clone()),
-        }
+        self.0.outcome().cloned()
     }
 }
 
@@ -99,15 +82,7 @@ impl<T: Clone + 'static> Promised<T> {
 impl<T: Clone> Future for Promised<T> {
     type Output = Outcome<T>;
 
-    fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Self::Output> {
-        unless_doomed(|| match &mut *self.0.borrow_mut() {
-            Slot::Settled(outcome) => Poll::Ready(outcome.clone()),
-            Slot::Waiting(waiters) => {
-                let waker = context.waker();
-                waiters.retain(|waiter| !waiter.will_wake(waker));
-                waiters.push(waker.clone());
-                Poll::Pending
-            }
-        })
+    fn poll(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Self::Output> {
+        self.0.poll_unpin(context)
     }
 }

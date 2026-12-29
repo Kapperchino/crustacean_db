@@ -8,9 +8,10 @@ use crustacean_core::{
 use crustacean_runtime::{
     fault::Fault,
     host::{Host, Operation},
+    last_first::gathered,
     priority::Priority,
 };
-use futures::future::{pending, try_join_all, try_join4};
+use futures::future::{pending, try_join4};
 
 use crate::{office::Reply, refusal::Refusal};
 
@@ -252,7 +253,7 @@ impl<Y: Yard> Muster<Y> {
         let replies: Vec<Operation<()>> = members
             .map(|member| self.yard.initialise(crew, member))
             .collect();
-        try_join_all(replies).await?;
+        gathered(replies).await?;
         self.yard.install(crew)
     }
 

@@ -194,17 +194,20 @@ CrustaceanOperation* crustacean_storage_rounds_forget(CrustaceanStorageRounds* r
 }
 void crustacean_storage_rounds_write_moved(CrustaceanStorageRounds* rounds, int64_t after, int64_t until) {
 	StorageServer* data = rounds->data;
-	for (const auto& [_, shard] : data->moveInShards) {
-		for (const auto& update : shard->updates->getUpdatesQueue()) {
-			if (after < update.version && update.version <= until) {
-				TraceEvent(SevDebug, "MoveInUpdatesPersist", shard->id())
-				    .detail("MoveInShard", shard->toString())
-				    .detail("Version", update.version)
-				    .detail("Mutations", update.mutations.size());
-				data->storage.writeKeyValue(
-				    KeyValueRef(persistUpdatesKey(shard->id(), update.version),
-				                BinaryWriter::toValue<VerUpdateRef>(update, IncludeVersion())));
-			}
+	std::vector<CrustaceanRecentUpdate> recent;
+	crustacean_moves_recent(data->moveInShards.moves,
+	                        { &recent, [](void* recent, CrustaceanRecentUpdate update) {
+		                         static_cast<std::vector<CrustaceanRecentUpdate>*>(recent)->push_back(update);
+	                         } });
+	for (const auto& [moving, update] : recent) {
+		if (after < update->version && update->version <= until) {
+			const MoveInShardMetaData meta = metaOf(moving);
+			TraceEvent(SevDebug, "MoveInUpdatesPersist", meta.id)
+			    .detail("MoveInShard", meta.toString())
+			    .detail("Version", update->version)
+			    .detail("Mutations", update->mutations.size());
+			data->storage.writeKeyValue(KeyValueRef(persistUpdatesKey(meta.id, update->version),
+			                                        BinaryWriter::toValue<VerUpdateRef>(*update, IncludeVersion())));
 		}
 	}
 }

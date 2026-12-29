@@ -5,16 +5,12 @@ use crustacean_core::{
     error::ErrorCode,
     key::{KeyRange, successor},
     range_map::RangeMap,
+    tiling::{Tile, Tiling},
     version::Version,
 };
 use crustacean_runtime::fault::Fault;
 
-use crate::{
-    evaluation::MergeProgress,
-    lineage::GranuleId,
-    territory::USER_KEYS_END,
-    tiling::{Tile, Tiling},
-};
+use crate::{evaluation::MergeProgress, lineage::GranuleId, territory::USER_KEYS_END};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Identity {

@@ -10,10 +10,9 @@ use crustacean_blob::{
     recovery::Reconciliation,
     splitting::{Heat, Occasion, thin_out, threshold},
     territory::{Change, Listing, Standing, Territory},
-    tiling::Tiling,
     workforce::{Coin, Failure, Refusal, WorkerId, Workforce},
 };
-use crustacean_core::{key::KeyRange, version::Version};
+use crustacean_core::{key::KeyRange, tiling::Tiling, version::Version};
 
 use crate::granule::Dice;
 

@@ -1,6 +1,7 @@
 use std::str::FromStr;
 
 use crustacean_grv_proxy::proxy::TagThrottling;
+use crustacean_ratekeeper::backlog::Buffer;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Knob {
@@ -25,6 +26,12 @@ pub struct Tuning {
     pub longest_version_step: i64,
     pub least_shard: i64,
     pub tag_throttling: TagThrottling,
+    pub least_space: i64,
+    pub least_space_ratio: f64,
+    pub storage_queue: Buffer,
+    pub log_queue: Buffer,
+    pub batch_storage_queue: Buffer,
+    pub batch_log_queue: Buffer,
 }
 
 impl Default for Tuning {
@@ -39,6 +46,24 @@ impl Default for Tuning {
             longest_version_step: 5_000_000,
             least_shard: 10_000_000,
             tag_throttling: TagThrottling::ByProxy,
+            least_space: 100_000_000,
+            least_space_ratio: 0.05,
+            storage_queue: Buffer {
+                target: 1_000_000_000,
+                spring: 100_000_000,
+            },
+            log_queue: Buffer {
+                target: 2_400_000_000,
+                spring: 400_000_000,
+            },
+            batch_storage_queue: Buffer {
+                target: 750_000_000,
+                spring: 100_000_000,
+            },
+            batch_log_queue: Buffer {
+                target: 1_400_000_000,
+                spring: 300_000_000,
+            },
         }
     }
 }
@@ -94,6 +119,70 @@ impl Tuning {
             }),
             "min_shard_bytes" => read(value).map(|least_shard| Self {
                 least_shard,
+                ..self
+            }),
+            "min_available_space" => read(value).map(|least_space| Self {
+                least_space,
+                ..self
+            }),
+            "min_available_space_ratio" => read(value).map(|least_space_ratio| Self {
+                least_space_ratio,
+                ..self
+            }),
+            "target_bytes_per_storage_server" => read(value).map(|target| Self {
+                storage_queue: Buffer {
+                    target,
+                    ..self.storage_queue
+                },
+                ..self
+            }),
+            "spring_bytes_storage_server" => read(value).map(|spring| Self {
+                storage_queue: Buffer {
+                    spring,
+                    ..self.storage_queue
+                },
+                ..self
+            }),
+            "target_bytes_per_tlog" => read(value).map(|target| Self {
+                log_queue: Buffer {
+                    target,
+                    ..self.log_queue
+                },
+                ..self
+            }),
+            "spring_bytes_tlog" => read(value).map(|spring| Self {
+                log_queue: Buffer {
+                    spring,
+                    ..self.log_queue
+                },
+                ..self
+            }),
+            "target_bytes_per_storage_server_batch" => read(value).map(|target| Self {
+                batch_storage_queue: Buffer {
+                    target,
+                    ..self.batch_storage_queue
+                },
+                ..self
+            }),
+            "spring_bytes_storage_server_batch" => read(value).map(|spring| Self {
+                batch_storage_queue: Buffer {
+                    spring,
+                    ..self.batch_storage_queue
+                },
+                ..self
+            }),
+            "target_bytes_per_tlog_batch" => read(value).map(|target| Self {
+                batch_log_queue: Buffer {
+                    target,
+                    ..self.batch_log_queue
+                },
+                ..self
+            }),
+            "spring_bytes_tlog_batch" => read(value).map(|spring| Self {
+                batch_log_queue: Buffer {
+                    spring,
+                    ..self.batch_log_queue
+                },
                 ..self
             }),
             "global_tag_throttling" | "enforce_tag_throttling_on_proxies" => enforcement(value)

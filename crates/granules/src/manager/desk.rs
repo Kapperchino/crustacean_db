@@ -14,9 +14,10 @@ use crustacean_blob::{
     evaluation::{ALL_KEYS_END, Activity},
     lineage::GranuleId,
     manager::Manager,
-    tiling::Tiling,
 };
-use crustacean_core::{address::Address, chained::ChainedMap, error::ErrorCode, key::KeyRange};
+use crustacean_core::{
+    address::Address, chained::ChainedMap, error::ErrorCode, key::KeyRange, tiling::Tiling,
+};
 use crustacean_management::feed;
 use crustacean_runtime::{
     crew::Crew,

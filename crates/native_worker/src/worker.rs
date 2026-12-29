@@ -130,6 +130,13 @@ impl Worker {
                 .detail(c"MachineID", id.to_string());
             host.report(invented);
         }
+        order.ignored.iter().for_each(|step| {
+            let ignored = Event::new(Severity::Alarm, c"OptionIgnored")
+                .unnamed()
+                .detail(c"Option", format!("{:?}", step.topic))
+                .detail(c"Value", step.value.clone());
+            host.report(ignored);
+        });
         order.tuned.ignored.iter().for_each(|knob| {
             let ignored = Event::new(Severity::Alarm, c"KnobIgnored")
                 .unnamed()
@@ -165,6 +172,7 @@ impl Worker {
             folder,
             cluster_file: order.cluster_file,
             class: order.class,
+            company: order.company.clone(),
             locality: LocalityData {
                 entries: places.clone(),
             },
@@ -177,6 +185,7 @@ impl Worker {
             worker: OnceCell::new(),
             tuning: order.tuned.tuning,
             busyness: Rc::default(),
+            ratekeeper: Watched::new(None),
         });
         let doors = Doors(household.clone());
         let worker = doors.open();

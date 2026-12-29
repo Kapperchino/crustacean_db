@@ -4,9 +4,9 @@ use crustacean_core::{tag::Tag, version::Version};
 use crustacean_runtime::{
     fault::Fault,
     host::{Host, Odds, Setting, Site},
+    last_first::gathered,
     priority::Priority,
 };
-use futures::future::try_join_all;
 
 use crate::{
     child::Child,
@@ -100,7 +100,7 @@ impl<H: Host> Upkeep<H> {
                 })
                 .map(|pop| Child::spawn(pop.request()))
                 .collect();
-            try_join_all(pops).await?;
+            gathered(pops).await?;
         }
         Ok(())
     }

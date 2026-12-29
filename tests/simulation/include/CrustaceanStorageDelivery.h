@@ -150,57 +150,84 @@ void StorageServer::addMutation(Version version,
 	}
 }
 
-void AddingShard::addMutation(Version version,
-                              bool fromFetch,
-                              MutationRef const& mutation,
-                              MutationRefAndCipherKeys const& encryptedMutation) {
-	const CrustaceanDelivery delivery = accept({ 1, uint32_t(phase), fetchVersion }, mutation, fromFetch, version);
+static void deliverToArrival(StorageServer* data,
+                             ShardInfo const& shard,
+                             Version version,
+                             bool fromFetch,
+                             MutationRef const& mutation,
+                             MutationRefAndCipherKeys const& encryptedMutation) {
+	const CrustaceanDelivery delivery =
+	    accept({ 1, uint32_t(shard.phase), shard.fetched }, mutation, fromFetch, version);
 	if (delivery != CrustaceanDelivery::Skip) {
-		server->counters.logicalBytesMoveInOverhead += mutation.expectedSize();
-		checkExtent(keys, mutation);
+		data->counters.logicalBytesMoveInOverhead += mutation.expectedSize();
+		checkExtent(shard.keys, mutation);
 	}
 	if (delivery == CrustaceanDelivery::Save) {
-		if (updates.empty() || version > updates.back().version) {
-			VerUpdateRef update;
-			update.version = version;
-			update.isPrivateData = false;
-			updates.push_back(update);
-		}
-		ASSERT(version == updates.back().version);
-		updates.back().mutations.push_back_deep(updates.back().arena(), mutation);
+		const CrustaceanOutcome withheld = crustacean_arrival_withhold(shard.arrival, version);
+		demand(withheld);
+		auto* update = reinterpret_cast<Standalone<VerUpdateRef>*>(withheld.value);
+		update->mutations.push_back_deep(update->arena(), mutation);
 	} else if (delivery == CrustaceanDelivery::Apply) {
-		server->addMutation(version, fromFetch, mutation, encryptedMutation, keys, server->updateEagerReads);
+		data->addMutation(version, fromFetch, mutation, encryptedMutation, shard.keys, data->updateEagerReads);
 	}
 }
 
-void MoveInShard::addMutation(Version version,
-                              bool fromFetch,
-                              MutationRef const& mutation,
-                              MutationRefAndCipherKeys const& encryptedMutation) {
-	DEBUG_MUTATION("MoveInShardAddMutation", version, mutation, this->id());
-	server->counters.logicalBytesMoveInOverhead += mutation.expectedSize();
-	const KeyRangeRef range = this->getAffectedRange(mutation);
+static KeyRange affectedByMove(const CrustaceanMoving* moving, MutationRef const& mutation) {
+	KeyRange affected;
+	const bool clears = mutation.type == MutationRef::ClearRange;
+	if (clears || isSingleKeyMutation((MutationRef::Type)mutation.type)) {
+		demand(crustacean_moving_affected(
+		    moving,
+		    clears,
+		    toCrustacean(mutation.param1),
+		    toCrustacean(mutation.param2),
+		    { &affected, [](void* affected, CrustaceanSpan range) {
+			     *static_cast<KeyRange*>(affected) = KeyRangeRef(toRef(range.begin), toRef(range.end));
+		     } }));
+	}
+	return affected;
+}
+
+static void deliverToMove(StorageServer* data,
+                          ShardInfo const& shard,
+                          Version version,
+                          bool fromFetch,
+                          MutationRef const& mutation,
+                          MutationRefAndCipherKeys const& encryptedMutation) {
+	DEBUG_MUTATION("MoveInShardAddMutation", version, mutation, shard.movedBy);
+	data->counters.logicalBytesMoveInOverhead += mutation.expectedSize();
+	const CrustaceanMoving* moving = crustacean_move_state(shard.moving);
+	const KeyRange range = affectedByMove(moving, mutation);
 	checkExtent(range, mutation);
-	const CrustaceanDelivery delivery = accept({ 2, uint32_t(getPhase()), 0 }, mutation, fromFetch, version);
+	const CrustaceanDelivery delivery = accept({ 2, uint32_t(shard.movePhase), 0 }, mutation, fromFetch, version);
 	if (delivery == CrustaceanDelivery::Apply) {
-		server->addMutation(version, fromFetch, mutation, encryptedMutation, range, server->updateEagerReads);
+		data->addMutation(version, fromFetch, mutation, encryptedMutation, range, data->updateEagerReads);
 	} else if (delivery != CrustaceanDelivery::Discard) {
-		updates->addMutation(
-		    version, fromFetch, mutation, encryptedMutation, delivery == CrustaceanDelivery::Defer);
+		if (CrustaceanUpdate* last = crustacean_moving_admit(moving, version)) {
+			last->mutations.push_back_deep(last->arena(), mutation);
+			crustacean_moving_grow(moving, sizeof(MutationRef) + mutation.expectedSize());
+			TraceEvent(SevDebug, "MoveInUpdatesAddMutation", shard.movedBy)
+			    .detail("Version", version)
+			    .detail("Mutation", mutation);
+			if (delivery == CrustaceanDelivery::Defer) {
+				crustacean_moving_spill(moving, SERVER_KNOBS->FETCH_SHARD_BUFFER_BYTE_LIMIT, data->durableVersion.get());
+			}
+		}
 	}
 }
 
-void ShardInfo::addMutation(Version version,
+void ShardInfo::addMutation(StorageServer* data,
+                            Version version,
                             bool fromFetch,
                             MutationRef const& mutation,
                             MutationRefAndCipherKeys const& encryptedMutation) {
 	ASSERT(keys.contains(mutation.param1));
-	if (adding) {
-		adding->addMutation(version, fromFetch, mutation, encryptedMutation);
-	} else if (moveInShard) {
-		moveInShard->addMutation(version, fromFetch, mutation, encryptedMutation);
-	} else if (readWrite) {
-		readWrite->addMutation(version, fromFetch, mutation, encryptedMutation, keys, readWrite->updateEagerReads);
+	if (isArriving()) {
+		deliverToArrival(data, *this, version, fromFetch, mutation, encryptedMutation);
+	} else if (isMovingIn()) {
+		deliverToMove(data, *this, version, fromFetch, mutation, encryptedMutation);
+	} else if (isReadable()) {
+		data->addMutation(version, fromFetch, mutation, encryptedMutation, keys, data->updateEagerReads);
 	} else {
 		if (mutation.type != MutationRef::ClearRange) {
 			TraceEvent(SevError, "DeliveredToNotAssigned").detail("Version", version).detail("Mutation", mutation);

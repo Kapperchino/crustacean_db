@@ -1,6 +1,6 @@
 use bytes::Bytes;
 use crustacean_backup::database::{Privilege, Row, Transaction};
-use crustacean_core::{error::ErrorCode, key::KeyRange};
+use crustacean_core::{chained::ChainedSet, error::ErrorCode, key::KeyRange};
 use crustacean_management::{
     exclusion::{
         COMMANDED, Exclusion, LOCALITY, Order, STORED, Subject, Verdict as Sentence, exclude,
@@ -240,7 +240,10 @@ fn pardon(
 fn order(departure: Departure, kind: Kind, verdict: Sentence) -> Order {
     let subject = match kind {
         Kind::Servers => Subject::Servers(departure.servers),
-        Kind::Localities => Subject::Localities(departure.localities.into_iter().collect()),
+        Kind::Localities => {
+            let scattered: ChainedSet<Bytes> = departure.localities.into_iter().collect();
+            Subject::Localities(scattered.keys().cloned().collect())
+        }
     };
     Order { subject, verdict }
 }

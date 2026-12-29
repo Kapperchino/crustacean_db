@@ -9,6 +9,7 @@ use crustacean_runtime::{
     event::{Event, Severity},
     fault::Fault,
     host::Host,
+    last_first::gathered,
     priority::Priority,
 };
 use futures::future::try_join_all;
@@ -93,7 +94,7 @@ pub async fn delete_checkpoints<M: Mover>(
                 .detail(c"Checkpoints", describe(&checkpoints)),
         );
         let keys = checkpoints.iter().map(|id| owned_by(CHECKPOINTS, *id));
-        let values = try_join_all(keys.map(|key| transaction.get(&key))).await?;
+        let values = gathered(keys.map(|key| transaction.get(&key))).await?;
         values.into_iter().try_for_each(|value| match value {
             None => {
                 let event = Event::new(Severity::Alarm, c"CheckpointNotFound");

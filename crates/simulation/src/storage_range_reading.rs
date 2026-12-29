@@ -1,20 +1,21 @@
-use std::ptr::NonNull;
+use std::{convert::Infallible, ptr::NonNull, rc::Weak};
 
+use bytes::Bytes;
 use crustacean_core::key::KeyRange;
 use crustacean_exported::exported;
-use crustacean_runtime::{fault::Fault, host::Operation};
+use crustacean_runtime::{eventual::Eventual, fault::Fault, host::Operation};
 use crustacean_storage_server::{
     range_reading::{
         Coverage, Extent, GranuleReading, Method, RangeReading, read_granules, read_range,
     },
     slow_fetch::{SlowFetch, warn_of_slow_fetch},
 };
-use futures::TryFutureExt;
 
 use crate::{
     flow::{Outcome, RawCompletion, RawOperation, finished},
     host::FlowHost,
-    memory::{Span, flagged},
+    memory::flagged,
+    storage_acquisition::FlowArriving,
 };
 
 #[repr(C)]
@@ -25,17 +26,6 @@ pub struct RawReading {
 #[repr(C)]
 pub struct RawGranules {
     _opaque: [u8; 0],
-}
-
-#[repr(C)]
-pub struct RawShard {
-    _opaque: [u8; 0],
-}
-
-#[repr(C)]
-struct RawSlowFetch {
-    phase: i32,
-    range: Span,
 }
 
 unsafe extern "C-unwind" {
@@ -65,7 +55,7 @@ unsafe extern "C-unwind" {
     ) -> Outcome;
     fn crustacean_granule_reading_finish(source: *mut RawGranules);
     fn crustacean_granule_reading_fail(source: *mut RawGranules, fault: Outcome);
-    fn crustacean_slow_fetch_describe(shard: *mut RawShard) -> RawSlowFetch;
+
     fn crustacean_slow_fetch_too_long() -> f64;
 }
 
@@ -150,14 +140,8 @@ impl GranuleReading for FlowGranules {
 }
 
 struct FlowSlowFetch {
-    shard: NonNull<RawShard>,
+    landing: Weak<FlowArriving>,
     host: FlowHost,
-}
-
-impl FlowSlowFetch {
-    fn described(&self) -> RawSlowFetch {
-        unsafe { crustacean_slow_fetch_describe(self.shard.as_ptr()) }
-    }
 }
 
 impl SlowFetch for FlowSlowFetch {
@@ -170,11 +154,21 @@ impl SlowFetch for FlowSlowFetch {
         unsafe { crustacean_slow_fetch_too_long() }
     }
     fn phase(&self) -> i32 {
-        self.described().phase
+        let landing = self.landing.upgrade();
+        landing.map_or(0, |landing| landing.phase() as i32)
     }
     fn range(&self) -> KeyRange {
-        unsafe { self.described().range.to_range() }
+        let landing = self.landing.upgrade();
+        landing.map_or_else(
+            || KeyRange::until_key(Bytes::new()),
+            |landing| landing.range().clone(),
+        )
     }
+}
+
+pub fn warn_about(landing: Weak<FlowArriving>) -> Eventual<Infallible> {
+    let host = FlowHost { id: [0; 2] };
+    Eventual::launch(warn_of_slow_fetch(FlowSlowFetch { landing, host }))
 }
 
 #[exported]
@@ -191,14 +185,4 @@ pub extern "C-unwind" fn crustacean_granule_reading_run(
     completion: RawCompletion,
 ) -> u64 {
     completion.run::<()>(read_granules(FlowGranules(source)))
-}
-
-#[exported]
-pub extern "C-unwind" fn crustacean_slow_fetch_run(
-    shard: NonNull<RawShard>,
-    completion: RawCompletion,
-) -> u64 {
-    let host = FlowHost { id: [0; 2] };
-    let warning = warn_of_slow_fetch(FlowSlowFetch { shard, host });
-    completion.run::<()>(warning.map_ok(|never| match never {}))
 }

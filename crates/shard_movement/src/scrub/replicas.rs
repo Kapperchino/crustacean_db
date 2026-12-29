@@ -6,8 +6,8 @@ use crustacean_runtime::{
     event::{Event, Severity},
     fault::Fault,
     host::Host,
+    last_first::gathered,
 };
-use futures::future::try_join_all;
 
 use crate::{
     database::{Blank, Database},
@@ -328,7 +328,7 @@ impl<O: Office> ReplicaSurvey<O> {
     async fn engines(&self, servers: &[O::Server]) -> Result<Vec<Engine>, Fault> {
         let office = &self.0.office;
         let answers = servers.iter().map(|server| office.engine(server));
-        let answers = match try_join_all(answers.collect::<Vec<_>>()).await {
+        let answers = match gathered(answers).await {
             Err(fault) if !is_cancelled(fault) => {
                 let failed = Event::info(c"AuditStorageErrorGetStorageType").unnamed();
                 office.report(failed.because(fault));

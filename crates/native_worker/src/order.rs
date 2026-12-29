@@ -2,6 +2,7 @@ use std::{fs, path::PathBuf};
 
 use bytes::Bytes;
 use crustacean_core::address::Address;
+use crustacean_event_log::format::Format;
 use crustacean_launch::{
     settings::{Environment, Settings, Step, Topic},
     stop::Stop,
@@ -12,6 +13,7 @@ use crustacean_wire::{interface::common::LocalityEntry, uid::Uid};
 use crate::{
     class::Class,
     machine::MachineId,
+    suitability::{Company, Spoken, ignored, objection},
     tuning::{Knob, Tuned},
 };
 
@@ -32,9 +34,13 @@ pub struct Order {
     pub log_total: u64,
     pub memory: u64,
     pub class: Class,
+    pub company: Company,
     pub places: Vec<LocalityEntry>,
     pub machine: MachineId,
     pub tuned: Tuned,
+    pub format: Format,
+    pub ignored: Vec<Step>,
+    pub remarks: Vec<Step>,
 }
 
 fn refused(complaint: String) -> Stop {
@@ -57,7 +63,7 @@ struct Chosen(Vec<Step>);
 impl Chosen {
     fn knobs(&self) -> Vec<Knob> {
         let steps = self.0.iter();
-        let steps = steps.filter(|step| step.topic == Topic::Knob);
+        let steps = steps.filter(|step| matches!(step.topic, Topic::Knob | Topic::DerivedKnob));
         steps
             .map(|step| Knob {
                 name: step.name.clone(),
@@ -86,18 +92,34 @@ impl Chosen {
 
 impl Order {
     pub fn read(words: Vec<String>) -> Result<Self, Stop> {
+        let spoken = Spoken::heard(&words[1..]).map_err(refused)?;
         let reading = Settings::read(
-            words[1..].to_vec(),
+            spoken.words,
             Uid::random().first as u32,
             Environment::current(),
         );
         match reading.stop {
             Some(stop) => Err(stop),
-            None => Self::from(words, reading.settings),
+            None => Self::from(words, reading.settings, spoken.company),
         }
     }
 
-    fn from(words: Vec<String>, settings: Settings) -> Result<Self, Stop> {
+    fn from(words: Vec<String>, settings: Settings, company: Company) -> Result<Self, Stop> {
+        let class = settings.steps.iter().rev();
+        let class = class.filter(|step| step.topic == Topic::Class);
+        let class = class
+            .map(|step| step.value.as_str())
+            .next()
+            .unwrap_or("unset");
+        let class: Class = class
+            .parse()
+            .map_err(|_| refused(format!("unknown process class `{class}'")))?;
+        objection(&settings, class, &company)
+            .map_or(Ok(()), |objection| Err(refused(objection)))?;
+        let ignored = ignored(&settings.steps);
+        let remarks = settings.steps.iter();
+        let remarks = remarks.filter(|step| matches!(step.topic, Topic::Say | Topic::Complain));
+        let remarks: Vec<Step> = remarks.cloned().collect();
         let chosen = Chosen(settings.steps);
         let cluster_file = chosen
             .last(Topic::ClusterFile)
@@ -109,7 +131,6 @@ impl Order {
             .map_err(|_| refused(format!("`{cluster_file}' holds no connection string")))?;
         let public = settings.public.first().map(String::as_str);
         let address = public.and_then(|address| address.parse().ok());
-        let class = chosen.last(Topic::Class).unwrap_or("unset");
         let mut places = chosen.places();
         let zone = places.iter().find(|entry| entry.key == ZONE.as_bytes());
         let zone = zone.and_then(|entry| entry.value.clone());
@@ -139,12 +160,17 @@ impl Order {
             log_size: settings.figures.log_size,
             log_total: settings.figures.log_total,
             memory: settings.figures.memory,
-            class: class
-                .parse()
-                .map_err(|_| refused(format!("unknown process class `{class}'")))?,
+            class,
+            company,
             places,
             machine: known,
             tuned,
+            format: match chosen.last(Topic::TraceFormat) {
+                Some("json") => Format::Json,
+                _ => Format::Xml,
+            },
+            ignored,
+            remarks,
         })
     }
 }

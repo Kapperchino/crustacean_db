@@ -2,7 +2,9 @@ use std::rc::Rc;
 
 use bytes::Bytes;
 use crustacean_core::{key::KeyRange, version::Version};
-use crustacean_runtime::{event::Event, fault::Fault, host::Host, priority::Priority};
+use crustacean_runtime::{
+    event::Event, fault::Fault, host::Host, last_first::gathered, priority::Priority,
+};
 use futures::future::{select, try_join_all};
 
 use crate::{
@@ -250,7 +252,7 @@ impl<C: Cluster> Uploader<C> {
         if state.cluster.host().scrutinizes() {
             assert!(coverage.is_merged());
         }
-        let writers = try_join_all(opening).await?;
+        let writers = gathered(opening).await?;
         writers.iter().for_each(|writer| {
             state.report(
                 Event::info(c"OpenMutationFile")

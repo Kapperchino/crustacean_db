@@ -1,3 +1,4 @@
+#[allow(dead_code)]
 mod machine;
 
 use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
@@ -9,15 +10,18 @@ use crustacean_storage::{
     batch::Journaling,
     checksum::Checksum,
     journal::Journal,
+    location::Location,
     memory::{LogEnding, MemoryStore, Settings},
     page::PAGE_SIZE,
     queue::DiskQueue,
+    record::{Kind, Record},
+    replay::Replay,
     ring::{Disposal, Paths, Tuning},
     snapshot::{Compression, Replacement},
-    table::{Change, Extent, Limits, Order},
+    table::{Change, Extent, Limits, Order, Table},
 };
 use futures::FutureExt;
-use machine::{Dice, Machine, for_each_seed};
+use machine::{Dice, Disk, Machine, for_each_seed};
 
 const PAGE: i64 = PAGE_SIZE as i64;
 const PLENTY: Limits = Limits {
@@ -338,7 +342,7 @@ fn a_failed_assertion_below_a_commit_fails_the_commit() {
     machine
         .wait_for(Box::pin(session.store.recovered()))
         .expect("a new store opens");
-    machine.break_disk();
+    machine.turn(Disk::Broken);
     let dice = Dice::seeded(6);
     session.store.change(Change::Set {
         key: key(&dice),
@@ -346,4 +350,33 @@ fn a_failed_assertion_below_a_commit_fails_the_commit() {
     });
     let commit = session.store.clone().commit();
     assert_eq!(machine.wait_for(Box::pin(commit)), Err(Fault::INTERNAL));
+}
+
+#[test]
+fn a_second_pass_goes_on_where_the_first_had_recovered() {
+    let survivors = |resume: &'static [u8]| {
+        let mut table = Table::default();
+        let mut replay = Replay::starting_at(Location::UNKNOWN, Bytes::from_static(resume));
+        let record = |kind, first: &'static [u8], second: &'static [u8]| Record {
+            kind,
+            first: Bytes::from_static(first),
+            second: Bytes::from_static(second),
+        };
+        [
+            record(Kind::Set, b"a", b"1"),
+            record(Kind::SnapshotItem, b"k", b"2"),
+            record(Kind::Commit, b"", b""),
+        ]
+        .into_iter()
+        .for_each(|record| {
+            replay
+                .accept(record, Location::UNKNOWN, &mut table)
+                .expect("a record in order");
+        });
+        let kept = [b"a".as_slice(), b"k"].map(|key| table.get(key).is_some());
+        (kept, replay.committed().resume.clone())
+    };
+    let next = Bytes::from_static(b"k\0");
+    assert_eq!(survivors(b""), ([false, true], next.clone()));
+    assert_eq!(survivors(b"z"), ([true, true], next));
 }
