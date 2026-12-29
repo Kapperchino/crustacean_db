@@ -26,7 +26,7 @@ struct LogSet {
     mark: Option<Uid>,
 }
 
-fn policy(wire: &ReplicationPolicy) -> Option<Policy> {
+pub fn policy(wire: &ReplicationPolicy) -> Option<Policy> {
     match wire {
         ReplicationPolicy::Unset => None,
         ReplicationPolicy::One => Some(Policy::One),
@@ -46,7 +46,7 @@ fn policy(wire: &ReplicationPolicy) -> Option<Policy> {
     }
 }
 
-fn attributes(locality: &LocalityData) -> Attributes {
+pub fn attributes(locality: &LocalityData) -> Attributes {
     let entries = locality.entries.iter();
     entries
         .map(|entry| (entry.key.clone(), entry.value.clone()))

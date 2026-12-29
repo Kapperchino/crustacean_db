@@ -168,7 +168,7 @@ fn unsuitable_classes_and_options_are_refused_at_the_start() {
     let usual = ["-C", "fdb.cluster", "-d", "data", "-L", "."];
     let address = ["-p", "127.0.0.1:2"];
     let class = ["-c", "coordinator"];
-    let refusals: [(&[&str], &str); 19] = [
+    let refusals: [(&[&str], &str); 23] = [
         (&["-c", "storage"], "class `storage'"),
         (&["-c", "stateless"], "class `stateless'"),
         (&["-c", "router"], "class `router'"),
@@ -186,11 +186,21 @@ fn unsuitable_classes_and_options_are_refused_at_the_start() {
             &["-c", "grv_proxy"],
             "processes of class stateless or unset on another program",
         ),
+        (&["-c", "log"], "configure log_engine=ssd-redwood-1"),
+        (&["-c", "log"], "Encrypted Redwood files are refused"),
+        (
+            &["-c", "log", "--unproven-log", "redwood"],
+            "processes of class stateless or unset and of class storage or unset",
+        ),
+        (
+            &["-c", "log", "--unproven-log", "ssd"],
+            "--unproven-log takes `redwood'",
+        ),
         (
             &["-c", "resolution", "--elsewhere", "nowhere"],
             "unknown process class `nowhere'",
         ),
-        (&["--elsewhere"], "needs process classes"),
+        (&["--elsewhere"], "--elsewhere needs a value"),
         (&["-r", "restore"], "only a server process"),
         (&["--tls-certificate-file", "a.pem"], "cannot encrypt"),
         (&["--tls-key-file", "a.pem"], "cannot encrypt"),

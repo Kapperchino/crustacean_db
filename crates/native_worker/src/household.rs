@@ -21,7 +21,9 @@ use crustacean_worker::{
     role::{Beginning, Ending, Role, Roster},
 };
 
-use crate::{class::Class, folder::DataFolder, suitability::Company, tuning::Tuning};
+use crate::{
+    class::Class, folder::DataFolder, log::standing::Standing, suitability::Company, tuning::Tuning,
+};
 
 const VERSION: usize = 8;
 
@@ -67,6 +69,7 @@ pub struct Household {
     pub tuning: Tuning,
     pub busyness: Rc<Cell<f64>>,
     pub ratekeeper: Watched<Option<RatekeeperInterface>>,
+    pub logs: Watched<Standing>,
 }
 
 fn identity(controller: &ControllerInterface) -> Uid {

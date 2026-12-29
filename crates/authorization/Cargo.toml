@@ -8,3 +8,6 @@ base64.workspace = true
 crustacean-core.workspace = true
 crustacean-encryption.workspace = true
 crustacean-runtime.workspace = true
+
+[dev-dependencies]
+futures.workspace = true

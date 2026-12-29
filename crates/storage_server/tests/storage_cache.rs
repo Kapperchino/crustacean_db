@@ -1,7 +1,7 @@
 use std::{
     cell::{Cell, RefCell},
     ops::Range,
-    rc::Rc,
+    rc::{Rc, Weak},
 };
 
 use bytes::Bytes;
@@ -10,19 +10,24 @@ use crustacean_core::{
 };
 use crustacean_runtime::{
     event::Event,
+    eventual::Eventual,
     fault::Fault,
     host::{Host, Odds, Operation, Setting, Site},
     priority::Priority,
 };
 use crustacean_storage::table::Extent;
 use crustacean_storage_server::{
+    arriving::{Arriving, Grounds, Surveyor},
     cache::{
         queries::{Allowance, read},
         updating::{Epochs, Notice, Order, Turn, Updater},
-        warming::{Contents, Phase, Reply, Warming, warm},
+        warming::{Contents, Reply, Warming, warm},
     },
+    delivery::Phase,
+    estate::{ALL_KEYS_END, Deed, Layout, Tenancy},
     feed_copy::Custody,
     foresight::{Backing, Effect, Unbacked},
+    shard_assignment::Holding,
     window::Window,
 };
 use futures::{
@@ -243,8 +248,32 @@ enum Hang {
     Forgetting,
 }
 
+type Log = Rc<RefCell<Vec<String>>>;
+
+struct Desk(Log);
+
+impl Surveyor for Desk {
+    type Contents = ();
+
+    fn layout(&self) -> Layout {
+        Layout::Logical
+    }
+    fn arrive(&self, _: KeyRange) -> Rc<Arriving<()>> {
+        unreachable!()
+    }
+    fn announce(&self, _: &KeyRange, _: Holding, _: Deed) {
+        unreachable!()
+    }
+    fn offer(&self, _: &KeyRange) {
+        self.0.borrow_mut().push("offer".into());
+    }
+}
+
 struct Cached {
-    log: Rc<RefCell<Vec<String>>>,
+    desk: Desk,
+    ground: Rc<Grounds<Machine, (), ()>>,
+    landing: Weak<Arriving<()>>,
+    log: Log,
     reads: RefCell<Vec<Result<Reply, ErrorCode>>>,
     reply: Cell<Reply>,
     contents: Cell<Contents>,
@@ -255,7 +284,13 @@ struct Cached {
 impl Cached {
     fn new(reads: &[Result<Reply, ErrorCode>], hang: Hang) -> (Self, Rc<RefCell<Vec<String>>>) {
         let log = Rc::<RefCell<Vec<String>>>::default();
+        let ground = Rc::new(Grounds::new(Machine));
+        let whole = KeyRange::new(Bytes::new(), ALL_KEYS_END).unwrap();
+        let landing = Arriving::begin(whole.clone(), |_| Eventual::ready(()));
         let cached = Self {
+            desk: Desk(log.clone()),
+            landing: Rc::downgrade(&landing),
+            ground: ground.clone(),
             log: Rc::clone(&log),
             reads: RefCell::new(reads.iter().rev().copied().collect()),
             reply: Cell::new(Reply::Last),
@@ -263,6 +298,13 @@ impl Cached {
             progressed: Cell::new(false),
             hang,
         };
+        let placed = ground.place(
+            Layout::Logical,
+            whole,
+            Tenancy::Arriving(landing),
+            Deed::default(),
+        );
+        assert_eq!(placed, Ok(()));
         (cached, log)
     }
 
@@ -280,14 +322,28 @@ impl Cached {
 
 impl Warming for Cached {
     type Host = Machine;
+    type Contents = ();
+    type Moved = ();
+    type Surveyor = Desk;
 
     fn host(&self) -> &Machine {
         &Machine
+    }
+    fn landing(&self) -> Result<Rc<Arriving<()>>, Fault> {
+        Ok(self.landing.upgrade().expect("a warmed range is held"))
+    }
+    fn grounds(&self) -> &Grounds<Machine, (), ()> {
+        &self.ground
+    }
+    fn surveyor(&self) -> &Desk {
+        &self.desk
     }
     fn started(&self) -> Operation<()> {
         ready(Ok(())).boxed_local()
     }
     fn check(&self) -> Result<(), Fault> {
+        let shard = self.ground.at(&Bytes::new()).unwrap().shard;
+        self.note(format!("{:?}", shard.holding()));
         Ok(())
     }
     fn last_available(&self) -> Result<Version, Fault> {
@@ -316,11 +372,9 @@ impl Warming for Cached {
         ready(Ok(())).boxed_local()
     }
     fn unlock(&self) {}
-    fn enter(&self, phase: Phase) {
-        self.note(format!("{phase:?}"));
-    }
     fn report_unblocked(&self, _version: Version) {}
     fn open_read(&self, version: Version) -> Result<(), Fault> {
+        assert_eq!(self.landing()?.phase(), Phase::Fetching);
         self.progressed.set(false);
         self.contents.set(Contents::Whole);
         self.note(format!("open {}", version.0));
@@ -378,9 +432,6 @@ impl Warming for Cached {
     fn report_failed_block(&self, fault: &Fault) {
         self.note(format!("failed block {}", fault.code.0));
     }
-    fn forget_updates(&self, through: Version) {
-        self.note(format!("forget through {}", through.0));
-    }
     fn ignore_locality(&self) {}
     fn report_attempts(&self, count: u32, _last: Version, _next: Version) {
         self.note(format!("attempt {count}"));
@@ -388,18 +439,13 @@ impl Warming for Cached {
     fn retry_delay(&self) -> f64 {
         0.1
     }
-    fn complete(&self) {
-        self.note("complete");
-    }
     fn turn_in_update(&self) -> Operation<()> {
         ready(Ok(())).boxed_local()
     }
     fn transfer(&self, version: Version) -> Result<(), Fault> {
+        assert_eq!(self.landing()?.phase(), Phase::Waiting);
+        assert!(self.landing()?.is_copied());
         self.note(format!("transfer {}", version.0));
-        Ok(())
-    }
-    fn finish(&self) -> Result<(), Fault> {
-        self.note("finish");
         Ok(())
     }
     fn discard_fetched(&self) {
@@ -433,18 +479,17 @@ fn a_range_is_warmed_in_order() {
     assert_eq!(
         log,
         [
+            "Arriving",
             "forgotten 5",
-            "Fetching",
             "open 20",
             "past last",
             "from mark",
             "store 0 at 20",
             "store 1 at 20",
-            "complete",
-            "Waiting",
             "transfer 21",
             "forgotten 21",
-            "finish",
+            "offer",
+            "Readable",
         ]
     );
 }
@@ -453,7 +498,6 @@ fn a_range_is_warmed_in_order() {
 fn an_old_read_starts_again_and_a_partial_one_gives_up() {
     let (outcome, log) = warmed(&[Err(ErrorCode::TRANSACTION_TOO_OLD), Ok(Reply::Last)]);
     assert_eq!(outcome, Ok(()));
-    assert!(log.contains(&"forget through 20".to_owned()));
     assert_eq!(log.iter().filter(|entry| *entry == "open 20").count(), 2);
 
     let (outcome, log) = warmed(&[Ok(Reply::Partial), Err(ErrorCode::TRANSACTION_TOO_OLD)]);
@@ -475,7 +519,11 @@ fn a_cancelled_range_discards_what_its_stage_has_stored() {
     let fail = format!("fail {code}");
     assert_eq!(
         cancelled(Hang::Slot),
-        ["forgotten 5".to_owned(), fail.clone()]
+        [
+            "Arriving".to_owned(),
+            "forgotten 5".to_owned(),
+            fail.clone()
+        ]
     );
     let reading = cancelled(Hang::Read);
     assert_eq!(

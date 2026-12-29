@@ -265,6 +265,7 @@ dependencies = [
  "crustacean-core",
  "crustacean-encryption",
  "crustacean-runtime",
+ "futures",
 ]
 
 [[package]]

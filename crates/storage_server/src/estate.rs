@@ -236,12 +236,16 @@ impl<H: Host, A, M> Estate<H, A, M> {
         earlier.filter(|earlier| earlier.shard.is_readable())
     }
 
-    pub fn served_around(&self, start: &KeySelector) -> Result<KeyRange, Fault> {
-        let first = match start.goes_backward() {
+    pub fn starting(&self, start: &KeySelector) -> Option<Lot<A, M>> {
+        match start.goes_backward() {
             true => self.before(&start.key),
             false => self.at(&start.key),
-        };
-        let first = first
+        }
+    }
+
+    pub fn served_around(&self, start: &KeySelector) -> Result<KeyRange, Fault> {
+        let first = self
+            .starting(start)
             .filter(|first| first.shard.is_readable())
             .ok_or(WRONG_SHARD)?;
         match start.starts_within(&first.range) {

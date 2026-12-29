@@ -1,4 +1,6 @@
 #include "CrustaceanTransport.h"
+#include "CrustaceanAuthorization.h"
+#include "flow/IAsyncFile.h"
 #include "CrustaceanFailure.h"
 #include "fdbrpc/TokenCache.h"
 #include "fdbrpc/fdbrpc.h"
@@ -859,4 +861,96 @@ void FlowTransport::removePublicKey(StringRef name) {
 }
 void FlowTransport::removeAllPublicKeys() {
 	self->publicKeys.clear();
+}
+
+class CrustaceanKeyFile : NonCopyable {
+public:
+	CrustaceanKeyFile(std::string const& path, TransportData* transport) : path(path), transport(transport) {}
+
+	const std::string path;
+	TransportData* const transport;
+	Reference<IAsyncFile> file;
+	Standalone<StringRef> text;
+};
+
+extern "C" {
+void crustacean_authority_file_drop(CrustaceanKeyFile* self) {
+	delete self;
+}
+uint32_t crustacean_authority_file_is_reachable(CrustaceanKeyFile*) {
+	return IAsyncFileSystem::filesystem() != nullptr;
+}
+double crustacean_authority_file_interval(CrustaceanKeyFile*) {
+	return FLOW_KNOBS->PUBLIC_KEY_FILE_REFRESH_INTERVAL_SECONDS;
+}
+int64_t crustacean_authority_file_largest(CrustaceanKeyFile*) {
+	return FLOW_KNOBS->PUBLIC_KEY_FILE_MAX_SIZE;
+}
+CrustaceanOperation* crustacean_authority_file_written(CrustaceanKeyFile* self) {
+	return awaited(guarded([&] {
+		return map(IAsyncFileSystem::filesystem()->lastWriteTime(self->path),
+		           [](std::time_t written) { return int64_t(written); });
+	}));
+}
+CrustaceanOperation* crustacean_authority_file_open(CrustaceanKeyFile* self) {
+	return awaited(guarded([&] {
+		return store(self->file,
+		             IAsyncFileSystem::filesystem()->open(
+		                 self->path, IAsyncFile::OPEN_READONLY | IAsyncFile::OPEN_UNCACHED, 0));
+	}));
+}
+CrustaceanOperation* crustacean_authority_file_size(CrustaceanKeyFile* self) {
+	return awaited(self->file->size());
+}
+CrustaceanOperation* crustacean_authority_file_read(CrustaceanKeyFile* self, size_t size) {
+	self->text = makeString(size);
+	return awaited(success(self->file->read(mutateString(self->text), size, 0)));
+}
+CrustaceanOutcome crustacean_authority_file_apply(CrustaceanKeyFile* self) {
+	return attempted([&] { self->transport->applyPublicKeySet(self->text); });
+}
+void crustacean_authority_file_report_lost(CrustaceanKeyFile* self) {
+	TraceEvent(SevWarnAlways, "AuthzPublicKeySetRefreshStatError").detail("File", self->path);
+}
+void crustacean_authority_file_report_empty(CrustaceanKeyFile*) {
+	TraceEvent(SevWarn, "AuthzPublicKeySetEmpty").suppressFor(60);
+}
+void crustacean_authority_file_report_failure(CrustaceanKeyFile*, CrustaceanOutcome fault, uint32_t count) {
+	TraceEvent(SevWarn, "AuthzPublicKeySetRefreshError"_audit).error(toError(fault)).detail("ErrorCount", count);
+}
+uint64_t crustacean_authority_file_keep_fresh(CrustaceanKeyFile*, CrustaceanCompletion);
+}
+
+void TransportData::applyPublicKeySet(StringRef text) {
+	const Optional<JsonWebKeySet> set = crustaceanReadKeys(text, {});
+	if (!set.present()) {
+		throw pkey_decode_error();
+	}
+	publicKeys.clear();
+	for (const auto& [name, key] : set.get().keys) {
+		if (key.isPublic()) {
+			publicKeys[name] = key.getPublic();
+		}
+	}
+	const size_t secrets = set.get().keys.size() - publicKeys.size();
+	TraceEvent(SevInfo, "AuthzPublicKeySetApply"_audit).detail("NumPublicKeys", publicKeys.size());
+	if (secrets) {
+		TraceEvent(SevWarnAlways, "AuthzPublicKeySetContainsPrivateKeys").detail("NumPrivateKeys", secrets);
+	}
+}
+
+void FlowTransport::loadPublicKeyFile(const std::string& path) {
+	const int64_t size = fileExists(path) ? fileSize(path) : throw file_not_found();
+	if (size > FLOW_KNOBS->PUBLIC_KEY_FILE_MAX_SIZE) {
+		throw file_too_large();
+	} else if (size > 0) {
+		self->applyPublicKeySet(readFileBytes(path, size));
+	} else {
+		TraceEvent(SevWarn, "AuthzPublicKeySetEmpty").detail("Path", path);
+	}
+}
+void FlowTransport::watchPublicKeyFile(const std::string& path) {
+	self->publicKeyFileWatch = CrustaceanActor<Void>::run([&](CrustaceanCompletion completion) {
+		return crustacean_authority_file_keep_fresh(new CrustaceanKeyFile(path, self), completion);
+	});
 }

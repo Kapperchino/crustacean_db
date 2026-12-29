@@ -87,6 +87,7 @@ impl Introduction {
             Flag::Off => None,
         };
         let standing = papers.standing.borrow().clone();
+        let logs = papers.household.logs.get();
         let class = Class::coded(standing.class.class);
         let unsuitable = match papers.household.company.suits(class) {
             Suitability::Suitable => None,
@@ -94,8 +95,8 @@ impl Introduction {
         };
         RegisterWorkerRequest {
             worker: papers.worker.clone(),
-            initial_class: papers.household.class.chosen(),
-            class: standing.class,
+            initial_class: logs.class(papers.household.class.chosen()),
+            class: logs.class(standing.class),
             priority: standing.priority,
             generation: papers.generation.get(),
             distributor: None,
@@ -104,7 +105,11 @@ impl Introduction {
             blob_migrator: None,
             encrypt_key_proxy: None,
             consistency_scan: None,
-            issues: wrong_file.into_iter().chain(unsuitable).collect(),
+            issues: wrong_file
+                .into_iter()
+                .chain(unsuitable)
+                .chain(logs.issue().map(Into::into))
+                .collect(),
             incompatible_peers: Vec::new(),
             reply,
             degraded: Flag::Off,
@@ -203,7 +208,8 @@ impl Desk for Introduction {
         let leader = household.foyer.leader.next_change();
         let cluster = household.cluster_id.next_change();
         let ratekeeper = household.ratekeeper.next_change();
-        select_all([leader, cluster, ratekeeper])
+        let logs = household.logs.next_change();
+        select_all([leader, cluster, ratekeeper, logs])
             .map(|(changed, ..)| changed)
             .boxed_local()
     }

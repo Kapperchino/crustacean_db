@@ -17,6 +17,7 @@ use crustacean_runtime::{
     priority::Priority,
 };
 use crustacean_storage_server::{
+    cache::queries::{Tenure, cached_around, tenure_of},
     estate::{ALL_KEYS_END, Deed, Estate, Kinship, Layout, Tenancy},
     shard_assignment::Holding,
 };
@@ -340,4 +341,33 @@ fn surveyed_shards_are_released_from_the_last_to_the_first() {
     assert!(released.borrow().is_empty());
     drop(survey);
     assert_eq!(*released.borrow(), ["c", "b", "d", "a"]);
+}
+
+#[test]
+fn a_cached_range_answers_only_for_itself() {
+    let estate = found(Layout::Logical);
+    let place = |range, tenancy| {
+        let placed = estate.place(Layout::Logical, range, tenancy, Deed::default());
+        assert_eq!(placed.map_err(|fault| fault.code), Ok(()));
+    };
+    place(range(2, 4), Tenancy::Readable);
+    place(range(4, 7), Tenancy::Readable);
+    place(range(8, 9), started(&Rc::default()));
+    let around = |number, offset| {
+        let start = KeySelector {
+            key: key(number),
+            anchor: Anchor::BeforeKey,
+            offset,
+        };
+        cached_around(&estate, &start).map_err(|fault| fault.code)
+    };
+    assert_eq!(around(5, 1), Ok(range(4, 7)));
+    assert_eq!(around(4, 0), Ok(range(2, 4)));
+    assert_eq!(around(8, 1), Err(ErrorCode::FUTURE_VERSION));
+    assert_eq!(around(8, 0), Err(ErrorCode::WRONG_SHARD_SERVER));
+    let tenures = [3, 8, 7].map(|number| tenure_of(&estate, &key(number)));
+    assert_eq!(
+        tenures,
+        [Tenure::Readable, Tenure::Arriving, Tenure::Unassigned]
+    );
 }

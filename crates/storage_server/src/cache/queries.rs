@@ -10,9 +10,11 @@ use crustacean_storage::table::{Extent, Order};
 
 use crate::{
     clock::{Clock, Wanted, admit},
+    estate::Estate,
     history::{Entry, Snapshot},
     scan::Stored,
     seek::{Landing, Room, Seek},
+    shard_assignment::Holding,
     window::{Change, Recent, Sighting, Window},
 };
 
@@ -68,6 +70,36 @@ pub enum Tenure {
     Unassigned,
     Arriving,
     Readable,
+}
+
+impl From<Holding> for Tenure {
+    fn from(holding: Holding) -> Self {
+        match holding {
+            Holding::Unassigned => Self::Unassigned,
+            Holding::Arriving | Holding::MovingIn => Self::Arriving,
+            Holding::Readable => Self::Readable,
+        }
+    }
+}
+
+pub fn tenure_of<H: Host, A, M>(ranges: &Estate<H, A, M>, key: &Bytes) -> Tenure {
+    let lot = ranges.at(key);
+    lot.map_or(Tenure::Unassigned, |lot| lot.shard.holding().into())
+}
+
+pub fn cached_around<H: Host, A, M>(
+    ranges: &Estate<H, A, M>,
+    start: &KeySelector,
+) -> Result<KeyRange, Fault> {
+    let first = ranges.starting(start);
+    let tenure = first
+        .as_ref()
+        .map_or(Tenure::Unassigned, |lot| lot.shard.holding().into());
+    tenure.readable()?;
+    first
+        .map(|lot| lot.range)
+        .filter(|range| start.starts_within(range))
+        .ok_or_else(|| Fault::violated("a selector starts within its range"))
 }
 
 impl Tenure {

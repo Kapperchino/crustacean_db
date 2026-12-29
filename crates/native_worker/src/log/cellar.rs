@@ -9,12 +9,12 @@ use futures::{
 
 use super::engine::{Engine, failure_of};
 
-pub struct Cellar<V: Volume, E> {
-    pub engine: Rc<E>,
+pub struct Cellar<V: Volume> {
+    pub engine: Rc<dyn Engine>,
     pub queue: Rc<DiskQueue<V>>,
 }
 
-impl<V: Volume, E: Engine> Cellar<V, E> {
+impl<V: Volume> Cellar<V> {
     pub fn failure(&self) -> Operation<()> {
         select(failure_of(&self.queue), self.engine.failure())
             .map(|ended| ended.factor_first().0)

@@ -102,6 +102,12 @@ impl Variety {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SatelliteTeams(Vec<Vec<usize>>);
 
+impl From<Vec<Vec<usize>>> for SatelliteTeams {
+    fn from(teams: Vec<Vec<usize>>) -> Self {
+        Self(teams)
+    }
+}
+
 impl SatelliteTeams {
     pub fn balanced(
         policy: &Policy,

@@ -41,7 +41,7 @@ pub struct Town {
 
 pub type Event = BTreeMap<String, String>;
 
-fn free_port() -> u16 {
+pub fn free_port() -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.local_addr().unwrap().port()
 }
@@ -107,6 +107,7 @@ impl Program {
             Self::Native => match class {
                 "coordinator" => &[],
                 "master" => &["--elsewhere", "data_distributor,consistency_scan"],
+                "log" => &["--elsewhere", "unset", "--unproven-log", "redwood"],
                 _ => &["--elsewhere", "unset"],
             },
             Self::Original => &[],
@@ -144,6 +145,24 @@ impl Town {
     }
 
     pub fn found_with(classes: &[&'static str], knobs: &[&str]) -> Self {
+        Self::configured(classes, knobs, "single memory")
+    }
+
+    pub fn configured(classes: &[&'static str], knobs: &[&str], configuration: &str) -> Self {
+        let mut town = Self::gathering(classes[0], knobs);
+        classes[1..].iter().for_each(|class| {
+            town.join(Program::Original, class);
+        });
+        town.create(configuration);
+        town
+    }
+
+    pub fn create(&self, configuration: &str) {
+        let created = self.console(&format!("configure new {configuration}"));
+        assert!(created.contains("Database created"), "{created}");
+    }
+
+    pub fn gathering(class: &'static str, knobs: &[&str]) -> Self {
         let port = free_port();
         let folder = env::temp_dir().join(format!("crustacean-roles-{port}"));
         fs::create_dir_all(&folder).unwrap();
@@ -153,12 +172,7 @@ impl Town {
             folder,
             members: Vec::new(),
         };
-        town.settle(Program::Original, classes[0], port, knobs);
-        classes[1..].iter().for_each(|class| {
-            town.join(Program::Original, class);
-        });
-        let created = town.console("configure new single memory");
-        assert!(created.contains("Database created"), "{created}");
+        town.settle(Program::Original, class, port, knobs);
         town
     }
 
@@ -171,6 +185,11 @@ impl Town {
             port,
             knobs,
         });
+    }
+
+    pub fn join_at(&mut self, program: Program, class: &'static str, port: u16) -> usize {
+        self.settle(program, class, port, &[]);
+        self.members.len() - 1
     }
 
     pub fn join(&mut self, program: Program, class: &'static str) -> usize {
@@ -218,6 +237,40 @@ impl Town {
     pub fn stop(&mut self, member: usize) {
         self.members[member].process.kill().unwrap();
         self.members[member].process.wait().unwrap();
+    }
+
+    pub fn twin(&self, change: impl FnOnce(&Path), programs: &[Program]) -> Self {
+        let folder = env::temp_dir().join(format!("crustacean-twin-{}", free_port()));
+        let copied = Command::new("cp")
+            .args(["-Rc", &format!("{}/", self.folder.display())])
+            .arg(&folder)
+            .status();
+        assert!(copied.unwrap().success());
+        let files = fs::read_dir(&folder).unwrap().flatten();
+        let traces = files.filter(|file| file.file_name().to_string_lossy().starts_with("trace."));
+        traces.for_each(|trace| fs::remove_file(trace.path()).unwrap());
+        change(&folder);
+        let members = self.members.iter().zip(programs);
+        let members = members.map(|(member, program)| Member {
+            process: program.start(&folder, member.port, member.class, &member.knobs),
+            program: *program,
+            class: member.class,
+            port: member.port,
+            knobs: member.knobs.clone(),
+        });
+        let members = members.collect();
+        Self { folder, members }
+    }
+
+    pub fn strike(&mut self, members: &[usize]) {
+        let processes = members
+            .iter()
+            .map(|member| self.process_id(*member).to_string());
+        let struck = Command::new("kill").arg("-9").args(processes).status();
+        assert!(struck.unwrap().success());
+        members.iter().for_each(|member| {
+            self.members[*member].process.wait().unwrap();
+        });
     }
 
     pub fn resume(&mut self, member: usize) {

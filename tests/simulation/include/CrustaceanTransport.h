@@ -33,5 +33,3 @@ public:
 	std::vector<std::unique_ptr<NetworkMessageReceiver>> receivers;
 	CrustaceanNetwork* network;
 };
-
-Future<Void> crustaceanWatchPublicKeys(const std::string& path, TransportData*);

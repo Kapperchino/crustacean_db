@@ -185,6 +185,7 @@ requests! {
     TLogRecoveryFinishedRequest -> Void,
     TLogConfirmRunningRequest -> Void,
     TLogPeekRequest -> TLogPeekReply,
+    TLogPeekStreamRequest -> TLogPeekStreamReply,
     TLogPopRequest -> Void,
     TLogCommitRequest -> TLogCommitReply,
     TLogQueuingMetricsRequest -> TLogQueuingMetricsReply,

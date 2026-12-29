@@ -32,6 +32,8 @@ pub struct Tuning {
     pub log_queue: Buffer,
     pub batch_storage_queue: Buffer,
     pub batch_log_queue: Buffer,
+    pub spill_threshold: i64,
+    pub spill_bytes: i64,
 }
 
 impl Default for Tuning {
@@ -64,6 +66,8 @@ impl Default for Tuning {
                 target: 1_400_000_000,
                 spring: 300_000_000,
             },
+            spill_threshold: 1_500_000_000,
+            spill_bytes: 20_000_000,
         }
     }
 }
@@ -183,6 +187,14 @@ impl Tuning {
                     spring,
                     ..self.batch_log_queue
                 },
+                ..self
+            }),
+            "tlog_spill_threshold" => read(value).map(|spill_threshold| Self {
+                spill_threshold,
+                ..self
+            }),
+            "reference_spill_update_storage_byte_limit" => read(value).map(|spill_bytes| Self {
+                spill_bytes,
                 ..self
             }),
             "global_tag_throttling" | "enforce_tag_throttling_on_proxies" => enforcement(value)

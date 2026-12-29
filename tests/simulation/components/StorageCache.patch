@@ -1,38 +1,16 @@
 --- x/fdbserver/StorageCache.actor.cpp
 +++ x/fdbserver/StorageCache.actor.cpp
-@@ -40,6 +40,9 @@
- #include "fdbserver/WorkerInterface.actor.h"
- #include "fdbclient/DatabaseContext.h"
+@@ -42,6 +42,9 @@
  #include "fdbclient/NativeAPI.actor.h"
-+#ifdef CRUSTACEAN
-+#include "CrustaceanWindow.h"
-+#endif
  #include "flow/Trace.h"
  #include "flow/actorcompiler.h" // This must be the last #include.
- 
-@@ -151,7 +154,11 @@
- };
- 
- struct StorageCacheData {
-+#ifdef CRUSTACEAN
-+	typedef CrustaceanWindow VersionedData;
-+#else
- 	typedef VersionedMap<KeyRef, ValueOrClearToRef> VersionedData;
-+#endif
- 	// typedef VersionedMap<KeyRef, ValueOrClearToRef, FastAllocPTree<KeyRef>> VersionedData;
- private:
- 	// in-memory versioned struct (PTree as of now. Subject to change)
-@@ -414,6 +421,9 @@
- #pragma endregion
- 
- ///////////////////////////////////// Queries /////////////////////////////////
 +#ifdef CRUSTACEAN
 +#include "CrustaceanStorageCache.h"
 +#else
- #pragma region Queries
- ACTOR Future<Version> waitForVersion(StorageCacheData* data, Version version) {
- 	// This could become an Actor transparently, but for now it just does the lookup
-@@ -2316,3 +2326,4 @@
+ 
+ // TODO storageCache server shares quite a bit of storageServer functionality, although simplified
+ // Need to look into refactoring common code out for better code readability and to avoid duplication
+@@ -2316,3 +2319,4 @@
  		}
  	}
  }

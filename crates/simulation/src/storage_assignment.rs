@@ -2,15 +2,15 @@ use std::{
     cell::RefCell,
     ffi::c_void,
     ptr::{NonNull, null},
-    rc::Rc,
 };
 
 use crustacean_core::{chained::ChainedMap, key::KeyRange, version::Version};
 use crustacean_exported::exported;
 use crustacean_runtime::fault::Fault;
 use crustacean_storage_server::{
-    estate::{Deed, Kinship, Layout, Survey, Tenancy},
+    estate::{Deed, Kinship, Layout, Tenancy},
     feed_copy::Custody,
+    frontier::Frontier,
     moving_in::{MoveId, Registrar, cancel},
     shard_assignment::{
         Agreement, Availability, Cause, Complaint, Difference, Fetching, Holding, Parcel,
@@ -22,7 +22,7 @@ use crate::{
     flow::Outcome,
     memory::{Span, flagged},
     storage_acquisition::arrive,
-    storage_estate::{FlowArrival, FlowEstate, FlowShard, RawShard, layout, range},
+    storage_estate::{FlowArrival, FlowEstate, RawShard, layout, range},
     storage_moves::{FlowMover, obtain},
     storage_surveyor::FlowSurveyor,
 };
@@ -164,7 +164,7 @@ unsafe extern "C-unwind" {
 struct FlowTerritory {
     territory: NonNull<RawTerritory>,
     surveyor: FlowSurveyor,
-    range: KeyRange,
+    frontier: Frontier<FlowArrival, FlowMover>,
     custody: Custody,
     layout: Layout,
     kinship: Kinship,
@@ -172,7 +172,6 @@ struct FlowTerritory {
     change: Version,
     means: Means,
     moved: RefCell<ChainedMap<MoveId, FlowMover>>,
-    survey: RefCell<Option<Survey<FlowArrival, FlowMover>>>,
 }
 
 impl FlowTerritory {
@@ -186,7 +185,7 @@ impl FlowTerritory {
         Ok(Self {
             territory,
             surveyor,
-            range: range(&terrain.range)?,
+            frontier: Frontier::around(range(&terrain.range)?),
             custody: change.custody,
             layout: layout(terrain.is_physical),
             kinship,
@@ -194,7 +193,6 @@ impl FlowTerritory {
             change: change.version.next(),
             means: flagged(terrain.moves, Means::Moving, Means::Fetching),
             moved: RefCell::default(),
-            survey: RefCell::default(),
         })
     }
 
@@ -210,17 +208,6 @@ impl FlowTerritory {
         let mut moved = self.moved.borrow_mut();
         moved.insert(mover.moving().id(), mover.clone());
     }
-
-    fn piece_range(&self, index: usize) -> Option<KeyRange> {
-        let survey = self.survey.borrow();
-        let piece = survey.as_ref()?.pieces.get(index)?;
-        Some(piece.range.clone())
-    }
-
-    fn piece_shard(&self, index: usize) -> Option<Rc<FlowShard>> {
-        let survey = self.survey.borrow();
-        survey.as_ref()?.pieces.get(index)?.shard.clone()
-    }
 }
 
 impl Territory for FlowTerritory {
@@ -233,14 +220,13 @@ impl Territory for FlowTerritory {
     }
 
     fn pieces(&self) -> usize {
-        let survey = self.estate().survey(&self.range);
-        let count = survey.pieces.len();
-        self.survey.replace(Some(survey));
-        count
+        self.frontier.survey(self.estate())
     }
 
     fn piece(&self, index: usize) -> Option<Holding> {
-        self.piece_shard(index).map(|shard| shard.holding())
+        self.frontier
+            .piece_shard(index)
+            .map(|shard| shard.holding())
     }
 
     fn check_removal(&self, range: &KeyRange) -> Result<(), Fault> {
@@ -256,16 +242,12 @@ impl Territory for FlowTerritory {
     }
 
     fn merge(&self) -> Result<(), Fault> {
-        let survey = self.survey.borrow();
-        let affected = survey.as_ref().and_then(Survey::extent);
-        let affected = affected.ok_or_else(|| Fault::violated("a reassignment has pieces"))?;
-        drop(survey);
-        self.estate().merge(self.layout, self.kinship, &affected)
+        self.frontier
+            .merge(self.estate(), self.layout, self.kinship)
     }
 
     fn release(&self) {
-        let survey = self.survey.take();
-        drop(survey);
+        self.frontier.release();
     }
 
     fn remove(&self, range: &KeyRange) -> Result<(), Fault> {
@@ -324,11 +306,7 @@ impl Territory for FlowTerritory {
 
 impl Shards for FlowTerritory {
     fn difference(&self) -> Difference {
-        let lots = self.estate().within(&self.range);
-        let mut different = lots
-            .iter()
-            .filter(|lot| lot.shard.is_assigned() != (self.custody == Custody::Kept));
-        match different.next() {
+        match self.frontier.first_different(self.estate(), self.custody) {
             None => Difference::Same,
             Some(lot) => {
                 unsafe {
@@ -340,19 +318,13 @@ impl Shards for FlowTerritory {
     }
 
     fn check_piece(&self, index: usize) -> Result<(), Fault> {
-        match self.piece_extent(index) {
-            Difference::Same => Ok(()),
-            Difference::Different => Err(Fault::violated("only the reassigned range is replaced")),
-        }
+        self.frontier.check_piece(index)
     }
 
     fn split(&self, index: usize, holding: Holding) -> Result<(), Fault> {
         match holding {
             Holding::MovingIn => Err(Fault::violated("a shard moving in is not split")),
-            _ => self
-                .piece_range(index)
-                .ok_or_else(|| Fault::violated("a split piece was surveyed"))
-                .and_then(|range| self.place(&range, holding)),
+            _ => self.place(&self.frontier.piece_range(index)?, holding),
         }
     }
 
@@ -380,11 +352,7 @@ impl Shards for FlowTerritory {
     }
 
     fn fetching(&self, range: &KeyRange) -> Fetching {
-        let lot = self.estate().at(range.begin());
-        match lot.is_some_and(|lot| lot.shard.is_assigned() && lot.shard.range == *range) {
-            true => Fetching::Underway,
-            false => Fetching::Missing,
-        }
+        Frontier::fetching(self.estate(), range)
     }
 
     fn trigger_watches(&self, range: &KeyRange) {
@@ -410,7 +378,7 @@ impl PhysicalShards for FlowTerritory {
     }
 
     fn report_piece(&self, index: usize) {
-        if let Some(shard) = self.piece_shard(index) {
+        if let Some(shard) = self.frontier.piece_shard(index) {
             unsafe {
                 crustacean_storage_territory_report_piece(
                     self.raw(),
@@ -421,17 +389,14 @@ impl PhysicalShards for FlowTerritory {
     }
 
     fn piece_extent(&self, index: usize) -> Difference {
-        match self
-            .piece_range(index)
-            .is_some_and(|range| range == self.range)
-        {
-            true => Difference::Same,
-            false => Difference::Different,
-        }
+        self.frontier.piece_extent(index)
     }
 
     fn complain(&self, index: usize, complaint: Complaint) {
-        match (self.piece_shard(index), self.piece_range(index)) {
+        match (
+            self.frontier.piece_shard(index),
+            self.frontier.piece_range(index),
+        ) {
             (Some(shard), _) => unsafe {
                 crustacean_storage_territory_complain(
                     self.raw(),
@@ -439,15 +404,15 @@ impl PhysicalShards for FlowTerritory {
                     complaint as u32,
                 )
             },
-            (None, Some(range)) => unsafe {
+            (None, Ok(range)) => unsafe {
                 crustacean_storage_territory_complain_extent(self.raw(), (&range).into())
             },
-            (None, None) => {}
+            (None, Err(_)) => {}
         }
     }
 
     fn cancel_piece(&self, index: usize) {
-        let piece = self.piece_shard(index);
+        let piece = self.frontier.piece_shard(index);
         if let Some(Tenancy::MovingIn(mover)) = piece.as_ref().map(|shard| &shard.tenancy) {
             cancel(&self.surveyor, mover.moving());
             self.note_moved(mover);
@@ -455,8 +420,9 @@ impl PhysicalShards for FlowTerritory {
     }
 
     fn resize(&self, index: usize, holding: Holding) -> Result<(), Fault> {
-        let piece = self.piece_shard(index).zip(self.piece_range(index));
-        let (shard, range) = piece.ok_or_else(|| Fault::violated("a resized piece has a shard"))?;
+        let shard = self.frontier.piece_shard(index);
+        let shard = shard.ok_or_else(|| Fault::violated("a resized piece has a shard"))?;
+        let range = self.frontier.piece_range(index)?;
         unsafe {
             crustacean_storage_territory_resize(
                 self.raw(),
@@ -469,9 +435,10 @@ impl PhysicalShards for FlowTerritory {
     }
 
     fn parcels(&self) -> Result<Vec<Parcel>, Fault> {
-        let lots = self.estate().within(&self.range);
+        let own = self.frontier.range();
+        let lots = self.estate().within(own);
         let parcels = lots.iter().map(|lot| Parcel {
-            range: self.range.since(lot.range.begin()).until(lot.range.end()),
+            range: own.since(lot.range.begin()).until(lot.range.end()),
             holding: lot.shard.holding(),
         });
         Ok(parcels.collect())

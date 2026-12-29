@@ -1,6 +1,8 @@
 #pragma once
 #include "CrustaceanFlow.h"
 #include "CrustaceanMarks.h"
+#include "fdbserver/Knobs.h"
+#include "fdbserver/StorageServerUtils.h"
 
 struct CrustaceanMoves;
 struct CrustaceanMove;

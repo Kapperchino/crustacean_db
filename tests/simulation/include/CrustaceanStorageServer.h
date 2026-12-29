@@ -7,20 +7,6 @@
 #include "CrustaceanWatchBook.h"
 #include "CrustaceanChore.h"
 
-enum class CrustaceanShardTenure : uint32_t {
-	Unassigned,
-	Readable,
-	Adding,
-	AddedButUnread,
-	MovingIn,
-	MovedButUnread,
-	MovedIn
-};
-struct CrustaceanShardDescription {
-	uint32_t state, isNamed;
-};
-extern "C" CrustaceanShardDescription crustacean_shard_describe(CrustaceanShardTenure);
-
 #define SHORT_CIRCUT_ACTUAL_STORAGE 0
 
 namespace {

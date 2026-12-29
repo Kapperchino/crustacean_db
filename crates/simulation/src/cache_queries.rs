@@ -11,7 +11,7 @@ use crustacean_storage::table::Extent;
 use crustacean_storage_server::{
     cache::queries::{
         Allowance, KeyQuery, Page, Query, RangeQuery, SearchBytes, Searching, Selection, Tenure,
-        ValueQuery, serve_key, serve_range, serve_value,
+        ValueQuery, cached_around, serve_key, serve_range, serve_value, tenure_of,
     },
     clock::{Clock, Pace, Place},
     window::Window,
@@ -20,7 +20,8 @@ use crustacean_storage_server::{
 use crate::{
     flow::{Outcome, RawCompletion, RawOperation, finished},
     host::FlowHost,
-    memory::{Items, Span},
+    memory::Items,
+    storage_estate::FlowEstate,
     storage_feeds::failed,
     storage_reads::RawSelector,
 };
@@ -62,10 +63,9 @@ unsafe extern "C-unwind" {
     fn crustacean_cache_query_tally(query: *mut RawQuery, rows: usize, bytes: i64);
     fn crustacean_cache_query_refuse(query: *mut RawQuery, fault: Outcome) -> Outcome;
     fn crustacean_cache_query_close(query: *mut RawQuery);
-    fn crustacean_cache_query_tenure(query: *mut RawQuery) -> u32;
+    fn crustacean_cache_query_ranges(query: *mut RawQuery) -> *const FlowEstate;
     fn crustacean_cache_query_answer_value(query: *mut RawQuery, value: *const Items<u8>);
     fn crustacean_cache_query_search_bytes(query: *mut RawQuery) -> RawSearchBytes;
-    fn crustacean_cache_query_cached_around(query: *mut RawQuery, range: *mut Span) -> Outcome;
     fn crustacean_cache_query_answer_key(query: *mut RawQuery, key: Items<u8>, offset: i32);
     fn crustacean_cache_query_report_failure(query: *mut RawQuery, fault: Outcome);
     fn crustacean_cache_query_answer_page(
@@ -82,6 +82,10 @@ struct FlowQuery {
 }
 
 impl FlowQuery {
+    fn ranges(&self) -> &FlowEstate {
+        unsafe { &*crustacean_cache_query_ranges(self.raw()) }
+    }
+
     unsafe fn new(query: NonNull<RawQuery>, server: *const [u64; 2]) -> Self {
         Self {
             query,
@@ -183,12 +187,8 @@ impl Query for FlowQuery {
 }
 
 impl ValueQuery for FlowQuery {
-    fn tenure(&self, _: &Bytes) -> Tenure {
-        match unsafe { crustacean_cache_query_tenure(self.raw()) } {
-            0 => Tenure::Unassigned,
-            1 => Tenure::Arriving,
-            _ => Tenure::Readable,
-        }
+    fn tenure(&self, key: &Bytes) -> Tenure {
+        tenure_of(self.ranges(), key)
     }
 
     fn answer(&self, value: Option<&Bytes>) {
@@ -205,12 +205,8 @@ impl Searching for FlowQuery {
         SearchBytes { usual, least }
     }
 
-    fn cached_around(&self, _: &KeySelector) -> Result<KeyRange, Fault> {
-        let mut span = Span::from(&KeyRange::everything());
-        unsafe { crustacean_cache_query_cached_around(self.raw(), &mut span) }.finished()?;
-        let (begin, end) = unsafe { span.as_slices() };
-        let [begin, end] = [begin, end].map(Bytes::copy_from_slice);
-        KeyRange::new(begin, end).map_err(Fault::genuine)
+    fn cached_around(&self, start: &KeySelector) -> Result<KeyRange, Fault> {
+        cached_around(self.ranges(), start)
     }
 }
 

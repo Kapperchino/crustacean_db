@@ -20,7 +20,9 @@ use crustacean_transport::station::Role;
 
 const USAGE: &str = "crustacean-worker -p <address> -C <cluster file> -d <data folder> \
                      -L <log folder> -c <class> \
-                     [--elsewhere <classes of other processes>] [--locality-<key> <value>]";
+                     [--elsewhere <classes of other processes>] [--locality-<key> <value>]\n\
+                     Transaction logs are on trial: class log needs --unproven-log redwood and a \
+                     cluster with log_engine=ssd-redwood-1. Encrypted Redwood files are refused.";
 const FAILURE: i32 = 1;
 
 fn remark(steps: &[Step]) {
@@ -62,10 +64,20 @@ fn work(order: Order) -> std::io::Result<Result<Reboot, Fault>> {
     ended
 }
 
+fn announced(order: Order) -> Order {
+    order
+        .company
+        .logs
+        .notice()
+        .into_iter()
+        .for_each(|notice| eprint!("{notice}"));
+    order
+}
+
 fn main() {
     seed_from_system().expect("the system has random numbers");
     let status = match Order::read(env::args().collect()) {
-        Ok(order) => match work(order) {
+        Ok(order) => match work(announced(order)) {
             Ok(Ok(Reboot { seconds })) => {
                 thread::sleep(Duration::from_secs(seconds.into()));
                 0

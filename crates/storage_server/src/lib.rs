@@ -21,6 +21,7 @@ pub mod feed_requests;
 pub mod feed_stream;
 pub mod feed_survey;
 pub mod foresight;
+pub mod frontier;
 pub mod gather;
 pub mod history;
 pub mod intake;

@@ -1,4 +1,4 @@
-use crustacean_core::{error::ErrorCode, key::KeyRange, version::Version};
+use crustacean_core::{error::ErrorCode, version::Version};
 use crustacean_exported::exported;
 use crustacean_storage_server::{
     pace::{Admission, LagLimits, QueueLimits, Verdict},
@@ -7,10 +7,9 @@ use crustacean_storage_server::{
 };
 
 use crate::{
-    flow::Outcome,
     host::FlowHost,
     log_system::placement::RawTag,
-    memory::{Collector, Items, Span, flagged},
+    memory::{Collector, Items, flagged},
 };
 
 #[exported]

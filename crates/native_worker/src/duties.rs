@@ -28,9 +28,12 @@ use crate::{
     doors::Doors,
     grv_proxy::NativeGrvProxy,
     household::{Household, Reboot},
-    information, ratekeeper,
+    information,
+    log::{hiring::NativeLogs, router},
+    ratekeeper,
     resolver::NativeResolver,
     sequencer::NativeSequencer,
+    suitability::LogTrial,
 };
 
 const MOST_FAILURE_WATCHES: usize = 250;
@@ -166,7 +169,9 @@ impl Doors {
         place
     }
 
-    pub fn open(&self) -> WorkerInterface {
+    pub fn open(&self, logs: &Rc<NativeLogs>) -> WorkerInterface {
+        let logs = logs.clone();
+        let routing = self.clone();
         let household = self.0.clone();
         let usual = Priority::DEFAULT_ENDPOINT;
         let events = household.clone();
@@ -189,7 +194,12 @@ impl Doors {
                 ),
             },
             locality: household.locality.clone(),
-            log: self.turn_away::<InitializeTLogRequest>(Role::TransactionLog),
+            log: match household.company.logs {
+                LogTrial::Refused => self.turn_away::<InitializeTLogRequest>(Role::TransactionLog),
+                LogTrial::Redwood | LogTrial::MemoryToo => {
+                    self.attend(Priority::WORKER, move |asked| logs.recruit(asked))
+                }
+            },
             sequencer: self.attend(Priority::WORKER, move |asked| {
                 NativeSequencer::recruit(&crowning, asked)
             }),
@@ -211,7 +221,13 @@ impl Doors {
                 NativeResolver::recruit(&recruiting, asked)
             }),
             storage: self.turn_away::<InitializeStorageRequest>(Role::StorageServer),
-            log_router: self.turn_away::<InitializeLogRouterRequest>(Role::LogRouter),
+            log_router: match household.company.logs {
+                LogTrial::Refused => self.turn_away::<InitializeLogRouterRequest>(Role::LogRouter),
+                LogTrial::Redwood | LogTrial::MemoryToo => self
+                    .attend(Priority::WORKER, move |asked| {
+                        router::recruit(&routing, asked)
+                    }),
+            },
             debug_ping: self.answer_heavily(),
             coordination_ping: self.note_ping(),
             wait_failure: watch_for_failure(self),

@@ -1,4 +1,4 @@
-use std::mem::replace;
+use std::{mem::replace, rc::Rc};
 
 use crustacean_core::{error::ErrorCode, version::Version};
 use crustacean_runtime::{
@@ -7,15 +7,11 @@ use crustacean_runtime::{
     priority::Priority,
 };
 
-use crate::acquisition::{PATIENCE, Report, Troubles};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u32)]
-pub enum Phase {
-    AwaitsPrevious,
-    Fetching,
-    Waiting,
-}
+use crate::{
+    acquisition::{PATIENCE, Report, Troubles},
+    arriving::{Arriving, Grounds, Surveyor, publish},
+    delivery::Phase,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reply {
@@ -32,8 +28,14 @@ pub enum Contents {
 
 pub trait Warming: 'static {
     type Host: Host;
+    type Contents;
+    type Moved;
+    type Surveyor: Surveyor<Contents = Self::Contents>;
 
     fn host(&self) -> &Self::Host;
+    fn landing(&self) -> Result<Rc<Arriving<Self::Contents>>, Fault>;
+    fn grounds(&self) -> &Grounds<Self::Host, Self::Contents, Self::Moved>;
+    fn surveyor(&self) -> &Self::Surveyor;
     fn started(&self) -> Operation<()>;
     fn check(&self) -> Result<(), Fault>;
     fn last_available(&self) -> Result<Version, Fault>;
@@ -46,7 +48,6 @@ pub trait Warming: 'static {
     fn release_slot(&self);
     fn lock(&self) -> Operation<()>;
     fn unlock(&self);
-    fn enter(&self, phase: Phase);
     fn report_unblocked(&self, version: Version);
 
     fn open_read(&self, version: Version) -> Result<(), Fault>;
@@ -66,15 +67,12 @@ pub trait Warming: 'static {
     fn report_overflow(&self);
     fn lingering(&self) -> Option<Operation<()>>;
     fn report_failed_block(&self, fault: &Fault);
-    fn forget_updates(&self, through: Version);
     fn ignore_locality(&self);
     fn report_attempts(&self, count: u32, last: Version, next: Version);
     fn retry_delay(&self) -> f64;
 
-    fn complete(&self);
     fn turn_in_update(&self) -> Operation<()>;
     fn transfer(&self, version: Version) -> Result<(), Fault>;
-    fn finish(&self) -> Result<(), Fault>;
     fn discard_fetched(&self);
     fn discard_applied(&self);
     fn fail(&self, fault: &Fault);
@@ -135,7 +133,7 @@ impl<W: Warming> Warmup<W> {
         range.take_slot().await?;
         range.hold_slot();
         range.lock().await?;
-        range.enter(Phase::Fetching);
+        range.landing()?.enter(Phase::Fetching);
         self.stage = Stage::Fetching;
         Ok(())
     }
@@ -154,7 +152,7 @@ impl<W: Warming> Warmup<W> {
                 .pause_about(range.retry_delay(), Priority::DEFAULT_DELAY)
                 .await?;
         }
-        self.range.complete();
+        self.range.landing()?.finish_copying();
         self.range.release_slot();
         Ok(())
     }
@@ -169,7 +167,7 @@ impl<W: Warming> Warmup<W> {
         match fault.code {
             ErrorCode::TRANSACTION_TOO_OLD => {
                 let next = range.version();
-                range.forget_updates(next);
+                range.landing()?.fetch_at(next)?;
                 if troubles.count >= PATIENCE {
                     range.ignore_locality();
                 }
@@ -193,13 +191,15 @@ impl<W: Warming> Warmup<W> {
     async fn publish(&mut self) -> Result<(), Fault> {
         let range = &self.range;
         range.turn_in_update().await?;
-        range.enter(Phase::Waiting);
+        range.landing()?.enter(Phase::Waiting);
         self.stage = Stage::Waiting;
         let transferred = range.version().next();
         range.transfer(transferred)?;
         range.forgotten(transferred).await?;
         self.stage = Stage::Over;
-        self.range.finish()
+        let range = &self.range;
+        publish(range.grounds(), range.surveyor(), range.landing()?)?;
+        range.check()
     }
 }
 

@@ -2,11 +2,202 @@
 #include "CrustaceanFlow.h"
 #include "CrustaceanForesight.h"
 #include "CrustaceanIncoming.h"
-#include "CrustaceanMerging.h"
+#include "CrustaceanStorageMoves.h"
+#include "CrustaceanEstate.h"
 #include "CrustaceanStorageSelector.h"
+#include "CrustaceanWindow.h"
 
-static uint32_t toTenure(CacheRangeInfo const& range) {
-	return range.notAssigned() ? 0 : range.isReadable() ? 2 : 1;
+namespace {
+bool canReplyWith(Error e) {
+	switch (e.code()) {
+	case error_code_transaction_too_old:
+	case error_code_future_version:
+	case error_code_wrong_shard_server:
+	case error_code_cold_cache_server:
+	case error_code_process_behind:
+		return true;
+	default:
+		return false;
+	};
+}
+}
+
+class StorageCacheUpdater;
+
+const int VERSION_OVERHEAD =
+    64 + sizeof(Version) + sizeof(Standalone<VerUpdateRef>) +
+    2 * (64 + sizeof(Version) +
+         sizeof(
+             Reference<VersionedMap<KeyRef,
+                                    ValueOrClearToRef>::PTreeT>));
+static int mvccStorageBytes(MutationRef const& m) {
+	return VersionedMap<KeyRef, ValueOrClearToRef>::overheadPerItem * 2 +
+	       (MutationRef::OVERHEAD_BYTES + m.param1.size() + m.param2.size()) * 2;
+}
+
+struct CacheInjectionInfo {
+	Arena arena;
+	std::vector<VerUpdateRef> changes;
+};
+
+struct StorageCacheData {
+	typedef CrustaceanWindow VersionedData;
+private:
+	VersionedData versionedData;
+	std::map<Version, Standalone<VerUpdateRef>> mutationLog;
+
+public:
+	UID thisServerID;
+	uint16_t index;
+	ProtocolVersion logProtocol;
+	Reference<ILogSystem> logSystem;
+	Key ck;
+	Reference<AsyncVar<ServerDBInfo> const> db;
+	Database cx;
+	StorageCacheUpdater* updater;
+	CrustaceanShards cachedRanges;
+	CoalescedKeyRangeMap<Version> newestAvailableVersion;
+
+	CoalescedKeyRangeMap<Version> newestDirtyVersion;
+	Version lastTLogVersion, lastVersionWithData;
+	Version peekVersion;
+	NotifiedVersion version;
+	NotifiedVersion desiredOldestVersion;
+	NotifiedVersion oldestVersion;
+	Future<Void> compactionInProgress;
+
+	FlowLock updateVersionLock;
+	FlowLock fetchKeysParallelismLock;
+	std::vector<Promise<CacheInjectionInfo*>> readyFetchKeys;
+	Promise<Void> otherError;
+	Promise<Void> coreStarted;
+
+	bool debug_inApplyUpdate;
+	double debug_lastValidateTime;
+
+	int64_t versionLag;
+	bool behind;
+	struct Counters {
+		CounterCollection cc;
+		Counter allQueries, getKeyQueries, getValueQueries, getRangeQueries, finishedQueries, rowsQueried, bytesQueried;
+		Counter bytesInput, bytesFetched, mutationBytes;
+		Counter mutations, setMutations, clearRangeMutations, atomicMutations;
+		Counter updateBatches, updateVersions;
+		Counter loops;
+		Counter readsRejected;
+
+		Counters(StorageCacheData* self)
+		  : cc("StorageCacheServer", self->thisServerID.toString()), allQueries("QueryQueue", cc),
+		    getKeyQueries("GetKeyQueries", cc), getValueQueries("GetValueQueries", cc),
+		    getRangeQueries("GetRangeQueries", cc), finishedQueries("FinishedQueries", cc),
+		    rowsQueried("RowsQueried", cc), bytesQueried("BytesQueried", cc), bytesInput("BytesInput", cc),
+		    bytesFetched("BytesFetched", cc), mutationBytes("MutationBytes", cc), mutations("Mutations", cc),
+		    setMutations("SetMutations", cc), clearRangeMutations("ClearRangeMutations", cc),
+		    atomicMutations("AtomicMutations", cc), updateBatches("UpdateBatches", cc),
+		    updateVersions("UpdateVersions", cc), loops("Loops", cc), readsRejected("ReadsRejected", cc) {
+			specialCounter(cc, "LastTLogVersion", [self]() { return self->lastTLogVersion; });
+			specialCounter(cc, "Version", [self]() { return self->version.get(); });
+			specialCounter(cc, "VersionLag", [self]() { return self->versionLag; });
+		}
+	} counters;
+
+	explicit StorageCacheData(UID thisServerID, uint16_t index, Reference<AsyncVar<ServerDBInfo> const> const& db)
+	  : thisServerID(thisServerID), index(index), logProtocol(0), db(db),
+	    lastTLogVersion(0), lastVersionWithData(0), peekVersion(0), compactionInProgress(Void()),
+	    fetchKeysParallelismLock(SERVER_KNOBS->FETCH_KEYS_PARALLELISM_BYTES), debug_inApplyUpdate(false),
+	    debug_lastValidateTime(0), versionLag(0), behind(false), counters(this) {
+		version.initMetric("StorageCacheData.Version"_sr, counters.cc.getId());
+		desiredOldestVersion.initMetric("StorageCacheData.DesriedOldestVersion"_sr, counters.cc.getId());
+		oldestVersion.initMetric("StorageCacheData.OldestVersion"_sr, counters.cc.getId());
+
+		newestAvailableVersion.insert(allKeys, invalidVersion);
+		newestDirtyVersion.insert(allKeys, invalidVersion);
+		cachedRanges.place(ShardInfo::newNotAssigned(allKeys), false);
+		cx = openDBOnServer(db, TaskPriority::DefaultEndpoint, LockAware::True);
+	}
+	void addMutation(KeyRangeRef const& cachedKeyRange, Version version, MutationRef const& mutation);
+
+	Arena lastArena;
+	std::map<Version, Standalone<VerUpdateRef>> const& getMutationLog() const { return mutationLog; }
+	std::map<Version, Standalone<VerUpdateRef>>& getMutableMutationLog() { return mutationLog; }
+	VersionedData const& data() const { return versionedData; }
+	VersionedData& mutableData() { return versionedData; }
+
+	Standalone<VerUpdateRef>& addVersionToMutationLog(Version v) {
+		auto m = mutationLog.find(v);
+		if (m != mutationLog.end())
+			return m->second;
+		auto& u = mutationLog[v];
+		u.version = v;
+		if (lastArena.getSize() >= 65536)
+			lastArena = Arena(4096);
+		u.arena() = lastArena;
+		counters.bytesInput += VERSION_OVERHEAD;
+		return u;
+	}
+
+};
+void applyMutation(StorageCacheUpdater* updater, StorageCacheData* data, MutationRef const& mutation, Version version);
+bool validateCacheRange(StorageCacheData::VersionedData::ViewAtVersion const& view,
+                        KeyRangeRef range,
+                        Version version,
+                        UID id,
+                        Version minInsertVersion) {
+	KeyRef k;
+	bool ok = true;
+	bool kIsClear = false;
+	auto i = view.lower_bound(range.begin);
+	if (i != view.begin())
+		--i;
+	for (; i != view.end() && i.key() < range.end; ++i) {
+		if (kIsClear && i->isClearTo() ? i.key() <= k : i.key() < k) {
+			TraceEvent(SevError, "SCInvalidRange", id)
+			    .detail("Key1", k)
+			    .detail("Key2", i.key())
+			    .detail("Version", version);
+			ok = false;
+		}
+		kIsClear = i->isClearTo();
+		k = kIsClear ? i->getEndKey() : i.key();
+	}
+	return ok;
+}
+
+void validate(StorageCacheData* data) {
+	try {
+		if (EXPENSIVE_VALIDATION) {
+			data->newestAvailableVersion.validateCoalesced();
+			data->newestDirtyVersion.validateCoalesced();
+
+			const std::vector<ShardInfo> ranges = data->cachedRanges.all();
+			for (ShardInfo const& range : ranges) {
+				ASSERT(range.keys == range.range);
+				ASSERT(!range.keys.empty());
+			}
+			for (ShardInfo const& range : ranges) {
+				if (range.isReadable()) {
+					for (auto available : data->newestAvailableVersion.intersectingRanges(range.range)) {
+						ASSERT(available.value() == latestVersion);
+					}
+				}
+			}
+			ASSERT(data->data().getOldestVersion() == data->oldestVersion.get());
+			ASSERT(data->data().getLatestVersion() == data->version.get() ||
+			       data->data().getLatestVersion() == data->version.get() + 1 ||
+			       (data->debug_inApplyUpdate && data->data().getLatestVersion() > data->version.get()));
+
+			auto latest = data->data().atLatest();
+
+			latest.validate();
+			validateCacheRange(latest, allKeys, data->version.get(), data->thisServerID, data->oldestVersion.get());
+
+			data->debug_lastValidateTime = now();
+		}
+	} catch (...) {
+		TraceEvent(SevError, "SCValidationFailure", data->thisServerID)
+		    .detail("LastValidTime", data->debug_lastValidateTime);
+		throw;
+	}
 }
 
 struct CrustaceanCacheClock {
@@ -144,8 +335,8 @@ CrustaceanOutcome crustacean_cache_query_refuse(CrustaceanCacheQuery* self, Crus
 void crustacean_cache_query_close(CrustaceanCacheQuery* self) {
 	++self->data->counters.finishedQueries;
 }
-uint32_t crustacean_cache_query_tenure(CrustaceanCacheQuery* self) {
-	return toTenure(*self->data->cachedRangeMap[static_cast<CrustaceanCacheValueQuery*>(self)->request.key]);
+const CrustaceanEstate* crustacean_cache_query_ranges(CrustaceanCacheQuery* self) {
+	return self->data->cachedRanges.estate;
 }
 void crustacean_cache_query_answer_value(CrustaceanCacheQuery* self, CrustaceanKey const* value) {
 	static_cast<CrustaceanCacheValueQuery*>(self)->request.reply.send(
@@ -153,21 +344,6 @@ void crustacean_cache_query_answer_value(CrustaceanCacheQuery* self, CrustaceanK
 }
 CrustaceanSearchBytes crustacean_cache_query_search_bytes(CrustaceanCacheQuery*) {
 	return { int32_t(SERVER_KNOBS->STORAGE_LIMIT_BYTES), int32_t(SERVER_KNOBS->BUGGIFY_LIMIT_BYTES) };
-}
-CrustaceanOutcome crustacean_cache_query_cached_around(CrustaceanCacheQuery* self, CrustaceanSpan* span) {
-	return attempted([&] {
-		const KeySelectorRef selector = static_cast<CrustaceanCacheSearch*>(self)->first();
-		auto& ranges = self->data->cachedRangeMap;
-		auto range = selector.isBackward() ? ranges.rangeContainingKeyBefore(selector.getKey())
-		                                   : ranges.rangeContaining(selector.getKey());
-		if (range->value()->notAssigned()) {
-			throw wrong_shard_server();
-		} else if (!range->value()->isReadable()) {
-			throw future_version();
-		}
-		ASSERT(selectorInRange(selector, range->range()));
-		*span = toSpan(range->begin(), range->end());
-	});
 }
 void crustacean_cache_query_answer_key(CrustaceanCacheQuery* self, CrustaceanKey found, int32_t offset) {
 	const Key key = toRef(found);
@@ -289,10 +465,8 @@ void removeDataRange(StorageCacheData* data, KeyRangeRef removed) {
 	KeyRangeRef range = removed;
 	data->addVersionToMutationLog(data->data().getLatestVersion());
 	logMutation(data, MutationRef(MutationRef::ClearRange, range.begin, range.end));
-	auto next = data->cachedRangeMap.rangeContaining(range.end);
-	while (next != data->cachedRangeMap.ranges().end() && !next->value()->isInVersionedData()) {
-		range = KeyRangeRef(range.begin, next->end());
-		++next;
+	while (range.end != allKeys.end && !data->cachedRanges.at(range.end).isInVersionedData()) {
+		range = KeyRangeRef(range.begin, data->cachedRanges.at(range.end).range.end);
 	}
 	const Optional<KeyRef> overhang = data->data().overhang(range.end);
 	if (overhang.present()) {
@@ -300,43 +474,6 @@ void removeDataRange(StorageCacheData* data, KeyRangeRef removed) {
 	}
 	data->mutableData().exclude(range);
 }
-
-void coalesceCacheRanges(StorageCacheData* data, KeyRangeRef keys) {
-	mergeRanges(
-	    data->cachedRangeMap,
-	    keys,
-	    [](CacheRangeInfo const& range) {
-		    return CrustaceanPlot{ range.notAssigned() ? 0u : range.isReadable() ? 1u : 2u, 0, 0 };
-	    },
-	    [data](Reference<CacheRangeInfo> const* first, Reference<CacheRangeInfo> const* last) {
-		    const KeyRangeRef range((*first)->keys.begin, (*last)->keys.end);
-		    data->addCacheRange((*first)->isReadable() ? CacheRangeInfo::newReadWrite(range, data)
-		                                               : CacheRangeInfo::newNotAssigned(range));
-	    });
-}
-
-class CrustaceanCacheTerritory : NonCopyable {
-public:
-	CrustaceanCacheTerritory(StorageCacheData* data, KeyRangeRef keys, bool assigned, Version version)
-	  : data(data), keys(keys), assigned(assigned), version(version) {}
-
-	KeyRangeRef range(CrustaceanSpan span) const { return KeyRangeRef(toRef(span.begin), toRef(span.end)); }
-	KeyRangeRef pieceRange(size_t index) const { return static_cast<KeyRangeRef>(pieces[index]); }
-	void place(KeyRangeRef range, uint32_t tenure) {
-		data->addCacheRange(tenure == 0   ? CacheRangeInfo::newNotAssigned(range)
-		                    : tenure == 1 ? CacheRangeInfo::newAdding(data, range)
-		                                  : CacheRangeInfo::newReadWrite(range, data));
-	}
-
-	StorageCacheData* const data;
-	const KeyRangeRef keys;
-	const bool assigned;
-	const Version version;
-	std::vector<Reference<CacheRangeInfo>> previous;
-	decltype(std::declval<StorageCacheData>().cachedRangeMap.getAffectedRangesAfterInsertion(
-	    std::declval<KeyRangeRef>(),
-	    std::declval<Reference<CacheRangeInfo>>())) pieces;
-};
 
 struct CrustaceanCacheStretch {
 	CrustaceanSpan range;
@@ -350,81 +487,47 @@ struct CrustaceanCacheChange {
 };
 
 extern "C" {
-CrustaceanOutcome crustacean_cache_territory_validate(CrustaceanCacheTerritory* self) {
-	return attempted([&] { validate(self->data); });
+void crustacean_cache_id(StorageCacheData* data, uint64_t* id) {
+	id[0] = data->thisServerID.first();
+	id[1] = data->thisServerID.second();
 }
-size_t crustacean_cache_territory_pieces(CrustaceanCacheTerritory* self) {
-	auto ranges = self->data->cachedRangeMap.intersectingRanges(self->keys);
-	for (auto range = ranges.begin(); range != ranges.end(); ++range) {
-		self->previous.push_back(range->value());
-	}
-	self->pieces =
-	    self->data->cachedRangeMap.getAffectedRangesAfterInsertion(self->keys, Reference<CacheRangeInfo>());
-	return self->pieces.size();
+const CrustaceanEstate* crustacean_cache_estate(StorageCacheData* data) {
+	return data->cachedRanges.estate;
 }
-uint32_t crustacean_cache_territory_piece(CrustaceanCacheTerritory* self, size_t index) {
-	Reference<CacheRangeInfo> const& range = self->pieces[index].value;
-	return range.isValid() ? toTenure(*range) + 1 : 0;
+void crustacean_cache_offer(StorageCacheData* data, CrustaceanSpan span, int64_t newest) {
+	data->newestAvailableVersion.insert(KeyRangeRef(toRef(span.begin), toRef(span.end)), newest);
 }
-CrustaceanOutcome crustacean_cache_territory_check_removal(CrustaceanCacheTerritory* self, CrustaceanSpan span) {
+CrustaceanOutcome crustacean_cache_validate(StorageCacheData* data) {
+	return attempted([&] { validate(data); });
+}
+CrustaceanOutcome crustacean_cache_check_removal(StorageCacheData* data, CrustaceanSpan span, int64_t version) {
 	return attempted([&] {
-		ASSERT(self->data->newestAvailableVersion[toRef(span.begin)] == latestVersion);
-		ASSERT(self->data->mutableData().getLatestVersion() > self->version);
+		ASSERT(data->newestAvailableVersion[toRef(span.begin)] == latestVersion);
+		ASSERT(data->mutableData().getLatestVersion() > version);
 	});
 }
-void crustacean_cache_territory_offer(CrustaceanCacheTerritory* self, CrustaceanSpan span, int64_t newest) {
-	self->data->newestAvailableVersion.insert(self->range(span), newest);
+void crustacean_cache_remove(StorageCacheData* data, CrustaceanSpan span) {
+	removeDataRange(data, KeyRangeRef(toRef(span.begin), toRef(span.end)));
 }
-void crustacean_cache_territory_merge(CrustaceanCacheTerritory* self) {
-	coalesceCacheRanges(self->data,
-	                    KeyRangeRef(self->pieces[0].begin, self->pieces[self->pieces.size() - 1].end));
+void crustacean_cache_report_difference(StorageCacheData* data, CrustaceanSpan span, uint32_t differs) {
+	TraceEvent(differs ? "SCWRangeDifferent" : "SCWShortCircuit", data->thisServerID)
+	    .detail("KeyBegin", toRef(span.begin))
+	    .detail("KeyEnd", toRef(span.end));
 }
-void crustacean_cache_territory_release(CrustaceanCacheTerritory* self) {
-	self->previous.clear();
-	self->pieces.clear();
-}
-void crustacean_cache_territory_remove(CrustaceanCacheTerritory* self, CrustaceanSpan span) {
-	removeDataRange(self->data, self->range(span));
-}
-uint32_t crustacean_cache_territory_difference(CrustaceanCacheTerritory* self) {
-	auto ranges = self->data->cachedRangeMap.intersectingRanges(self->keys);
-	auto different = std::find_if(
-	    ranges.begin(), ranges.end(), [&](auto range) { return self->assigned != range->value()->assigned(); });
-	const bool isDifferent = different != ranges.end();
-	TraceEvent(isDifferent ? "SCWRangeDifferent" : "SCWShortCircuit", self->data->thisServerID)
-	    .detail("KeyBegin", isDifferent ? different->range().begin : self->keys.begin)
-	    .detail("KeyEnd", isDifferent ? different->range().end : self->keys.end);
-	return isDifferent;
-}
-CrustaceanOutcome crustacean_cache_territory_check_piece(CrustaceanCacheTerritory* self, size_t index) {
-	return attempted([&] { ASSERT(self->pieceRange(index) == self->keys); });
-}
-void crustacean_cache_territory_split(CrustaceanCacheTerritory* self, size_t index, uint32_t tenure) {
-	self->place(self->pieceRange(index), tenure);
-}
-void crustacean_cache_territory_stretches(CrustaceanCacheTerritory* self,
-                                          void* context,
-                                          void (*receive)(void*, CrustaceanCacheStretch)) {
-	auto stretches = self->data->newestAvailableVersion.intersectingRanges(self->keys);
-	for (auto stretch = stretches.begin(); stretch != stretches.end(); ++stretch) {
-		const KeyRangeRef range = self->keys & stretch->range();
-		receive(context, { toSpan(range.begin, range.end), stretch->value() });
+void crustacean_cache_stretches(StorageCacheData* data,
+                                CrustaceanSpan span,
+                                CrustaceanCollector<CrustaceanCacheStretch> found) {
+	const KeyRangeRef keys(toRef(span.begin), toRef(span.end));
+	for (auto stretch : data->newestAvailableVersion.intersectingRanges(keys)) {
+		found({ toEstateSpan(keys & stretch.range()), stretch.value() });
 	}
 }
-void crustacean_cache_territory_place(CrustaceanCacheTerritory* self, CrustaceanSpan span, uint32_t tenure) {
-	self->place(self->range(span), tenure);
-}
-uint32_t crustacean_cache_territory_fetching(CrustaceanCacheTerritory* self, CrustaceanSpan span) {
-	auto& range = self->data->cachedRangeMap[toRef(span.begin)];
-	return !range->assigned() || range->keys != self->range(span);
-}
-CrustaceanOutcome crustacean_cache_territory_reassign(CrustaceanCacheTerritory*, CrustaceanCacheChange);
+CrustaceanOutcome crustacean_cache_reassign(StorageCacheData*, CrustaceanSpan, CrustaceanCacheChange);
 }
 
 void cacheWarmup(StorageCacheData* data, const KeyRangeRef& keys, bool assigned, Version version) {
 	ASSERT(!keys.empty());
-	CrustaceanCacheTerritory territory(data, keys, assigned, version);
-	demand(crustacean_cache_territory_reassign(&territory, { assigned, 0, version, 1 }));
+	demand(crustacean_cache_reassign(data, toEstateSpan(keys), { assigned, 0, version, 1 }));
 }
 
 struct CrustaceanCacheOrder {
@@ -511,14 +614,13 @@ private:
 	}
 	static void splitMutation(StorageCacheData* data, MutationRef const& mutation, Version version) {
 		if (isSingleKeyMutation((MutationRef::Type)mutation.type)) {
-			deliver(data, data->cachedRangeMap.rangeContaining(mutation.param1)->range(), version, mutation);
+			deliver(data, data->cachedRanges.at(mutation.param1).range, version, mutation);
 		} else {
 			ASSERT(mutation.type == MutationRef::ClearRange);
 			const KeyRangeRef cleared(mutation.param1, mutation.param2);
-			auto ranges = data->cachedRangeMap.intersectingRanges(cleared);
-			for (auto range = ranges.begin(); range != ranges.end(); ++range) {
-				const KeyRangeRef part = cleared & range->range();
-				deliver(data, range->range(), version, MutationRef(MutationRef::ClearRange, part.begin, part.end));
+			for (ShardInfo const& range : data->cachedRanges.within(cleared)) {
+				const KeyRangeRef part = cleared & range.range;
+				deliver(data, range.range, version, MutationRef(MutationRef::ClearRange, part.begin, part.end));
 			}
 		}
 	}
@@ -535,8 +637,8 @@ void applyMutation(StorageCacheUpdater* updater,
 
 class CrustaceanCacheWarmup : NonCopyable {
 public:
-	CrustaceanCacheWarmup(StorageCacheData* data, AddingCacheRange* range)
-	  : data(data), range(range), keys(range->keys), interval("SCFetchKeys"), since(now()),
+	CrustaceanCacheWarmup(StorageCacheData* data, KeyRangeRef range)
+	  : data(data), keys(range), interval("SCFetchKeys"), since(now()),
 	    blockBytes(BUGGIFY ? SERVER_KNOBS->BUGGIFY_BLOCK_BYTES : SERVER_KNOBS->FETCH_BLOCK_BYTES) {}
 
 	void append() {
@@ -547,7 +649,6 @@ public:
 	}
 
 	StorageCacheData* const data;
-	AddingCacheRange* const range;
 	const KeyRange keys;
 	const TraceInterval interval;
 	const double since;
@@ -558,10 +659,13 @@ public:
 	GetRangeLimits limits;
 	RangeResult last, output;
 	int expectedSize = 0;
-	FetchInjectionInfo* batch = nullptr;
+	CacheInjectionInfo* batch = nullptr;
 };
 
 extern "C" {
+CrustaceanCacheWarmup* crustacean_cache_warmup_new(StorageCacheData* data, CrustaceanSpan span) {
+	return new CrustaceanCacheWarmup(data, KeyRangeRef(toRef(span.begin), toRef(span.end)));
+}
 void crustacean_cache_warmup_drop(CrustaceanCacheWarmup* self) {
 	delete self;
 }
@@ -613,9 +717,6 @@ CrustaceanOperation* crustacean_cache_warmup_lock(CrustaceanCacheWarmup* self) {
 }
 void crustacean_cache_warmup_unlock(CrustaceanCacheWarmup* self) {
 	self->data->updateVersionLock.release();
-}
-void crustacean_cache_warmup_enter(CrustaceanCacheWarmup* self, uint32_t phase) {
-	self->range->phase = static_cast<AddingCacheRange::Phase>(phase);
 }
 void crustacean_cache_warmup_report_unblocked(CrustaceanCacheWarmup* self, int64_t version) {
 	TraceEvent(SevDebug, "SCFetchKeysUnblocked", self->data->thisServerID)
@@ -728,12 +829,6 @@ void crustacean_cache_warmup_report_failed_block(CrustaceanCacheWarmup* self, Cr
 	    .suppressFor(1.0)
 	    .detail("FKID", self->interval.pairID);
 }
-void crustacean_cache_warmup_forget_updates(CrustaceanCacheWarmup* self, int64_t through) {
-	auto& updates = self->range->updates;
-	while (!updates.empty() && updates.front().version <= through) {
-		updates.pop_front();
-	}
-}
 void crustacean_cache_warmup_ignore_locality(CrustaceanCacheWarmup* self) {
 	self->data->cx->enableLocalityLoadBalance = EnableLocalityLoadBalance::False;
 }
@@ -751,13 +846,10 @@ void crustacean_cache_warmup_report_attempts(CrustaceanCacheWarmup* self,
 double crustacean_cache_warmup_retry_delay(CrustaceanCacheWarmup*) {
 	return FLOW_KNOBS->PREVENT_FAST_SPIN_DELAY;
 }
-void crustacean_cache_warmup_complete(CrustaceanCacheWarmup* self) {
-	self->range->fetchComplete.send(Void());
-}
 CrustaceanOperation* crustacean_cache_warmup_turn_in_update(CrustaceanCacheWarmup* self) {
-	Promise<FetchInjectionInfo*> turn;
+	Promise<CacheInjectionInfo*> turn;
 	self->data->readyFetchKeys.push_back(turn);
-	return awaited(map(turn.getFuture(), [self](FetchInjectionInfo* batch) {
+	return awaited(map(turn.getFuture(), [self](CacheInjectionInfo* batch) {
 		self->batch = batch;
 		return Void();
 	}));
@@ -766,7 +858,6 @@ CrustaceanOutcome crustacean_cache_warmup_transfer(CrustaceanCacheWarmup* self, 
 	return attempted([&] {
 		StorageCacheData* data = self->data;
 		TraceEvent(SevDebug, "SCFKUpdateBatch", data->thisServerID).detail("FKID", self->interval.pairID);
-		self->range->transferredVersion = version;
 		data->mutableData().createNewVersion(version);
 		ASSERT(version > data->oldestVersion.get());
 		ASSERT(version == data->data().getLatestVersion());
@@ -774,25 +865,6 @@ CrustaceanOutcome crustacean_cache_warmup_transfer(CrustaceanCacheWarmup* self, 
 		    .detail("FKID", self->interval.pairID)
 		    .detail("Version", version)
 		    .detail("OldestVersion", data->oldestVersion.get());
-		validate(data);
-		for (auto& update : self->range->updates) {
-			update.version = version;
-			self->batch->arena.dependsOn(update.arena());
-			self->batch->changes.push_back(update);
-		}
-		self->range->updates.clear();
-	});
-}
-CrustaceanOutcome crustacean_cache_warmup_finish(CrustaceanCacheWarmup* self) {
-	return attempted([&] {
-		StorageCacheData* data = self->data;
-		AddingCacheRange* range = self->range;
-		ASSERT(data->cachedRangeMap[range->keys.begin]->assigned() &&
-		       data->cachedRangeMap[range->keys.begin]->keys == range->keys);
-		data->newestAvailableVersion.insert(range->keys, latestVersion);
-		range->readWrite.send(Void());
-		data->addCacheRange(CacheRangeInfo::newReadWrite(range->keys, data));
-		coalesceCacheRanges(data, self->keys);
 		validate(data);
 	});
 }
@@ -816,14 +888,6 @@ void crustacean_cache_warmup_fail(CrustaceanCacheWarmup* self, CrustaceanOutcome
 		self->data->otherError.sendError(error);
 	}
 }
-uint64_t crustacean_cache_warmup_run(CrustaceanCacheWarmup*, const uint64_t server[2], CrustaceanCompletion);
-}
-
-AddingCacheRange::AddingCacheRange(StorageCacheData* server, KeyRangeRef const& keys)
-  : keys(keys), server(server), transferredVersion(invalidVersion), phase(WaitPrevious) {
-	fetchClient = runForCache(server, [this](const uint64_t* id, CrustaceanCompletion completion) {
-		return crustacean_cache_warmup_run(new CrustaceanCacheWarmup(this->server, this), id, completion);
-	});
 }
 
 class CrustaceanCachePull : NonCopyable {
@@ -836,7 +900,7 @@ public:
 	Future<Void> logChange = Void();
 	Reference<ILogSystem::IPeekCursor> cursor, messages;
 	FlowLock::Releaser holding;
-	FetchInjectionInfo batch;
+	CacheInjectionInfo batch;
 	Optional<CipherKeys> cipherKeys;
 	CipherKeys foundKeys;
 	std::unordered_set<BlobCipherDetails> cipherDetails;
@@ -907,12 +971,12 @@ void crustacean_cache_pull_report_slow_lock(CrustaceanCachePull* self, double se
 	    .detail("Version", self->data->version.get());
 }
 void crustacean_cache_pull_prepare(CrustaceanCachePull* self) {
-	self->batch = FetchInjectionInfo();
+	self->batch = CacheInjectionInfo();
 	self->messages = Reference<ILogSystem::IPeekCursor>();
 	self->cipherKeys = Optional<CrustaceanCachePull::CipherKeys>();
 }
 uint64_t crustacean_cache_pull_epoch(CrustaceanCachePull* self) {
-	return self->data->cacheRangeChangeCounter;
+	return self->data->cachedRanges.changes();
 }
 CrustaceanOutcome crustacean_cache_pull_survey(CrustaceanCachePull* self) {
 	return attempted([&] {
@@ -965,7 +1029,7 @@ void crustacean_cache_pull_adopt_keys(CrustaceanCachePull* self) {
 void crustacean_cache_pull_finish_fetches(CrustaceanCachePull* self) {
 	auto& ready = self->data->readyFetchKeys;
 	while (!ready.empty()) {
-		Promise<FetchInjectionInfo*> fetch = ready.back();
+		Promise<CacheInjectionInfo*> fetch = ready.back();
 		ready.pop_back();
 		fetch.send(&self->batch);
 	}

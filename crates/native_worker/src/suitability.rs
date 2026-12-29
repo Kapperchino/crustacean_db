@@ -17,6 +17,7 @@ pub const PLAYABLE: [Class; 5] = [
 ];
 
 const ELSEWHERE: &str = "--elsewhere";
+const UNPROVEN_LOG: &str = "--unproven-log";
 
 type Alternatives = &'static [Class];
 
@@ -27,8 +28,31 @@ pub enum Suitability {
     Lonely(Alternatives),
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LogTrial {
+    #[default]
+    Refused,
+    Redwood,
+    MemoryToo,
+}
+
+impl FromStr for LogTrial {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, String> {
+        match text {
+            "redwood" => Ok(Self::Redwood),
+            "memory" => Ok(Self::MemoryToo),
+            _ => Err(format!("{UNPROVEN_LOG} takes `redwood', not `{text}'")),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Company(Vec<Class>);
+pub struct Company {
+    elsewhere: Vec<Class>,
+    pub logs: LogTrial,
+}
 
 impl Company {
     fn needed(class: Class) -> &'static [Alternatives] {
@@ -37,14 +61,24 @@ impl Company {
             Class::Resolution | Class::GrvProxy | Class::Ratekeeper => {
                 &[&[Class::Stateless, Class::Unset]]
             }
+            Class::Log | Class::Transaction => &[
+                &[Class::Stateless, Class::Unset],
+                &[Class::Storage, Class::Unset],
+            ],
             _ => &[],
         }
     }
 
+    fn plays(&self, class: Class) -> bool {
+        let is_log = matches!(class, Class::Log | Class::Transaction);
+        PLAYABLE.contains(&class) || (is_log && self.logs != LogTrial::Refused)
+    }
+
     pub fn suits(&self, class: Class) -> Suitability {
         let needed = Self::needed(class).iter();
-        let mut missing = needed.filter(|group| !group.iter().any(|class| self.0.contains(class)));
-        match (PLAYABLE.contains(&class), missing.next()) {
+        let present = |class: &Class| self.elsewhere.contains(class);
+        let mut missing = needed.filter(|group| !group.iter().any(present));
+        match (self.plays(class), missing.next()) {
             (false, _) => Suitability::Unplayable,
             (true, Some(group)) => Suitability::Lonely(group),
             (true, None) => Suitability::Suitable,
@@ -52,23 +86,42 @@ impl Company {
     }
 
     fn objection(&self, class: Class) -> Option<String> {
-        match self.suits(class) {
-            Suitability::Suitable => None,
-            Suitability::Unplayable => Some(unplayable(class)),
-            Suitability::Lonely(_) => Some(lonely(class)),
+        match (self.suits(class), class) {
+            (Suitability::Suitable, _) => None,
+            (Suitability::Unplayable, Class::Log | Class::Transaction) => Some(unproven(class)),
+            (Suitability::Unplayable, _) => Some(unplayable(class)),
+            (Suitability::Lonely(_), _) => Some(lonely(class)),
         }
     }
 }
 
-impl FromStr for Company {
-    type Err = String;
+fn others(text: &str) -> Result<Vec<Class>, String> {
+    let classes = text.split(',').map(|name| {
+        let unknown = |_| format!("unknown process class `{name}' after {ELSEWHERE}");
+        name.parse().map_err(unknown)
+    });
+    classes.collect()
+}
 
-    fn from_str(text: &str) -> Result<Self, String> {
-        let classes = text.split(',').map(|name| {
-            let unknown = |_| format!("unknown process class `{name}' after {ELSEWHERE}");
-            name.parse().map_err(unknown)
-        });
-        classes.collect::<Result<_, _>>().map(Self)
+struct Extracted {
+    words: Vec<String>,
+    value: Option<String>,
+}
+
+fn extracted(words: &[String], name: &str) -> Result<Extracted, String> {
+    match words.iter().position(|word| word == name) {
+        Some(at) => {
+            let missing = || format!("{name} needs a value");
+            let value = words.get(at + 1).ok_or_else(missing)?.clone();
+            Ok(Extracted {
+                words: [&words[..at], &words[at + 2..]].concat(),
+                value: Some(value),
+            })
+        }
+        None => Ok(Extracted {
+            words: words.to_vec(),
+            value: None,
+        }),
     }
 }
 
@@ -79,20 +132,17 @@ pub struct Spoken {
 
 impl Spoken {
     pub fn heard(words: &[String]) -> Result<Self, String> {
-        match words.iter().position(|word| word == ELSEWHERE) {
-            Some(at) => {
-                let missing = || format!("{ELSEWHERE} needs process classes");
-                let company = words.get(at + 1).ok_or_else(missing)?.parse()?;
-                Ok(Self {
-                    words: [&words[..at], &words[at + 2..]].concat(),
-                    company,
-                })
-            }
-            None => Ok(Self {
-                words: words.to_vec(),
-                company: Company::default(),
-            }),
-        }
+        let company = extracted(words, ELSEWHERE)?;
+        let logs = extracted(&company.words, UNPROVEN_LOG)?;
+        let elsewhere = company.value.as_deref().map(others);
+        let trial = logs.value.as_deref().map(str::parse);
+        Ok(Self {
+            words: logs.words,
+            company: Company {
+                elsewhere: elsewhere.transpose()?.unwrap_or_default(),
+                logs: trial.transpose()?.unwrap_or_default(),
+            },
+        })
     }
 }
 
@@ -168,6 +218,31 @@ fn unplayable(class: Class) -> String {
     format!(
         "this program cannot serve as a process of class `{}', the cluster would give it roles it \
          does not have; possible classes: {playable}",
+        class.name()
+    )
+}
+
+impl LogTrial {
+    pub fn notice(self) -> Option<&'static str> {
+        match self {
+            Self::Refused => None,
+            Self::Redwood | Self::MemoryToo => Some(
+                "WARNING: this process keeps transaction logs on trial. It needs a cluster with \
+                 `configure log_engine=ssd-redwood-1' and takes no log otherwise; a later \
+                 `configure ssd' sets the log engine back to ssd-2. It cannot open encrypted \
+                 Redwood files.\n",
+            ),
+        }
+    }
+}
+
+fn unproven(class: Class) -> String {
+    format!(
+        "this program does not serve as a process of class `{}' yet: its transaction log is still \
+         being tested. To try it on data you can lose, add {UNPROVEN_LOG} redwood; the cluster \
+         must keep its logs in Redwood then (`configure log_engine=ssd-redwood-1'). A later \
+         `configure ssd' sets the log engine back to ssd-2, which this program cannot use. \
+         Encrypted Redwood files are refused",
         class.name()
     )
 }

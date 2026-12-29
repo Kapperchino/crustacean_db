@@ -1,7 +1,23 @@
 #pragma once
 #include "CrustaceanBytes.h"
 #include "CrustaceanFlow.h"
+#include "CrustaceanStorageMoves.h"
 #include "CrustaceanStorageSelector.h"
+#include "fdbclient/StorageServerShard.h"
+
+enum class CrustaceanShardTenure : uint32_t {
+	Unassigned,
+	Readable,
+	Adding,
+	AddedButUnread,
+	MovingIn,
+	MovedButUnread,
+	MovedIn
+};
+struct CrustaceanShardDescription {
+	uint32_t state, isNamed;
+};
+extern "C" CrustaceanShardDescription crustacean_shard_describe(CrustaceanShardTenure);
 
 struct CrustaceanEstate;
 struct CrustaceanArrival;

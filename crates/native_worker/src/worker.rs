@@ -39,9 +39,11 @@ use crate::{
     folder::DataFolder,
     household::{Household, Reboot},
     knobs,
+    log::hiring::NativeLogs,
     machine::MachineId,
     order::Order,
     registration::Introduction,
+    suitability::LogTrial,
 };
 
 const UNKNOWN_CONTROLLER_TIMEOUT: f64 = 600.0;
@@ -145,7 +147,7 @@ impl Worker {
             host.report(ignored);
         });
         let stores = folder.stores(&host)?;
-        if !stores.is_empty() {
+        if !stores.is_empty() && order.company.logs == LogTrial::Refused {
             let foreign = Event::error(c"DataFolderHoldsStores")
                 .unnamed()
                 .detail(c"DataFolder", folder.path())
@@ -186,9 +188,11 @@ impl Worker {
             tuning: order.tuned.tuning,
             busyness: Rc::default(),
             ratekeeper: Watched::new(None),
+            logs: Watched::default(),
         });
         let doors = Doors(household.clone());
-        let worker = doors.open();
+        let logs = NativeLogs::new(&doors, disk.clone());
+        let worker = doors.open(&logs);
         let id = Doors::id(&worker);
         household.worker.set(id).unwrap_or_default();
         household.begin(Beginning {
@@ -199,7 +203,7 @@ impl Worker {
             traits: [
                 (c"DataFolder", household.folder.path()),
                 (c"Locality", described(&places)),
-                (c"StoresPresent", "0".to_owned()),
+                (c"StoresPresent", stores.len().to_string()),
             ]
             .map(|(name, value)| Trait {
                 name: name.to_owned(),
@@ -207,6 +211,7 @@ impl Worker {
             })
             .into(),
         });
+        logs.restore(stores).await?;
         let broadcasts = Broadcasts::open(&network, stream(doors.own()));
         let interface = knobs::listen(&doors, &broadcasts);
         let council = Council {
