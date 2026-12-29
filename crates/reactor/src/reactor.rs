@@ -24,6 +24,7 @@ use mio::{Events, Interest, Poll, Token, Waker, event::Source};
 
 use crate::{
     agenda::{Agenda, Task},
+    chance::seed_from_system,
     journal::Journal,
     readiness::Readiness,
 };
@@ -116,6 +117,7 @@ struct Core {
     now: Cell<f64>,
     priority: Cell<Priority>,
     slice_began: Cell<Instant>,
+    busy: Cell<Duration>,
     slice: Cell<Slice>,
     stage: Cell<Stage>,
     pace: Pace,
@@ -127,6 +129,7 @@ pub struct Reactor(Rc<Core>);
 
 impl Reactor {
     pub fn new(pace: Pace, journal: impl Journal + 'static) -> io::Result<Self> {
+        seed_from_system()?;
         let poll = Poll::new()?;
         let waker = Arc::new(Waker::new(poll.registry(), BELL)?);
         let (sender, calls) = channel();
@@ -146,6 +149,7 @@ impl Reactor {
             clock,
             priority: Cell::new(Priority::ZERO),
             slice_began: Cell::new(clock.started),
+            busy: Cell::default(),
             slice: Cell::new(Slice::Fresh),
             stage: Cell::new(Stage::Running),
             pace,
@@ -229,6 +233,7 @@ impl Reactor {
         self.answer_calls();
         self.0.slice_began.set(Instant::now());
         self.0.slice.set(Slice::Fresh);
+        let woken = Instant::now();
         let mut done = 0;
         let mut task = self.next();
         while let Some(Task { priority, work, .. }) = task {
@@ -243,7 +248,12 @@ impl Reactor {
                 false => self.next(),
             };
         }
+        self.0.busy.set(self.0.busy.get() + woken.elapsed());
         Ok(())
+    }
+
+    pub fn busy_seconds(&self) -> f64 {
+        self.0.busy.get().as_secs_f64()
     }
 
     fn next(&self) -> Option<Task> {

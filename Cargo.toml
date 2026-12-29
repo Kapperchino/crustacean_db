@@ -25,6 +25,8 @@ crustacean-native-coordinator = { path = "crates/native_coordinator" }
 crustacean-native-database = { path = "crates/native_database" }
 crustacean-native-files = { path = "crates/native_files" }
 crustacean-native-network = { path = "crates/native_network" }
+crustacean-native-vitals = { path = "crates/native_vitals" }
+crustacean-native-worker = { path = "crates/native_worker" }
 crustacean-options = { path = "crates/options" }
 crustacean-encryption = { path = "crates/encryption" }
 crustacean-event-log = { path = "crates/event_log" }

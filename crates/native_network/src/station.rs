@@ -34,7 +34,7 @@ use futures::{FutureExt, TryFutureExt, future::pending};
 
 use crate::{
     block::NativeBlock,
-    link::{TcpEntrance, TcpLink},
+    link::{TcpEntrance, TcpLink, Volume},
     peer::{NativePeer, message},
     service::{Complaint, ComplaintDesk, Mail, PingDesk, Place, Receiver, Slot},
 };
@@ -62,6 +62,8 @@ struct State {
     issued: Cell<u64>,
     peers: RefCell<BTreeMap<Address, NativePeer>>,
     network: RefCell<Option<Network<Native>>>,
+    tallies: RefCell<BTreeMap<Counter, i64>>,
+    received: Volume,
 }
 
 #[derive(Clone)]
@@ -82,6 +84,8 @@ impl Native {
             issued: Cell::default(),
             peers: RefCell::default(),
             network: RefCell::default(),
+            tallies: RefCell::default(),
+            received: Volume::default(),
         }));
         let id = fastrand::u64(2..);
         let network = Network::open(native.clone(), rules, id, RESERVED);
@@ -132,6 +136,19 @@ impl Native {
 
     pub fn peer(&self, address: Address) -> Option<NativePeer> {
         self.0.peers.borrow().get(&address).cloned()
+    }
+
+    pub fn busy_seconds(&self) -> f64 {
+        self.0.reactor.busy_seconds()
+    }
+
+    pub fn received_bytes(&self) -> i64 {
+        self.0.received.get()
+    }
+
+    pub fn tally(&self, counter: Counter) -> i64 {
+        let tallies = self.0.tallies.borrow();
+        tallies.get(&counter).copied().unwrap_or_default()
     }
 
     pub fn condition(&self) -> Condition {
@@ -208,7 +225,10 @@ impl Station for Native {
         self.pause(0.0, priority)
     }
 
-    fn count(&self, _counter: Counter, _amount: i64) {}
+    fn count(&self, counter: Counter, amount: i64) {
+        let mut tallies = self.0.tallies.borrow_mut();
+        *tallies.entry(counter).or_default() += amount;
+    }
 
     fn audit(&self, _audited: Audited, event: Event) {
         self.report(event);
@@ -229,11 +249,11 @@ impl Station for Native {
     fn append_history(&self, _lines: String) {}
 
     fn connect(&self, address: Address) -> Operation<TcpLink> {
-        TcpLink::dial(self.0.reactor.clone(), address).boxed_local()
+        TcpLink::dial(self.0.reactor.clone(), address, self.0.received.clone()).boxed_local()
     }
 
     fn listen(&self, address: Address) -> Result<TcpEntrance, Fault> {
-        TcpEntrance::open(&self.0.reactor, address)
+        TcpEntrance::open(&self.0.reactor, address, self.0.received.clone())
             .map_err(|_| Fault::genuine(ErrorCode::ADDRESS_IN_USE))
     }
 

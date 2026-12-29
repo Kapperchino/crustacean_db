@@ -1,4 +1,5 @@
 use std::{
+    cell::{Cell, RefCell},
     fs::{self, File, OpenOptions},
     io::{self, ErrorKind, Write},
     path::{Path, PathBuf},
@@ -169,8 +170,8 @@ impl Rolling {
 }
 
 pub struct Writer {
-    commands: Option<Sender<Command>>,
-    thread: Option<JoinHandle<()>>,
+    commands: RefCell<Option<Sender<Command>>>,
+    thread: Cell<Option<JoinHandle<()>>>,
 }
 
 impl Writer {
@@ -179,13 +180,13 @@ impl Writer {
         let builder = thread::Builder::new().name("fdb-trace-log".to_owned());
         let thread = builder.spawn(move || Rolling::serve(received, place, format))?;
         Ok(Self {
-            commands: Some(commands),
-            thread: Some(thread),
+            commands: RefCell::new(Some(commands)),
+            thread: Cell::new(Some(thread)),
         })
     }
 
     fn send(&self, command: Command) {
-        if let Some(commands) = &self.commands {
+        if let Some(commands) = self.commands.borrow().as_ref() {
             commands.send(command).unwrap_or_default();
         }
     }
@@ -203,14 +204,18 @@ impl Writer {
         self.send(Command::Report(listener));
         settled.recv().unwrap_or_default();
     }
-}
 
-impl Drop for Writer {
-    fn drop(&mut self) {
+    pub fn close(&self) {
         drop(self.commands.take());
         self.thread
             .take()
             .into_iter()
             .for_each(|thread| thread.join().unwrap_or_default());
+    }
+}
+
+impl Drop for Writer {
+    fn drop(&mut self) {
+        self.close();
     }
 }

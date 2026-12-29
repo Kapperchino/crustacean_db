@@ -158,6 +158,13 @@ impl MutationRecord {
         })
     }
 
+    pub fn expanded_bytes(&self) -> usize {
+        match (self.kind, self.second.is_empty(), self.first.len()) {
+            (Self::CLEAR_RANGE, true, length @ 1..) => 2 * length - 1,
+            (_, _, length) => length + self.second.len(),
+        }
+    }
+
     pub fn operation(self) -> Result<Operation, ErrorCode> {
         let Self {
             kind,

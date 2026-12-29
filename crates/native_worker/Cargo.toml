@@ -1,0 +1,31 @@
+[package]
+name = "crustacean-native-worker"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+bytes.workspace = true
+crustacean-commit-proxy.workspace = true
+crustacean-coordination.workspace = true
+crustacean-core.workspace = true
+crustacean-event-log.workspace = true
+crustacean-launch.workspace = true
+crustacean-native-coordinator.workspace = true
+crustacean-native-files.workspace = true
+crustacean-native-network.workspace = true
+crustacean-native-vitals.workspace = true
+crustacean-reactor.workspace = true
+crustacean-resolver.workspace = true
+crustacean-runtime.workspace = true
+crustacean-sequencer.workspace = true
+crustacean-transport.workspace = true
+crustacean-wire.workspace = true
+crustacean-worker.workspace = true
+futures.workspace = true
+rustix = { version = "1", features = ["fs"] }
+
+[dev-dependencies]
+crustacean-backup.workspace = true
+crustacean-native-database.workspace = true
+fastrand = "2"
+serde_json = "1"

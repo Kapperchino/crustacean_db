@@ -1,0 +1,150 @@
+use std::{fs, path::PathBuf};
+
+use bytes::Bytes;
+use crustacean_core::address::Address;
+use crustacean_launch::{
+    settings::{Environment, Settings, Step, Topic},
+    stop::Stop,
+};
+use crustacean_native_network::cluster::Cluster;
+use crustacean_wire::{interface::common::LocalityEntry, uid::Uid};
+
+use crate::{
+    class::Class,
+    machine::MachineId,
+    tuning::{Knob, Tuned},
+};
+
+const ZONE: &str = "zoneid";
+const MACHINE: &str = "machineid";
+const USUAL_CLUSTER_FILE: &str = "fdb.cluster";
+
+#[derive(Clone, Debug)]
+pub struct Order {
+    pub words: Vec<String>,
+    pub cluster_file: PathBuf,
+    pub cluster: Cluster,
+    pub address: Address,
+    pub data_folder: PathBuf,
+    pub log_folder: PathBuf,
+    pub log_group: String,
+    pub log_size: u64,
+    pub log_total: u64,
+    pub memory: u64,
+    pub class: Class,
+    pub places: Vec<LocalityEntry>,
+    pub machine: MachineId,
+    pub tuned: Tuned,
+}
+
+fn refused(complaint: String) -> Stop {
+    Stop::refused(format!("ERROR: {complaint}\n"))
+}
+
+fn place(name: &str, value: &str) -> LocalityEntry {
+    LocalityEntry {
+        key: Bytes::from(name.to_owned()),
+        value: Some(Bytes::from(value.to_owned())),
+    }
+}
+
+fn holds(places: &[LocalityEntry], name: &str) -> bool {
+    places.iter().any(|entry| entry.key == name.as_bytes())
+}
+
+struct Chosen(Vec<Step>);
+
+impl Chosen {
+    fn knobs(&self) -> Vec<Knob> {
+        let steps = self.0.iter();
+        let steps = steps.filter(|step| step.topic == Topic::Knob);
+        steps
+            .map(|step| Knob {
+                name: step.name.clone(),
+                value: step.value.clone(),
+            })
+            .collect()
+    }
+
+    fn last(&self, topic: Topic) -> Option<&str> {
+        let steps = self.0.iter().rev();
+        let chosen = steps.filter(|step| step.topic == topic);
+        let mut values = chosen.map(|step| step.value.as_str());
+        values.find(|value| !value.is_empty())
+    }
+
+    fn places(&self) -> Vec<LocalityEntry> {
+        let placed = self.0.iter().filter_map(|step| match step.topic {
+            Topic::Locality => Some(place(&step.name, &step.value)),
+            Topic::Machine => Some(place(ZONE, &step.value)),
+            Topic::Datacenter => Some(place("dcid", &step.value)),
+            _ => None,
+        });
+        placed.collect()
+    }
+}
+
+impl Order {
+    pub fn read(words: Vec<String>) -> Result<Self, Stop> {
+        let reading = Settings::read(
+            words[1..].to_vec(),
+            Uid::random().first as u32,
+            Environment::current(),
+        );
+        match reading.stop {
+            Some(stop) => Err(stop),
+            None => Self::from(words, reading.settings),
+        }
+    }
+
+    fn from(words: Vec<String>, settings: Settings) -> Result<Self, Stop> {
+        let chosen = Chosen(settings.steps);
+        let cluster_file = chosen
+            .last(Topic::ClusterFile)
+            .unwrap_or(USUAL_CLUSTER_FILE);
+        let text = fs::read_to_string(cluster_file)
+            .map_err(|error| refused(format!("cannot read `{cluster_file}': {error}")))?;
+        let cluster = text
+            .parse()
+            .map_err(|_| refused(format!("`{cluster_file}' holds no connection string")))?;
+        let public = settings.public.first().map(String::as_str);
+        let address = public.and_then(|address| address.parse().ok());
+        let class = chosen.last(Topic::Class).unwrap_or("unset");
+        let mut places = chosen.places();
+        let zone = places.iter().find(|entry| entry.key == ZONE.as_bytes());
+        let zone = zone.and_then(|entry| entry.value.clone());
+        let known = MachineId::known();
+        let machine = zone.unwrap_or_else(|| known.id().to_string().into());
+        [MACHINE, ZONE].iter().for_each(|name| {
+            if !holds(&places, name) {
+                places.push(LocalityEntry {
+                    key: Bytes::from(name.to_string()),
+                    value: Some(machine.clone()),
+                });
+            }
+        });
+        let tuned = Tuned::by(chosen.knobs()).map_err(|Knob { name, value }| {
+            refused(format!("invalid value `{value}' for knob `{name}'"))
+        })?;
+        let folder = |topic, usual: &str| PathBuf::from(chosen.last(topic).unwrap_or(usual));
+        Ok(Self {
+            words,
+            cluster_file: PathBuf::from(cluster_file),
+            cluster,
+            address: address
+                .ok_or_else(|| refused("a worker needs one public address (-p)".into()))?,
+            data_folder: folder(Topic::DataFolder, "."),
+            log_folder: folder(Topic::LogFolder, "."),
+            log_group: chosen.last(Topic::LogGroup).unwrap_or("default").to_owned(),
+            log_size: settings.figures.log_size,
+            log_total: settings.figures.log_total,
+            memory: settings.figures.memory,
+            class: class
+                .parse()
+                .map_err(|_| refused(format!("unknown process class `{class}'")))?,
+            places,
+            machine: known,
+            tuned,
+        })
+    }
+}

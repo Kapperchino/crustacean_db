@@ -1,5 +1,5 @@
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     io::{self, IoSlice, Read, Write},
     net::Shutdown,
     ops::Range,
@@ -23,8 +23,11 @@ use crate::{
 
 const FAILED: Fault = Fault::genuine(ErrorCode::CONNECTION_FAILED);
 
+pub type Volume = Rc<Cell<i64>>;
+
 struct Wire {
     stream: RefCell<TcpStream>,
+    received: Volume,
     registration: Registration,
     id: LinkId,
     far_end: Address,
@@ -45,19 +48,25 @@ fn failed(_: io::Error) -> Fault {
 }
 
 impl TcpLink {
-    fn over(reactor: &Reactor, mut stream: TcpStream, far_end: Address) -> io::Result<Self> {
+    fn over(
+        reactor: &Reactor,
+        mut stream: TcpStream,
+        far_end: Address,
+        received: Volume,
+    ) -> io::Result<Self> {
         stream.set_nodelay(true)?;
         Ok(Self(Rc::new(Wire {
             registration: reactor.register(&mut stream)?,
             stream: RefCell::new(stream),
+            received,
             id: [fastrand::u64(..), fastrand::u64(..)],
             far_end,
         })))
     }
 
-    pub async fn dial(reactor: Reactor, far_end: Address) -> Result<Self, Fault> {
+    pub async fn dial(reactor: Reactor, far_end: Address, received: Volume) -> Result<Self, Fault> {
         let stream = TcpStream::connect(socket(far_end)).map_err(failed)?;
-        let link = Self::over(&reactor, stream, far_end).map_err(failed)?;
+        let link = Self::over(&reactor, stream, far_end, received).map_err(failed)?;
         link.writable().await?;
         let problem = link.0.stream.borrow().take_error().map_err(failed)?;
         problem.map_or(Ok(()), |problem| Err(failed(problem)))?;
@@ -113,7 +122,11 @@ impl Link for TcpLink {
         let readiness = &self.0.registration.readiness;
         match readiness.attempt(Direction::Inward, outcome) {
             Ok(Some(0)) | Err(_) => Err(FAILED),
-            Ok(Some(read)) => Ok(read),
+            Ok(Some(read)) => {
+                let received = &self.0.received;
+                received.set(received.get() + read as i64);
+                Ok(read)
+            }
             Ok(None) => Ok(0),
         }
     }
@@ -136,10 +149,11 @@ pub struct TcpEntrance {
     registration: Rc<Registration>,
     reactor: Reactor,
     address: Address,
+    received: Volume,
 }
 
 impl TcpEntrance {
-    pub fn open(reactor: &Reactor, place: Address) -> io::Result<Self> {
+    pub fn open(reactor: &Reactor, place: Address, received: Volume) -> io::Result<Self> {
         let mut listener = TcpListener::bind(socket(place))?;
         let registration = Rc::new(reactor.register(&mut listener)?);
         let address = address(listener.local_addr()?, Standing::Public, place);
@@ -147,6 +161,7 @@ impl TcpEntrance {
             listener: Rc::new(RefCell::new(listener)),
             registration,
             reactor: reactor.clone(),
+            received,
             address,
         })
     }
@@ -162,6 +177,7 @@ impl Listener for TcpEntrance {
     fn accept(&self) -> Operation<Option<TcpLink>> {
         let (listener, registration) = (self.listener.clone(), self.registration.clone());
         let (reactor, own) = (self.reactor.clone(), self.address);
+        let received = self.received.clone();
         async move {
             let mut visitor = None;
             while visitor.is_none() {
@@ -175,7 +191,7 @@ impl Listener for TcpEntrance {
             }
             let link = visitor.map(|(stream, place)| {
                 let far_end = address(place, Standing::Private, own);
-                TcpLink::over(&reactor, stream, far_end)
+                TcpLink::over(&reactor, stream, far_end, received)
             });
             Ok(link.and_then(Result::ok))
         }

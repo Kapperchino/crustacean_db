@@ -1,0 +1,289 @@
+#![allow(dead_code)]
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    env, fs,
+    net::TcpListener,
+    path::{Path, PathBuf},
+    process::{Child, Command, ExitStatus, Output, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+
+use serde_json::Value;
+
+const STEP: Duration = Duration::from_millis(250);
+const SCARCE_DISK: [&str; 4] = [
+    "--knob_min_available_space_ratio",
+    "0.0001",
+    "--knob_min_available_space",
+    "1000000",
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Program {
+    Native,
+    Original,
+}
+
+pub struct Member {
+    pub program: Program,
+    pub class: &'static str,
+    pub port: u16,
+    pub knobs: Vec<String>,
+    process: Child,
+}
+
+pub struct Town {
+    pub folder: PathBuf,
+    pub members: Vec<Member>,
+}
+
+pub type Event = BTreeMap<String, String>;
+
+fn free_port() -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.local_addr().unwrap().port()
+}
+
+fn program(name: &str) -> String {
+    env::var(name).unwrap()
+}
+
+pub fn place(port: u16) -> String {
+    format!("127.0.0.1:{port}")
+}
+
+fn unescaped(text: &str) -> String {
+    text.replace("&quot;", "\"")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
+}
+
+fn parsed(line: &str) -> Option<Event> {
+    let fields = line.trim().strip_prefix("<Event ")?.strip_suffix("/>")?;
+    let parts = fields.split("\" ").map(|part| part.trim_end_matches('"'));
+    let fields = parts.filter_map(|part| part.split_once("=\""));
+    Some(
+        fields
+            .map(|(name, value)| (name.trim().to_owned(), unescaped(value)))
+            .collect(),
+    )
+}
+
+pub fn eventually<T>(seconds: u64, what: &str, mut attempt: impl FnMut() -> Option<T>) -> T {
+    let began = Instant::now();
+    let mut found = attempt();
+    while found.is_none() {
+        assert!(began.elapsed().as_secs() < seconds, "waited for {what}");
+        thread::sleep(STEP);
+        found = attempt();
+    }
+    found.unwrap()
+}
+
+impl Program {
+    fn allowances(self) -> &'static [&'static str] {
+        match self {
+            Self::Native => &[],
+            Self::Original => &SCARCE_DISK,
+        }
+    }
+
+    fn start(self, folder: &Path, port: u16, class: &str, knobs: &[String]) -> Child {
+        let path = match self {
+            Self::Native => env!("CARGO_BIN_EXE_crustacean-worker").to_owned(),
+            Self::Original => program("CRUSTACEAN_REFERENCE_SERVER"),
+        };
+        let cluster_file = folder.join(format!("cluster-{port}"));
+        if !cluster_file.exists() {
+            fs::copy(folder.join("fdb.cluster"), &cluster_file).unwrap();
+        }
+        let output = fs::File::create(folder.join(format!("output-{port}"))).unwrap();
+        Command::new(path)
+            .current_dir(folder)
+            .args(["-p", &place(port), "-d", &format!("data-{port}")])
+            .args(["-C", &format!("cluster-{port}"), "-L", ".", "-c", class])
+            .args(self.allowances())
+            .args(knobs)
+            .stdout(output.try_clone().unwrap())
+            .stderr(output)
+            .stdin(Stdio::null())
+            .spawn()
+            .unwrap()
+    }
+}
+
+impl Town {
+    pub fn found(classes: &[&'static str]) -> Self {
+        Self::found_with(classes, &[])
+    }
+
+    pub fn found_with(classes: &[&'static str], knobs: &[&str]) -> Self {
+        let port = free_port();
+        let folder = env::temp_dir().join(format!("crustacean-roles-{port}"));
+        fs::create_dir_all(&folder).unwrap();
+        let connection = format!("town:hall@{}", place(port));
+        fs::write(folder.join("fdb.cluster"), connection).unwrap();
+        let mut town = Self {
+            folder,
+            members: Vec::new(),
+        };
+        town.settle(Program::Original, classes[0], port, knobs);
+        classes[1..].iter().for_each(|class| {
+            town.join(Program::Original, class);
+        });
+        let created = town.console("configure new single memory");
+        assert!(created.contains("Database created"), "{created}");
+        town
+    }
+
+    fn settle(&mut self, program: Program, class: &'static str, port: u16, knobs: &[&str]) {
+        let knobs: Vec<String> = knobs.iter().map(|knob| knob.to_string()).collect();
+        self.members.push(Member {
+            process: program.start(&self.folder, port, class, &knobs),
+            program,
+            class,
+            port,
+            knobs,
+        });
+    }
+
+    pub fn join(&mut self, program: Program, class: &'static str) -> usize {
+        self.join_with(program, class, &[])
+    }
+
+    pub fn join_with(&mut self, program: Program, class: &'static str, knobs: &[&str]) -> usize {
+        self.settle(program, class, free_port(), knobs);
+        self.members.len() - 1
+    }
+
+    pub fn console(&self, commands: &str) -> String {
+        let Output { stdout, stderr, .. } = Command::new(program("CRUSTACEAN_REFERENCE_CONSOLE"))
+            .current_dir(&self.folder)
+            .args(["-C", "fdb.cluster", "--timeout", "60", "--exec", commands])
+            .output()
+            .unwrap();
+        String::from_utf8([stdout, stderr].concat()).unwrap()
+    }
+
+    pub fn status(&self) -> Value {
+        let text = self.console("status json");
+        let document = text.find('{').map(|at| &text[at..]);
+        serde_json::from_str(document.unwrap_or("null")).unwrap_or(Value::Null)
+    }
+
+    pub fn listed(&self, status: &Value, member: usize) -> Option<Value> {
+        let place = place(self.members[member].port);
+        let processes = status.pointer("/cluster/processes")?.as_object()?;
+        let mut processes = processes.values();
+        processes
+            .find(|process| process["address"] == place.as_str())
+            .cloned()
+    }
+
+    pub fn roles(&self, status: &Value, member: usize) -> BTreeSet<String> {
+        let listed = self.listed(status, member);
+        let roles = listed.and_then(|process| process["roles"].as_array().cloned());
+        let names = roles.into_iter().flatten();
+        names
+            .filter_map(|role| role["role"].as_str().map(str::to_owned))
+            .collect()
+    }
+
+    pub fn stop(&mut self, member: usize) {
+        self.members[member].process.kill().unwrap();
+        self.members[member].process.wait().unwrap();
+    }
+
+    pub fn resume(&mut self, member: usize) {
+        let Member {
+            program,
+            class,
+            port,
+            ..
+        } = self.members[member];
+        let process = program.start(&self.folder, port, class, &self.members[member].knobs);
+        self.members[member].process = process;
+    }
+
+    pub fn process_id(&self, member: usize) -> u32 {
+        self.members[member].process.id()
+    }
+
+    pub fn ended(&mut self, member: usize) -> Option<ExitStatus> {
+        self.members[member].process.try_wait().unwrap()
+    }
+
+    pub fn output(&self, member: usize) -> String {
+        let port = self.members[member].port;
+        fs::read_to_string(self.folder.join(format!("output-{port}"))).unwrap()
+    }
+
+    pub fn events(&self, member: usize) -> Vec<Event> {
+        let marked = format!(".{}.", self.members[member].port);
+        let files = fs::read_dir(&self.folder).unwrap().flatten();
+        let traces = files.map(|file| file.path()).filter(|path| {
+            let name = path.file_name().unwrap().to_string_lossy();
+            name.starts_with("trace.") && name.contains(&marked)
+        });
+        let mut traces: Vec<PathBuf> = traces.collect();
+        traces.sort();
+        let texts = traces.iter().map(|path| fs::read(path).unwrap());
+        texts
+            .flat_map(|text| {
+                let text = String::from_utf8_lossy(&text).into_owned();
+                text.lines().filter_map(parsed).collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
+    pub fn events_of(&self, member: usize, kind: &str) -> Vec<Event> {
+        let mut events = self.events(member);
+        events.retain(|event| event.get("Type").is_some_and(|name| name == kind));
+        events
+    }
+
+    pub fn trace(&self, member: usize) -> String {
+        let marked = format!(".{}.", self.members[member].port);
+        let files = fs::read_dir(&self.folder).unwrap().flatten();
+        let traces = files.map(|file| file.path()).filter(|path| {
+            let name = path.file_name().unwrap().to_string_lossy();
+            name.starts_with("trace.") && name.contains(&marked)
+        });
+        let texts = traces.map(|path| fs::read(path).unwrap());
+        String::from_utf8_lossy(&texts.collect::<Vec<_>>().concat()).into_owned()
+    }
+
+    pub fn portrait(&mut self, member: usize) -> String {
+        let ended = self.ended(member);
+        let status = self.status();
+        let messages = status.pointer("/cluster/messages").cloned();
+        format!(
+            "{:?} in {}: ended {ended:?}, said {:?}, listed as {:?}, cluster says {messages:?}",
+            self.members[member].program,
+            self.folder.display(),
+            self.output(member),
+            self.listed(&status, member),
+        )
+    }
+
+    pub fn keeps(&self, key: &str, value: &str) {
+        let stored = self.console(&format!("writemode on; set {key} {value}; get {key}"));
+        let expected = format!("`{key}' is `{value}'");
+        assert!(stored.contains(&expected), "{stored}");
+    }
+}
+
+impl Drop for Town {
+    fn drop(&mut self) {
+        self.members.iter_mut().for_each(|member| {
+            member.process.kill().unwrap_or_default();
+            member.process.wait().map(drop).unwrap_or_default();
+        });
+        if env::var("CRUSTACEAN_KEEP").is_err() {
+            fs::remove_dir_all(&self.folder).unwrap_or_default();
+        }
+    }
+}

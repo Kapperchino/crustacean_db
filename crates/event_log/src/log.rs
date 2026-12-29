@@ -157,6 +157,7 @@ pub struct EventLog {
     file_bytes: Cell<usize>,
     suppression: RefCell<Suppression>,
     latest: RefCell<BTreeMap<String, Fields>>,
+    latest_error: RefCell<Option<Fields>>,
     roles: RefCell<BTreeMap<String, u32>>,
 }
 
@@ -172,6 +173,7 @@ impl EventLog {
             file_bytes: Cell::default(),
             suppression: RefCell::default(),
             latest: RefCell::default(),
+            latest_error: RefCell::default(),
             roles: RefCell::default(),
         })
     }
@@ -191,6 +193,15 @@ impl EventLog {
 
     pub fn latest(&self, topic: &str) -> Option<Fields> {
         self.latest.borrow().get(topic).cloned()
+    }
+
+    pub fn latest_error(&self) -> Option<Fields> {
+        self.latest_error.borrow().clone()
+    }
+
+    pub fn forget(&self, prefix: &str) {
+        let mut latest = self.latest.borrow_mut();
+        latest.retain(|topic, _| !topic.starts_with(prefix));
     }
 
     fn permit(&self, moment: Moment, event: &Event) -> Permission {
@@ -289,7 +300,13 @@ impl EventLog {
                     .detail(c"TraceFirstBytes", start);
                 self.record(moment, overflow, 0);
             }
-            false => self.keep(self.annotate(fields), event.topic),
+            false => {
+                let fields = self.annotate(fields);
+                if event.severity == Severity::Error {
+                    self.latest_error.replace(Some(fields.clone()));
+                }
+                self.keep(fields, event.topic);
+            }
         }
     }
 
@@ -309,6 +326,14 @@ impl EventLog {
 
     pub fn settle(&self) {
         self.writer.settle();
+    }
+
+    pub fn close(&self) {
+        let waiting = self.waiting.take();
+        let format = self.settings.format;
+        let lines: String = waiting.iter().map(|fields| format.line(fields)).collect();
+        self.writer.write(lines);
+        self.writer.close();
     }
 }
 
@@ -369,9 +394,6 @@ impl Journal for EventLog {
 
 impl Drop for EventLog {
     fn drop(&mut self) {
-        let waiting = self.waiting.take();
-        let format = self.settings.format;
-        let lines: String = waiting.iter().map(|fields| format.line(fields)).collect();
-        self.writer.write(lines);
+        self.close();
     }
 }

@@ -9,6 +9,7 @@ use crustacean_runtime::{
     trigger::Trigger,
 };
 use crustacean_transport::{
+    directory::Stream,
     failure::Endpoint,
     network::Manner,
     station::{Content, Service, Station, Trust},
@@ -325,6 +326,10 @@ impl<T: Identified + Value> Caller<T> {
         self.send(outcome);
     }
 
+    pub fn withhold(mut self) {
+        self.place = None;
+    }
+
     pub fn relay(mut self, message: &Bytes) {
         if let Some(place) = self.place.take() {
             let relayed = place.forward(&self.network, message, Manner::Connected);
@@ -431,6 +436,85 @@ impl<Q: Request + 'static> Inbox<Q> {
             asked = self.queue.waiting.borrow_mut().pop_front();
         }
         asked.ok_or(Fault::INTERNAL)
+    }
+}
+
+pub struct Vacancy<Q: Request> {
+    pub stream: Stream<ReceiverId>,
+    network: NativeNetwork,
+    queue: Rc<Queue<Q>>,
+}
+
+impl<Q: Request + 'static> Vacancy<Q> {
+    pub fn new(network: &NativeNetwork, priority: Priority) -> Self {
+        let desk = RequestDesk::new(network);
+        Self {
+            queue: desk.queue.clone(),
+            stream: network.station().employ(desk, priority),
+            network: network.clone(),
+        }
+    }
+
+    pub fn at(self, token: Uid) -> Inbox<Q> {
+        Inbox {
+            post: Post {
+                network: self.network,
+                token,
+                receiver: self.stream.receiver,
+            },
+            queue: self.queue,
+        }
+    }
+}
+
+struct Pile<M> {
+    waiting: RefCell<VecDeque<M>>,
+    arrived: Trigger,
+}
+
+struct NoticeDesk<M>(Rc<Pile<M>>);
+
+impl<M: Identified + Member + 'static> Receiver for NoticeDesk<M> {
+    fn receive(&self, mail: Mail) -> Result<(), Fault> {
+        let notice = read(mail.message)?;
+        self.0.waiting.borrow_mut().push_back(notice);
+        self.0.arrived.fire();
+        Ok(())
+    }
+
+    fn name(&self) -> &'static str {
+        std::any::type_name::<M>()
+    }
+}
+
+pub struct Notices<M> {
+    post: Post,
+    pile: Rc<Pile<M>>,
+}
+
+impl<M: Identified + Member + 'static> Notices<M> {
+    pub fn open(network: &NativeNetwork, priority: Priority) -> Self {
+        let pile = Rc::new(Pile {
+            waiting: RefCell::default(),
+            arrived: Trigger::default(),
+        });
+        Self {
+            post: Post::open(network, NoticeDesk(pile.clone()), priority),
+            pile,
+        }
+    }
+
+    pub fn token(&self) -> Uid {
+        self.post.token
+    }
+
+    pub async fn next(&self) -> Result<M, Fault> {
+        let mut notice = self.pile.waiting.borrow_mut().pop_front();
+        while notice.is_none() {
+            self.pile.arrived.next().await?;
+            notice = self.pile.waiting.borrow_mut().pop_front();
+        }
+        notice.ok_or(Fault::INTERNAL)
     }
 }
 

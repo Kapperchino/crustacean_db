@@ -1,0 +1,19 @@
+[package]
+name = "crustacean-native-vitals"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+bytes.workspace = true
+crustacean-core.workspace = true
+crustacean-native-network.workspace = true
+crustacean-runtime.workspace = true
+crustacean-transport.workspace = true
+crustacean-wire.workspace = true
+rustix = { version = "1", features = ["fs", "param", "time"] }
+sysinfo = { version = "0.39", default-features = false, features = ["network", "system"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+objc2-core-foundation = { version = "0.3", features = ["CFBase", "CFDictionary", "CFNumber", "CFString"] }
+objc2-io-kit = { version = "0.3", features = ["libc"] }

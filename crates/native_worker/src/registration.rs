@@ -1,0 +1,198 @@
+use std::{
+    cell::{Cell, RefCell},
+    fs,
+    rc::Rc,
+};
+
+use crustacean_core::{error::ErrorCode, version::Version};
+use crustacean_native_network::{
+    cluster::Cluster,
+    service::{Interface, Place},
+    station::Native,
+};
+use crustacean_runtime::{fault::Fault, host::Operation};
+use crustacean_wire::{
+    domain::Flag,
+    interface::{
+        configuration::{BroadcastInterface, KnobClassSet},
+        worker::{PriorityInfo, RegisterWorkerReply, RegisterWorkerRequest, WorkerInterface},
+    },
+    reply::ReplyPromise,
+    uid::Uid,
+};
+use crustacean_worker::registration::{
+    ClusterFile, DatabaseInfo, Desk, DiskFiles, Mismatch, Particulars,
+};
+use futures::{
+    FutureExt,
+    future::{pending, select},
+};
+
+use crate::{class::Class, household::Household};
+
+const UNSET_FITNESS: u8 = 2;
+const UNKNOWN_DATACENTER: u8 = 3;
+const WRONG_FILE: &str = "incorrect_cluster_file_contents";
+
+struct Papers {
+    household: Rc<Household>,
+    worker: WorkerInterface,
+    broadcasts: BroadcastInterface,
+    connection: Rc<RefCell<Cluster>>,
+    generation: Cell<i64>,
+    is_file_wrong: Cell<Flag>,
+    standing: RefCell<RegisterWorkerReply>,
+    reply: RefCell<Option<RegisterWorkerReply>>,
+}
+
+#[derive(Clone)]
+pub struct Introduction(Rc<Papers>);
+
+impl Introduction {
+    pub fn new(
+        household: Rc<Household>,
+        worker: WorkerInterface,
+        broadcasts: BroadcastInterface,
+        connection: Rc<RefCell<Cluster>>,
+    ) -> Self {
+        Self(Rc::new(Papers {
+            standing: RefCell::new(RegisterWorkerReply {
+                class: household.class.chosen(),
+                priority: PriorityInfo {
+                    class_fitness: UNSET_FITNESS,
+                    is_excluded: Flag::Off,
+                    datacenter_fitness: UNKNOWN_DATACENTER,
+                },
+            }),
+            household,
+            worker,
+            broadcasts,
+            connection,
+            generation: Cell::default(),
+            is_file_wrong: Cell::default(),
+            reply: RefCell::default(),
+        }))
+    }
+
+    fn request(
+        papers: &Papers,
+        database_info: DatabaseInfo,
+        reply: ReplyPromise<RegisterWorkerReply>,
+    ) -> RegisterWorkerRequest {
+        let wrong_file = match papers.is_file_wrong.get() {
+            Flag::On => Some(WRONG_FILE.into()),
+            Flag::Off => None,
+        };
+        let standing = papers.standing.borrow().clone();
+        RegisterWorkerRequest {
+            worker: papers.worker.clone(),
+            initial_class: papers.household.class.chosen(),
+            class: standing.class,
+            priority: standing.priority,
+            generation: papers.generation.get(),
+            distributor: None,
+            ratekeeper: None,
+            blob_manager: None,
+            blob_migrator: None,
+            encrypt_key_proxy: None,
+            consistency_scan: None,
+            issues: wrong_file.into_iter().collect(),
+            incompatible_peers: Vec::new(),
+            reply,
+            degraded: Flag::Off,
+            last_seen_knobs: Some(Version::default()),
+            knob_classes: Some(KnobClassSet {
+                classes: Vec::new(),
+            }),
+            wants_database_info: match database_info {
+                DatabaseInfo::Wanted => Flag::On,
+                DatabaseInfo::Held => Flag::Off,
+            },
+            recovered_disk_files: Flag::On,
+            broadcasts: papers.broadcasts.clone(),
+            cluster: papers.household.cluster_id.get(),
+        }
+    }
+}
+
+impl Desk for Introduction {
+    type Host = Native;
+
+    fn host(&self) -> &Native {
+        self.0.household.host()
+    }
+
+    fn cluster_file(&self) -> Operation<ClusterFile> {
+        let file = &self.0.household.cluster_file;
+        let current = self.0.connection.borrow().to_string();
+        let stored = fs::read_to_string(file).unwrap_or_default();
+        let is_current = stored
+            .parse::<Cluster>()
+            .is_ok_and(|stored| stored.to_string() == current);
+        let checked = match is_current {
+            true => ClusterFile::Matches,
+            false => ClusterFile::Differs(Mismatch {
+                file: file.display().to_string(),
+                stored: stored.trim().to_owned(),
+                current,
+            }),
+        };
+        async { Ok(checked) }.boxed_local()
+    }
+
+    fn prepare(&self, generation: i64, file: &ClusterFile) {
+        self.0.generation.set(generation);
+        self.0.is_file_wrong.set(match file {
+            ClusterFile::Matches => Flag::Off,
+            ClusterFile::Differs(_) => Flag::On,
+        });
+    }
+
+    fn controller(&self) -> Option<Uid> {
+        self.0.household.controller_id()
+    }
+
+    fn particulars(&self) -> Particulars {
+        let news = self.0.household.news.get();
+        Particulars {
+            informed_by: news.map_or(Uid::default(), |news| news.edition().controller),
+            disk_files: DiskFiles::Recovered,
+            cluster: self.0.household.cluster_id.get(),
+        }
+    }
+
+    fn register(&self, database_info: DatabaseInfo) -> Operation<()> {
+        let papers = self.0.clone();
+        async move {
+            let controller = papers.household.controller().ok_or(Fault::INTERNAL)?;
+            let place = Place::from(&controller.register_worker);
+            let controller = Interface::at(&papers.household.network, place);
+            let request = |reply| Self::request(&papers, database_info, reply);
+            match controller.attempt(0, request).await {
+                Ok(reply) => {
+                    papers.reply.replace(Some(reply));
+                    Ok(())
+                }
+                Err(fault) if fault.code == ErrorCode::OPERATION_CANCELLED => Err(fault),
+                Err(_) => pending().await,
+            }
+        }
+        .boxed_local()
+    }
+
+    fn accept(&self) -> String {
+        let reply = self.0.reply.take().into_iter();
+        reply.for_each(|reply| *self.0.standing.borrow_mut() = reply);
+        let class = self.0.standing.borrow().class.class;
+        Class::coded(class).name().to_owned()
+    }
+
+    fn changed(&self) -> Operation<()> {
+        let household = &self.0.household;
+        let leader = household.foyer.leader.next_change();
+        let cluster = household.cluster_id.next_change();
+        select(leader, cluster)
+            .map(|changed| changed.factor_first().0)
+            .boxed_local()
+    }
+}

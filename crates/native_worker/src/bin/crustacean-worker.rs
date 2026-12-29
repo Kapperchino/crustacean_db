@@ -1,0 +1,83 @@
+use std::{env, process, rc::Rc, thread, time::Duration};
+
+use crustacean_core::address::Contact;
+use crustacean_event_log::{
+    format::Format,
+    log::{EventLog, Settings},
+};
+use crustacean_launch::stop::Stop;
+use crustacean_native_files::disk::Disk;
+use crustacean_native_network::{rules::USUAL, station::Native};
+use crustacean_native_worker::{
+    folder::DataFolder, household::Reboot, order::Order, worker::Worker,
+};
+use crustacean_reactor::{
+    chance::seed_from_system,
+    reactor::{Pace, Reactor},
+};
+use crustacean_runtime::{event::Severity, fault::Fault};
+use crustacean_transport::station::Role;
+
+const USAGE: &str = "crustacean-worker -p <address> -C <cluster file> -d <data folder> \
+                     -L <log folder> -c <class> [--locality-<key> <value>]";
+const FAILURE: i32 = 1;
+
+fn work(order: Order) -> std::io::Result<Result<Reboot, Fault>> {
+    let folder = DataFolder::prepared(order.data_folder.clone())?;
+    let log = Rc::new(EventLog::open(Settings {
+        directory: order.log_folder.clone(),
+        base: "trace".to_owned(),
+        address: Some(order.address),
+        identifier: None,
+        group: order.log_group.clone(),
+        format: Format::Xml,
+        least_severity: Severity::Info,
+        roll_bytes: order.log_size as usize,
+        most_bytes: order.log_total,
+        partial_suffix: String::new(),
+    })?);
+    let reactor = Reactor::new(Pace::default(), log.clone())?;
+    let own = Contact {
+        primary: order.address,
+        secondary: None,
+    };
+    let worker = Worker {
+        network: Native::open(reactor.clone(), Role::Server, own, USUAL),
+        disk: Disk::new(reactor.clone())?,
+        log: log.clone(),
+        folder,
+        order,
+    };
+    let ended = reactor.block_on(worker.run());
+    log.close();
+    ended
+}
+
+fn main() {
+    seed_from_system().expect("the system has random numbers");
+    let status = match Order::read(env::args().collect()) {
+        Ok(order) => match work(order) {
+            Ok(Ok(Reboot { seconds })) => {
+                thread::sleep(Duration::from_secs(seconds.into()));
+                0
+            }
+            Ok(Err(fault)) => {
+                eprintln!("the worker stopped: {}", fault.code.description());
+                FAILURE
+            }
+            Err(error) => {
+                eprintln!("the worker cannot run: {error}");
+                FAILURE
+            }
+        },
+        Err(Stop::Refused { complaint, .. }) => {
+            eprint!("{complaint}");
+            FAILURE
+        }
+        Err(_) => {
+            println!("{USAGE}");
+            FAILURE
+        }
+    };
+    process::exit(status);
+}

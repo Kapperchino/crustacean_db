@@ -79,7 +79,13 @@ impl ErrorCode {
     pub const FUTURE_RELEASED: Self = Self(1102);
     pub const RECRUITMENT_FAILED: Self = Self(1200);
     pub const WORKER_REMOVED: Self = Self(1202);
+    pub const CLUSTER_RECOVERY_FAILED: Self = Self(1203);
+    pub const MASTER_MAX_VERSIONS_IN_FLIGHT: Self = Self(1204);
     pub const TLOG_FAILED: Self = Self(1205);
+    pub const COMMIT_PROXY_FAILED: Self = Self(1209);
+    pub const RESOLVER_FAILED: Self = Self(1210);
+    pub const BACKUP_WORKER_FAILED: Self = Self(1212);
+    pub const GRV_PROXY_FAILED: Self = Self(1214);
     pub const WORKER_RECOVERY_FAILED: Self = Self(1206);
     pub const PLEASE_REBOOT: Self = Self(1207);
     pub const PLEASE_REBOOT_DELETE: Self = Self(1208);
@@ -97,12 +103,6 @@ impl ErrorCode {
     pub const AUDIT_STORAGE_CANCELLED: Self = Self(1232);
     pub const AUDIT_STORAGE_TASK_OUTDATED: Self = Self(1234);
     pub const EXTERNAL_CLIENT_ALREADY_LOADED: Self = Self(1040);
-    pub const CLUSTER_RECOVERY_FAILED: Self = Self(1203);
-    pub const MASTER_MAX_VERSIONS_IN_FLIGHT: Self = Self(1204);
-    pub const COMMIT_PROXY_FAILED: Self = Self(1209);
-    pub const RESOLVER_FAILED: Self = Self(1210);
-    pub const BACKUP_WORKER_FAILED: Self = Self(1212);
-    pub const GRV_PROXY_FAILED: Self = Self(1214);
     pub const RESTART_CLUSTER_CONTROLLER: Self = Self(1218);
     pub const PLATFORM_ERROR: Self = Self(1500);
     pub const API_FUNCTION_MISSING: Self = Self(2204);
