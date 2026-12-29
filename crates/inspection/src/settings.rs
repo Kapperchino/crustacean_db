@@ -29,6 +29,7 @@ const VERSION_EPOCH: &[u8] = b"\xff/versionEpoch";
 const CHECK_SUSPENDED: &[u8] = b"\xff\x02/ConsistencyCheck/Suspend";
 const SCAN_SETTINGS: &[u8] = b"\xff/consistencyScanInfo";
 const REPLICAS: &[u8] = b"\xff\x02/datacenterReplicas/";
+const PREVIOUS_COORDINATORS: &[u8] = b"\xff/previousCoordinators";
 const PRIMARY: &[u8] = b"\xff/primaryDatacenter";
 const PATIENCE: f64 = 5.0;
 const LOST_EPOCH: Site = Site {
@@ -199,6 +200,19 @@ pub async fn primary_datacenter(
         }
         Err(fault) => Err(fault),
     }
+}
+
+pub async fn previous_coordinators(database: impl Database) -> Result<Option<Bytes>, Fault> {
+    let transaction = database.begin(Dialect::ReadsItsWrites);
+    let reader = [
+        Privilege::ReadSystemKeys,
+        Privilege::LockAware,
+        Privilege::FirstInLine,
+    ];
+    persevere(&transaction, &reader, async |transaction| {
+        transaction.get(PREVIOUS_COORDINATORS).await
+    })
+    .await
 }
 
 pub async fn consistency_scan(

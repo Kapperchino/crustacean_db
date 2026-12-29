@@ -522,6 +522,11 @@ const OFFICES: [Office; 6] = [
     Office::EncryptKeyProxy,
 ];
 
+pub fn place(office: Office) -> i32 {
+    let place = OFFICES.iter().position(|other| *other == office);
+    place.expect("every office has a place") as i32
+}
+
 impl RawChair {
     unsafe fn chair(&self) -> Chair<'_> {
         Chair {

@@ -61,6 +61,7 @@ uint64_t crustacean_inspect_consistency_check(DatabaseContext*, CrustaceanNotebo
 uint64_t crustacean_inspect_streams(DatabaseContext*, CrustaceanNotebook, size_t rows, CrustaceanCompletion);
 uint64_t crustacean_inspect_lock(DatabaseContext*, CrustaceanNotebook, CrustaceanCompletion);
 uint64_t crustacean_inspect_primary_datacenter(DatabaseContext*, CrustaceanNotebook, size_t rows, CrustaceanCompletion);
+uint64_t crustacean_inspect_previous_coordinators(DatabaseContext*, CrustaceanCompletion);
 uint64_t crustacean_inspect_consistency_scan(DatabaseContext*, CrustaceanNotebook, CrustaceanCompletion);
 uint64_t crustacean_inspect_wiggles(DatabaseContext*,
                                     CrustaceanKey primary,
@@ -179,6 +180,9 @@ Future<JsonBuilderObject> crustaceanLock(const Database& database, CrustaceanNot
 Future<Optional<Value>> crustaceanPrimaryDatacenter(const Database& database, CrustaceanNotebook notebook) {
 	return inspect<Optional<Value>>(
 	    crustacean_inspect_primary_datacenter, database, notebook, size_t(CLIENT_KNOBS->TOO_MANY));
+}
+Future<Optional<Value>> crustaceanPreviousCoordinators(const Database& database) {
+	return inspect<Optional<Value>>(crustacean_inspect_previous_coordinators, database);
 }
 Future<Optional<Value>> crustaceanConsistencyScan(const Database& database) {
 	return inspect<Optional<Value>>(crustacean_inspect_consistency_scan, database, CrustaceanNotebook());

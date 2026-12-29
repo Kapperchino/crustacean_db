@@ -278,11 +278,22 @@ impl<S: Station> Network<S> {
         });
     }
 
-    pub fn strangers(&self) -> Vec<(Address, Stranger)> {
+    pub fn hand_over_strangers(&self) -> Vec<(Address, Stranger)> {
+        let lasting = self.lasting_strangers();
+        let mut strangers = self.0.strangers.borrow_mut();
+        lasting.iter().for_each(|(address, _)| {
+            strangers.remove(address);
+        });
+        lasting
+    }
+
+    fn lasting_strangers(&self) -> Vec<(Address, Stranger)> {
+        let (now, delay) = (self.0.station.now(), self.rules().incompatible_delay);
         let mut strangers = self.0.strangers.borrow_mut();
         strangers.retain(|_, stranger| !self.is_companion(stranger.connection));
         strangers
             .iter()
+            .filter(|(_, stranger)| now - stranger.since > delay)
             .map(|(address, stranger)| (*address, *stranger))
             .collect()
     }
@@ -299,10 +310,7 @@ impl<S: Station> Network<S> {
                 .pause(rules.cleanup_delay, Priority::DEFAULT_DELAY)
                 .await?;
             let now = station.now();
-            let lingers = |(_, stranger): &(Address, Stranger)| {
-                now - stranger.since > rules.incompatible_delay
-            };
-            let is_noticed = self.strangers().iter().any(lingers);
+            let is_noticed = !self.lasting_strangers().is_empty();
             self.0
                 .companions
                 .borrow_mut()

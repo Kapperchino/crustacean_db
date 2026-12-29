@@ -44,6 +44,7 @@ Future<Void> crustaceanSharedStreams(const Database&, CrustaceanNotebook);
 Future<JsonBuilderObject> crustaceanLock(const Database&, CrustaceanNotebook);
 Future<Optional<Value>> crustaceanPrimaryDatacenter(const Database&, CrustaceanNotebook);
 Future<Optional<Value>> crustaceanConsistencyScan(const Database&);
+Future<Optional<Value>> crustaceanPreviousCoordinators(const Database&);
 Future<CrustaceanWiggleFigures> crustaceanReadWiggles(const Database&, bool first);
 Future<JsonBuilderObject> crustaceanLatency(const Database&, CrustaceanNotebook);
 Future<JsonBuilderObject> crustaceanLayerStatus(const Database&, CrustaceanNotebook);

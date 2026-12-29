@@ -49,7 +49,7 @@ public:
 		settle({ describe(crustaceanArrived<T>(arrived)), CrustaceanState::Ready, 0, 0 });
 	}
 	void fire(T&& value) override {
-		arrived = std::move(value);
+		arrived = static_cast<const T&>(value);
 		settle({ describe(crustaceanArrived<T>(arrived)), CrustaceanState::Ready, 0, 0 });
 	}
 	void error(Error error) override { settle(failed(error)); }

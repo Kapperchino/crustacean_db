@@ -13,8 +13,8 @@ use crustacean_inspection::{
     notebook::Notebook,
     probes::{Prober, latency},
     settings::{
-        self, Regions, Urgency, consistency_check, consistency_scan, primary_datacenter,
-        version_epoch,
+        self, Regions, Urgency, consistency_check, consistency_scan, previous_coordinators,
+        primary_datacenter, version_epoch,
     },
     streams::shared_streams,
 };
@@ -399,6 +399,15 @@ pub unsafe extern "C-unwind" fn crustacean_inspect_primary_datacenter(
     let database = unsafe { database(raw) };
     let primary = primary_datacenter(FlowNotebook::from(notebook), database, rows);
     completion.run(primary.map_ok(value))
+}
+
+#[exported]
+pub unsafe extern "C-unwind" fn crustacean_inspect_previous_coordinators(
+    raw: *mut RawDatabase,
+    completion: RawCompletion,
+) -> u64 {
+    let database = unsafe { database(raw) };
+    completion.run(previous_coordinators(database).map_ok(value))
 }
 
 #[exported]

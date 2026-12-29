@@ -1,3 +1,5 @@
+use crustacean_runtime::event::Value;
+
 #[repr(i32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Trouble {
@@ -64,6 +66,21 @@ impl Answer {
 
     fn step_to(self, next: Self) -> i32 {
         next as i32 - self as i32
+    }
+}
+
+impl From<bool> for Answer {
+    fn from(holds: bool) -> Self {
+        match holds {
+            true => Self::Yes,
+            false => Self::No,
+        }
+    }
+}
+
+impl From<Answer> for Value {
+    fn from(answer: Answer) -> Self {
+        Self::from(answer as i64)
     }
 }
 

@@ -76,11 +76,14 @@ pub fn complete_sources(placements: &[Placement]) -> Vec<Id> {
         .collect()
 }
 
+type TransactionOf<M> = <<M as Mover>::Database as Database>::Transaction;
+
 struct Settlement<M: Mover> {
+    arrivals: Arrivals<M::Server>,
+    latest: Option<TransactionOf<M>>,
+    permit: Option<M::Permit>,
     mover: M,
     order: Shipment,
-    permit: Option<M::Permit>,
-    arrivals: Arrivals<M::Server>,
     twins: TwinPatience,
     retries: u32,
     reached: Bytes,
@@ -269,6 +272,7 @@ impl<M: Mover> Settlement<M> {
 
     async fn persevere(&mut self, begin: &Bytes) -> Result<Bytes, Fault> {
         let transaction = self.mover.database().begin_untraced(Dialect::Native);
+        self.latest = Some(transaction.clone());
         let mut reached = None;
         while reached.is_none() {
             reached = match self.attempt(&transaction, begin).await {
@@ -333,8 +337,9 @@ pub async fn settle<M: Mover>(mover: M, order: Shipment) -> Result<(), Fault> {
     });
     let failure = |fault| Some(interval.ending().then_because(fault));
     let mut settlement = Settlement {
-        permit: None,
         arrivals: Arrivals::default(),
+        latest: None,
+        permit: None,
         twins: TwinPatience {
             rounds: TWIN_ROUNDS,
             ignored: BTreeSet::new(),

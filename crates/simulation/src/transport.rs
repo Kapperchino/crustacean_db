@@ -928,13 +928,13 @@ pub unsafe extern "C-unwind" fn crustacean_network_send(
 }
 
 #[exported]
-pub unsafe extern "C-unwind" fn crustacean_network_strangers(
+pub unsafe extern "C-unwind" fn crustacean_network_hand_over_strangers(
     network: &FlowNetwork,
     strangers: Collector<RawStranger>,
 ) {
-    let known = network.strangers().into_iter();
+    let lasting = network.hand_over_strangers().into_iter();
     strangers.extend(
-        known.map(|(address, Stranger { connection, since })| RawStranger {
+        lasting.map(|(address, Stranger { connection, since })| RawStranger {
             address: address.into(),
             connection,
             since,

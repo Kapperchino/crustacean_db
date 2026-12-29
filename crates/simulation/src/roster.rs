@@ -11,11 +11,13 @@ use crustacean_runtime::event::{Event, Severity};
 use crustacean_runtime::host::Host;
 use crustacean_shard_teams::{
     builder::{Builder, Built, Shortage, Side, Yard},
+    membership::{Newcomer, Rank, TwinGoal},
     policy::Policy,
     roster::{
         Census, Goals, Inspection, LastBuild, MachineId, MachineTeamGoal, Pick, Roster, ServerId,
         Standing, Wanted,
     },
+    tracker::Answer,
 };
 
 use crate::{
@@ -356,6 +358,40 @@ pub unsafe extern "C-unwind" fn crustacean_roster_satisfies(
 #[exported]
 pub extern "C-unwind" fn crustacean_roster_census(owner: Owner) -> Census {
     roster(owner).borrow().census()
+}
+
+#[exported]
+pub unsafe extern "C-unwind" fn crustacean_roster_fall_behind(
+    owner: Owner,
+    zone: Items<u8>,
+    team_size: usize,
+) -> Answer {
+    let (roster, zone) = (roster(owner), unsafe { zone.to_bytes() });
+    let lagging = &mut roster.borrow_mut().lagging;
+    lagging.add(zone);
+    lagging.outnumber_a_team(team_size)
+}
+
+#[exported]
+pub unsafe extern "C-unwind" fn crustacean_roster_catch_up(
+    owner: Owner,
+    zone: Items<u8>,
+    team_size: usize,
+) -> Answer {
+    let (roster, zone) = (roster(owner), unsafe { zone.to_bytes() });
+    let lagging = &mut roster.borrow_mut().lagging;
+    lagging.remove(&zone);
+    lagging.outnumber_a_team(team_size)
+}
+
+#[exported]
+pub extern "C-unwind" fn crustacean_team_rank(newcomer: Newcomer) -> Rank {
+    newcomer.rank()
+}
+
+#[exported]
+pub extern "C-unwind" fn crustacean_twin_goal(goal: TwinGoal) -> i32 {
+    goal.here()
 }
 
 #[exported]

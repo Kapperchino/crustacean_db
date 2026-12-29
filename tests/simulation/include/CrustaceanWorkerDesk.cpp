@@ -114,13 +114,8 @@ public:
 private:
 	static std::vector<NetworkAddress> lastingIncompatiblePeers() {
 		std::vector<NetworkAddress> found;
-		auto peers = FlowTransport::transport().getIncompatiblePeers();
-		for (auto peer = peers->begin(); peer != peers->end();) {
-			const bool lasting = now() - peer->second.second > FLOW_KNOBS->INCOMPATIBLE_PEER_DELAY_BEFORE_LOGGING;
-			if (lasting) {
-				found.push_back(peer->first);
-			}
-			peer = lasting ? peers->erase(peer) : std::next(peer);
+		for (const auto& [address, _] : *FlowTransport::transport().getIncompatiblePeers()) {
+			found.push_back(address);
 		}
 		return found;
 	}

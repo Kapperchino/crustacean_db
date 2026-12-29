@@ -1,49 +1,23 @@
 --- x/fdbserver/ClusterController.actor.cpp
 +++ x/fdbserver/ClusterController.actor.cpp
-@@ -75,8 +75,136 @@
+@@ -75,8 +75,71 @@
  
  #include "metacluster/MetaclusterMetrics.h"
  
-+#ifdef CRUSTACEAN
-+#include "CrustaceanAccession.h"
-+#include "CrustaceanAttendance.h"
-+#include "CrustaceanBroadcast.h"
-+#include "CrustaceanLag.h"
-+#include "CrustaceanOffice.h"
-+#include "CrustaceanPetitions.h"
-+#include "CrustaceanPrecedence.h"
-+#include "CrustaceanRecruitment.h"
-+#include "CrustaceanRegistration.h"
-+#include "CrustaceanReign.h"
-+#include "CrustaceanReview.h"
-+#include "CrustaceanVigil.h"
-+#include "CrustaceanWarden.h"
-+#endif
 +
  #include "flow/actorcompiler.h" // This must be the last #include.
- 
++
++#ifndef CRUSTACEAN
 +WorkerDetails ClusterControllerData::getStorageWorker(RecruitStorageRequest const& req) {
-+#ifdef CRUSTACEAN
-+	return CrustaceanRecruitment(*this, db.config).storageHost(req);
-+#else
 +	return getStorageWorkerUpstream(req);
-+#endif
 +}
 +
 +WorkerDetails ClusterControllerData::getBlobWorker(RecruitBlobWorkerRequest const& req) {
-+#ifdef CRUSTACEAN
-+	return CrustaceanRecruitment(*this, db.config).blobHost(req);
-+#else
 +	return getBlobWorkerUpstream(req);
-+#endif
 +}
 +
 +ProcessClass::Fitness ClusterControllerData::getBestFitnessForRoleInDatacenter(ProcessClass::ClusterRole role) {
-+#ifdef CRUSTACEAN
-+	return CrustaceanRecruitment(*this, db.config).bestFitness(role);
-+#else
 +	return getBestFitnessForRoleInDatacenterUpstream(role);
-+#endif
 +}
 +
 +WorkerFitnessInfo ClusterControllerData::getWorkerForRoleInDatacenter(
@@ -54,98 +28,51 @@
 +    std::map<Optional<Standalone<StringRef>>, int>& id_used,
 +    std::map<Optional<Standalone<StringRef>>, int> preferredSharing,
 +    bool checkStable) {
-+#ifdef CRUSTACEAN
-+	return CrustaceanRecruitment(*this, conf)
-+	    .recruit(dcId, role, unacceptableFitness, id_used, preferredSharing, checkStable);
-+#else
 +	return getWorkerForRoleInDatacenterUpstream(
 +	    dcId, role, unacceptableFitness, conf, id_used, preferredSharing, checkStable);
-+#endif
 +}
 +
 +RecruitRemoteFromConfigurationReply ClusterControllerData::findRemoteWorkersForConfiguration(
 +    RecruitRemoteFromConfigurationRequest const& req) {
-+#ifdef CRUSTACEAN
-+	return CrustaceanRecruitment(*this, req.configuration).placeRemote(req);
-+#else
 +	return findRemoteWorkersForConfigurationUpstream(req);
-+#endif
 +}
 +
 +RecruitFromConfigurationReply ClusterControllerData::findWorkersForConfiguration(
 +    RecruitFromConfigurationRequest const& req) {
-+#ifdef CRUSTACEAN
-+	return CrustaceanRecruitment(*this, req.configuration).place(req);
-+#else
 +	return findWorkersForConfigurationUpstream(req);
-+#endif
 +}
 +
 +void ClusterControllerData::checkRecoveryStalled() {
-+#ifdef CRUSTACEAN
-+	if (db.recoveryStalled) {
-+		CrustaceanRecruitment(*this, db.config).relieveStall();
-+	}
-+#else
 +	checkRecoveryStalledUpstream();
-+#endif
 +}
 +
 +bool ClusterControllerData::betterMasterExists() {
-+#ifdef CRUSTACEAN
-+	return CrustaceanRecruitment(*this, db.config).betterMasterExists();
-+#else
 +	return betterMasterExistsUpstream();
-+#endif
 +}
-+
+ 
 +ACTOR Future<Void> workerHealthMonitor(ClusterControllerData* self);
 +ACTOR Future<Void> updateRemoteDCHealth(ClusterControllerData* self);
 +
 +static void noteRecovery(ClusterControllerData* self) {
-+#ifdef CRUSTACEAN
-+	CrustaceanWarden::of(*self).noteRecovery();
-+#else
 +	self->recentHealthTriggeredRecoveryTime.push(now());
-+#endif
 +}
 +
 +static void recordWorkerHealth(ClusterControllerData* self, const UpdateWorkerHealthRequest& req) {
-+#ifdef CRUSTACEAN
-+	CrustaceanWarden::of(*self).record(req);
-+#else
 +	self->updateWorkerHealth(req);
-+#endif
 +}
 +
 +static Future<Void> watchWorkerHealth(ClusterControllerData* self) {
-+#ifdef CRUSTACEAN
-+	return CrustaceanWarden::of(*self).watchWorkers();
-+#else
 +	return workerHealthMonitor(self);
-+#endif
 +}
 +
 +static Future<Void> watchRemoteHealth(ClusterControllerData* self) {
-+#ifdef CRUSTACEAN
-+	return CrustaceanWarden::of(*self).watchRemote();
-+#else
 +	return updateRemoteDCHealth(self);
-+#endif
 +}
 +
  ACTOR Future<Optional<Value>> getPreviousCoordinators(ClusterControllerData* self) {
  	state ReadYourWritesTransaction tr(self->db.db);
  	loop {
-@@ -203,6 +331,7 @@
- 	return false;
- }
- 
-+#ifndef CRUSTACEAN
- ACTOR Future<Void> clusterWatchDatabase(ClusterControllerData* cluster,
-                                         ClusterControllerData::DBInfo* db,
-                                         ServerCoordinators coordinators) {
-@@ -273,7 +402,7 @@
+@@ -273,7 +336,7 @@
  
  			collection = actorCollection(db->recoveryData->addActor.getFuture());
  			recoveryCore = clusterRecoveryCore(db->recoveryData);
@@ -154,74 +81,37 @@
  
  			// Master failure detection is pretty sensitive, but if we are in the middle of a very long recovery we
  			// really don't want to have to start over
-@@ -363,7 +492,19 @@
+@@ -362,6 +425,12 @@
+ 			wait(delay(SERVER_KNOBS->ATTEMPT_RECRUITMENT_DELAY));
  		}
  	}
- }
-+#endif
- 
++}
++
 +static Future<Void> watchDatabase(ClusterControllerData* cluster,
 +                                  ClusterControllerData::DBInfo* db,
 +                                  ServerCoordinators coordinators) {
-+#ifdef CRUSTACEAN
-+	return crustaceanReign(cluster, db, coordinators);
-+#else
 +	return clusterWatchDatabase(cluster, db, coordinators);
-+#endif
-+}
-+
-+#ifndef CRUSTACEAN
+ }
+ 
  ACTOR Future<Void> clusterGetServerInfo(ClusterControllerData::DBInfo* db,
-                                         UID knownServerInfoID,
-                                         ReplyPromise<ServerDBInfo> reply) {
-@@ -510,7 +651,16 @@
- 		}
- 	}
- }
-+#endif
- 
-+#ifdef CRUSTACEAN
-+void checkBetterSingletons(ClusterControllerData* self) {
-+	if (self->masterProcessId.present() &&
-+	    self->db.serverInfo->get().recoveryState >= RecoveryState::ACCEPTING_COMMITS) {
-+		CrustaceanRecruitment(*self, self->db.config).reshuffleSingletons();
-+	}
-+}
-+#else
- // Finds and returns a new process for role
- WorkerDetails findNewProcessForSingleton(ClusterControllerData* self,
-                                          const ProcessClass::ClusterRole role,
-@@ -791,7 +941,10 @@
+@@ -791,6 +860,7 @@
  		}
  	}
  }
 +
-+#endif
  
-+#ifndef CRUSTACEAN
  ACTOR Future<Void> doCheckOutstandingRequests(ClusterControllerData* self) {
  	try {
- 		wait(delay(SERVER_KNOBS->CHECK_OUTSTANDING_INTERVAL));
-@@ -841,17 +994,35 @@
- 	}
+@@ -842,13 +912,21 @@
  	return Void();
  }
-+#endif
  
 +static Future<Void> reviewRequests(ClusterControllerData* self) {
-+#ifdef CRUSTACEAN
-+	return crustaceanReview(self);
-+#else
 +	return doCheckOutstandingRequests(self);
-+#endif
 +}
 +
 +static Future<Void> reviewRemoteRequests(ClusterControllerData* self) {
-+#ifdef CRUSTACEAN
-+	return crustaceanReviewRemote(self);
-+#else
 +	return doCheckOutstandingRemoteRequests(self);
-+#endif
 +}
 +
  void checkOutstandingRequests(ClusterControllerData* self) {
@@ -236,121 +126,25 @@
  	}
  }
  
-+#ifndef CRUSTACEAN
- ACTOR Future<Void> rebootAndCheck(ClusterControllerData* cluster, Optional<Standalone<StringRef>> processID) {
- 	{
- 		ASSERT(processID.present());
-@@ -919,7 +1090,9 @@
- 		}
- 	}
- }
-+#endif
- 
-+#ifndef CRUSTACEAN
- struct FailureStatusInfo {
- 	FailureStatus status;
- 	double lastRequestTime;
-@@ -936,7 +1109,9 @@
- 		return std::max(now - lastRequestTime, lastRequestTime - penultimateRequestTime);
- 	}
- };
-+#endif
- 
-+#ifndef CRUSTACEAN
- ACTOR Future<std::vector<TLogInterface>> requireAll(std::vector<Future<Optional<std::vector<TLogInterface>>>> in) {
- 	state std::vector<TLogInterface> out;
- 	state int i;
-@@ -948,7 +1123,9 @@
- 	}
- 	return out;
- }
-+#endif
- 
-+#ifndef CRUSTACEAN
- void clusterRecruitStorage(ClusterControllerData* self, RecruitStorageRequest req) {
- 	try {
- 		if (!self->gotProcessClasses && !req.criticalRecruitment)
-@@ -992,7 +1169,9 @@
- 		}
- 	}
- }
-+#endif
- 
-+#ifndef CRUSTACEAN
- void clusterRegisterMaster(ClusterControllerData* self, RegisterMasterRequest const& req) {
- 	req.reply.send(Void());
- 
-@@ -1124,6 +1303,15 @@
- 	}
- 
+@@ -1126,6 +1204,10 @@
  	checkOutstandingRequests(self);
-+}
-+#endif
-+
-+static void registerMaster(ClusterControllerData* self, RegisterMasterRequest const& req) {
-+#ifdef CRUSTACEAN
-+	crustaceanRegisterMaster(self, req);
-+#else
-+	clusterRegisterMaster(self, req);
-+#endif
  }
  
- // Halts the registering (i.e. requesting) singleton if one is already in the process of being recruited
-@@ -1134,6 +1322,37 @@
-                                        const SingletonClass& currSingleton,
-                                        const SingletonClass& registeringSingleton,
-                                        const Optional<UID> recruitingID) {
-+#ifdef CRUSTACEAN
-+	const auto incumbent = currSingleton.isPresent() ? currSingleton.getInterface().id() : Optional<UID>();
-+	const auto reception = crustaceanReception(
-+	    *self, worker.locality, registeringSingleton.getInterface().id(), recruitingID, incumbent);
-+	const std::string roleName = currSingleton.getRole().roleName;
-+	const std::string label = currSingleton.getRole().abbreviation;
-+	const UID recruit = recruitingID.present() ? recruitingID.get() : UID();
-+	if (reception == CrustaceanReception::TurnedAway) {
-+		TraceEvent(("CCHaltRegistering" + roleName).c_str(), self->id)
-+		    .detail(label + "ID", registeringSingleton.getInterface().id())
-+		    .detail("DcID", printable(self->clusterControllerDcId))
-+		    .detail("ReqDcID", printable(worker.locality.dcId()))
-+		    .detail("Recruiting" + label + "ID", recruit);
-+		registeringSingleton.halt(*self, worker.locality.processId());
-+	} else if (!recruitingID.present()) {
-+		TraceEvent(("CCRegister" + roleName).c_str(), self->id)
-+		    .detail(label + "ID", registeringSingleton.getInterface().id());
-+	}
-+	if (reception == CrustaceanReception::Superseding &&
-+	    self->id_worker.count(currSingleton.getInterface().locality.processId())) {
-+		TraceEvent(("CCHaltPrevious" + roleName).c_str(), self->id)
-+		    .detail(label + "ID", currSingleton.getInterface().id())
-+		    .detail("DcID", printable(self->clusterControllerDcId))
-+		    .detail("ReqDcID", printable(worker.locality.dcId()))
-+		    .detail("Recruiting" + label + "ID", recruit);
-+		currSingleton.halt(*self, currSingleton.getInterface().locality.processId());
-+	}
-+	if (reception == CrustaceanReception::Superseding || reception == CrustaceanReception::Seated) {
-+		registeringSingleton.setInterfaceToDbInfo(*self);
-+	}
-+#else
- 	ASSERT(currSingleton.getRole() == registeringSingleton.getRole());
- 	const UID registeringID = registeringSingleton.getInterface().id();
- 	const std::string roleName = currSingleton.getRole().roleName;
-@@ -1163,8 +1382,79 @@
- 		// set the curr singleton if it doesn't exist or its different from the requesting one
- 		if (!currSingleton.isPresent() || currSingleton.getInterface().id() != registeringID) {
- 			registeringSingleton.setInterfaceToDbInfo(*self);
-+		}
-+	}
-+#endif
++static void registerMaster(ClusterControllerData* self, RegisterMasterRequest const& req) {
++	clusterRegisterMaster(self, req);
 +}
 +
+ // Halts the registering (i.e. requesting) singleton if one is already in the process of being recruited
+ // or, halts the existing singleton in favour of the requesting one
+ template <class SingletonClass>
+@@ -1167,6 +1249,61 @@
+ 	}
+ }
+ 
 +static Future<Void> watchAttendance(WorkerInterface const& worker,
 +                                    ProcessClass startingClass,
 +                                    ClusterControllerData* cluster) {
-+#ifdef CRUSTACEAN
-+	return crustaceanAttend(worker, startingClass, cluster);
-+#else
 +	return workerAvailabilityWatch(worker, startingClass, cluster);
-+#endif
 +}
 +
 +static void appraise(ClusterControllerData* self,
@@ -359,16 +153,6 @@
 +                     ClusterControllerPriorityInfo& newPriorityInfo) {
 +	const WorkerInterface& w = req.wi;
 +	const auto info = self->id_worker.find(w.locality.processId());
-+#ifdef CRUSTACEAN
-+	newProcessClass = crustaceanClass(*self, req);
-+	newPriorityInfo.processClassFitness = newProcessClass.machineClassFitness(ProcessClass::ClusterController);
-+	newPriorityInfo.dcFitness = crustaceanProximity(*self, req).orDefault(newPriorityInfo.dcFitness);
-+	const bool outdated = info != self->id_worker.end() && info->second.details.interf.id() == w.id() &&
-+	                      req.generation < info->second.gen;
-+	if (!outdated && self->gotFullyRecoveredConfig) {
-+		newPriorityInfo.isExcluded = self->db.fullyRecoveredConfig.isExcludedServer(w.addresses(), w.locality);
-+	}
-+#else
 +	if (w.address() == g_network->getLocalAddress()) {
 +		if (self->changingDcIds.get().first) {
 +			if (self->changingDcIds.get().second.present()) {
@@ -378,7 +162,7 @@
 +		} else if (self->changedDcIds.get().second.present()) {
 +			newPriorityInfo.dcFitness = ClusterControllerPriorityInfo::calculateDCFitness(
 +			    w.locality.dcId(), self->changedDcIds.get().second.get());
- 		}
++		}
 +	} else {
 +		if (!self->changingDcIds.get().first) {
 +			if (self->changingDcIds.get().second.present()) {
@@ -389,7 +173,7 @@
 +			newPriorityInfo.dcFitness = ClusterControllerPriorityInfo::calculateDCFitness(
 +			    w.locality.dcId(), self->changedDcIds.get().second.get());
 +		}
- 	}
++	}
 +
 +	// Check process class and exclusive property
 +	if (info == self->id_worker.end() || info->second.details.interf.id() != w.id() ||
@@ -410,11 +194,12 @@
 +			newPriorityInfo.isExcluded = self->db.fullyRecoveredConfig.isExcludedServer(w.addresses(), w.locality);
 +		}
 +	}
-+#endif
- }
- 
++}
++
  ACTOR Future<Void> registerWorker(RegisterWorkerRequest req,
-@@ -1225,50 +1515,10 @@
+                                   ClusterControllerData* self,
+                                   ClusterConnectionString cs,
+@@ -1225,50 +1362,10 @@
  		    .detail("Degraded", req.degraded)
  		    .detail("RecoveredDiskFiles", req.recoveredDiskFiles);
  	}
@@ -439,8 +224,7 @@
 -			    w.locality.dcId(), self->changedDcIds.get().second.get());
 -		}
 -	}
-+	appraise(self, req, newProcessClass, newPriorityInfo);
- 
+-
 -	// Check process class and exclusive property
 -	if (info == self->id_worker.end() || info->second.details.interf.id() != w.id() ||
 -	    req.generation >= info->second.gen) {
@@ -455,7 +239,8 @@
 -			}
 -			newPriorityInfo.processClassFitness = newProcessClass.machineClassFitness(ProcessClass::ClusterController);
 -		}
--
++	appraise(self, req, newProcessClass, newPriorityInfo);
+ 
 -		if (self->gotFullyRecoveredConfig) {
 -			newPriorityInfo.isExcluded = self->db.fullyRecoveredConfig.isExcludedServer(w.addresses(), w.locality);
 -		}
@@ -467,7 +252,7 @@
  		                                                     req.reply,
  		                                                     req.generation,
  		                                                     w,
-@@ -1312,7 +1562,7 @@
+@@ -1312,7 +1409,7 @@
  			// detects failures and removes the worker from id_worker even before the new watcher starts monitoring the
  			// new interface
  			info->second.watcher.cancel();
@@ -476,285 +261,121 @@
  		}
  		if (req.requestDbInfo) {
  			self->updateDBInfoEndpoints.insert(w.updateServerDBInfo.getEndpoint());
-@@ -1384,6 +1634,7 @@
- 
- #define TIME_KEEPER_VERSION "1"_sr
- 
-+#ifndef CRUSTACEAN
- ACTOR Future<Void> timeKeeperSetVersion(ClusterControllerData* self) {
- 	state Reference<ReadYourWritesTransaction> tr = makeReference<ReadYourWritesTransaction>(self->cx);
- 	loop {
-@@ -1453,7 +1704,9 @@
- 		wait(delay(SERVER_KNOBS->TIME_KEEPER_DELAY));
- 	}
- }
-+#endif
- 
-+#ifndef CRUSTACEAN
- ACTOR Future<Void> statusServer(FutureStream<StatusRequest> requests,
-                                 ClusterControllerData* self,
-                                 ServerCoordinators coordinators,
-@@ -1551,7 +1804,9 @@
- 		}
- 	}
- }
-+#endif
- 
-+#ifndef CRUSTACEAN
- ACTOR Future<Void> monitorProcessClasses(ClusterControllerData* self) {
- 
- 	state ReadYourWritesTransaction trVer(self->db.db);
-@@ -1639,7 +1894,9 @@
- 		}
- 	}
- }
-+#endif
- 
-+#ifndef CRUSTACEAN
- ACTOR Future<Void> monitorServerInfoConfig(ClusterControllerData::DBInfo* db) {
- 	loop {
- 		state ReadYourWritesTransaction tr(db->db);
-@@ -1676,7 +1933,9 @@
- 		}
- 	}
- }
-+#endif
- 
-+#ifndef CRUSTACEAN
- // Monitors storage metadata changes and updates to storage servers.
- ACTOR Future<Void> monitorStorageMetadata(ClusterControllerData* self) {
- 	state KeyBackedObjectMap<UID, StorageMetadataType, decltype(IncludeVersion())> metadataMap(serverMetadataKeys.begin,
-@@ -1932,8 +2191,26 @@
+@@ -1932,8 +2029,16 @@
  			}
  		}
  	}
 +}
-+#endif
 +
 +static Future<Void> followDesiredDatacenters(ClusterControllerData* self) {
-+#ifdef CRUSTACEAN
-+	return crustaceanFollowDesired(self);
-+#else
 +	return updatedChangingDatacenters(self);
-+#endif
-+}
-+
-+static Future<Void> followProposedDatacenters(ClusterControllerData* self) {
-+#ifdef CRUSTACEAN
-+	return crustaceanFollowProposals(self);
-+#else
-+	return updatedChangedDatacenters(self);
-+#endif
  }
  
-+#ifndef CRUSTACEAN
++static Future<Void> followProposedDatacenters(ClusterControllerData* self) {
++	return updatedChangedDatacenters(self);
++}
++
  ACTOR Future<Void> updateDatacenterVersionDifference(ClusterControllerData* self) {
  	state double lastLogTime = 0;
  	loop {
-@@ -2917,6 +3194,7 @@
- 		}
- 	}
- }
-+#endif
- 
- // If we are excluding processes and triggering recovery because of gray failure, also
- // invalidate the past complaints from such processes because that signal is no longer
-@@ -2930,6 +3208,7 @@
- 	}
- }
- 
-+#ifndef CRUSTACEAN
- // The actor that periodically monitors the health of tracked workers.
- ACTOR Future<Void> workerHealthMonitor(ClusterControllerData* self) {
- 	loop {
-@@ -3108,8 +3387,186 @@
+@@ -3108,8 +3213,96 @@
  		req.reply.send(resp);
  		TraceEvent("HandleGetEncryptionAtRestModeEnd").detail("TlogId", req.tlogId).detail("Mode", resp.mode);
  	}
 +}
-+#endif
 +
 +static Future<Void> keepEncryptKeyProxy(ClusterControllerData* self) {
-+#ifdef CRUSTACEAN
-+	return crustaceanKeepEncryptKeyProxy(self);
-+#else
 +	return monitorEncryptKeyProxy(self);
-+#endif
 +}
 +
 +static Future<Void> trackLag(ClusterControllerData* self) {
-+#ifdef CRUSTACEAN
-+	return crustaceanTrackLag(self);
-+#else
 +	return updateDatacenterVersionDifference(self);
-+#endif
- }
- 
++}
++
 +static Future<Void> keepDataDistributor(ClusterControllerData* self) {
-+#ifdef CRUSTACEAN
-+	return crustaceanKeepDataDistributor(self);
-+#else
 +	return monitorDataDistributor(self);
-+#endif
 +}
 +
 +static Future<Void> keepRatekeeper(ClusterControllerData* self) {
-+#ifdef CRUSTACEAN
-+	return crustaceanKeepRatekeeper(self);
-+#else
 +	return monitorRatekeeper(self);
-+#endif
 +}
 +
 +static Future<Void> keepBlobManager(ClusterControllerData* self) {
-+#ifdef CRUSTACEAN
-+	return crustaceanKeepBlobManager(self);
-+#else
 +	return monitorBlobManager(self);
-+#endif
 +}
 +
 +static Future<Void> keepBlobMigrator(ClusterControllerData* self) {
-+#ifdef CRUSTACEAN
-+	return crustaceanKeepBlobMigrator(self);
-+#else
 +	return monitorBlobMigrator(self);
-+#endif
 +}
 +
 +static Future<Void> keepConsistencyScan(ClusterControllerData* self) {
-+#ifdef CRUSTACEAN
-+	return crustaceanKeepConsistencyScan(self);
-+#else
 +	return monitorConsistencyScan(self);
-+#endif
 +}
 +
 +static Future<Void> broadcastInfo(ClusterControllerData* self) {
-+#ifdef CRUSTACEAN
-+	return crustaceanBroadcastInfo(self);
-+#else
 +	return dbInfoUpdater(self);
-+#endif
 +}
 +
 +static Future<Void> keepTime(ClusterControllerData* self) {
-+#ifdef CRUSTACEAN
-+	return crustaceanKeepVigil(self, CrustaceanVigilDuty::Time);
-+#else
 +	return timeKeeper(self);
-+#endif
 +}
 +
 +static Future<Void> watchClasses(ClusterControllerData* self) {
-+#ifdef CRUSTACEAN
-+	return crustaceanKeepVigil(self, CrustaceanVigilDuty::Classes);
-+#else
 +	return monitorProcessClasses(self);
-+#endif
 +}
 +
 +static Future<Void> watchLatencyBands(ClusterControllerData* self) {
-+#ifdef CRUSTACEAN
-+	return crustaceanKeepVigil(self, CrustaceanVigilDuty::LatencyBands);
-+#else
 +	return monitorServerInfoConfig(&self->db);
-+#endif
 +}
 +
 +static Future<Void> watchStorageServers(ClusterControllerData* self) {
-+#ifdef CRUSTACEAN
-+	return crustaceanKeepVigil(self, CrustaceanVigilDuty::StorageServers);
-+#else
 +	return monitorStorageMetadata(self);
-+#endif
 +}
 +
 +static Future<Void> watchSettings(ClusterControllerData* self) {
-+#ifdef CRUSTACEAN
-+	return crustaceanKeepVigil(self, CrustaceanVigilDuty::Settings);
-+#else
 +	return monitorGlobalConfig(&self->db);
-+#endif
 +}
 +
 +static Future<Void> watchGranules(ClusterControllerData* self) {
-+#ifdef CRUSTACEAN
-+	return crustaceanKeepVigil(self, CrustaceanVigilDuty::Granules);
-+#else
 +	return watchBlobGranulesConfigKey(self);
-+#endif
 +}
 +
 +static Future<Void> watchRestores(ClusterControllerData* self) {
-+#ifdef CRUSTACEAN
-+	return crustaceanKeepVigil(self, CrustaceanVigilDuty::Restores);
-+#else
 +	return watchBlobRestoreCommand(self);
-+#endif
 +}
 +
 +static Future<Void> keepCensus(ClusterControllerData* self) {
-+#ifdef CRUSTACEAN
-+	return crustaceanKeepVigil(self, CrustaceanVigilDuty::Census);
-+#else
 +	return metaclusterMetricsUpdater(self);
-+#endif
-+}
-+
+ }
+ 
 +static Future<Void> settleIdentity(ClusterControllerData* self) {
-+#ifdef CRUSTACEAN
-+	return crustaceanKeepVigil(self, CrustaceanVigilDuty::Identity);
-+#else
 +	return updateClusterId(self);
-+#endif
 +}
 +
 +static Future<Void> answerAppeals(ClusterControllerData* self, ClusterControllerFullInterface const& interf) {
-+#ifdef CRUSTACEAN
-+	return crustaceanAnswerAppeals(self, interf);
-+#else
 +	return handleForcedRecoveries(self, interf);
-+#endif
 +}
 +
 +static Future<Void> receiveAudits(ClusterControllerData* self, ClusterControllerFullInterface const& interf) {
-+#ifdef CRUSTACEAN
-+	return crustaceanReceiveAudits(self, interf);
-+#else
 +	return handleTriggerAuditStorage(self, interf);
-+#endif
 +}
 +
 +static Future<Void> openDatabase(ClusterControllerData::DBInfo* db, OpenDatabaseRequest const& req) {
-+#ifdef CRUSTACEAN
-+	return crustaceanOpenDatabase(db, req);
-+#else
 +	return clusterOpenDatabase(db, req);
-+#endif
 +}
 +
 +static Future<Void> getServerInfo(ClusterControllerData::DBInfo* db, GetServerDBInfoRequest const& req) {
-+#ifdef CRUSTACEAN
-+	return crustaceanGetServerInfo(db, req.knownServerInfoID, req.reply);
-+#else
 +	return clusterGetServerInfo(db, req.knownServerInfoID, req.reply);
-+#endif
 +}
 +
 +static Future<Void> answerEnquiries(ClusterControllerData* self, ClusterControllerFullInterface const& interf) {
-+#ifdef CRUSTACEAN
-+	return crustaceanAnswerEnquiries(self, interf);
-+#else
 +	return handleGetEncryptionAtRestMode(self, interf);
-+#endif
 +}
 +
-+#ifndef CRUSTACEAN
  ACTOR Future<Void> clusterControllerCore(ClusterControllerFullInterface interf,
                                           Future<Void> leaderFail,
                                           ServerCoordinators coordinators,
-@@ -3126,34 +3583,34 @@
+@@ -3126,34 +3319,34 @@
  	}
  
  	// EncryptKeyProxy is necessary for TLog recovery, recruit it as the first process
@@ -812,7 +433,7 @@
  	self.addActor.send(self.clusterControllerMetrics.traceCounters("ClusterControllerMetrics",
  	                                                               self.id,
  	                                                               SERVER_KNOBS->STORAGE_LOGGING_DELAY,
-@@ -3161,8 +3618,8 @@
+@@ -3161,8 +3354,8 @@
  	self.addActor.send(traceRole(Role::CLUSTER_CONTROLLER, interf.id()));
  	// printf("%s: I am the cluster controller\n", g_network->getLocalAddress().toString().c_str());
  	if (SERVER_KNOBS->CC_ENABLE_WORKER_HEALTH_MONITOR) {
@@ -823,7 +444,7 @@
  	}
  
  	loop choose {
-@@ -3179,7 +3636,7 @@
+@@ -3179,7 +3372,7 @@
  		}
  		when(OpenDatabaseRequest req = waitNext(interf.clientInterface.openDatabase.getFuture())) {
  			++self.openDatabaseRequests;
@@ -832,7 +453,7 @@
  		}
  		when(RecruitStorageRequest req = waitNext(interf.recruitStorage.getFuture())) {
  			clusterRecruitStorage(&self, req);
-@@ -3234,15 +3691,15 @@
+@@ -3234,15 +3427,15 @@
  		}
  		when(RegisterMasterRequest req = waitNext(interf.registerMaster.getFuture())) {
  			++self.registerMasterRequests;
@@ -851,19 +472,16 @@
  		}
  		when(wait(leaderFail)) {
  			// We are no longer the leader if this has changed.
-@@ -3339,7 +3796,12 @@
+@@ -3339,6 +3532,9 @@
  		}
  	}
  }
++#else
++#include "CrustaceanControllerOffice.h"
 +#endif
  
-+#ifdef CRUSTACEAN
-+#include "CrustaceanHeadquarters.h"
-+#endif
-+
  namespace {
  
- // Tests `ClusterControllerData::updateWorkerHealth()` can update `ClusterControllerData::workerHealth`
 --- x/fdbserver/include/fdbserver/ClusterController.actor.h
 +++ x/fdbserver/include/fdbserver/ClusterController.actor.h
 @@ -125,6 +125,7 @@

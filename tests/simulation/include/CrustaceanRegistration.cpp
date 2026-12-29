@@ -14,19 +14,19 @@ Directory directoryOf(const ClusterControllerData& cluster, const Optional<Key>&
 	                                                                : Directory::FromProcess;
 }
 
-CrustaceanRecord recordOf(UID id, Generation generation) {
+} // namespace
+
+CrustaceanRecord crustaceanRecord(UID id, Generation generation) {
 	return { { id.first(), id.second() }, generation };
 }
-
-} // namespace
 
 ProcessClass crustaceanClass(const ClusterControllerData& cluster, const RegisterWorkerRequest& request) {
 	const auto process = request.wi.locality.processId();
 	const auto known = cluster.id_worker.find(process);
 	const bool acquainted = known != cluster.id_worker.end();
 	const auto choice = crustacean_class_choice(
-	    { recordOf(request.wi.id(), request.generation),
-	      acquainted ? recordOf(known->second.details.interf.id(), known->second.gen) : CrustaceanRecord{},
+	    { crustaceanRecord(request.wi.id(), request.generation),
+	      acquainted ? crustaceanRecord(known->second.details.interf.id(), known->second.gen) : CrustaceanRecord{},
 	      acquainted,
 	      int32_t(directoryOf(cluster, process)),
 	      int32_t(request.initialClass.classType()) });
@@ -49,17 +49,16 @@ Optional<uint8_t> crustaceanProximity(const ClusterControllerData& cluster, cons
 	return proximity < 0 ? Optional<uint8_t>() : Optional<uint8_t>(uint8_t(proximity));
 }
 
-CrustaceanReception crustaceanReception(const ClusterControllerData& cluster,
-                                        const LocalityData& host,
-                                        UID newcomer,
-                                        const Optional<UID>& recruit,
-                                        const Optional<UID>& incumbent) {
-	const UID recruited = recruit.present() ? recruit.get() : UID();
-	const UID seated = incumbent.present() ? incumbent.get() : UID();
-	return crustacean_reception({ { newcomer.first(), newcomer.second() },
-	                              { recruited.first(), recruited.second() },
-	                              { seated.first(), seated.second() },
-	                              cluster.clusterControllerDcId != host.dcId(),
-	                              recruit.present(),
-	                              incumbent.present() });
+CrustaceanReignArrival crustaceanArrival(const ClusterControllerData& cluster,
+                                         const LocalityData& host,
+                                         UID newcomer,
+                                         const Optional<UID>& recruit,
+                                         const Optional<UID>& incumbent) {
+	const UID recruited = recruit.orDefault(UID()), seated = incumbent.orDefault(UID());
+	return { { newcomer.first(), newcomer.second() },
+		     { recruited.first(), recruited.second() },
+		     { seated.first(), seated.second() },
+		     cluster.clusterControllerDcId != host.dcId(),
+		     recruit.present(),
+		     incumbent.present() };
 }

@@ -90,46 +90,62 @@ async fn loaded(paper: &impl Paper) -> Result<Loaded, Fault> {
     contents.map(|contents| Loaded { contents, pace })
 }
 
+struct Locked {
+    id: Uid,
+    pace: Pace,
+}
+
 pub async fn process_id<C: Cabinet>(
     host: impl Host,
     cabinet: C,
 ) -> Result<Identity<C::Paper>, Fault> {
-    locked_process_id(&host, &cabinet, None)
+    let mut held = None;
+    let Locked { id, pace } = locked_process_id(&host, &cabinet, &mut held)
         .await
-        .inspect_err(|fault| Failure::PROCESS.announce(&host, &cabinet, fault))
+        .inspect_err(|fault| Failure::PROCESS.announce(&host, &cabinet, fault))?;
+    let held = match pace {
+        Pace::Unbroken => held,
+        Pace::Paused => None,
+    };
+    Ok(Identity { id, held })
 }
 
 async fn locked_process_id<C: Cabinet>(
     host: &impl Host,
     cabinet: &C,
-    written: Option<C::Paper>,
-) -> Result<Identity<C::Paper>, Fault> {
+    held: &mut Option<C::Paper>,
+) -> Result<Locked, Fault> {
+    let mut locked = None;
+    while locked.is_none() {
+        locked = lock_process_id(host, cabinet, held).await?;
+    }
+    Ok(locked.expect("the process id file was locked"))
+}
+
+async fn lock_process_id<C: Cabinet>(
+    host: &impl Host,
+    cabinet: &C,
+    held: &mut Option<C::Paper>,
+) -> Result<Option<Locked>, Fault> {
     let search = sought(cabinet, PROCESS, Access::Locked).await;
-    drop(written);
+    *held = None;
     match search? {
         Search::Missing => {
-            let paper = cabinet.open(PROCESS, Access::LockedReplacement).await?;
+            let paper = held.insert(cabinet.open(PROCESS, Access::LockedReplacement).await?);
             let id = cabinet.fresh_id();
             paper.write(stamped(IDENTITY_FILES, &id.to_bytes())).await?;
             paper.sync().await?;
-            Box::pin(locked_process_id(host, cabinet, Some(paper))).await
+            Ok(None)
         }
         Search::Found(paper) => {
-            let Loaded { contents, pace } = loaded(&paper).await?;
-            let decoded = read_id(host, contents);
-            match (decoded, host.setting()) {
+            let Loaded { contents, pace } = loaded(held.insert(paper)).await?;
+            match (read_id(host, contents), host.setting()) {
                 (Err(_), Setting::Simulated) => {
-                    drop(paper);
+                    *held = None;
                     cabinet.remove(PROCESS).await?;
-                    Box::pin(locked_process_id(host, cabinet, None)).await
+                    Ok(None)
                 }
-                (decoded, _) => decoded.map(|id| Identity {
-                    id,
-                    held: match pace {
-                        Pace::Unbroken => Some(paper),
-                        Pace::Paused => None,
-                    },
-                }),
+                (read, _) => read.map(|id| Some(Locked { id, pace })),
             }
         }
     }
@@ -141,25 +157,27 @@ pub async fn keep_cluster_id(
     protocol: ProtocolVersion,
     id: Uid,
 ) -> Result<(), Fault> {
+    let mut held = None;
     match cabinet.holds(CLUSTER) {
         true => Ok(()),
-        false => written_cluster_id(&cabinet, protocol, id)
+        false => written_cluster_id(&cabinet, protocol, id, &mut held)
             .await
             .inspect_err(|fault| Failure::CLUSTER.announce(&host, &cabinet, fault)),
     }
 }
 
-async fn written_cluster_id(
-    cabinet: &impl Cabinet,
+async fn written_cluster_id<C: Cabinet>(
+    cabinet: &C,
     protocol: ProtocolVersion,
     id: Uid,
+    held: &mut Option<C::Paper>,
 ) -> Result<(), Fault> {
     match sought(cabinet, CLUSTER, Access::Locked).await? {
         Search::Found(_) => Err(Fault::violated(
             "a missing cluster id file cannot be opened",
         )),
         Search::Missing => {
-            let paper = cabinet.open(CLUSTER, Access::LockedReplacement).await?;
+            let paper = held.insert(cabinet.open(CLUSTER, Access::LockedReplacement).await?);
             paper.write(stamped(protocol, &id.to_bytes())).await?;
             paper.sync().await
         }

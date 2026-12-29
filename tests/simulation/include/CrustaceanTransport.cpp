@@ -117,7 +117,7 @@ CrustaceanSent crustacean_network_send(const CrustaceanNetwork*,
                                        CrustaceanToken token,
                                        CrustaceanReignContact,
                                        CrustaceanSendingManner);
-void crustacean_network_strangers(const CrustaceanNetwork*, CrustaceanCollector<CrustaceanStranger>);
+void crustacean_network_hand_over_strangers(const CrustaceanNetwork*, CrustaceanCollector<CrustaceanStranger>);
 uint64_t crustacean_network_stranger_noticed(const CrustaceanNetwork*, CrustaceanCompletion);
 int32_t crustacean_network_has_incompatible(const CrustaceanNetwork*);
 }
@@ -709,12 +709,12 @@ const std::unordered_map<NetworkAddress, Reference<Peer>>& FlowTransport::getAll
 }
 std::map<NetworkAddress, std::pair<uint64_t, double>>* FlowTransport::getIncompatiblePeers() {
 	self->strangers.clear();
-	crustacean_network_strangers(self->network, { &self->strangers, [](void* strangers, CrustaceanStranger stranger) {
-		                                             (*static_cast<decltype(self->strangers)*>(
-		                                                 strangers))[crustaceanWorkerAddress(stranger.address)] = {
-			                                             stranger.connection, stranger.since
-		                                             };
-	                                             } });
+	crustacean_network_hand_over_strangers(
+	    self->network, { &self->strangers, [](void* strangers, CrustaceanStranger stranger) {
+		                    static_cast<decltype(self->strangers)*>(strangers)->emplace(
+		                        crustaceanWorkerAddress(stranger.address),
+		                        std::make_pair(stranger.connection, stranger.since));
+	                    } });
 	return &self->strangers;
 }
 Future<Void> FlowTransport::onIncompatibleChanged() {

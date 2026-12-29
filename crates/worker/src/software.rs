@@ -95,35 +95,32 @@ pub async fn compatible(
     cabinet: &impl Cabinet,
     current: ProtocolVersion,
 ) -> Result<SoftwareVersion, Fault> {
-    recorded(host, cabinet, current)
-        .await
-        .inspect_err(|fault| lament(host, c"OpenReadSWVersionFileError", fault))
+    let search = sought(cabinet, VERSIONS, Access::ReadOnly).await;
+    let saved = match &search {
+        Err(fault) => Err(*fault),
+        Ok(Search::Missing) => {
+            host.report(Event::info(c"NoPreviousSWVersion").by(Reporter::Nobody));
+            Ok(SoftwareVersion::UNKNOWN)
+        }
+        Ok(Search::Found(paper)) => recorded(host, paper, current).await,
+    };
+    saved.inspect_err(|fault| lament(host, c"OpenReadSWVersionFileError", fault))
 }
 
 async fn recorded(
     host: &impl Host,
-    cabinet: &impl Cabinet,
+    paper: &impl Paper,
     current: ProtocolVersion,
 ) -> Result<SoftwareVersion, Fault> {
-    match sought(cabinet, VERSIONS, Access::ReadOnly).await? {
-        Search::Missing => {
-            host.report(Event::info(c"NoPreviousSWVersion").by(Reporter::Nobody));
-            Ok(SoftwareVersion::UNKNOWN)
-        }
-        Search::Found(paper) => {
-            let corrupt = Fault::genuine(ErrorCode::FILE_CORRUPT);
-            let length = paper.size().await?;
-            let contents = Some(paper.read(length).await?)
-                .filter(|contents| length != 0 && contents.len() as i64 == length)
-                .ok_or(corrupt)?;
-            let saved: SoftwareVersion = decode(opened(host, contents)?).map_err(|_| corrupt)?;
-            Some(saved)
-                .filter(|saved| {
-                    current.version() >= ProtocolVersion(saved.lowest_compatible).version()
-                })
-                .ok_or(Fault::genuine(ErrorCode::INCOMPATIBLE_SOFTWARE_VERSION))
-        }
-    }
+    let corrupt = Fault::genuine(ErrorCode::FILE_CORRUPT);
+    let length = paper.size().await?;
+    let contents = Some(paper.read(length).await?)
+        .filter(|contents| length != 0 && contents.len() as i64 == length)
+        .ok_or(corrupt)?;
+    let saved: SoftwareVersion = decode(opened(host, contents)?).map_err(|_| corrupt)?;
+    Some(saved)
+        .filter(|saved| current.version() >= ProtocolVersion(saved.lowest_compatible).version())
+        .ok_or(Fault::genuine(ErrorCode::INCOMPATIBLE_SOFTWARE_VERSION))
 }
 
 pub async fn record(
@@ -135,18 +132,20 @@ pub async fn record(
     let sound = Some(version)
         .filter(|version| version.last_run >= version.lowest_compatible)
         .ok_or_else(|| Fault::violated("the running version is not older than it allows"))?;
-    replaced(cabinet, writer, &sound)
+    let mut held = None;
+    replaced(cabinet, writer, &sound, &mut held)
         .await
         .inspect_err(|fault| lament(host, c"OpenWriteSWVersionFileError", fault))
 }
 
-async fn replaced(
-    cabinet: &impl Cabinet,
+async fn replaced<C: Cabinet>(
+    cabinet: &C,
     writer: ProtocolVersion,
     version: &SoftwareVersion,
+    held: &mut Option<C::Paper>,
 ) -> Result<(), Fault> {
     sought(cabinet, VERSIONS, Access::ReadOnly).await?;
-    let paper = cabinet.open(VERSIONS, Access::Replacement).await?;
+    let paper = held.insert(cabinet.open(VERSIONS, Access::Replacement).await?);
     paper
         .write(stamped(writer.for_objects(), &version.encoded()))
         .await?;

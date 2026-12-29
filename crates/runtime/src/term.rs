@@ -1,6 +1,6 @@
 use std::{mem::replace, rc::Rc};
 
-use crate::{eventual::Eventual, fault::Fault};
+use crate::{assertion::asserting, eventual::Eventual, fault::Fault};
 
 pub trait Farewell<T = ()> {
     fn part(&self, outcome: Result<T, Fault>) -> Result<T, Fault>;
@@ -46,7 +46,7 @@ pub async fn attend<T, O: Farewell<T>>(
     work: impl Future<Output = Result<T, Fault>>,
 ) -> Result<T, Fault> {
     let mut visit = Visit::begin(office);
-    let outcome = work.await;
+    let outcome = asserting(work).await;
     visit.close(outcome)
 }
 
@@ -55,7 +55,7 @@ pub async fn serve_alone<T, O: Farewell<T>>(
     mut work: impl Future<Output = Result<T, Fault>> + Unpin,
 ) -> Result<T, Fault> {
     let mut visit = Visit::begin(office);
-    let outcome = (&mut work).await;
+    let outcome = asserting(&mut work).await;
     visit.close(outcome)
 }
 

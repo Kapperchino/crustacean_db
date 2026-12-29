@@ -152,7 +152,7 @@ struct CrustaceanHeadquarters : NonCopyable {
 	    pingDelay(delay(SERVER_KNOBS->WORKER_COORDINATION_PING_DELAY)),
 	    error(errorOr(actorCollection(self.addActor.getFuture()))) {
 		if (configDBType != ConfigDBType::DISABLED) {
-			broadcaster = ConfigBroadcaster(coordinators, configDBType, getPreviousCoordinators(&self));
+			broadcaster = ConfigBroadcaster(coordinators, configDBType, crustaceanPreviousCoordinators(self.db.db));
 		}
 	}
 

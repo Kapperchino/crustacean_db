@@ -15,6 +15,7 @@ use crate::{
     condition::Condition,
     figures::{Crew, Figures},
     locality::{Locality, ZONE},
+    membership::LaggingZones,
     placement::{Atlas, Entry},
     policy::Policy,
     shelf::{Key, Shelf, remove_all, remove_first},
@@ -222,6 +223,7 @@ pub struct Roster {
     teams: Shelf<Team>,
     lowest_from: usize,
     highest_from: usize,
+    pub lagging: LaggingZones,
 }
 
 impl Roster {

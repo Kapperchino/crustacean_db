@@ -45,6 +45,17 @@ impl From<RawRecord> for Record {
     }
 }
 
+impl From<&RawArrival> for Arrival {
+    fn from(raw: &RawArrival) -> Self {
+        Self {
+            newcomer: WorkerId(raw.newcomer),
+            residence: flagged(raw.abroad, Residence::Abroad, Residence::Home),
+            recruit: flagged(raw.recruiting, Some(WorkerId(raw.recruit)), None),
+            incumbent: flagged(raw.occupied, Some(WorkerId(raw.incumbent)), None),
+        }
+    }
+}
+
 #[exported]
 pub extern "C-unwind" fn crustacean_class_choice(raw: &RawApplication) -> i32 {
     let known = flagged(raw.acquainted, Some(raw.known.into()), None);
@@ -56,17 +67,6 @@ pub extern "C-unwind" fn crustacean_class_choice(raw: &RawApplication) -> i32 {
     };
     let acquaintance = Record::from(raw.record).acquaintance(known);
     directory.choice(acquaintance, ProcessClass::from(raw.initial_class)) as i32
-}
-
-#[exported]
-pub extern "C-unwind" fn crustacean_reception(raw: &RawArrival) -> i32 {
-    let arrival = Arrival {
-        newcomer: WorkerId(raw.newcomer),
-        residence: flagged(raw.abroad, Residence::Abroad, Residence::Home),
-        recruit: flagged(raw.recruiting, Some(WorkerId(raw.recruit)), None),
-        incumbent: flagged(raw.occupied, Some(WorkerId(raw.incumbent)), None),
-    };
-    arrival.reception() as i32
 }
 
 #[exported]

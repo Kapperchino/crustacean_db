@@ -15,11 +15,9 @@ struct CrustaceanReignArrival {
 	int32_t abroad, recruiting, occupied;
 };
 enum class CrustaceanClassChoice : int32_t { Requested, Initial, Listed };
-enum class CrustaceanReception : int32_t { TurnedAway, Expected, AlreadySeated, Seated, Superseding };
 
 extern "C" {
 CrustaceanClassChoice crustacean_class_choice(const CrustaceanApplication&);
-CrustaceanReception crustacean_reception(const CrustaceanReignArrival&);
 int32_t crustacean_proximity(int32_t controller,
                              CrustaceanKey dataCenter,
                              const CrustaceanProposal& proposed,
@@ -28,8 +26,9 @@ int32_t crustacean_proximity(int32_t controller,
 
 ProcessClass crustaceanClass(const ClusterControllerData&, const RegisterWorkerRequest&);
 Optional<uint8_t> crustaceanProximity(const ClusterControllerData&, const RegisterWorkerRequest&);
-CrustaceanReception crustaceanReception(const ClusterControllerData&,
-                                        const LocalityData& host,
-                                        UID newcomer,
-                                        const Optional<UID>& recruit,
-                                        const Optional<UID>& incumbent);
+CrustaceanRecord crustaceanRecord(UID, Generation);
+CrustaceanReignArrival crustaceanArrival(const ClusterControllerData&,
+                                         const LocalityData& host,
+                                         UID newcomer,
+                                         const Optional<UID>& recruit,
+                                         const Optional<UID>& incumbent);

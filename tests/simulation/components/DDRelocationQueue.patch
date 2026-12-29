@@ -1,90 +1,20 @@
 --- x/fdbserver/DDRelocationQueue.actor.cpp
 +++ x/fdbserver/DDRelocationQueue.actor.cpp
-@@ -38,6 +38,9 @@
- #include "fdbserver/DDTxnProcessor.h"
- #include "flow/DebugTrace.h"
+@@ -40,6 +40,7 @@
  #include "fdbserver/DDRelocationQueue.h"
-+#ifdef CRUSTACEAN
-+#include "CrustaceanRelocations.h"
-+#endif
  #include "flow/actorcompiler.h" // This must be the last #include.
  
++#ifndef CRUSTACEAN
  #define WORK_FULL_UTILIZATION 10000 // This is not a knob; it is a fixed point scaling factor!
-@@ -180,6 +183,68 @@
- 	return !(*this == rhs);
- }
  
-+#ifdef CRUSTACEAN
-+DDQueue::DDQueue(DDQueueInitParams const& params)
-+  : IDDRelocationQueue(), distributorId(params.id), lock(params.lock), cx(params.db->context()),
-+    txnProcessor(params.db), teamCollections(params.teamCollections),
-+    shardsAffectedByTeamFailure(params.shardsAffectedByTeamFailure),
-+    physicalShardCollection(params.physicalShardCollection), getAverageShardBytes(params.getAverageShardBytes),
-+    startMoveKeysParallelismLock(SERVER_KNOBS->DD_MOVE_KEYS_PARALLELISM),
-+    finishMoveKeysParallelismLock(SERVER_KNOBS->DD_MOVE_KEYS_PARALLELISM),
-+    cleanUpDataMoveParallelismLock(SERVER_KNOBS->DD_MOVE_KEYS_PARALLELISM),
-+    fetchSourceLock(new FlowLock(SERVER_KNOBS->DD_FETCH_SOURCE_PARALLELISM)), activeRelocations(0),
-+    queuedRelocations(0), bytesWritten(0), teamSize(params.teamSize), singleRegionTeamSize(params.singleRegionTeamSize),
-+    output(params.relocationProducer), input(params.relocationConsumer), getShardMetrics(params.getShardMetrics),
-+    getTopKMetrics(params.getTopKMetrics), lastInterval(0), suppressIntervals(0),
-+    rawProcessingUnhealthy(new AsyncVar<bool>(false)), rawProcessingWiggle(new AsyncVar<bool>(false)),
-+    unhealthyRelocations(0), movedKeyServersEventHolder(makeReference<EventCacheHolder>("MovedKeyServers")),
-+    moveReusePhysicalShard(0), moveCreateNewPhysicalShard(0),
-+    retryFindDstReasonCount(static_cast<int>(RetryFindDstReason::NumberOfTypes), 0),
-+    moveBytesRate(SERVER_KNOBS->DD_TRACE_MOVE_BYTES_AVERAGE_INTERVAL) {}
-+
-+int DDQueue::getUnhealthyRelocationCount() const {
-+	return unhealthyRelocations;
-+}
-+
-+Future<Void> DDQueue::periodicalRefreshCounter() {
-+	auto f = [this]() {
-+		serverCounter.traceAll(distributorId);
-+		serverCounter.clear();
-+	};
-+	return recurring(f, SERVER_KNOBS->DD_QUEUE_COUNTER_REFRESH_INTERVAL);
-+}
-+
-+ACTOR Future<Void> supplyRelocations(const CrustaceanRelocations* relocations,
-+                                     FutureStream<RelocateShard> orders,
-+                                     FutureStream<Promise<int>> inquiries) {
-+	loop choose {
-+		when(RelocateShard order = waitNext(orders)) {
-+			crustaceanOrder(relocations, order);
-+		}
-+		when(Promise<int> inquiry = waitNext(inquiries)) {
-+			crustacean_relocations_inquire(relocations, new Promise<int>(inquiry));
-+		}
-+	}
-+}
-+
-+Future<Void> DDQueue::run(Reference<DDQueue> self,
-+                          Reference<AsyncVar<bool>> processingUnhealthy,
-+                          Reference<AsyncVar<bool>> processingWiggle,
-+                          FutureStream<Promise<int>> getUnhealthyRelocationCount,
-+                          const DDEnabledState* ddEnabledState) {
-+	const CrustaceanTuning tuning = crustaceanTuning(self->teamSize, self->singleRegionTeamSize);
-+	auto dispatch = new CrustaceanDispatch{ self.getPtr(), ddEnabledState, processingUnhealthy, processingWiggle };
-+	auto relocations = crustacean_relocations_open(
-+	    dispatch, &tuning, self->teamCollections.size(), toCrustacean(self->distributorId));
-+	self->inFlightActors.insert(allKeys, CrustaceanActor<Void>::run([=](CrustaceanCompletion completion) {
-+		                            return crustacean_relocations_guard(relocations, completion);
-+	                            }));
-+	Future<Void> supply = supplyRelocations(relocations, self->input, getUnhealthyRelocationCount);
-+	return holdWhile(self, CrustaceanActor<Void>::run([=](CrustaceanCompletion completion) {
-+		                 return crustacean_relocations_run(relocations, toOperation(supply), completion);
-+	                 }));
-+}
-+#else
- class ParallelTCInfo final : public ReferenceCounted<ParallelTCInfo>, public IDataDistributionTeam {
- 	std::vector<Reference<IDataDistributionTeam>> teams;
- 	std::vector<UID> tempServerIDs;
-@@ -2603,6 +2668,8 @@
+ typedef Reference<IDataDistributionTeam> ITeamRef;
+@@ -2602,6 +2603,9 @@
+                           const DDEnabledState* ddEnabledState) {
  	return DDQueueImpl::run(self, processingUnhealthy, processingWiggle, getUnhealthyRelocationCount, ddEnabledState);
  }
- 
++#else
++#include "CrustaceanQueueOffice.h"
 +#endif
-+
+ 
  TEST_CASE("/DataDistribution/DDQueue/ServerCounterTrace") {
  	state double duration = 2.5 * SERVER_KNOBS->DD_QUEUE_COUNTER_REFRESH_INTERVAL;
- 	state DDQueue self;

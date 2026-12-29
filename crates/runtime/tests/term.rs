@@ -64,6 +64,20 @@ fn whoever_serves_alone_parts_before_the_work_is_released() {
 }
 
 #[test]
+fn work_that_breaks_down_is_reported_with_its_own_fault() {
+    let journal = Journal::default();
+    let breakdown = || async { panic!("the work breaks down") }.boxed_local();
+    let office = || Rc::new(Office(journal.clone()));
+    assert_eq!(attend(office(), breakdown()).now_or_never(), Some(Ok(())));
+    assert_eq!(
+        serve_alone(office(), breakdown()).now_or_never(),
+        Some(Ok(()))
+    );
+    let internal = format!("part {}", Fault::INTERNAL.code.0);
+    assert_eq!(journal.take(), [internal.clone(), internal]);
+}
+
+#[test]
 fn a_term_parts_before_its_work_is_released() {
     let (journal, settler) = (Journal::default(), Settler::default());
     let work = waiting(&journal, "work", &settler);

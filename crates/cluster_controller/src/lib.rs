@@ -19,6 +19,7 @@ pub mod disturbance;
 pub mod docket;
 pub mod enlistment;
 pub mod enquiries;
+pub mod enrolment;
 pub mod epoch;
 pub mod failover;
 pub mod founding;
