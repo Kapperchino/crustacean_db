@@ -25,10 +25,22 @@ pub enum Change {
     Destroy = 2,
 }
 
+impl Change {
+    fn of_code(code: i32) -> Result<Self, Fault> {
+        match code {
+            0 => Ok(Self::Create),
+            1 => Ok(Self::Stop),
+            2 => Ok(Self::Destroy),
+            _ => Err(Fault::genuine(ErrorCode::SERIALIZATION_FAILED)),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Registration {
-    range: KeyRange,
-    popped: Version,
+pub struct Registration {
+    pub range: KeyRange,
+    pub popped: Version,
+    pub latest: Change,
 }
 
 fn text<'a>(reader: &mut Reader<'a>) -> Result<&'a [u8], Fault> {
@@ -37,7 +49,7 @@ fn text<'a>(reader: &mut Reader<'a>) -> Result<&'a [u8], Fault> {
 }
 
 impl Registration {
-    fn read(stored: &[u8]) -> Result<Self, Fault> {
+    pub fn read(stored: &[u8]) -> Result<Self, Fault> {
         let mut reader = Reader::versioned(stored)?;
         let begin = Bytes::copy_from_slice(text(&mut reader)?);
         let end = Bytes::copy_from_slice(text(&mut reader)?);
@@ -48,10 +60,15 @@ impl Registration {
         Ok(Self {
             range,
             popped: reader.version()?,
+            latest: Change::of_code(reader.i32()?)?,
         })
     }
 
-    fn write(&self, change: Change) -> Bytes {
+    pub fn changed(self, latest: Change) -> Self {
+        Self { latest, ..self }
+    }
+
+    pub fn encoded(&self) -> Bytes {
         let writer = Writer::default().u64(PROTOCOL);
         let (first, second) = match *self.range.end() == successor(self.range.begin()) {
             true => (self.range.end(), &Bytes::new()),
@@ -61,9 +78,13 @@ impl Registration {
             .text(first)
             .text(second)
             .version(self.popped)
-            .i32(change as i32)
+            .i32(self.latest as i32)
             .finish()
     }
+}
+
+pub fn place(id: &[u8]) -> Vec<u8> {
+    [PREFIX, id].concat()
 }
 
 pub async fn update(
@@ -73,7 +94,7 @@ pub async fn update(
     change: Change,
     range: &KeyRange,
 ) -> Result<(), Fault> {
-    let key = [PREFIX, id].concat();
+    let key = place(id);
     transaction.claim(Privilege::SystemKeys)?;
     let stored = transaction.get(&key).await?;
     let stored = stored.as_deref().map(Registration::read).transpose();
@@ -82,17 +103,20 @@ pub async fn update(
             let registration = Registration {
                 range: range.clone(),
                 popped: UNPOPPED,
+                latest: change,
             };
-            transaction.set(&key, &registration.write(change))
+            transaction.set(&key, &registration.encoded())
         }
         (Change::Create, Some(registration)) => (registration.range == *range)
             .then_some(())
             .ok_or(UNSUPPORTED),
-        (Change::Stop, Some(registration)) => transaction.set(&key, &registration.write(change)),
+        (Change::Stop, Some(registration)) => {
+            transaction.set(&key, &registration.changed(change).encoded())
+        }
         (Change::Stop, None) => Err(UNSUPPORTED),
         (Change::Destroy, Some(registration)) => {
             office.forget_feed(id);
-            transaction.set(&key, &registration.write(change))?;
+            transaction.set(&key, &registration.changed(change).encoded())?;
             transaction.clear(&KeyRange::single(key.into()))
         }
         (Change::Destroy, None) => Ok(()),

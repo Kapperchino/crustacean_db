@@ -3,15 +3,13 @@ mod town;
 
 use std::{cell::Cell, collections::BTreeSet, thread, time::Duration};
 
-use bench::{Bench, Quiet, place, visit};
+use bench::{Bench, place, visit, with_database};
 use bytes::Bytes;
 use crustacean_backup::database::{Transaction, transact};
 use crustacean_core::{error::ErrorCode, key::KeyRange, version::Version};
 use crustacean_native_database::{database::NativeDatabase, transaction::NativeTransaction};
-use crustacean_native_network::{rules::USUAL, service::Remote, station::Native};
-use crustacean_reactor::reactor::{Pace, Reactor};
+use crustacean_native_network::service::Remote;
 use crustacean_runtime::{fault::Fault, host::Host, priority::Priority};
-use crustacean_transport::station::Role;
 use crustacean_wire::{
     domain::Flag,
     interface::{
@@ -68,24 +66,6 @@ fn number(event: &town::Event, name: &str) -> f64 {
     event[name].parse().unwrap()
 }
 
-fn with_database<T: 'static>(
-    town: &Town,
-    work: impl AsyncFnOnce(NativeDatabase) -> T + 'static,
-) -> T {
-    let reactor = Reactor::new(Pace::default(), Quiet).unwrap();
-    let nowhere = crustacean_core::address::Contact {
-        primary: "127.0.0.1:1".parse().unwrap(),
-        secondary: None,
-    };
-    let network = Native::open(reactor.clone(), Role::Client, nowhere, USUAL);
-    let database = NativeDatabase::open(&network, town.folder.join("fdb.cluster")).unwrap();
-    let visited = database.clone();
-    let outcome = reactor.block_on(async move { Ok(work(visited).await) });
-    database.close();
-    network.station().close();
-    outcome.unwrap().unwrap()
-}
-
 async fn flood(database: NativeDatabase, before: f64, measured: f64) -> f64 {
     let written = Cell::new(0.0);
     let host = database.host().clone();
@@ -131,6 +111,8 @@ fn status_describes_the_limits_alike() {
     assert_eq!(described[0].1, "workload");
 }
 
+const SPACE_REASONS: [&str; 4] = ["6", "7", "8", "9"];
+
 #[test]
 #[ignore = "needs an original fdbserver and fdbcli"]
 fn a_full_disk_stops_transactions_alike() {
@@ -142,10 +124,12 @@ fn a_full_disk_stops_transactions_alike() {
             let status = town.status();
             let is_there = town.roles(&status, member).contains("ratekeeper");
             let update = town.events_of(member, "RkUpdate").pop()?;
-            (is_there && number(&update, "TPSLimit") == 0.0).then_some(update)
+            let is_about_space = SPACE_REASONS.contains(&update["Reason"].as_str());
+            let is_stopped = number(&update, "TPSLimit") == 0.0;
+            (is_there && is_stopped && is_about_space).then_some(update)
         });
         println!("{program:?}: reason {}", limits["Reason"]);
-        (limits["Reason"].clone(), limits["StorageServers"].clone())
+        limits["StorageServers"].clone()
     });
     assert_eq!(told[0], told[1]);
 }

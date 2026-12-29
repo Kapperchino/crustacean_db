@@ -4,8 +4,8 @@ use bytes::Bytes;
 use crustacean_backup::database::Dialect;
 use crustacean_core::error::ErrorCode;
 use crustacean_native_database::{tenant::NativeTenant, transaction::NativeTransaction};
-use crustacean_runtime::fault::Fault;
-use futures::FutureExt;
+use crustacean_runtime::{fault::Fault, host::Operation};
+use futures::{FutureExt, future::ready};
 
 use crate::{
     convert::bytes,
@@ -33,6 +33,18 @@ impl Booth {
             let dialect = Dialect::ReadsItsWrites;
             NativeTransaction::begin_in(tenant.database(), dialect, Some(tenant.clone()))
         }))
+    }
+}
+
+impl FdbTenant {
+    pub fn inquire(
+        &self,
+        question: impl FnOnce(&NativeTenant) -> Operation<Value> + Send + 'static,
+    ) -> *mut FdbFuture {
+        launch(&self.0, |Booth(tenant)| match tenant {
+            Ok(tenant) => question(tenant),
+            Err(fault) => ready(Err(*fault)).boxed_local(),
+        })
     }
 }
 

@@ -5,13 +5,11 @@ use std::{
 };
 
 use bytes::Bytes;
-use crustacean_core::{address::Address, error::ErrorCode};
+use crustacean_core::error::ErrorCode;
 use crustacean_encryption::json::{Json, Member, Spelling};
 use crustacean_native_client::race::first;
 use crustacean_native_network::{
-    cluster::well_known,
-    service::{Interface, Place, Remote},
-    station::Native,
+    cluster::Coordinator as Named, seat::Seat, service::Interface, station::Native,
 };
 use crustacean_runtime::{
     fault::Fault,
@@ -58,9 +56,8 @@ pub struct Desk {
     is_kept: Cell<bool>,
 }
 
-async fn protocol_of(database: NativeDatabase, address: Address) -> Result<u64, Fault> {
-    let place = well_known(address, PROTOCOL);
-    let remote: Remote<ProtocolInfoRequest> = Remote::at(database.network(), place);
+async fn protocol_of(database: NativeDatabase, coordinator: Named) -> Result<u64, Fault> {
+    let remote = Seat::at(database.network(), &coordinator, PROTOCOL);
     let ask = || remote.attempt(|reply| ProtocolInfoRequest { reply });
     let mut answer = ask().await;
     while answer.is_err() {
@@ -126,9 +123,9 @@ impl StatusDesk for Desk {
         let cluster = self.database.record().cluster();
         let canvass = Canvass::begin(&self.database, &cluster);
         let protocols: Vec<Shared<u64>> = cluster
-            .coordinators
-            .iter()
-            .map(|address| Shared::launch(protocol_of(self.database.clone(), *address)))
+            .coordinators()
+            .into_iter()
+            .map(|coordinator| Shared::launch(protocol_of(self.database.clone(), coordinator)))
             .collect();
         let needed = canvass.majority();
         let leaders = canvass.leaders.iter().map(Shared::promised).collect();
@@ -198,7 +195,7 @@ impl StatusDesk for Desk {
     fn leader(&self) -> Option<String> {
         let elected = self.database.leadership().get()?;
         let controller = elected.controller()?;
-        let place = Place::from(&controller.open_database);
+        let place = self.host().place(&controller.open_database);
         self.asked.replace(Some(controller));
         Some(place.contact.primary.to_string())
     }
@@ -212,7 +209,7 @@ impl StatusDesk for Desk {
         let (database, found) = (self.database.clone(), self.found.clone());
         let reply = Shared::launch(async move {
             let controller = asked.ok_or(Fault::INTERNAL)?;
-            let place = Place::from(&controller.database_status);
+            let place = database.host().place(&controller.database_status);
             let controller = Interface::at(database.network(), place);
             let answer = controller
                 .attempt(0, |reply| StatusRequest { reply })

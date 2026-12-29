@@ -22,8 +22,8 @@ pub struct ClusterFile {
 }
 
 impl ClusterFile {
-    pub fn sought(named: &str) -> Self {
-        let named = Some(named.to_owned()).filter(|path| !path.is_empty());
+    pub fn sought(named: Option<&str>) -> Self {
+        let named = named.filter(|path| !path.is_empty()).map(str::to_owned);
         match named.or_else(|| env::var(FILE_VARIABLE).ok()) {
             Some(path) => Self {
                 path: path.into(),

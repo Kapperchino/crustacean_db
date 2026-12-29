@@ -22,11 +22,12 @@ use crustacean_core::version::Version;
 use crustacean_native_database::database::NativeDatabase;
 use crustacean_native_network::station::Native;
 use crustacean_runtime::{fault::Fault, host::Operation};
-use futures::{FutureExt, TryFutureExt, future::ready};
+use futures::{FutureExt, TryFutureExt};
 
 use crate::{
     settings::OFFICE,
-    shelf::{FolderBook, FolderPage, FolderShelf},
+    shelves::{Book, NativeShelf, Page},
+    storeroom::Storeroom,
     terminal::WallCalendar,
 };
 
@@ -136,20 +137,25 @@ fn readable(name: &Bytes) -> String {
 }
 
 #[derive(Clone)]
-pub struct FolderArchive {
-    shelf: FolderShelf<Native>,
+pub struct NativeArchive {
+    shelf: NativeShelf,
     place: Place,
+    storeroom: Storeroom,
 }
 
-impl FolderArchive {
-    pub fn new(shelf: FolderShelf<Native>, place: Place) -> Self {
-        Self { shelf, place }
+impl NativeArchive {
+    pub fn open(storeroom: Storeroom, place: Place) -> Result<Self, Fault> {
+        Ok(Self {
+            shelf: storeroom.shelf(&place)?,
+            storeroom,
+            place,
+        })
     }
 }
 
-impl Archive for FolderArchive {
-    type File = FolderPage<Native>;
-    type Source = FolderBook;
+impl Archive for NativeArchive {
+    type File = Page;
+    type Source = Book;
     type Account = NativeAccount;
     type Database = NativeDatabase;
 
@@ -165,7 +171,7 @@ impl Archive for FolderArchive {
     }
 
     fn create(&self) -> Operation<()> {
-        ready(Ok(())).boxed_local()
+        self.shelf.settle()
     }
 
     fn describe(&self, depth: Depth) -> Operation<NativeAccount> {
@@ -181,10 +187,15 @@ impl Archive for FolderArchive {
     }
 
     fn through_proxy(&self) -> Result<Self, Fault> {
-        Ok(self.clone())
+        let place = Place {
+            url: self.place.url.clone(),
+            key_file: None,
+            proxy: self.storeroom.agent_proxy(),
+        };
+        Self::open(self.storeroom.clone(), place)
     }
 
-    fn open(&self, name: &Bytes) -> Operation<FolderBook> {
+    fn open(&self, name: &Bytes) -> Operation<Book> {
         self.shelf.open(&readable(name))
     }
 
@@ -204,12 +215,7 @@ impl Archive for FolderArchive {
         .boxed_local()
     }
 
-    fn create_log(
-        &self,
-        begin: Version,
-        end: Version,
-        block_bytes: i64,
-    ) -> Operation<FolderPage<Native>> {
+    fn create_log(&self, begin: Version, end: Version, block_bytes: i64) -> Operation<Page> {
         let log = NewLog {
             block_bytes: block_bytes as i32,
             partition: None,
@@ -219,7 +225,7 @@ impl Archive for FolderArchive {
         self.shelf.create(&log_path(&self.shelf, log))
     }
 
-    fn create_range(&self, name: RangeFileName) -> Operation<FolderPage<Native>> {
+    fn create_range(&self, name: RangeFileName) -> Operation<Page> {
         let range = NewRange {
             snapshot_begin: name.snapshot_begin,
             files: name.files_before as i32,

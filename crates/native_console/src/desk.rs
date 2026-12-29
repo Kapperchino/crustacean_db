@@ -5,6 +5,7 @@ use crustacean_backup::{
     database::{Database, Dialect, Row, Rows, Transaction},
     uid::Uid,
 };
+use crustacean_blob::{lineage::Record, purge};
 use crustacean_console::{
     commands::{
         blobs::{Deed, Force},
@@ -13,9 +14,9 @@ use crustacean_console::{
         tenancy::{Access, Listing, Subject},
     },
     desk::{
-        AuditOrder, AuditRecord, Availability, Capacity, ClusterKind, ClusterSettings, Desk,
-        Examination, Feed, Granule, HotRange, Measure, Place, Presence, Reach, Reboot,
-        Registration, Restored, Sampling, Scan, Shard, Store, TenantOrder, Verdict, Versions,
+        AuditOrder, AuditRecord, Capacity, ClusterKind, ClusterSettings, Desk, Examination,
+        Granule, HotRange, Measure, Place, Presence, Reach, Reboot, Registration, Restored,
+        Sampling, Scan, Shard, Store, TenantOrder, Verdict, Versions,
     },
 };
 use crustacean_core::{
@@ -25,12 +26,24 @@ use crustacean_core::{
     protocol::Continuation,
     version::Version,
 };
-use crustacean_management::{maintenance::advance, office::Office};
-use crustacean_native_client::settings::Setting;
+use crustacean_granules::records::{decoded_history, decoded_history_key, history_key};
+use crustacean_management::{
+    feed::{self, update_database},
+    maintenance::advance,
+    office::Office,
+};
+use crustacean_native_client::{
+    blob_ranges::{self, Wish},
+    settings::Setting,
+};
 use crustacean_native_database::{
+    blob_ranges::{
+        Afterwards, flushed, purge_finished, purged, restored, set_blobbified, verified,
+    },
     configuring,
     database::NativeDatabase,
     errands::{self, Restart, Workman},
+    feeds::popped,
     holdings, listing,
     office::{NativeOffice, letters},
     record::parsed,
@@ -38,6 +51,7 @@ use crustacean_native_database::{
     tenant::NativeTenant,
     transaction::NativeTransaction,
 };
+use crustacean_native_network::cluster::Coordinator;
 use crustacean_runtime::{
     fault::Fault,
     host::{Hosted, Operation},
@@ -57,7 +71,7 @@ use crate::{
     audits::{self, Order},
     draft::NativeDraft,
     estate::Estate,
-    missing::{MISSING, availability, missing},
+    feeds::NativeFeed,
     tenancy,
     terminal::Terminal,
 };
@@ -94,19 +108,6 @@ struct Lodging {
 
 #[derive(Clone)]
 pub struct NativeDesk(Rc<Room>);
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum NoFeed {}
-
-impl Feed for NoFeed {
-    fn next(&self) -> Operation<Bytes> {
-        match *self {}
-    }
-
-    fn reaches(&self, _: Version) -> Operation<()> {
-        match *self {}
-    }
-}
 
 impl NativeDesk {
     pub fn new(database: &NativeDatabase, terminal: Terminal) -> Self {
@@ -164,10 +165,23 @@ fn owned(id: WireId) -> Uid {
     Uid([id.first, id.second])
 }
 
+fn described(record: Record) -> Granule {
+    let parents = record.parents();
+    let begin = parents.first().map(|parent| parent.range.begin().clone());
+    let ends = parents.iter().map(|parent| parent.range.end().clone());
+    Granule {
+        id: Uid(record.id.0),
+        range: record.born.range.clone(),
+        version: record.born.since,
+        parents: parents.iter().map(|parent| parent.since).collect(),
+        boundaries: begin.into_iter().chain(ends).collect(),
+    }
+}
+
 impl Desk for NativeDesk {
     type Host = NativeOffice;
     type Transaction = NativeDraft;
-    type Feed = NoFeed;
+    type Feed = NativeFeed;
 
     fn host(&self) -> &NativeOffice {
         &self.0.office
@@ -469,48 +483,85 @@ impl Desk for NativeDesk {
         self.database().begin(Dialect::Native).read_version()
     }
 
-    fn order_blobs(&self, _: Deed, _: &KeyRange, _: Option<Version>) -> Operation<Verdict> {
-        missing()
+    fn order_blobs(
+        &self,
+        deed: Deed,
+        range: &KeyRange,
+        version: Option<Version>,
+    ) -> Operation<Verdict> {
+        let (database, range) = (self.database().clone(), range.clone());
+        let flush = |afterwards| {
+            let (database, range) = (database.clone(), range.clone());
+            flushed(database, None, range, version, afterwards).boxed_local()
+        };
+        let ordered = match deed {
+            Deed::Start => set_blobbified(database, None, range, Wish::Mark).boxed_local(),
+            Deed::Stop => set_blobbified(database, None, range, Wish::Clear).boxed_local(),
+            Deed::Flush => flush(Afterwards::Nothing),
+            Deed::Compact => flush(Afterwards::Compact),
+            Deed::Restore => restored(database, range, version).boxed_local(),
+        };
+        let judged = ordered.map_ok(|verdict| match verdict {
+            blob_ranges::Verdict::Refused => Verdict::Failed,
+            blob_ranges::Verdict::Done => Verdict::Done,
+        });
+        judged.boxed_local()
     }
 
-    fn purge(&self, _: &KeyRange, _: Version, _: Force) -> Operation<Bytes> {
-        missing()
+    fn purge(&self, range: &KeyRange, version: Version, force: Force) -> Operation<Bytes> {
+        let reach = match force {
+            Force::Careful => purge::Reach::Expired,
+            Force::Forced => purge::Reach::Everything,
+        };
+        purged(self.database().clone(), None, range.clone(), version, reach).boxed_local()
     }
 
-    fn purged(&self, _: &[u8]) -> Operation<()> {
-        missing()
+    fn purged(&self, purge: &[u8]) -> Operation<()> {
+        purge_finished(self.database().clone(), Bytes::copy_from_slice(purge)).boxed_local()
     }
 
-    fn verify_blobs(&self, _: &KeyRange, _: Option<Version>) -> Operation<Version> {
-        missing()
+    fn verify_blobs(&self, range: &KeyRange, version: Option<Version>) -> Operation<Version> {
+        verified(self.database().clone(), None, range.clone(), version).boxed_local()
     }
 
-    fn granules(&self, _: &NativeDraft, _: &KeyRange, _: i32) -> Operation<Vec<KeyRange>> {
-        missing()
+    fn granules(
+        &self,
+        draft: &NativeDraft,
+        range: &KeyRange,
+        limit: i32,
+    ) -> Operation<Vec<KeyRange>> {
+        draft.manage(|transaction| transaction.attempt().granule_ranges(range, limit))
     }
 
-    fn granule_key(&self, _: &KeyRange, _: Version) -> Result<Bytes, Fault> {
-        Err(MISSING)
+    fn granule_key(&self, range: &KeyRange, version: Version) -> Result<Bytes, Fault> {
+        Ok(history_key(range, version))
     }
 
-    fn granule(&self, _: &[u8], _: &[u8]) -> Result<Granule, Fault> {
-        Err(MISSING)
+    fn granule(&self, key: &[u8], value: &[u8]) -> Result<Granule, Fault> {
+        decoded_history(decoded_history_key(key)?, value).map(described)
     }
 
-    fn feed_range(&self, _: &[u8]) -> Result<KeyRange, Fault> {
-        Err(MISSING)
+    fn feed_range(&self, stored: &[u8]) -> Result<KeyRange, Fault> {
+        feed::Registration::read(stored).map(|registration| registration.range)
     }
 
-    fn change_feed(&self, _: &[u8], _: Change, _: &KeyRange) -> Operation<()> {
-        missing()
+    fn change_feed(&self, id: &[u8], change: Change, range: &KeyRange) -> Operation<()> {
+        let change = match change {
+            Change::Create => feed::Change::Create,
+            Change::Stop => feed::Change::Stop,
+            Change::Destroy => feed::Change::Destroy,
+        };
+        let (office, database) = (self.0.office.clone(), self.database().clone());
+        let id = Bytes::copy_from_slice(id);
+        update_database(office, database, id, change, range.clone()).boxed_local()
     }
 
-    fn pop_feed(&self, _: &[u8], _: Version) -> Operation<()> {
-        missing()
+    fn pop_feed(&self, id: &[u8], version: Version) -> Operation<()> {
+        popped(self.database().clone(), Bytes::copy_from_slice(id), version).boxed_local()
     }
 
-    fn follow_feed(&self, _: &[u8], _: Version, _: Version) -> NoFeed {
-        unreachable!("the changefeed command is not available")
+    fn follow_feed(&self, id: &[u8], begin: Version, end: Version) -> NativeFeed {
+        NativeFeed::start(self.database(), id, begin, end)
     }
 
     fn store_id(&self, listing: &[u8]) -> Result<Uid, Fault> {
@@ -596,13 +647,9 @@ impl Desk for NativeDesk {
     }
 
     fn canonical(&self, place: &[u8]) -> Result<Bytes, Fault> {
-        let address: Result<Address, _> = String::from_utf8_lossy(place).parse();
-        address
-            .map(|address| address.to_string().into())
+        let coordinator: Result<Coordinator, _> = String::from_utf8_lossy(place).parse();
+        coordinator
+            .map(|coordinator| coordinator.to_string().into())
             .map_err(|_| Fault::genuine(ErrorCode::CONNECTION_STRING_INVALID))
-    }
-
-    fn availability(&self, command: &[u8]) -> Availability {
-        availability(command)
     }
 }

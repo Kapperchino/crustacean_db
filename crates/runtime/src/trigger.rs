@@ -45,6 +45,10 @@ impl<V: Clone + PartialEq> Watched<V> {
         self.value.borrow().clone()
     }
 
+    pub fn with<T>(&self, look: impl FnOnce(&V) -> T) -> T {
+        look(&self.value.borrow())
+    }
+
     pub fn next_change(&self) -> Promised<()> {
         self.changed.next()
     }

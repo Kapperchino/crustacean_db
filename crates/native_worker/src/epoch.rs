@@ -60,7 +60,7 @@ impl LogSet {
         let localities: Vec<Attributes> = set.localities.iter().map(attributes).collect();
         let logs = set.logs.iter().map(|log| {
             let interface = log.interface.as_ref();
-            interface.map(|log| Place::from(&log.confirm_running()))
+            interface.map(|log| network.station().place(&log.confirm_running()))
         });
         Ok(Self {
             network: network.clone(),

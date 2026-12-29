@@ -2,8 +2,9 @@ use std::{
     any::Any,
     cell::{Cell, RefCell},
     collections::HashMap,
-    sync::Arc,
-    task::{Context, Poll, Wake, Waker},
+    hash::{BuildHasherDefault, Hasher},
+    ptr,
+    task::{Context, Poll, RawWaker, RawWakerVTable, Waker},
 };
 
 use futures::{
@@ -34,14 +35,43 @@ enum Verdict {
 }
 
 #[derive(Default)]
+struct Scatter(u64);
+
+const SPREAD: u64 = 0x9E37_79B9_7F4A_7C15;
+
+impl Hasher for Scatter {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        bytes
+            .iter()
+            .for_each(|byte| self.write_u64(u64::from(*byte)));
+    }
+
+    fn write_u64(&mut self, number: u64) {
+        self.0 = (self.0 ^ number).wrapping_mul(SPREAD);
+    }
+}
+
+#[derive(Default)]
 struct Tasks {
     started: u64,
-    phases: HashMap<TaskId, Phase>,
+    phases: HashMap<TaskId, Phase, BuildHasherDefault<Scatter>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Doom {
+    Spared,
+    Sealed,
 }
 
 thread_local! {
     static TASKS: &'static RefCell<Tasks> = Box::leak(Box::default());
     static CURRENT: Cell<Option<TaskId>> = const { Cell::new(None) };
+    static DOOM: Cell<Doom> = const { Cell::new(Doom::Spared) };
+    static SEALED: Cell<u64> = const { Cell::new(0) };
     static REMAINS: Cell<Vec<Box<dyn Any>>> = const { Cell::new(Vec::new()) };
 }
 
@@ -52,7 +82,7 @@ pub fn outlast(remains: impl Any) {
 }
 
 pub fn is_doomed() -> bool {
-    CURRENT.get().is_some_and(TaskId::is_cancelled)
+    DOOM.get() == Doom::Sealed
 }
 
 pub fn unless_doomed<T>(poll: impl FnOnce() -> Poll<T>) -> Poll<T> {
@@ -77,13 +107,12 @@ pub async fn awaited<T>(work: impl Future<Output = T>) -> T {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct TaskId(pub u64);
 
-struct Alarm(TaskId);
-
-impl Wake for Alarm {
-    fn wake(self: Arc<Self>) {
-        self.0.wake();
-    }
-}
+static ALARM: RawWakerVTable = RawWakerVTable::new(
+    |id| RawWaker::new(id, &ALARM),
+    |id| TaskId::of_alarm(id).wake(),
+    |id| TaskId::of_alarm(id).wake(),
+    |_| {},
+);
 
 impl TaskId {
     pub fn spawn<T: 'static>(
@@ -107,7 +136,7 @@ impl TaskId {
         });
         id.drive(Job {
             work,
-            waker: Waker::from(Arc::new(Alarm(id))),
+            waker: id.waker(),
         });
         id
     }
@@ -118,10 +147,34 @@ impl TaskId {
 
     pub fn cancel(self) {
         let job = self.interrupt(Phase::Cancelled);
-        if job.is_some() {
-            self.forget();
+        match job {
+            Some(_) => self.forget(),
+            None => self.seal(),
         }
         drop(job);
+    }
+
+    fn of_alarm(id: *const ()) -> Self {
+        Self(id.addr() as u64)
+    }
+
+    fn waker(self) -> Waker {
+        let id = ptr::without_provenance(self.0 as usize);
+        unsafe { Waker::from_raw(RawWaker::new(id, &ALARM)) }
+    }
+
+    fn seal(self) {
+        SEALED.set(SEALED.get() + 1);
+        if CURRENT.get() == Some(self) && self.is_cancelled() {
+            DOOM.set(Doom::Sealed);
+        }
+    }
+
+    fn doom_after(self, sealed: u64, earlier: Doom) -> Doom {
+        match SEALED.get() != sealed && self.is_cancelled() {
+            true => Doom::Sealed,
+            false => earlier,
+        }
     }
 
     fn is_cancelled(self) -> bool {
@@ -169,9 +222,11 @@ impl TaskId {
 
     fn poll(self, job: &mut Job) -> Verdict {
         let outer = CURRENT.replace(Some(self));
+        let (doom, sealed) = (DOOM.replace(Doom::Spared), SEALED.get());
         let earlier = REMAINS.take();
         let polled = job.work.as_mut().poll(&mut Context::from_waker(&job.waker));
         CURRENT.set(outer);
+        DOOM.set(outer.map_or(Doom::Spared, |outer| outer.doom_after(sealed, doom)));
         drop(REMAINS.replace(earlier));
         TASKS.with(|tasks| {
             let mut tasks = tasks.borrow_mut();

@@ -18,6 +18,7 @@ use crustacean_reactor::{
     reactor::{Pace, Reactor},
 };
 use crustacean_runtime::host::Host;
+use crustacean_tls::settings::Settings;
 use crustacean_transport::{network::PING, station::Role};
 use crustacean_wire::interface::common::PingRequest;
 
@@ -70,7 +71,13 @@ fn an_original_server_answers() {
         primary: format!("127.0.0.1:{port}").parse::<Address>().unwrap(),
         secondary: None,
     };
-    let client = Native::open(reactor.clone(), Role::Client, contact(1), USUAL);
+    let client = Native::open(
+        reactor.clone(),
+        Role::Client,
+        contact(1),
+        USUAL,
+        Settings::default(),
+    );
     let host = reactor.clone();
     let place = Place {
         contact: contact(reference.port),

@@ -10,6 +10,7 @@ use bytes::Bytes;
 use crustacean_core::{
     address::{Address, Ip, Origin},
     error::ErrorCode,
+    hostname::Hostname,
 };
 use crustacean_event_log::{
     format::Format,
@@ -124,10 +125,13 @@ impl Settings {
 }
 
 fn reached_from(cluster: &Cluster) -> Option<SocketAddr> {
-    let coordinator = cluster.coordinators.first()?.to_string();
-    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
-    socket.connect(coordinator.trim_end_matches(":tls")).ok()?;
-    socket.local_addr().ok()
+    let addresses = cluster.addresses().iter().map(Address::to_string);
+    let names = cluster.names().iter().map(Hostname::to_string);
+    addresses.chain(names).find_map(|coordinator| {
+        let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+        socket.connect(coordinator.trim_end_matches(":tls")).ok()?;
+        socket.local_addr().ok()
+    })
 }
 
 fn own_address(cluster: &Cluster) -> Address {

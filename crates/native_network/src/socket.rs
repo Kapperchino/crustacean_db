@@ -1,6 +1,9 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
-use crustacean_core::address::{Address, ENCRYPTED, Ip, Origin, PRIVATE};
+use crustacean_core::{
+    address::{Address, ENCRYPTED, Ip, Origin, PRIVATE, UNKNOWN},
+    hostname::Protection,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Standing {
@@ -29,6 +32,20 @@ pub fn address(socket: SocketAddr, standing: Standing, like: Address) -> Address
         },
         port: socket.port(),
         origin: Origin::Literal,
+    }
+}
+
+pub fn named(socket: SocketAddr, protection: Protection) -> Address {
+    let like = Address {
+        flags: match protection {
+            Protection::Plain => 0,
+            Protection::Sealed => ENCRYPTED,
+        },
+        ..UNKNOWN
+    };
+    Address {
+        origin: Origin::Hostname,
+        ..address(socket, Standing::Public, like)
     }
 }
 

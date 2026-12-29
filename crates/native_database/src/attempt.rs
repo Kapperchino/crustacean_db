@@ -23,6 +23,7 @@ use crustacean_native_client::{
         Anchor as Side, Answer, Bound, Caller, Claim, Extent, Isolation as Regard, KeyErrand,
         OwnWrites, RangeErrand, Scan, Sizes, Stage, Verdict,
     },
+    granules::Extent as Coverage,
     journey::{Opening, Outcome, Trip},
     lifetime::{
         self, Expectation, Reaction, Sighting, Watched as Observed, Written as Overwritten,
@@ -62,6 +63,7 @@ use futures::{
 use crate::{
     database::NativeDatabase,
     drafts::Drafts,
+    granules::{Haul, Summary, Window, collect, granules, summaries},
     harvest::{MappedPage, Plain, Through, bytes_of, page_of},
     holdings::holders,
     knobs::{LIMITS, REPLY_BYTES},
@@ -113,6 +115,25 @@ struct Freight {
     held_back: Cell<f64>,
 }
 
+const FEWEST_READS: usize = 64;
+
+#[derive(Default)]
+struct Reads {
+    started: Vec<Shared<()>>,
+    unfinished: usize,
+}
+
+impl Reads {
+    fn note(&mut self, read: Shared<()>) {
+        if self.started.len() > self.unfinished.max(FEWEST_READS) * 2 {
+            let is_unfinished = |read: &Shared<()>| read.promised().outcome() != Some(Ok(()));
+            self.started.retain(is_unfinished);
+            self.unfinished = self.started.len();
+        }
+        self.started.push(read);
+    }
+}
+
 pub struct Attempt {
     database: NativeDatabase,
     tenant: Option<NativeTenant>,
@@ -123,7 +144,7 @@ pub struct Attempt {
     ledger: Rc<Ledger>,
     committing: Cell<Stage>,
     interruption: Promise<()>,
-    reading: RefCell<Vec<Shared<()>>>,
+    reading: RefCell<Reads>,
     sights: RefCell<HashMap<Bytes, Vec<Rc<Sight>>>>,
     watches: RefCell<Vec<Watch>>,
     stamp: Promise<Bytes>,
@@ -400,7 +421,7 @@ impl Attempt {
     }
 
     pub fn is_unused(&self) -> bool {
-        self.ledger.is_unused() && self.reading.borrow().is_empty()
+        self.ledger.is_unused() && self.reading.borrow().started.is_empty()
     }
 
     pub fn ignore_own_writes(&self) {
@@ -468,7 +489,7 @@ impl Attempt {
         async move { unless_interrupted(version.promised(), interruption).await }.boxed_local()
     }
 
-    fn known_version(&self) -> Version {
+    pub fn known_version(&self) -> Version {
         let version = self.freight.version.borrow();
         let known = version
             .as_ref()
@@ -611,6 +632,43 @@ impl Attempt {
         self.call(judged, work)
     }
 
+    fn judge_range(
+        self: &Rc<Self>,
+        errand: RangeErrand,
+        range: &KeyRange,
+    ) -> Result<Answer, Fault> {
+        self.judge(|caller| caller.range(errand, range.begin(), range.end()))
+    }
+
+    pub fn granule_ranges(
+        self: &Rc<Self>,
+        range: &KeyRange,
+        limit: i32,
+    ) -> Operation<Vec<KeyRange>> {
+        let judged = self.judge_range(RangeErrand::Survey, range);
+        self.call(judged, granules(self.clone(), range.clone(), limit))
+    }
+
+    pub fn granule_summaries(
+        self: &Rc<Self>,
+        range: &KeyRange,
+        version: Option<Version>,
+        limit: i32,
+    ) -> Operation<Vec<Summary>> {
+        let judged = self.judge_range(RangeErrand::Survey, range);
+        let limit = limit.max(0) as usize;
+        self.call(
+            judged,
+            summaries(self.clone(), range.clone(), version, limit),
+        )
+    }
+
+    pub fn granule_files(self: &Rc<Self>, range: &KeyRange, window: Window) -> Operation<Haul> {
+        let judged = self.judge_range(RangeErrand::ReadGranules, range);
+        let files = collect(self.clone(), range.clone(), window, Coverage::Everything);
+        self.call(judged, files)
+    }
+
     pub fn set_version(&self, version: Version) -> Result<(), Fault> {
         match (self.has_version(), version > Version(0)) {
             (true, _) => Err(Fault::genuine(ErrorCode::READ_VERSION_ALREADY_SET)),
@@ -673,15 +731,14 @@ impl Attempt {
         let promise = Promise::default();
         let promised = promise.promised();
         let interruption = self.interruption();
+        let work = work.boxed_local();
         let task = Shared::launch(async move {
             let outcome = unless_interrupted(work, interruption).await;
             let ended = outcome.as_ref().map(drop).map_err(|fault| *fault);
             promise.settle(outcome);
             ended
         });
-        let mut reading = self.reading.borrow_mut();
-        reading.retain(|read| read.promised().outcome() != Some(Ok(())));
-        reading.push(task.clone());
+        self.reading.borrow_mut().note(task.clone());
         async move {
             let _task = task;
             promised.await
@@ -692,7 +749,7 @@ impl Attempt {
     pub fn reads_finished(&self) -> Operation<()> {
         let reading: Vec<Promised<()>> = {
             let reading = self.reading.borrow();
-            reading.iter().map(Shared::promised).collect()
+            reading.started.iter().map(Shared::promised).collect()
         };
         async move { try_join_all(reading).await.map(drop) }.boxed_local()
     }
@@ -1086,7 +1143,7 @@ impl Attempt {
                 }));
                 let done = observation.0.done.promised();
                 let reading = Shared::launch(done);
-                self.reading.borrow_mut().push(reading);
+                self.reading.borrow_mut().note(reading);
                 let watching = Shared::launch(lifetime::watch(observation));
                 async move { watching.promised().await }.boxed_local()
             }

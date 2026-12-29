@@ -144,6 +144,31 @@ pub struct Contact {
     pub secondary: Option<Address>,
 }
 
+pub const NOWHERE: Contact = Contact {
+    primary: Address {
+        flags: 0,
+        ..UNKNOWN
+    },
+    secondary: None,
+};
+
+impl Contact {
+    pub fn facing(self, own: &Self) -> Self {
+        let is_encrypted = self.primary.is_encrypted();
+        let is_awkward = match own.secondary {
+            None => is_encrypted != own.primary.is_encrypted(),
+            Some(_) => !is_encrypted,
+        };
+        match self.secondary.filter(|_| is_awkward) {
+            Some(secondary) => Self {
+                primary: secondary,
+                secondary: Some(self.primary),
+            },
+            None => self,
+        }
+    }
+}
+
 impl Display for Contact {
     fn fmt(&self, formatter: &mut Formatter) -> Result {
         write!(formatter, "{}", self.primary)?;

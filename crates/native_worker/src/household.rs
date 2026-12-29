@@ -10,8 +10,8 @@ use crustacean_native_network::station::{Native, NativeNetwork};
 use crustacean_runtime::{crew::Crew, promise::Promise, trigger::Watched};
 use crustacean_wire::{
     interface::{
-        common::LocalityData, database_info::ServerDbInfo, ratekeeper::RatekeeperInterface,
-        worker::ControllerInterface,
+        common::LocalityData, consistency_scan::ConsistencyScanInterface,
+        database_info::ServerDbInfo, ratekeeper::RatekeeperInterface, worker::ControllerInterface,
     },
     packet::decode,
     uid::Uid,
@@ -22,7 +22,8 @@ use crustacean_worker::{
 };
 
 use crate::{
-    class::Class, folder::DataFolder, log::standing::Standing, suitability::Company, tuning::Tuning,
+    class::Class, folder::DataFolder, histograms::Histograms, log::standing::Standing,
+    suitability::Company, trade::Trade, tuning::Tuning,
 };
 
 const VERSION: usize = 8;
@@ -58,6 +59,8 @@ pub struct Household {
     pub cluster_file: PathBuf,
     pub class: Class,
     pub company: Company,
+    pub memory: u64,
+    pub programs: String,
     pub locality: LocalityData,
     pub news: Watched<Option<News>>,
     pub cluster_id: Watched<Option<Uid>>,
@@ -67,10 +70,13 @@ pub struct Household {
     pub logging_interval: Cell<f64>,
     pub worker: OnceCell<Uid>,
     pub tuning: Tuning,
+    pub histograms: Rc<Histograms>,
     pub busyness: Rc<Cell<f64>>,
     pub ratekeeper: Watched<Option<RatekeeperInterface>>,
+    pub consistency_scan: Watched<Option<ConsistencyScanInterface>>,
     pub logs: Watched<Standing>,
     pub storage: Watched<Standing>,
+    pub trade: Watched<Trade>,
 }
 
 fn identity(controller: &ControllerInterface) -> Uid {

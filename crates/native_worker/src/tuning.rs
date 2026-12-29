@@ -1,8 +1,13 @@
-use std::str::FromStr;
+use std::{
+    fmt::{self, Display, Formatter},
+    str::FromStr,
+    time::Duration,
+};
 
 use crustacean_grv_proxy::proxy::TagThrottling;
 use crustacean_ratekeeper::backlog::Buffer;
 use crustacean_storage_server::intake::Limits;
+use crustacean_tls::settings::{REFRESH_KNOB, Settings as Security};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Knob {
@@ -14,7 +19,78 @@ pub struct Knob {
 pub enum Refusal {
     Unsupported,
     Unreadable,
+    Common(&'static str),
 }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Rejected {
+    pub knob: Knob,
+    pub refusal: Refusal,
+}
+
+impl Display for Rejected {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+        let Knob { name, value } = &self.knob;
+        match self.refusal {
+            Refusal::Common(usual) => write!(
+                formatter,
+                "knob `{name}' must stay at {usual}, not `{value}': every process of a cluster \
+                 needs the same value, and this program knows no other"
+            ),
+            Refusal::Unsupported | Refusal::Unreadable => {
+                write!(formatter, "invalid value `{value}' for knob `{name}'")
+            }
+        }
+    }
+}
+
+struct Common {
+    name: &'static str,
+    usual: &'static str,
+    number: f64,
+}
+
+impl Common {
+    const fn on(name: &'static str) -> Self {
+        Self {
+            name,
+            usual: "true",
+            number: 1.0,
+        }
+    }
+
+    const fn off(name: &'static str) -> Self {
+        Self {
+            name,
+            usual: "false",
+            number: 0.0,
+        }
+    }
+
+    fn admits(&self, value: &str) -> bool {
+        let number = match value {
+            "true" => Some(1.0),
+            "false" => Some(0.0),
+            value => value.parse().ok(),
+        };
+        number == Some(self.number)
+    }
+}
+
+const COMMON: [Common; 8] = [
+    Common::on("prefix_compress_kvs_mem_snapshots"),
+    Common {
+        name: "replace_contents_bytes",
+        usual: "100000",
+        number: 1e5,
+    },
+    Common::off("enable_version_vector"),
+    Common::off("enable_version_vector_tlog_unicast"),
+    Common::off("enable_version_vector_ha_optimization"),
+    Common::off("proxy_use_resolver_private_mutations"),
+    Common::off("enable_mutation_checksum"),
+    Common::off("enable_accumulative_checksum"),
+];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Tuning {
@@ -27,6 +103,10 @@ pub struct Tuning {
     pub longest_version_step: i64,
     pub least_shard: i64,
     pub tag_throttling: TagThrottling,
+    pub late_candidacy: f64,
+    pub histogram_interval: f64,
+    pub identity_interval: f64,
+    pub identity_age: f64,
     pub least_space: i64,
     pub least_space_ratio: f64,
     pub storage_queue: Buffer,
@@ -36,6 +116,7 @@ pub struct Tuning {
     pub spill_threshold: i64,
     pub spill_bytes: i64,
     pub storage_brake: Limits,
+    pub certificate_refresh: Duration,
 }
 
 impl Default for Tuning {
@@ -55,6 +136,10 @@ impl Default for Tuning {
             longest_version_step: 5_000_000,
             least_shard: 10_000_000,
             tag_throttling: TagThrottling::ByProxy,
+            late_candidacy: 1.0,
+            histogram_interval: 300.0,
+            identity_interval: 10.0,
+            identity_age: 604_800.0,
             least_space: 100_000_000,
             least_space_ratio: 0.05,
             storage_queue: Buffer {
@@ -75,6 +160,7 @@ impl Default for Tuning {
             },
             spill_threshold: 1_500_000_000,
             spill_bytes: 20_000_000,
+            certificate_refresh: Security::default().refresh,
         }
     }
 }
@@ -98,7 +184,16 @@ fn read<T: FromStr>(value: &str) -> Result<T, Refusal> {
 }
 
 impl Tuning {
-    pub fn adjusted(self, Knob { name, value }: &Knob) -> Result<Self, Refusal> {
+    fn adjusted(self, knob: &Knob) -> Result<Self, Refusal> {
+        let common = COMMON.iter().find(|common| common.name == knob.name);
+        match common {
+            None => self.with(knob),
+            Some(common) if common.admits(&knob.value) => Ok(self),
+            Some(common) => Err(Refusal::Common(common.usual)),
+        }
+    }
+
+    fn with(self, Knob { name, value }: &Knob) -> Result<Self, Refusal> {
         match name.as_str() {
             "max_write_transaction_life_versions" => read(value).map(|conflict_window| Self {
                 conflict_window,
@@ -130,6 +225,28 @@ impl Tuning {
             }),
             "min_shard_bytes" => read(value).map(|least_shard| Self {
                 least_shard,
+                ..self
+            }),
+            "wait_for_good_recruitment_delay" => read(value).map(|late_candidacy| Self {
+                late_candidacy,
+                ..self
+            }),
+            "histogram_report_interval" => read(value).map(|histogram_interval| Self {
+                histogram_interval,
+                ..self
+            }),
+            "idempotency_ids_cleaner_polling_interval" => {
+                read(value).map(|identity_interval| Self {
+                    identity_interval,
+                    ..self
+                })
+            }
+            "idempotency_ids_min_age_seconds" => read(value).map(|identity_age| Self {
+                identity_age,
+                ..self
+            }),
+            REFRESH_KNOB => read(value).map(|seconds| Self {
+                certificate_refresh: Duration::from_secs(seconds),
                 ..self
             }),
             "min_available_space" => read(value).map(|least_space| Self {
@@ -236,7 +353,7 @@ impl Tuning {
 }
 
 impl Tuned {
-    pub fn by(knobs: Vec<Knob>) -> Result<Self, Knob> {
+    pub fn by(knobs: Vec<Knob>) -> Result<Self, Rejected> {
         knobs.into_iter().try_fold(Self::default(), |tuned, knob| {
             let Self {
                 tuning,
@@ -244,7 +361,9 @@ impl Tuned {
             } = tuned;
             match tuning.adjusted(&knob) {
                 Ok(tuning) => Ok(Self { tuning, ignored }),
-                Err(Refusal::Unreadable) => Err(knob),
+                Err(refusal @ (Refusal::Unreadable | Refusal::Common(_))) => {
+                    Err(Rejected { knob, refusal })
+                }
                 Err(Refusal::Unsupported) => {
                     ignored.push(knob);
                     Ok(Self { tuning, ignored })
@@ -273,6 +392,24 @@ mod tests {
         assert_eq!(tuned.tuning.balance_tolerance, 20_000);
         assert_eq!(tuned.ignored, [other]);
         let wrong = knob("min_balance_time", "soon");
-        assert_eq!(Tuned::by(vec![wrong.clone()]), Err(wrong));
+        let refusal = Refusal::Unreadable;
+        let rejected = Rejected {
+            knob: wrong.clone(),
+            refusal,
+        };
+        assert_eq!(Tuned::by(vec![wrong]), Err(rejected));
+    }
+
+    #[test]
+    fn a_knob_of_the_whole_cluster_keeps_its_value() {
+        let compression = |value| knob("prefix_compress_kvs_mem_snapshots", value);
+        ["true", "1"].iter().for_each(|value| {
+            let tuned = Tuned::by(vec![compression(value)]).unwrap();
+            assert_eq!(tuned, Tuned::default());
+        });
+        let rejected = Tuned::by(vec![compression("false")]).unwrap_err();
+        assert_eq!(rejected.refusal, Refusal::Common("true"));
+        assert!(Tuned::by(vec![knob("replace_contents_bytes", "1e5")]).is_ok());
+        assert!(Tuned::by(vec![knob("enable_version_vector", "true")]).is_err());
     }
 }

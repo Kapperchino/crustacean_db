@@ -56,7 +56,13 @@ fn work(order: Order) -> std::io::Result<Result<Reboot, Fault>> {
         secondary: None,
     };
     let worker = Worker {
-        network: Native::open(reactor.clone(), Role::Server, own, USUAL),
+        network: Native::open(
+            reactor.clone(),
+            Role::Server,
+            own,
+            USUAL,
+            order.security.clone(),
+        ),
         disk: Disk::new(reactor.clone())?,
         log: log.clone(),
         folder,

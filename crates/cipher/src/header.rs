@@ -88,6 +88,13 @@ pub struct Versions {
 }
 
 impl Versions {
+    pub const NEWEST: Self = Self {
+        flags: FLAGS_VERSION,
+        plain: LAYOUT_VERSION,
+        hmac: LAYOUT_VERSION,
+        cmac: LAYOUT_VERSION,
+    };
+
     pub fn admit_flags(&self, host: &impl Host, version: i32) -> Result<(), Fault> {
         match version > self.flags {
             false => Ok(()),
@@ -249,6 +256,40 @@ impl Header {
         bytes.extend(self.vector);
         bytes.extend(self.proof.iter().flat_map(|proof| &proof.token));
         bytes
+    }
+
+    pub fn read(bytes: &[u8]) -> Result<Self, Fault> {
+        let parts = || {
+            let (leading, rest) = bytes.split_first_chunk::<6>()?;
+            let [_, cipher, mode, algorithm, choice, version] = *leading;
+            let (text, rest) = rest.split_first_chunk::<{ Seal::BYTES }>()?;
+            let algorithm_used = Algorithm::from_code(choice).filter(|_| choice > 0);
+            let (seal, rest) = match algorithm_used {
+                None => (None, rest),
+                Some(_) => {
+                    let (seal, rest) = rest.split_first_chunk::<{ Seal::BYTES }>()?;
+                    (Some(Seal::from(seal)), rest)
+                }
+            };
+            let (vector, token) = rest.split_first_chunk::<{ size_of::<Vector>() }>()?;
+            let proof = algorithm_used.zip(seal).map(|(algorithm, seal)| Proof {
+                algorithm,
+                seal,
+                token: token.to_vec(),
+            });
+            Some(Self {
+                flags: Flags {
+                    cipher,
+                    mode,
+                    algorithm,
+                },
+                version: version.into(),
+                text: text.into(),
+                vector: *vector,
+                proof,
+            })
+        };
+        parts().ok_or(Fault::genuine(ErrorCode::ENCRYPT_HEADER_METADATA_MISMATCH))
     }
 
     pub fn admit(

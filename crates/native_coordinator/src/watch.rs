@@ -13,9 +13,9 @@ use crustacean_native_client::monitoring::{
     Election, Electorate, Follower, Nomination, follow_leader, watch_election,
 };
 use crustacean_native_network::{
-    cluster::{Cluster, well_known},
+    cluster::{Cluster, Coordinator},
+    seat::Seat,
     service::{Answered, Place, Remote},
-    socket::wire::contact,
     station::Native,
 };
 use crustacean_runtime::{
@@ -48,7 +48,7 @@ type Answers<T> = Rc<RefCell<Vec<Option<T>>>>;
 
 struct Ballots {
     key: Bytes,
-    places: Vec<Place>,
+    places: Vec<Coordinator>,
     nominees: RefCell<Vec<Option<Leader>>>,
     answers: Answers<Leader>,
     foyer: Rc<Foyer>,
@@ -59,10 +59,7 @@ pub struct Nominees(Rc<Ballots>);
 
 impl Nominees {
     pub fn of(cluster: &Cluster, foyer: &Rc<Foyer>) -> Self {
-        let coordinators = cluster.coordinators.iter();
-        let places: Vec<Place> = coordinators
-            .map(|address| well_known(*address, NOMINEE))
-            .collect();
+        let places = cluster.coordinators();
         Self(Rc::new(Ballots {
             key: Bytes::from(cluster.key.clone()),
             nominees: RefCell::new(vec![None; places.len()]),
@@ -99,10 +96,10 @@ impl Electorate for Nominees {
         let host = self.host().clone();
         async move {
             let network = &ballots.foyer.network;
-            let remote: Remote<GetLeaderRequest> = Remote::at(network, ballots.places[coordinator]);
+            let remote = Seat::at(network, &ballots.places[coordinator], NOMINEE);
             let known = change_of(ballots.nominees.borrow()[coordinator].as_ref());
             let ask = || {
-                remote.ask(|reply| GetLeaderRequest {
+                remote.attempt(|reply| GetLeaderRequest {
                     key: ballots.key.clone(),
                     known_leader: uid(known),
                     reply,
@@ -192,11 +189,7 @@ impl Follow {
         let mut information = leader.information;
         information.advance(VERSION.min(information.len()));
         let interface: ClusterControllerClientInterface = decode(information).ok()?;
-        let endpoint = interface.client.open_database.endpoint;
-        Some(Place {
-            contact: contact(endpoint.addresses),
-            token: endpoint.token,
-        })
+        Some(self.host().place(&interface.client.open_database))
     }
 }
 

@@ -182,6 +182,15 @@ impl Hall {
 #[derive(Clone)]
 pub struct FdbDatabase(pub Remote<Hall>);
 
+impl FdbDatabase {
+    pub fn inquire(
+        &self,
+        question: impl FnOnce(&NativeDatabase) -> Operation<Value> + Send + 'static,
+    ) -> *mut FdbFuture {
+        launch(&self.0, |hall| hall.ask(question))
+    }
+}
+
 pub fn open(location: Location) -> Result<FdbDatabase, ErrorCode> {
     network::demand()?;
     Ok(FdbDatabase(Remote::seat(move || Hall::open(location))))

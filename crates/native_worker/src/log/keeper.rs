@@ -93,14 +93,15 @@ pub struct Counter {
     pub locks: Place,
 }
 
-impl From<&TLogInterface> for Counter {
-    fn from(log: &TLogInterface) -> Self {
+impl Counter {
+    pub fn of(network: &NativeNetwork, log: &TLogInterface) -> Self {
+        let station = network.station();
         Self {
             id: log.id,
-            peeks: Place::from(&log.peek),
-            streams: Place::from(&log.peek_stream()),
-            pops: Place::from(&log.pop()),
-            locks: Place::from(&log.lock()),
+            peeks: station.place(&log.peek),
+            streams: station.place(&log.peek_stream()),
+            pops: station.place(&log.pop()),
+            locks: station.place(&log.lock()),
         }
     }
 }
@@ -114,10 +115,11 @@ pub struct Keeper {
 
 impl Keeper {
     pub fn of(network: &NativeNetwork, log: &KnownTLog) -> Self {
+        let interface = log.interface.as_ref();
         Self {
             network: network.clone(),
             id: log.id,
-            counter: log.interface.as_ref().map(Counter::from),
+            counter: interface.map(|interface| Counter::of(network, interface)),
         }
     }
 

@@ -59,9 +59,9 @@ pub async fn interruptible<D: Desk, T>(
     desk: &D,
     work: impl Future<Output = Result<T, Fault>>,
 ) -> Result<T, Fault> {
-    match select(work.boxed_local(), desk.interrupted()).await {
-        Either::Left((outcome, _)) => outcome,
-        Either::Right((interrupted, _)) => interrupted.and(Err(Fault::CANCELLED)),
+    match select(desk.interrupted(), work.boxed_local()).await {
+        Either::Left((interrupted, _)) => interrupted.and(Err(Fault::CANCELLED)),
+        Either::Right((outcome, _)) => outcome,
     }
 }
 

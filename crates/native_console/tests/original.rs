@@ -280,12 +280,48 @@ fn both_consoles_manage_tenants_the_same() {
     assert!(used.said.contains("`color': not found"), "{used:?}");
 }
 
+fn version(town: &Town) -> String {
+    let mut asking = town.start(Console::Original);
+    let output = asking.args(["--exec", "getversion"]).output().unwrap();
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
 #[test]
 #[ignore = "needs an original fdbserver and fdbcli"]
-fn a_command_that_is_missing_says_so() {
+fn both_consoles_follow_the_same_changes() {
     let town = Town::found();
-    let shown = town.ask(Console::Native, "blobrange");
-    let complaint = "ERROR: The command `blobrange' is not available in this fdbcli\n";
-    assert_eq!(shown.complained, complaint);
-    assert_eq!(shown.code, Some(1));
+    let commands = [
+        "changefeed",
+        "changefeed list",
+        "changefeed register feed z a",
+        "changefeed stop feed",
+        "changefeed destroy feed",
+        "changefeed stream feed 1 2",
+        "changefeed pop feed 1",
+        "changefeed register feed a z",
+        "changefeed register feed a y",
+        "changefeed list",
+    ];
+    commands.iter().for_each(|commands| town.agree(commands));
+    let writes = "writemode on; set a1 one; set zz outside; begin; set b 2; set c 3; commit";
+    let clears = "writemode on; clear b; clearrange a c; set d \\xff\\x00";
+    [writes, clears].iter().for_each(|commands| {
+        town.ask(Console::Native, commands);
+    });
+    let seen = version(&town);
+    let stream = format!("changefeed stream feed 0 {seen}");
+    town.agree(&stream);
+    let followed = town.ask(Console::Native, &stream);
+    let is_shown = |line: &str| followed.said.contains(line);
+    assert!(is_shown("code: SetValue param1: a1 param2: one"));
+    assert!(is_shown("code: ClearRange param1: a param2: c"));
+    assert!(!followed.said.contains("outside"));
+    let endings = [
+        &format!("changefeed pop feed {seen}"),
+        &stream,
+        "changefeed stop feed",
+        "changefeed destroy feed",
+        "changefeed list",
+    ];
+    endings.iter().for_each(|commands| town.agree(commands));
 }

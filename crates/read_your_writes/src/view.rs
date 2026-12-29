@@ -26,6 +26,17 @@ pub enum Kind {
     Value,
 }
 
+pub struct Foresight {
+    written: written::Cursor,
+    sight: Sight,
+}
+
+impl Foresight {
+    pub fn at(self, known: &Known, key: &Bytes) -> Result<View, Fault> {
+        View::over(known, self.written, self.sight, key)
+    }
+}
+
 #[derive(Clone)]
 pub struct View {
     known: known::Cursor,
@@ -37,9 +48,18 @@ pub struct View {
 
 impl View {
     pub fn new(known: &Known, written: &Written, sight: Sight, key: &Bytes) -> Result<Self, Fault> {
+        Self::over(known, written.cursor(key)?, sight, key)
+    }
+
+    fn over(
+        known: &Known,
+        written: written::Cursor,
+        sight: Sight,
+        key: &Bytes,
+    ) -> Result<Self, Fault> {
         let view = Self {
             known: known.cursor(key)?,
-            written: written.cursor(key)?,
+            written,
             begin: Ordering::Equal,
             end: Ordering::Equal,
             sight,
@@ -139,8 +159,19 @@ impl View {
         self.known.is_at(&other.known) && self.written.is_at(&other.written)
     }
 
-    pub fn written(&mut self) -> &mut written::Cursor {
+    pub fn written(&self) -> &written::Cursor {
+        &self.written
+    }
+
+    pub fn written_mut(&mut self) -> &mut written::Cursor {
         &mut self.written
+    }
+
+    pub fn without_snapshot(self) -> Foresight {
+        Foresight {
+            written: self.written,
+            sight: self.sight,
+        }
     }
 
     pub fn value(&self) -> Result<Option<Bytes>, Fault> {

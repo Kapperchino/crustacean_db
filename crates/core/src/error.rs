@@ -129,6 +129,7 @@ impl ErrorCode {
     pub const ATTRIBUTE_NOT_FOUND: Self = Self(2014);
     pub const USED_DURING_COMMIT: Self = Self(2017);
     pub const BLOB_GRANULE_NO_RYW: Self = Self(2036);
+    pub const BLOB_GRANULE_NOT_MATERIALIZED: Self = Self(2037);
     pub const INVALID_MUTATION_TYPE: Self = Self(2018);
     pub const ATTRIBUTE_TOO_LARGE: Self = Self(2019);
     pub const TRANSACTION_INVALID_VERSION: Self = Self(2020);
@@ -156,6 +157,7 @@ impl ErrorCode {
     pub const KEY_TOO_LARGE: Self = Self(2102);
     pub const VALUE_TOO_LARGE: Self = Self(2103);
     pub const CONNECTION_STRING_INVALID: Self = Self(2104);
+    pub const TLS_ERROR: Self = Self(2107);
     pub const ADDRESS_IN_USE: Self = Self(2105);
     pub const UNSUPPORTED_OPERATION: Self = Self(2108);
     pub const TOO_MANY_TAGS: Self = Self(2109);
@@ -213,6 +215,7 @@ impl ErrorCode {
     pub const ENCRYPT_MODE_MISMATCH: Self = Self(2710);
     pub const ENCRYPT_KEY_CHECK_VALUE_MISMATCH: Self = Self(2711);
     pub const ENCRYPT_MAX_BASE_CIPHER_LEN: Self = Self(2712);
+    pub const UNAUTHORIZED_ATTEMPT: Self = Self(6000);
     pub const UNKNOWN_ERROR: Self = Self(4000);
     pub const INTERNAL_ERROR: Self = Self(4100);
     pub const NOT_IMPLEMENTED: Self = Self(4200);

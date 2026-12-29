@@ -6,6 +6,7 @@ use std::{
     rc::Rc,
     sync::{
         Arc,
+        atomic::{AtomicBool, Ordering},
         mpsc::{Receiver, Sender, channel},
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -42,17 +43,31 @@ struct Call {
     errand: Errand,
 }
 
+struct Sleeper {
+    waker: Waker,
+    is_asleep: AtomicBool,
+}
+
+impl Sleeper {
+    fn wake(&self) -> io::Result<()> {
+        match self.is_asleep.swap(false, Ordering::SeqCst) {
+            true => self.waker.wake(),
+            false => Ok(()),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Bell {
     calls: Sender<Call>,
-    waker: Arc<Waker>,
+    sleeper: Arc<Sleeper>,
 }
 
 impl Bell {
     pub fn ring(&self, priority: Priority, errand: Errand) -> io::Result<()> {
         let call = Call { priority, errand };
         match self.calls.send(call) {
-            Ok(()) => self.waker.wake(),
+            Ok(()) => self.sleeper.wake(),
             Err(_) => Ok(()),
         }
     }
@@ -131,7 +146,10 @@ impl Reactor {
     pub fn new(pace: Pace, journal: impl Journal + 'static) -> io::Result<Self> {
         seed_from_system()?;
         let poll = Poll::new()?;
-        let waker = Arc::new(Waker::new(poll.registry(), BELL)?);
+        let sleeper = Arc::new(Sleeper {
+            waker: Waker::new(poll.registry(), BELL)?,
+            is_asleep: AtomicBool::new(false),
+        });
         let (sender, calls) = channel();
         let clock = Clock::start();
         Ok(Self(Rc::new(Core {
@@ -139,7 +157,7 @@ impl Reactor {
             calls,
             bell: Bell {
                 calls: sender,
-                waker,
+                sleeper,
             },
             poll: RefCell::new(poll),
             events: RefCell::new(Events::with_capacity(EVENTS)),
@@ -225,9 +243,21 @@ impl Reactor {
         }
     }
 
+    fn sleep(&self) -> io::Result<()> {
+        let is_asleep = &self.0.bell.sleeper.is_asleep;
+        is_asleep.store(true, Ordering::SeqCst);
+        self.answer_calls();
+        let woken = self.react(self.patience());
+        is_asleep.store(false, Ordering::SeqCst);
+        woken
+    }
+
     pub fn turn(&self) -> io::Result<()> {
         self.answer_calls();
-        self.react(self.patience())?;
+        match self.patience() {
+            Some(Duration::ZERO) => self.react(Some(Duration::ZERO)),
+            _ => self.sleep(),
+        }?;
         self.0.now.set(self.monotonic());
         self.0.agenda.borrow_mut().advance(self.0.now.get());
         self.answer_calls();

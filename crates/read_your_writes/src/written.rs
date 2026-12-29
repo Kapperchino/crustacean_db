@@ -168,12 +168,22 @@ impl Cursor {
     }
 
     fn seeking(tree: Tree, key: &Bytes) -> Result<Self, Fault> {
-        let index = tree.rank(&successor(key)).saturating_sub(1);
-        Self::new(tree, index, |node, _| {
-            match node.key == *key && !node.entry.changes.is_empty() {
+        let lost = || Fault::violated("a cursor stays inside the write map");
+        let vicinity = tree.around(key).ok_or_else(lost)?;
+        let node = Node {
+            key: vicinity.entry.key.clone(),
+            entry: vicinity.entry.value.clone(),
+        };
+        let next = vicinity.next.ok_or_else(lost)?.key.clone();
+        Ok(Self {
+            place: match node.key == *key && !node.entry.changes.is_empty() {
                 true => Place::Key,
                 false => Place::Gap,
-            }
+            },
+            index: vicinity.index,
+            tree,
+            node,
+            next,
         })
     }
 
@@ -374,9 +384,16 @@ impl Written {
     }
 
     pub fn mutate(&mut self, key: Bytes, change: Change, claim: Claim) -> Result<usize, Fault> {
-        let at = self.cursor(&key)?;
+        let entry = self.changed(&key, change, claim)?;
+        self.extent = Extent::Touched;
+        self.tree = take(&mut self.tree).insert(key, Arc::new(entry));
+        Ok(1)
+    }
+
+    fn changed(&self, key: &Bytes, change: Change, claim: Claim) -> Result<Entry, Fault> {
+        let at = self.cursor(key)?;
         let found = &at.node.entry;
-        let is_known = at.node.key == key;
+        let is_known = at.node.key == *key;
         let access = match change.is_stamped() {
             true => Access::Unreadable,
             false => at.access(),
@@ -393,14 +410,12 @@ impl Written {
             (false, _, Access::Readable) => earlier.merged(change)?,
             _ => earlier.stacked(change),
         };
-        let entry = Entry {
+        Ok(Entry {
             changes,
             claim: claim.or(at.claim()),
             access,
             following: found.following,
-        };
-        self.extent = Extent::Touched;
-        Ok(self.replace(&KeyRange::single(key.clone()), [Placement { key, entry }]))
+        })
     }
 
     pub fn clear(&mut self, range: &KeyRange, claim: Claim) -> Result<usize, Fault> {
@@ -457,6 +472,7 @@ impl Written {
                 },
             }));
         }
+        drop(at);
         self.tree = removed.into_iter().fold(take(&mut self.tree), |tree, key| {
             tree.without(&KeyRange::single(key))
         });

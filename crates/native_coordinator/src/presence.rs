@@ -120,7 +120,7 @@ impl Desk for Introduction {
         let dossier = self.0.clone();
         async move {
             let (_, controller) = dossier.controller().ok_or(Fault::INTERNAL)?;
-            let place = Place::from(&controller.register_worker);
+            let place = dossier.network.station().place(&controller.register_worker);
             let controller = Interface::at(&dossier.network, place);
             let request = |reply| RegisterWorkerRequest {
                 worker: dossier.worker.clone(),
@@ -200,7 +200,7 @@ fn recipient(endpoint: Endpoint) -> Recipient {
 impl Post for Messenger {
     fn forward(&self, recipient: &Recipient, followers: &[Recipient]) -> Operation<Answer> {
         let place = Place {
-            contact: recipient.contact,
+            contact: recipient.contact.facing(&self.network.station().contact()),
             token: recipient.token,
         };
         let (network, information) = (self.network.clone(), self.information.clone());
@@ -244,7 +244,7 @@ impl Doors {
         own: Contact,
         stream: impl Fn(Uid) -> RequestStream,
     ) -> WorkerInterface {
-        let unused = || stream(Uid::random_stream());
+        let unused = || stream(Uid::random().as_stream());
         let entry = |key: &'static str, value: String| LocalityEntry {
             key: Bytes::from_static(key.as_bytes()),
             value: Some(value.into()),

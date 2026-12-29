@@ -34,6 +34,7 @@ pub mod commit {
     pub const SHARD_METRICS: u32 = 9;
     pub const EXPIRE_ID: u32 = 10;
     pub const TENANT_ID: u32 = 11;
+    pub const GRANULES: u32 = 12;
 }
 
 pub mod grv {
@@ -63,7 +64,7 @@ impl Bench {
     ) -> Self {
         let host = network.station();
         let known: [Place; 0] = [];
-        let places: Vec<Place> = channels.iter().map(Place::from).collect();
+        let places: Vec<Place> = channels.iter().map(|it| host.place(it)).collect();
         let places = match Acquaintance::with(&places, &known, most) {
             Acquaintance::Everyone => places,
             Acquaintance::Same | Acquaintance::Renewed => drawn(host, places, most),
@@ -128,7 +129,7 @@ impl Proxies {
             .iter()
             .map(|proxy| proxy.get_read_version.clone())
             .collect();
-        let first = commits.first().map(Place::from);
+        let first = commits.first().map(|it| network.station().place(it));
         Self {
             first_commit: first.map(|place| Rc::new(Interface::at(network, place))),
             commit: Bench::seated(network, &commits, Basis::Processor, MOST_COMMIT_PROXIES),
@@ -149,13 +150,13 @@ pub fn is_same_generation(first: Option<&ClientDbInfo>, second: Option<&ClientDb
     let commit = |info: &ClientDbInfo| {
         let proxies = info.commit_proxies.iter();
         proxies
-            .map(|proxy| Place::from(&proxy.commit))
+            .map(|proxy| proxy.commit.clone())
             .collect::<Vec<_>>()
     };
     let grv = |info: &ClientDbInfo| {
         let proxies = info.grv_proxies.iter();
         proxies
-            .map(|proxy| Place::from(&proxy.get_read_version))
+            .map(|proxy| proxy.get_read_version.clone())
             .collect::<Vec<_>>()
     };
     first.map(commit).unwrap_or_default() == second.map(commit).unwrap_or_default()

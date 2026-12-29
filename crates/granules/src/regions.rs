@@ -102,6 +102,52 @@ impl Regions {
         let rows = transaction.select(&selection).await?;
         Self::aligned(prefix, range, rows)
     }
+
+    fn whole(prefix: &[u8], range: &KeyRange, rows: Rows) -> Result<Self, Fault> {
+        let place = located(prefix, range)?;
+        let edges = {
+            let (Rows::Complete(rows) | Rows::Limited(rows)) = &rows;
+            let own = |row: &&Row| row.key.starts_with(prefix);
+            let bare = |row: &Row| row.key.slice(prefix.len()..);
+            let first = rows.first().filter(own);
+            let first = first.filter(|row| row.key < *place.begin()).map(bare);
+            let last = rows.last().filter(own);
+            let last = last.filter(|row| row.key >= *place.end());
+            (first, last.map(|row| (bare(row), row.value.clone())))
+        };
+        let mut regions = Self::aligned(prefix, range, rows)?;
+        let (first, last) = edges;
+        if let (Some(key), Some(opening)) = (first, regions.boundaries.first_mut()) {
+            opening.key = key;
+        }
+        if let (Some((key, value)), Some(ending)) = (last, regions.boundaries.last_mut()) {
+            *ending = Boundary { key, value };
+        }
+        Ok(regions)
+    }
+
+    pub async fn read_whole(
+        transaction: &impl Transaction,
+        prefix: &[u8],
+        range: &KeyRange,
+        portion: Portion,
+    ) -> Result<Self, Fault> {
+        let place = located(prefix, range)?;
+        let end = KeySelector::first_at_or_after(place.end().clone());
+        let selection = Selection {
+            begin: KeySelector::last_at_or_before(place.begin().clone()),
+            end: KeySelector {
+                offset: end.offset + 1,
+                ..end
+            },
+            rows: Some(portion.rows),
+            bytes: portion.bytes,
+            least_rows: 2,
+            ..Selection::from(&place)
+        };
+        let rows = transaction.select(&selection).await?;
+        Self::whole(prefix, range, rows)
+    }
 }
 
 pub async fn assign(

@@ -113,18 +113,23 @@ impl Cursor {
     }
 
     fn seeking(spans: Spans, key: &Bytes) -> Result<Self, Fault> {
-        let index = spans
-            .rank(&crustacean_core::key::successor(key))
-            .saturating_sub(1);
-        let found = Self::new(spans, index, |node| {
-            let row = node.span.rows.before(&key.into());
-            let is_present = node
-                .span
-                .rows
-                .get(row)
-                .is_some_and(|found| found.key == *key);
-            2 * row + 1 + usize::from(is_present)
-        })?;
+        let vicinity = spans
+            .around(key)
+            .ok_or_else(|| Fault::violated("a cursor stays inside the snapshot cache"))?;
+        let index = vicinity.index;
+        let node = Node {
+            begin: vicinity.entry.key.clone(),
+            span: vicinity.entry.value.clone(),
+        };
+        let row = node.span.rows.before(&key.into());
+        let present = node.span.rows.get(row);
+        let is_present = present.is_some_and(|found| found.key == *key);
+        let found = Self {
+            offset: 2 * row + 1 + usize::from(is_present),
+            spans,
+            index,
+            node,
+        };
         match *key != END_OF_KEYS && found.node.span.end <= *key {
             true => Self::new(found.spans, index + 1, |_| 0),
             false => Ok(found),

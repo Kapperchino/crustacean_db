@@ -192,7 +192,7 @@ impl Options {
     }
 }
 
-const USUAL_READ: ReadOptions = ReadOptions {
+pub const USUAL_READ: ReadOptions = ReadOptions {
     kind: read_kind::NORMAL,
     cache_result: Flag::On,
     debug_id: None,

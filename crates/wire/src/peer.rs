@@ -130,7 +130,7 @@ impl Peer {
     }
 
     pub fn mailbox(&self) -> Mailbox {
-        let token = Uid::random_reply();
+        let token = Uid::random().as_reply();
         let (sender, packets) = mpsc::channel(MAILBOX);
         locked(&self.mailboxes).insert(token, sender);
         Mailbox {
@@ -181,7 +181,7 @@ impl Peer {
     }
 
     async fn ping(&self) -> Result<()> {
-        let reply = ReplyPromise::to(Uid::random_reply());
+        let reply = ReplyPromise::to(Uid::random().as_reply());
         self.send(PING, &PingRequest { reply }).await
     }
 

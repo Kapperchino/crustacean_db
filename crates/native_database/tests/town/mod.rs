@@ -19,6 +19,7 @@ use crustacean_runtime::{
     event::{Event, Severity},
     fault::Fault,
 };
+use crustacean_tls::settings::Settings;
 use crustacean_transport::station::Role;
 
 const ON_A_FULL_DISK: [&str; 4] = [
@@ -153,7 +154,13 @@ pub struct Visitor(PathBuf);
 impl Visitor {
     pub fn visit(&self, work: impl AsyncFnOnce(NativeDatabase) -> Result<(), Fault> + 'static) {
         let reactor = Reactor::new(Pace::default(), Alarms).unwrap();
-        let network: NativeNetwork = Native::open(reactor.clone(), Role::Client, nowhere(), USUAL);
+        let network: NativeNetwork = Native::open(
+            reactor.clone(),
+            Role::Client,
+            nowhere(),
+            USUAL,
+            Settings::default(),
+        );
         let database = NativeDatabase::open(&network, self.0.clone()).unwrap();
         let visited = database.clone();
         let outcome = reactor

@@ -191,7 +191,7 @@ fn latency_bands_have_the_numbers_of_the_original() {
         },
         Step {
             time: 2.125,
-            act: Box::new(move |now| (0..2).for_each(|_| filtered.filter(now))),
+            act: Box::new(move |now| (0..2).for_each(|_| filtered.leave_out(now))),
         },
     ]);
     steps.sort_by(|one, other| one.time.total_cmp(&other.time));

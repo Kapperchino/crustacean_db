@@ -22,6 +22,7 @@ use crustacean_reactor::{
 use crustacean_runtime::{
     fault::Fault, host::Host, priority::Priority, shared::Shared, tasks::TaskId,
 };
+use crustacean_tls::settings::Settings;
 use crustacean_transport::{
     entrance::Entrance,
     station::{Role, Station},
@@ -31,7 +32,7 @@ use crustacean_wire::{
     uid::Uid,
 };
 
-use futures::future::{Either, select};
+use futures::future::{Either, join_all, select};
 
 fn reactor() -> Reactor {
     Reactor::new(Pace::default(), Silence).unwrap()
@@ -49,14 +50,26 @@ fn server(reactor: &Reactor) -> NativeNetwork {
 }
 
 fn server_at(reactor: &Reactor, own: Contact) -> NativeNetwork {
-    let network = Native::open(reactor.clone(), Role::Server, own, USUAL);
+    let network = Native::open(
+        reactor.clone(),
+        Role::Server,
+        own,
+        USUAL,
+        Settings::default(),
+    );
     let listening = Entrance(network.clone()).listen(own.primary);
     TaskId::spawn(listening, |_| {});
     network
 }
 
 fn client(reactor: &Reactor) -> NativeNetwork {
-    Native::open(reactor.clone(), Role::Client, contact("127.0.0.1:1"), USUAL)
+    Native::open(
+        reactor.clone(),
+        Role::Client,
+        contact("127.0.0.1:1"),
+        USUAL,
+        Settings::default(),
+    )
 }
 
 fn serve(network: &NativeNetwork) -> Place {
@@ -84,6 +97,11 @@ fn serve(network: &NativeNetwork) -> Place {
 
 fn remote(network: &NativeNetwork, place: Place) -> Remote<PingRequest> {
     Remote::at(network, place)
+}
+
+async fn pinged(network: &NativeNetwork, place: Place) -> Result<(), Fault> {
+    let remote = remote(network, place);
+    remote.ask(|reply| PingRequest { reply }).await.map(drop)
 }
 
 #[test]
@@ -143,6 +161,62 @@ fn a_missing_server_is_noticed() {
     };
     let outcome = reactor.block_on(asking).unwrap().unwrap();
     assert_eq!(outcome, Some(ErrorCode::REQUEST_MAYBE_DELIVERED));
+}
+
+#[test]
+fn requests_to_closed_inboxes_are_answered() {
+    let reactor = reactor();
+    let (server, client) = (server(&reactor), client(&reactor));
+    let places = (0..32).map(|_| {
+        let inbox: Inbox<PingRequest> = Inbox::open(&server, Priority::DEFAULT_ENDPOINT);
+        Place {
+            contact: server.station().contact(),
+            token: inbox.token(),
+        }
+    });
+    let places: Vec<Place> = places.collect();
+    let host = reactor.clone();
+    let asking = async move {
+        let asked = places.into_iter().map(async |place| {
+            let remote = remote(&client, place);
+            remote.ask(|reply| PingRequest { reply }).await.is_err()
+        });
+        let answers = Box::pin(join_all(asked));
+        let patience = host.pause(5.0, Priority::DEFAULT_DELAY);
+        match select(answers, patience).await {
+            Either::Left((answers, _)) => Ok(answers.into_iter().all(|is_refused| is_refused)),
+            Either::Right(_) => Ok(false),
+        }
+    };
+    assert!(reactor.block_on(asking).unwrap().unwrap());
+}
+
+#[test]
+fn a_caller_learns_that_a_service_is_gone() {
+    let reactor = reactor();
+    let (server, client) = (server(&reactor), client(&reactor));
+    let known = serve(&server);
+    let asking = async move {
+        pinged(&client, known).await?;
+        let mut outcomes = Vec::new();
+        for _ in 0..40 {
+            let inbox: Inbox<PingRequest> = Inbox::open(&server, Priority::DEFAULT_ENDPOINT);
+            let place = Place {
+                contact: known.contact,
+                token: inbox.token(),
+            };
+            drop(inbox);
+            let patience = client.station().pause(5.0, Priority::DEFAULT_DELAY);
+            let outcome = match select(Box::pin(pinged(&client, place)), patience).await {
+                Either::Left((outcome, _)) => outcome.map_err(|fault| fault.code),
+                Either::Right(_) => Ok(()),
+            };
+            outcomes.push(outcome);
+        }
+        Ok(outcomes)
+    };
+    let outcomes = reactor.block_on(asking).unwrap().unwrap();
+    assert_eq!(outcomes, [Err(ErrorCode::REQUEST_MAYBE_DELIVERED); 40]);
 }
 
 fn hang_up_on_the_first_caller(listener: TcpListener) -> JoinHandle<usize> {

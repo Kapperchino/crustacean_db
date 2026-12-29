@@ -3,7 +3,6 @@ use crustacean_core::{
     error::ErrorCode,
     key::{KeyRange, successor},
     protocol::Direction,
-    range_map::RangeMap,
     selector::{Anchor, KeySelector},
 };
 use crustacean_runtime::fault::Fault;
@@ -22,14 +21,12 @@ pub enum Tolerance {
     NoWrites,
 }
 
-#[derive(Clone, Default)]
-pub struct Conflicts(RangeMap<Reading, ()>);
+const FEWEST_RECENT: usize = 1_024;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum Reading {
-    #[default]
-    Unread,
-    Read,
+#[derive(Clone, Default)]
+pub struct Conflicts {
+    merged: Vec<KeyRange>,
+    recent: Vec<KeyRange>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -125,9 +122,30 @@ impl FromIterator<KeyRange> for Conflicts {
     }
 }
 
+fn merged(mut ranges: Vec<KeyRange>) -> Vec<KeyRange> {
+    ranges.sort_unstable_by(|left, right| left.begin().cmp(right.begin()));
+    let mut merged: Vec<KeyRange> = Vec::with_capacity(ranges.len());
+    ranges
+        .into_iter()
+        .for_each(|range| match merged.last_mut() {
+            Some(last) if range.begin() <= last.end() => {
+                let end = range.end().max(last.end()).clone();
+                *last = KeyRange::covering(last.begin().clone(), [end]);
+            }
+            _ => merged.push(range),
+        });
+    merged
+}
+
 impl Conflicts {
     fn insert(&mut self, range: &KeyRange) {
-        self.0 = self.0.assign(range, Reading::Read);
+        if !range.is_empty() {
+            self.recent.push(range.clone());
+        }
+        if self.recent.len() > self.merged.len().max(FEWEST_RECENT) {
+            self.merged = self.ranges();
+            self.recent.clear();
+        }
     }
 
     pub fn read_key(
@@ -138,12 +156,14 @@ impl Conflicts {
     ) -> Result<usize, Fault> {
         tolerated(at, tolerance)?;
         Ok(match at.reads_database() {
-            true => {
-                self.insert(&KeyRange::single(key.clone()));
-                2 * key.len() + 1 + RANGE_SIZE
-            }
+            true => self.note_key(key),
             false => 0,
         })
+    }
+
+    pub fn note_key(&mut self, key: &Bytes) -> usize {
+        self.insert(&KeyRange::single(key.clone()));
+        2 * key.len() + 1 + RANGE_SIZE
     }
 
     pub fn read_range(
@@ -169,24 +189,21 @@ impl Conflicts {
     }
 
     pub fn ranges(&self) -> Vec<KeyRange> {
-        let read = self.0.segments(&KeyRange::everything());
-        read.filter(|segment| segment.value == Reading::Read)
-            .map(|segment| segment.range)
-            .collect()
+        merged([&self.merged[..], &self.recent].concat())
     }
 
     pub fn stretches(&self, range: &KeyRange) -> Vec<Stretch> {
-        let all = self.0.segments(&KeyRange::everything());
-        all.map(|segment| Stretch {
-            begin: segment.range.begin().clone(),
-            claim: match segment.value {
-                Reading::Read => Claim::Conflicting,
-                Reading::Unread => Claim::Free,
-            },
-        })
-        .filter(|stretch| range.contains(&stretch.begin))
-        .filter(|stretch| !stretch.begin.is_empty() || stretch.claim == Claim::Conflicting)
-        .collect()
+        let edges = self.ranges().into_iter().flat_map(|read| {
+            [
+                (read.begin().clone(), Claim::Conflicting),
+                (read.end().clone(), Claim::Free),
+            ]
+        });
+        let everything = KeyRange::everything();
+        edges
+            .filter(|(begin, _)| range.contains(begin) && everything.contains(begin))
+            .map(|(begin, claim)| Stretch { begin, claim })
+            .collect()
     }
 }
 
@@ -234,6 +251,36 @@ mod tests {
         assert_eq!(
             conflicts.stretches(&range(b"b", b"z")),
             [stretch(b"d", Claim::Free)]
+        );
+    }
+
+    #[test]
+    fn many_ranges_become_the_same_stretches_as_a_map_of_keys() {
+        let mut number = 7u32;
+        let mut draw = |sides: u32| {
+            number = number.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (number >> 16) % sides
+        };
+        let mut conflicts = Conflicts::default();
+        let mut read = vec![false; 5_000];
+        for _ in 0..6_000 {
+            let begin = draw(4_990);
+            let end = begin + draw(3);
+            let key = |place: u32| Bytes::from(format!("{place:05}"));
+            conflicts.insert(&KeyRange::new(key(begin), key(end)).unwrap());
+            read[begin as usize..end as usize].fill(true);
+        }
+        let place = |key: &Bytes| -> usize { std::str::from_utf8(key).unwrap().parse().unwrap() };
+        let ranges = conflicts.ranges();
+        let mut found = vec![false; 5_000];
+        ranges.iter().for_each(|range| {
+            found[place(range.begin())..place(range.end())].fill(true);
+        });
+        assert_eq!(found, read);
+        assert!(
+            ranges
+                .windows(2)
+                .all(|pair| pair[0].end() < pair[1].begin())
         );
     }
 }

@@ -168,19 +168,19 @@ fn unsuitable_classes_and_options_are_refused_at_the_start() {
     let usual = ["-C", "fdb.cluster", "-d", "data", "-L", "."];
     let address = ["-p", "127.0.0.1:2"];
     let class = ["-c", "coordinator"];
-    let refusals: [(&[&str], &str); 23] = [
+    let refusals: [(&[&str], &str); 22] = [
         (&["-c", "storage"], "class `storage'"),
         (&["-c", "stateless"], "class `stateless'"),
         (&["-c", "router"], "class `router'"),
         (&[], "class `unset'"),
         (
             &["-c", "master"],
-            "processes of class data_distributor and of class consistency_scan on another \
-             program, and confirm it with --elsewhere data_distributor,consistency_scan",
+            "processes of class data_distributor on another program, and confirm it with \
+             --elsewhere data_distributor",
         ),
         (
             &["-c", "master", "--elsewhere", "stateless"],
-            "--elsewhere data_distributor,consistency_scan",
+            "--elsewhere data_distributor",
         ),
         (
             &["-c", "grv_proxy"],
@@ -202,8 +202,6 @@ fn unsuitable_classes_and_options_are_refused_at_the_start() {
         ),
         (&["--elsewhere"], "--elsewhere needs a value"),
         (&["-r", "restore"], "only a server process"),
-        (&["--tls-certificate-file", "a.pem"], "cannot encrypt"),
-        (&["--tls-key-file", "a.pem"], "cannot encrypt"),
         (
             &["--trusted-subnet-a", "10.0.0.0/8"],
             "cannot check who connects",
@@ -216,7 +214,14 @@ fn unsuitable_classes_and_options_are_refused_at_the_start() {
             "writes no metrics",
         ),
         (&["--knob_min_balance_time", "soon"], "invalid value `soon'"),
-        (&["-p", "127.0.0.1:2:tls"], "cannot encrypt"),
+        (
+            &["--knob_prefix_compress_kvs_mem_snapshots", "false"],
+            "every process of a cluster needs the same value",
+        ),
+        (
+            &["-c", "commit_proxy"],
+            "processes of class stateless or unset on another program",
+        ),
     ];
     refusals.iter().for_each(|(options, expected)| {
         let has = |name: &str| options.contains(&name);

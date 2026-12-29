@@ -11,11 +11,11 @@ use crustacean_configuration::{
     generation::Generation,
     key::ConfigKey,
 };
-use crustacean_core::{address::Address, error::ErrorCode, tuple, version::Version};
+use crustacean_core::{error::ErrorCode, tuple, version::Version};
 use crustacean_native_client::race::first;
 use crustacean_native_network::{
-    cluster::{Cluster, well_known},
-    service::Remote,
+    cluster::{Cluster, Coordinator},
+    seat::Seat,
     station::Native,
 };
 use crustacean_runtime::{
@@ -69,7 +69,7 @@ pub struct NativeDirectory(NativeDatabase);
 
 pub struct Audience {
     assembly: Assembly,
-    places: Vec<Address>,
+    places: Vec<Coordinator>,
 }
 
 pub type NativeConfiguration = Rc<QuorumTransaction<NativeDirectory>>;
@@ -166,20 +166,22 @@ impl Assembly {
 
     fn ask<Q: Request + 'static>(
         &self,
-        address: Address,
+        coordinator: &Coordinator,
         token: u64,
         request: impl Fn(ReplyPromise<Q::Reply>) -> Q + 'static,
     ) -> Operation<Q::Reply>
     where
         Q::Reply: Clone + 'static,
     {
+        let coordinator = coordinator.clone();
         let (network, host) = (
             self.database.network().clone(),
             self.database.host().clone(),
         );
         let asked = async move {
-            let remote: Remote<Q> = Remote::at(&network, well_known(address, token));
-            remote.insist(request).await.map(|answered| answered.answer)
+            Seat::at(&network, &coordinator, token)
+                .insist(request)
+                .await
         };
         let expired = async move {
             let elapsed = host.pause(ANSWER_PATIENCE, Priority::DEFAULT_DELAY).await;
@@ -190,9 +192,9 @@ impl Assembly {
 }
 
 impl Audience {
-    fn chosen(&self) -> Address {
+    fn chosen(&self) -> &Coordinator {
         let host = self.assembly.database.host();
-        self.places[host.between(0..self.places.len() as i64) as usize]
+        &self.places[host.between(0..self.places.len() as i64) as usize]
     }
 }
 
@@ -238,7 +240,7 @@ impl Nodes for Assembly {
     type Readers = Audience;
 
     fn count(&self) -> usize {
-        self.cluster.coordinators.len()
+        self.cluster.len()
     }
 
     fn residence(&self) -> Residence {
@@ -255,8 +257,8 @@ impl Nodes for Assembly {
             last_seen: seen,
             reply,
         };
-        let address = self.cluster.coordinators[node];
-        self.ask(address, token::GENERATION, request)
+        let coordinator = &self.cluster.coordinators()[node];
+        self.ask(coordinator, token::GENERATION, request)
             .map_ok(|reply| Generation {
                 committed: reply.generation.committed,
                 live: reply.generation.live,
@@ -282,17 +284,20 @@ impl Nodes for Assembly {
                     annotation: annotation.clone(),
                     reply,
                 };
-                let address = self.cluster.coordinators[node];
-                let asked = self.ask(address, token::COMMIT, request);
+                let coordinator = &self.cluster.coordinators()[node];
+                let asked = self.ask(coordinator, token::COMMIT, request);
                 asked.map_ok(drop).boxed_local()
             }
         }
     }
 
     fn gather(&self, readers: &[usize], _: Errand) -> Operation<Audience> {
-        let coordinators = &self.cluster.coordinators;
+        let coordinators = self.cluster.coordinators();
         let audience = Audience {
-            places: readers.iter().map(|reader| coordinators[*reader]).collect(),
+            places: readers
+                .iter()
+                .map(|reader| coordinators[*reader].clone())
+                .collect(),
             assembly: self.clone(),
         };
         ready(Ok(audience)).boxed_local()

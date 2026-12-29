@@ -14,8 +14,9 @@ use crustacean_balancing::{
 use crustacean_core::error::ErrorCode;
 use crustacean_native_network::{service::Interface, station::Native};
 use crustacean_runtime::{
+    event::Event,
     fault::Fault,
-    host::{Hosted, Operation},
+    host::{Host, Hosted, Operation},
     shared::Shared,
 };
 use crustacean_transport::{failure::Endpoint, station::Availability};
@@ -30,9 +31,11 @@ use crustacean_wire::{
     },
     reply::{ReplyPromise, Request},
 };
-use futures::FutureExt;
+use futures::{FutureExt, future::select_all};
 
 use crate::knobs::BALANCING;
+
+const SAMPLE_OF_OUTAGES: f64 = 0.01;
 
 pub type QueueModel = Model<Native, Infallible>;
 
@@ -145,6 +148,45 @@ impl Circle {
         self.members.is_empty()
     }
 
+    fn endpoint(&self, member: usize, channel: u32) -> Endpoint {
+        self.members[member].interface.channel(channel).endpoint()
+    }
+
+    pub fn availability(&self, member: usize, channel: u32) -> Availability {
+        let network = self.members[member].interface.network();
+        network
+            .failures()
+            .of_endpoint(self.endpoint(member, channel))
+    }
+
+    fn becomes_available(&self, member: usize, channel: u32) -> Operation<()> {
+        let network = self.members[member].interface.network();
+        let failures = network.failures().clone();
+        let returned = failures.until(self.endpoint(member, channel), Availability::Available);
+        returned.boxed_local()
+    }
+
+    fn describe(&self) -> String {
+        let members = self.members.iter();
+        let places: Vec<String> = members
+            .map(|member| member.interface.place().contact.primary.to_string())
+            .collect();
+        format!("{} servers: {}", places.len(), places.join(" "))
+    }
+
+    pub async fn endure_outage(&self, channel: u32) -> Result<(), Fault> {
+        let outage = OUTAGE.with(|outage| *outage);
+        let host = &self.host;
+        if !outage.is_recent(host.now()) || host.uniform() < SAMPLE_OF_OUTAGES {
+            let failed = Event::info(c"AllAlternativesFailed").unnamed();
+            host.report(failed.detail(c"Alternatives", self.describe()));
+        }
+        let members = 0..self.members.len();
+        let recoveries = members.map(|member| self.becomes_available(member, channel));
+        let recovered = select_all(recoveries).map(|(recovered, _, _)| recovered);
+        outage.endure(host, &BALANCING, recovered).await
+    }
+
     fn nearby(&self) -> usize {
         let nearest = self.members.first().map(|member| member.distance);
         let is_nearest = |member: &&Member| Some(member.distance) == nearest;
@@ -209,19 +251,15 @@ where
     }
 
     fn endpoint(&self, member: usize) -> Endpoint {
-        let interface = &self.member(member).interface;
-        interface.channel(self.channel).endpoint()
+        self.circle.endpoint(member, self.channel)
     }
 
     fn availability(&self, member: usize) -> Availability {
-        let network = self.member(member).interface.network();
-        network.failures().of_endpoint(self.endpoint(member))
+        self.circle.availability(member, self.channel)
     }
 
     fn becomes_available(&self, member: usize) -> Operation<()> {
-        let failures = self.member(member).interface.network().failures().clone();
-        let returned = failures.until(self.endpoint(member), Availability::Available);
-        returned.boxed_local()
+        self.circle.becomes_available(member, self.channel)
     }
 
     fn ask(&self, member: usize) -> Self::Pending {
@@ -262,11 +300,7 @@ where
     }
 
     fn describe(&self) -> String {
-        let members = self.circle.members.iter();
-        let places: Vec<String> = members
-            .map(|member| member.interface.place().contact.primary.to_string())
-            .collect();
-        format!("{} servers: {}", places.len(), places.join(" "))
+        self.circle.describe()
     }
 
     fn examine(&self, twin: &Infallible, _: &Self::Pending, _: u64) -> Self::Examination {

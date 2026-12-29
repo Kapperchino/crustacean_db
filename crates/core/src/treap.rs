@@ -37,6 +37,13 @@ pub struct Entry<'a, V> {
     pub value: &'a V,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Vicinity<'a, V> {
+    pub index: usize,
+    pub entry: Entry<'a, V>,
+    pub next: Option<Entry<'a, V>>,
+}
+
 pub struct Split<V, M> {
     pub before: Treap<V, M>,
     pub after: Treap<V, M>,
@@ -277,6 +284,26 @@ impl<V: Clone, M: Measure<V>> Treap<V, M> {
                 Ordering::Less => node.left.len() + 1 + node.right.rank(key),
                 _ => node.left.rank(key),
             })
+    }
+
+    pub fn around(&self, key: &[u8]) -> Option<Vicinity<'_, V>> {
+        let mut passed = 0;
+        let (mut found, mut next) = (None, None);
+        let mut place = self.0.as_deref();
+        while let Some(node) = place {
+            place = match node.key.as_ref() <= key {
+                true => {
+                    found = Some((passed + node.left.len(), node.entry()));
+                    passed += node.left.len() + 1;
+                    node.right.0.as_deref()
+                }
+                false => {
+                    next = Some(node.entry());
+                    node.left.0.as_deref()
+                }
+            };
+        }
+        found.map(|(index, entry)| Vicinity { index, entry, next })
     }
 
     pub fn nth(&self, index: usize) -> Option<Entry<'_, V>> {

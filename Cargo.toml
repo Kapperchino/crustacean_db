@@ -20,12 +20,14 @@ crustacean-console = { path = "crates/console" }
 crustacean-consistency = { path = "crates/consistency" }
 crustacean-coordination = { path = "crates/coordination" }
 crustacean-core = { path = "crates/core" }
+crustacean-native-console = { path = "crates/native_console" }
 crustacean-native-coordinator = { path = "crates/native_coordinator" }
 crustacean-native-database = { path = "crates/native_database" }
 crustacean-native-files = { path = "crates/native_files" }
 crustacean-native-network = { path = "crates/native_network" }
 crustacean-native-redwood = { path = "crates/native_redwood" }
 crustacean-native-vitals = { path = "crates/native_vitals" }
+crustacean-native-web = { path = "crates/native_web" }
 crustacean-native-worker = { path = "crates/native_worker" }
 crustacean-options = { path = "crates/options" }
 crustacean-encryption = { path = "crates/encryption" }
@@ -61,6 +63,7 @@ crustacean-storage-server = { path = "crates/storage_server" }
 crustacean-telemetry = { path = "crates/telemetry" }
 crustacean-transport = { path = "crates/transport" }
 crustacean-tenancy = { path = "crates/tenancy" }
+crustacean-tls = { path = "crates/tls" }
 crustacean-web = { path = "crates/web" }
 crustacean-wire = { path = "crates/wire" }
 crustacean-worker = { path = "crates/worker" }
@@ -79,3 +82,6 @@ anyhow.workspace = true
 clap = { version = "4", features = ["derive"] }
 crustacean-server.workspace = true
 tokio.workspace = true
+
+[profile.release]
+strip = "none"

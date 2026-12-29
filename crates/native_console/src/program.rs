@@ -1,8 +1,4 @@
-use std::{
-    env, io,
-    path::{Path, PathBuf},
-    process,
-};
+use std::{env, io, process};
 
 use bytes::Bytes;
 use crustacean_console::{
@@ -12,27 +8,27 @@ use crustacean_console::{
     settings::{Choice, Settings, Stop},
     shell::{Greeting, Shell, Source},
 };
-use crustacean_core::{
-    address::{Address, Contact, Ip, Origin},
-    error::ErrorCode,
-};
+use crustacean_core::{address::NOWHERE, error::ErrorCode};
 use crustacean_event_log::{
     format::Format,
     log::{EventLog, Settings as LogSettings},
 };
 use crustacean_native_client::race::first;
-use crustacean_native_database::database::NativeDatabase;
-use crustacean_native_network::{rules::USUAL, station::Native};
+use crustacean_native_database::{
+    cluster_file::{ClusterFile, USUAL_FILE},
+    database::NativeDatabase,
+};
+use crustacean_native_network::{cluster::Coordinator, rules::USUAL, station::Native};
 use crustacean_reactor::{
     journal::{Journal, Silence},
     reactor::{Pace, Reactor},
 };
 use crustacean_runtime::{
     event::{Event, Severity},
-    fault::Fault,
     host::Host,
     priority::Priority,
 };
+use crustacean_tls::settings::{REFRESH_KNOB, Settings as Security, Wish};
 use crustacean_transport::station::Role;
 
 use crate::{desk::NativeDesk, terminal::Terminal};
@@ -40,76 +36,24 @@ use crate::{desk::NativeDesk, terminal::Terminal};
 const TITLE: &str = "FoundationDB CLI 7.3 (v7.3.63)\n";
 const PORTED_FROM: &str = "5140696da2df47c143ae74c0f4207b65d0d94876";
 const PROTOCOL: u64 = 0x0FDB_00B0_7300_0000;
-const USUAL_FILE: &str = "/usr/local/etc/foundationdb/fdb.cluster";
-const FILE_HERE: &str = "fdb.cluster";
-const FILE_VARIABLE: &str = "FDB_CLUSTER_FILE";
 const API_VERSION: i32 = 730;
 const LOG_ROLL: usize = 10 << 20;
 const LOG_LIMIT: u64 = 100 << 20;
 const FAILURE: i32 = 1;
 
-const MISSING: [(Choice, &str); 10] = [
+const SECURITY: [(Choice, Wish); 5] = [
+    (Choice::TlsCertificates, Wish::Certificate),
+    (Choice::TlsKey, Wish::Key),
+    (Choice::TlsAuthorities, Wish::Authorities),
+    (Choice::TlsPassword, Wish::Password),
+    (Choice::TlsPeers, Wish::Peers),
+];
+const MISSING: [(Choice, &str); 4] = [
     (Choice::BuildFlags, "--build-flags"),
     (Choice::DescribeSecurity, "--debug-tls"),
     (Choice::FutureProtocol, "--use-future-protocol-version"),
     (Choice::Memory, "--memory"),
-    (Choice::TlsPlugin, "--tls-plugin"),
-    (Choice::TlsCertificates, "--tls-certificate-file"),
-    (Choice::TlsKey, "--tls-key-file"),
-    (Choice::TlsPeers, "--tls-verify-peers"),
-    (Choice::TlsPassword, "--tls-password"),
-    (Choice::TlsAuthorities, "--tls-ca-file"),
 ];
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Finding {
-    Named,
-    Usual,
-}
-
-struct ClusterFile {
-    path: PathBuf,
-    finding: Finding,
-}
-
-impl ClusterFile {
-    fn sought(settings: &Settings) -> Self {
-        let named = settings.text(Choice::ClusterFile).map(str::to_owned);
-        let named = named.filter(|path| !path.is_empty());
-        match named.or_else(|| env::var(FILE_VARIABLE).ok()) {
-            Some(path) => Self {
-                path: path.into(),
-                finding: Finding::Named,
-            },
-            None => Self {
-                path: match Path::new(FILE_HERE).exists() {
-                    true => FILE_HERE.into(),
-                    false => USUAL_FILE.into(),
-                },
-                finding: Finding::Usual,
-            },
-        }
-    }
-
-    fn complaint(&self, fault: Fault) -> String {
-        let path = self.path.display();
-        let ErrorCode(code) = fault.code;
-        let reason = fault.code.description();
-        match (fault.code, self.finding) {
-            (ErrorCode::CONNECTION_STRING_INVALID, _) => {
-                format!("Invalid cluster file `{path}': {code} {reason}\n")
-            }
-            (ErrorCode::NO_CLUSTER_FILE_FOUND, Finding::Usual) => format!(
-                "Unable to read cluster file `./fdb.cluster' or `{USUAL_FILE}' and \
-                 {FILE_VARIABLE} unset: {code} {reason}\n"
-            ),
-            (ErrorCode::NO_CLUSTER_FILE_FOUND, Finding::Named) => {
-                format!("Unable to read cluster file `{path}': {code} {reason}\n")
-            }
-            _ => format!("Unexpected error loading cluster file `{path}': {code} {reason}\n"),
-        }
-    }
-}
 
 struct Program {
     settings: Settings,
@@ -164,18 +108,6 @@ fn stopped(name: &str, stop: Stop) -> io::Result<i32> {
     }
 }
 
-fn nowhere() -> Contact {
-    Contact {
-        primary: Address {
-            flags: 0,
-            ip: Ip::Four(0),
-            port: 0,
-            origin: Origin::Literal,
-        },
-        secondary: None,
-    }
-}
-
 impl Program {
     fn missing(&self) -> Option<String> {
         let options = MISSING
@@ -183,6 +115,7 @@ impl Program {
             .filter(|(choice, _)| self.settings.has(*choice))
             .map(|(_, name)| (*name).to_owned());
         let knobs = self.settings.knobs.iter();
+        let knobs = knobs.filter(|knob| knob.name != REFRESH_KNOB);
         let knobs = knobs.map(|knob| format!("--knob-{}", knob.name));
         let version = (self.settings.api_version != API_VERSION)
             .then(|| format!("--api-version {}", self.settings.api_version));
@@ -206,6 +139,16 @@ impl Program {
         })
     }
 
+    fn security(&self) -> Security {
+        let wishes = SECURITY.into_iter().filter_map(|(choice, wish)| {
+            let text = self.settings.text(choice)?;
+            (!text.is_empty()).then_some((wish, text))
+        });
+        let knobs = self.settings.knobs.iter();
+        let knobs = knobs.map(|knob| (knob.name.as_str(), knob.value.as_str()));
+        Security::wished(wishes).tuned(knobs)
+    }
+
     fn source(&self) -> Source {
         let commands = self.settings.text(Choice::Commands);
         match (commands, self.settings.has(Choice::WithoutStatus)) {
@@ -227,14 +170,21 @@ impl Program {
 
     fn converse(&self, journal: impl Journal + 'static) -> io::Result<i32> {
         let reactor = Reactor::new(Pace::default(), journal)?;
-        let network = Native::open(reactor.clone(), Role::Client, nowhere(), USUAL);
-        let file = ClusterFile::sought(&self.settings);
+        let security = self.security();
+        let is_open = security.is_empty();
+        let network = Native::open(reactor.clone(), Role::Client, NOWHERE, USUAL, security);
+        let file = ClusterFile::sought(self.settings.text(Choice::ClusterFile));
         match NativeDatabase::open(&network, file.path.clone()) {
             Err(fault) => {
                 eprint!("{}", file.complaint(fault));
                 Ok(FAILURE)
             }
-            Ok(database) if is_encrypted(&database) => {
+            Ok(_) if !network.station().is_secured() => {
+                let ErrorCode(code) = ErrorCode::TLS_ERROR;
+                eprintln!("ERROR: {} ({code})", ErrorCode::TLS_ERROR.description());
+                Ok(FAILURE)
+            }
+            Ok(database) if is_open && is_encrypted(&database) => {
                 eprintln!(
                     "ERROR: fdbcli is not configured with TLS, but all of the coordinators have \
                      TLS addresses."
@@ -297,8 +247,8 @@ impl Program {
 }
 
 fn is_encrypted(database: &NativeDatabase) -> bool {
-    let coordinators = database.record().cluster().coordinators;
-    coordinators.iter().all(Address::is_encrypted)
+    let coordinators = database.record().cluster().coordinators();
+    coordinators.iter().all(Coordinator::is_encrypted)
 }
 
 pub fn run() -> ! {

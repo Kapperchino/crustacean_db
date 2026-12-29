@@ -6,7 +6,7 @@ use crustacean_core::{
     selector::{Anchor, KeySelector},
     version::Version,
 };
-use crustacean_native_network::service::{Interface, Place};
+use crustacean_native_network::service::Interface;
 use crustacean_runtime::fault::Fault;
 use crustacean_wire::{
     domain::Flag,
@@ -77,7 +77,7 @@ fn first_at(key: &Bytes) -> KeySelector {
 }
 
 fn door(database: &NativeDatabase, server: &StorageServerInterface) -> Interface {
-    Interface::at(database.network(), Place::from(&server.get_value))
+    Interface::at(database.network(), database.host().place(&server.get_value))
 }
 
 pub async fn held(

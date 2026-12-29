@@ -45,6 +45,10 @@ impl<Q> Batch<Q> {
         self.bytes
     }
 
+    pub fn into_queries(mut self) -> Vec<Q> {
+        std::mem::take(&mut self.queries)
+    }
+
     fn push(&mut self, query: Q, bytes: i64) {
         self.queries.push(query);
         self.bytes += bytes;

@@ -5,7 +5,7 @@ use std::{
 };
 
 use crustacean_core::version::Version;
-use crustacean_native_network::{cluster::Cluster, service::Place, station::Native};
+use crustacean_native_network::{cluster::Cluster, station::Native};
 use crustacean_runtime::{
     event::{Event, Severity},
     fault::Fault,
@@ -90,6 +90,7 @@ impl Introduction {
         let standing = papers.standing.borrow().clone();
         let logs = papers.household.logs.get();
         let storage = papers.household.storage.get();
+        let trade = papers.household.trade.get();
         let class = Class::coded(standing.class.class);
         let unsuitable = match papers.household.company.suits(class) {
             Suitability::Suitable => None,
@@ -97,8 +98,8 @@ impl Introduction {
         };
         RegisterWorkerRequest {
             worker: papers.worker.clone(),
-            initial_class: storage.class(logs.class(papers.household.class.chosen())),
-            class: storage.class(logs.class(standing.class)),
+            initial_class: storage.class(trade.class(logs.class(papers.household.class.chosen()))),
+            class: storage.class(trade.class(logs.class(standing.class))),
             priority: standing.priority,
             generation: papers.generation.get(),
             distributor: None,
@@ -106,12 +107,13 @@ impl Introduction {
             blob_manager: None,
             blob_migrator: None,
             encrypt_key_proxy: None,
-            consistency_scan: None,
+            consistency_scan: papers.household.consistency_scan.get(),
             issues: wrong_file
                 .into_iter()
                 .chain(unsuitable)
                 .chain(logs.issue().map(Into::into))
                 .chain(offering::issue(storage).map(Into::into))
+                .chain(trade.issue().map(Into::into))
                 .collect(),
             incompatible_peers: Vec::new(),
             reply,
@@ -181,7 +183,7 @@ impl Desk for Introduction {
         let papers = self.0.clone();
         async move {
             let controller = papers.household.controller().ok_or(Fault::INTERNAL)?;
-            let place = Place::from(&controller.register_worker);
+            let place = papers.household.host().place(&controller.register_worker);
             let network = papers.household.network.clone();
             let request = |reply| Self::request(&papers, database_info, reply);
             let reply = unless_gone(insist(network, place, request).await).await?;
@@ -211,9 +213,11 @@ impl Desk for Introduction {
         let leader = household.foyer.leader.next_change();
         let cluster = household.cluster_id.next_change();
         let ratekeeper = household.ratekeeper.next_change();
+        let scan = household.consistency_scan.next_change();
         let logs = household.logs.next_change();
         let storage = household.storage.next_change();
-        select_all([leader, cluster, ratekeeper, logs, storage])
+        let trade = household.trade.next_change();
+        select_all([leader, cluster, ratekeeper, scan, logs, storage, trade])
             .map(|(changed, ..)| changed)
             .boxed_local()
     }

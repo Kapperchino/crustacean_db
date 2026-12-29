@@ -1,12 +1,12 @@
 use bytes::Bytes;
 use crustacean_backup::{uid::Uid, wire::Reader};
 use crustacean_core::{
-    address::{Address, Contact, Ip, Origin},
+    address::{Address, Contact, Ip, NOWHERE, Origin},
     error::ErrorCode,
     tuple::printable,
 };
 use crustacean_management::staff::{Class, Worker};
-use crustacean_native_network::service::Place;
+use crustacean_native_network::socket::wire::contact;
 use crustacean_runtime::fault::Fault;
 use crustacean_wire::{
     greeting::ProtocolVersion,
@@ -163,7 +163,7 @@ pub fn server_attribute(server: &StorageServerInterface, name: &[u8]) -> Option<
 }
 
 pub fn server_contact(server: &StorageServerInterface) -> Contact {
-    Place::from(&server.get_value).contact
+    contact(server.get_value.endpoint.addresses.clone()).facing(&NOWHERE)
 }
 
 pub fn logs(listing: &[u8]) -> Result<Vec<Address>, Fault> {

@@ -18,6 +18,7 @@ use crustacean_runtime::{
     event::{Event, Length, Severity},
     fault::Fault,
     host::Host,
+    priority::Priority,
     promise::Promise,
     trigger::Watched,
 };
@@ -34,6 +35,7 @@ use futures::{
 };
 
 use crate::{
+    class::Candidacy,
     council::Council,
     doors::Doors,
     folder::DataFolder,
@@ -70,6 +72,11 @@ async fn follow_elections(
     household: Rc<Household>,
     connection: Rc<RefCell<Cluster>>,
 ) -> Result<(), Fault> {
+    if household.class.candidacy() == Candidacy::Late {
+        let patience = household.tuning.late_candidacy;
+        let host = household.host();
+        host.pause(patience, Priority::DEFAULT_DELAY).await?;
+    }
     loop {
         let cluster = connection.borrow().clone();
         Nominees::of(&cluster, &household.foyer).watch().await?;
@@ -180,6 +187,8 @@ impl Worker {
             cluster_file: order.cluster_file,
             class: order.class,
             company: order.company.clone(),
+            memory: order.memory,
+            programs: order.programs.clone(),
             locality: LocalityData {
                 entries: places.clone(),
             },
@@ -191,11 +200,19 @@ impl Worker {
             logging_interval: Cell::new(LOGGING_INTERVAL),
             worker: OnceCell::new(),
             tuning: order.tuned.tuning,
+            histograms: Rc::default(),
             busyness: Rc::default(),
             ratekeeper: Watched::new(None),
+            consistency_scan: Watched::new(None),
             logs: Watched::default(),
             storage: Watched::default(),
+            trade: Watched::default(),
         });
+        let histograms = household.histograms.clone();
+        let interval = household.tuning.histogram_interval;
+        household
+            .crew
+            .add(histograms.log(household.host().clone(), interval));
         let doors = Doors(household.clone());
         let logs = NativeLogs::new(&doors, disk.clone());
         let storage = NativeStorage::new(&doors, disk.clone());

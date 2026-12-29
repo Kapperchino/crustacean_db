@@ -23,6 +23,7 @@ use crustacean_runtime::{
     host::Host,
     priority::Priority,
 };
+use crustacean_tls::settings::Settings;
 use crustacean_transport::station::Role;
 use fastrand::Rng;
 use futures::future::{join, join_all};
@@ -33,6 +34,7 @@ const KEYS: usize = 60;
 const NODES: usize = 40;
 const CLIENTS: usize = 16;
 const FRESH: i64 = 3_000_000;
+const MANY_STALE: usize = 50;
 const STALE: i64 = 7_000_000;
 const RECENT: usize = 40;
 
@@ -61,7 +63,13 @@ fn visit_with<T: 'static>(
         primary: "127.0.0.1:1".parse().unwrap(),
         secondary: None,
     };
-    let network = Native::open(reactor.clone(), Role::Client, nowhere, USUAL);
+    let network = Native::open(
+        reactor.clone(),
+        Role::Client,
+        nowhere,
+        USUAL,
+        Settings::default(),
+    );
     let database = NativeDatabase::open(&network, cluster_file).unwrap();
     let visited = database.clone();
     let outcome = reactor.block_on(async move { Ok(work(visited).await) });
@@ -226,8 +234,10 @@ impl Script {
             aborted: Vec::new(),
             score: Score::default(),
         };
-        for step in 0..steps {
+        let mut step = 0;
+        while step < steps || script.score.too_old < MANY_STALE {
             script.step(&database, step).await;
+            step += 1;
         }
         script.score
     }
@@ -318,7 +328,7 @@ const RESOLVER: Part = Part {
     metrics: "ResolverMetrics",
 };
 const SEQUENCER: Part = Part {
-    company: &["unset", "data_distributor", "consistency_scan"],
+    company: &["unset", "data_distributor"],
     class: "master",
     role: "master",
     called: "MasterServer",
@@ -331,6 +341,14 @@ const READ_VERSIONS: Part = Part {
     role: "grv_proxy",
     called: "GrvProxyServer",
     metrics: "GrvProxyMetrics",
+};
+
+const COMMITS: Part = Part {
+    company: &["unset"],
+    class: "commit_proxy",
+    role: "commit_proxy",
+    called: "CommitProxyServer",
+    metrics: "ProxyMetrics",
 };
 
 fn plays(town: &Town, member: usize, part: Part) -> Option<()> {
@@ -353,15 +371,21 @@ fn sum(town: &Town, member: usize, part: Part, counter: &str) -> i64 {
     latest.values().sum()
 }
 
-const LOOSE: [&str; 8] = [
+const LOOSE: [&str; 14] = [
     "DefaultTxnGRVTimeInQueue",
     "BatchTxnGRVTimeInQueue",
     "GRVLatencyMetrics",
     "GRVBatchLatencyMetrics",
     "GrvProxyMetrics",
+    "GrvProxyRateLeaseExpired",
     "MasterMetrics",
     "ResolverMetrics",
     "ProxyRatekeeperChanged",
+    "ProxyMetrics",
+    "CommitLatencyMetrics",
+    "CommitBatchingEmptyMessageRatio",
+    "CommitBatchingWindowSize",
+    "ComputeLatency",
 ];
 const QUIET_ENDS: [&str; 7] = [
     "worker_removed",
@@ -435,6 +459,12 @@ fn is_counted(town: &Town, member: usize, part: Part) -> bool {
             ("ResolvedStateTransactions", 100),
         ],
         "grv_proxy" => &[("TxnRequestIn", 10), ("TxnStartOut", 10)],
+        "commit_proxy" => &[
+            ("TxnCommitIn", 4_000),
+            ("TxnCommitOut", 4_000),
+            ("TxnConflicts", 400),
+            ("Mutations", 1_000),
+        ],
         _ => &[
             ("GetCommitVersionRequests", 4_000),
             ("ReportLiveCommittedVersionRequests", 1_000),
@@ -455,7 +485,7 @@ fn follow_the_rules(part: Part) {
         });
         println!("{program:?} {}: {score:?}", part.role);
         assert_eq!(score.phantom, 0);
-        assert!(score.committed > 1_000 && score.conflicted > 400 && score.too_old > 50);
+        assert!(score.committed > 1_000 && score.conflicted > 400);
         eventually(20, "the counters", || {
             is_counted(&town, member, part).then_some(())
         });
@@ -528,7 +558,7 @@ fn share_the_keys(
         Script::play(database, 8, 4_000).await
     });
     println!("{sequencer:?} over {resolvers:?}: {score:?}");
-    assert!(score.committed > 1_000 && score.conflicted > 400 && score.too_old > 50);
+    assert!(score.committed > 1_000 && score.conflicted > 400);
     eventually(20, "the counters of both", || {
         let counted = members.map(|member| {
             ["ResolvedTransactions", "MetricsRequests", "SplitRequests"]
@@ -559,6 +589,18 @@ fn clients_get_the_right_answers_with_a_sequencer() {
 #[ignore = "needs an original fdbserver and fdbcli"]
 fn clients_get_the_right_answers_with_a_grv_proxy() {
     follow_the_rules(READ_VERSIONS);
+}
+
+#[test]
+#[ignore = "needs an original fdbserver and fdbcli"]
+fn clients_get_the_right_answers_with_a_commit_proxy() {
+    follow_the_rules(COMMITS);
+}
+
+#[test]
+#[ignore = "needs an original fdbserver and fdbcli"]
+fn the_cluster_survives_the_end_and_the_return_of_its_commit_proxy() {
+    come_back(COMMITS);
 }
 
 #[test]

@@ -2,6 +2,10 @@ use bytes::Bytes;
 
 use crate::layout::{LEAD, Layout, Shape};
 
+const USUAL_INLINE: usize = 256;
+const USUAL_LINKS: usize = 16;
+const USUAL_TABLES: usize = 12;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Position(usize);
 
@@ -41,9 +45,9 @@ impl Builder {
         Self {
             bytes: vec![0; capacity],
             head: capacity,
-            inline: Vec::new(),
-            links: Vec::new(),
-            tables: Vec::new(),
+            inline: Vec::with_capacity(USUAL_INLINE),
+            links: Vec::with_capacity(USUAL_LINKS),
+            tables: Vec::with_capacity(USUAL_TABLES),
             nothing: None,
         }
     }
@@ -152,20 +156,22 @@ impl Builder {
             lead: 0,
             align: 2 * LEAD,
         });
-        let [offset, identifier] = [target.relative_to(position), identifier.to_le_bytes()];
-        self.overwrite(position, &[offset, identifier].concat());
+        self.overwrite(position, &target.relative_to(position));
+        let second = Position(position.0 - LEAD);
+        self.overwrite(second, &identifier.to_le_bytes());
     }
 
     fn describe_tables(&mut self) {
         let tables = std::mem::take(&mut self.tables);
-        let layouts = tables.iter().rev().fold(Vec::new(), |mut known, table| {
+        let none = Vec::with_capacity(tables.len());
+        let layouts = tables.iter().rev().fold(none, |mut known, table| {
             if !known.contains(&table.layout) {
                 known.push(table.layout);
             }
             known
         });
         layouts.into_iter().rev().for_each(|layout| {
-            let vtable = self.push(&layout.encoded());
+            let vtable = self.push(layout.encoded());
             tables
                 .iter()
                 .filter(|described| described.layout == layout)

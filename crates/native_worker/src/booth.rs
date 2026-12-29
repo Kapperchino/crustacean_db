@@ -50,12 +50,15 @@ use futures::FutureExt;
 use crate::{
     counters::Counters,
     epoch::confirm_epoch,
+    histograms::Histogram,
     household::Household,
     insistence::{insist, unless_gone},
     samples::{LatencyBands, LatencySample},
+    traces::{attach, trace},
     voice::Voice,
 };
 
+const DEBUGGED: &CStr = c"TransactionDebug";
 const RISKY: u32 = 1;
 const KNOWN_COMMITTED: u32 = 4;
 const IMMEDIATE: u32 = 15 << 24;
@@ -135,6 +138,8 @@ pub struct Booth {
     pub samples: Samples,
     pub bands: RefCell<Option<Rc<LatencyBands>>>,
     pub middle_shard: Cell<i64>,
+    confirmations: Rc<Histogram>,
+    version_replies: Rc<Histogram>,
     pub allowed: Cell<Limits>,
     pub health: RefCell<HealthMetrics>,
     pub detailed_health: RefCell<HealthMetrics>,
@@ -176,6 +181,12 @@ impl Booth {
             samples: Samples::new(voice.id, now),
             bands: RefCell::default(),
             middle_shard: Cell::new(household.tuning.least_shard),
+            confirmations: household
+                .histograms
+                .times("GrvProxy", "GrvConfirmEpochLive"),
+            version_replies: household
+                .histograms
+                .times("GrvProxy", "GrvGetCommittedVersionRpc"),
             allowed: Cell::default(),
             health: RefCell::new(healthy()),
             detailed_health: RefCell::new(healthy()),
@@ -307,6 +318,10 @@ impl Request for ReadCall {
         self.request.tags.iter().for_each(|counted| {
             *tags.entry(counted.tag.clone()).or_default() += u64::from(counted.count);
         });
+        self.request.debug_id.into_iter().for_each(|id| {
+            let location = "GrvProxyServer.queueTransactionStartRequests.Before";
+            trace(&self.booth.voice, DEBUGGED, id, location);
+        });
     }
 
     fn label(&self) -> Label {
@@ -322,12 +337,10 @@ impl Request for ReadCall {
     }
 
     fn attach(&self, mark: Option<Mark>) -> Option<Mark> {
-        let marked = self.request.debug_id.is_some();
-        mark.or_else(|| {
-            marked.then(|| {
-                let Uid { first, second } = Uid::random();
-                Mark([first, second])
-            })
+        self.request.debug_id.map_or(mark, |id| {
+            let to = debug_id(mark).unwrap_or_else(Uid::random);
+            attach(&self.booth.voice, c"TransactionAttachID", id, to);
+            Some(Mark([to.first, to.second]))
         })
     }
 
@@ -499,7 +512,14 @@ impl Station for Counterpart {
         }
     }
 
-    fn trace(&self, _mark: Mark, _stage: Stage) {}
+    fn trace(&self, Mark([first, second]): Mark, stage: Stage) {
+        let location = match stage {
+            Stage::Asking => "GrvProxyServer.transactionStarter.AskLiveCommittedVersionFromMaster",
+            Stage::EpochConfirmed => "GrvProxyServer.getLiveCommittedVersion.confirmEpochLive",
+            Stage::Answered => "GrvProxyServer.getLiveCommittedVersion.After",
+        };
+        trace(&self.0.voice, DEBUGGED, Uid { first, second }, location);
+    }
 
     fn count(&self, metric: Metric, amount: i64) {
         let counters: &[usize] = match metric {
@@ -536,9 +556,9 @@ impl Station for Counterpart {
                 banded();
             }
             Timing::Answer(Urgency::Immediate) => banded(),
-            Timing::Queue(Urgency::Immediate)
-            | Timing::EpochConfirmation
-            | Timing::VersionReply => {}
+            Timing::EpochConfirmation => self.0.confirmations.sample_seconds(seconds),
+            Timing::VersionReply => self.0.version_replies.sample_seconds(seconds),
+            Timing::Queue(Urgency::Immediate) => {}
         }
     }
 }
@@ -555,7 +575,8 @@ impl Ratekeeper for Counterpart {
         let news = booth.household.news.get();
         let place = news.and_then(|news| {
             let ratekeeper = news.0.ratekeeper.as_ref();
-            ratekeeper.map(|ratekeeper| Place::from(&ratekeeper.get_rate_info))
+            let host = booth.household.network.station();
+            ratekeeper.map(|ratekeeper| host.place(&ratekeeper.get_rate_info))
         });
         let tags = booth.tags.take().into_iter();
         let throttled_tags: Vec<ThrottledTagCount> = tags

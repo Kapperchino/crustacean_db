@@ -129,7 +129,9 @@ pub struct NativeStorage {
 
 impl NativeStorage {
     fn metrics(&self) -> Place {
-        Place::from(&self.interface.get_queuing_metrics())
+        self.network
+            .station()
+            .place(&self.interface.get_queuing_metrics())
     }
 }
 
@@ -171,7 +173,7 @@ impl StorageServer for NativeStorage {
         let remote: Remote<StorageQueuingMetricsRequest> =
             Remote::at(&self.network, self.metrics());
         async move {
-            let reply = remote.ask(|reply| StorageQueuingMetricsRequest { reply });
+            let reply = remote.attempt(|reply| StorageQueuingMetricsRequest { reply });
             Ok(reply.await.ok().map(|reply| StorageReport {
                 queue: QueueReport {
                     instance: reply.instance,
@@ -202,7 +204,10 @@ impl StorageServer for NativeStorage {
     }
 
     fn charge(&self, ratekeeper: Id, bill: &WriteBill) -> Operation<()> {
-        let place = Place::from(&self.interface.update_commit_cost());
+        let place = self
+            .network
+            .station()
+            .place(&self.interface.update_commit_cost());
         let busiest = bill.busiest.as_ref();
         let cost = busiest.map_or_else(WriteCost::default, |busiest| busiest.cost);
         let busiest_tag = busiest.map(|busiest| busiest.tag.text().clone());
@@ -240,7 +245,9 @@ pub struct NativeLog {
 
 impl NativeLog {
     fn metrics(&self) -> Place {
-        Place::from(&self.interface.get_queuing_metrics())
+        self.network
+            .station()
+            .place(&self.interface.get_queuing_metrics())
     }
 }
 
@@ -252,7 +259,7 @@ impl LogServer for NativeLog {
     fn report(&self) -> Operation<Option<LogReport>> {
         let remote: Remote<TLogQueuingMetricsRequest> = Remote::at(&self.network, self.metrics());
         async move {
-            let reply = remote.ask(|reply| TLogQueuingMetricsRequest { reply });
+            let reply = remote.attempt(|reply| TLogQueuingMetricsRequest { reply });
             Ok(reply.await.ok().map(|reply| LogReport {
                 queue: QueueReport {
                     instance: reply.instance,
@@ -294,7 +301,10 @@ impl BlobWorker for NativeBlobWorker {
     }
 
     fn oldest_version(&self, latest: i64) -> Operation<Option<i64>> {
-        let place = Place::from(&self.interface.get_minimum_version());
+        let place = self
+            .network
+            .station()
+            .place(&self.interface.get_minimum_version());
         let (network, voice) = (self.network.clone(), self.voice.clone());
         async move {
             let asked = async {
@@ -783,7 +793,7 @@ impl World for NativeWorld {
     fn blocked_assignments(&self) -> Option<Operation<Option<i64>>> {
         let news = self.household.news.get()?;
         let manager = news.0.blob_manager.as_ref()?;
-        let place = Place::from(&manager.get_blocked);
+        let place = self.household.network.station().place(&manager.get_blocked);
         let (network, voice) = (self.household.network.clone(), self.voice.clone());
         let asked = async move {
             let asked = async {

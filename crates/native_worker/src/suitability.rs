@@ -1,6 +1,5 @@
 use std::str::FromStr;
 
-use crustacean_core::address::{Address, ENCRYPTED};
 use crustacean_launch::{
     role::Role,
     settings::{Settings, Step, Topic},
@@ -10,11 +9,13 @@ use crustacean_worker::engine::Engine;
 
 use crate::class::Class;
 
-pub const PLAYABLE: [Class; 5] = [
+pub const PLAYABLE: [Class; 7] = [
     Class::Resolution,
     Class::Master,
+    Class::CommitProxy,
     Class::GrvProxy,
     Class::Ratekeeper,
+    Class::ConsistencyScan,
     Class::Coordinator,
 ];
 
@@ -102,10 +103,12 @@ pub struct Company {
 impl Company {
     fn needed(class: Class) -> &'static [Alternatives] {
         match class {
-            Class::Master => &[&[Class::DataDistributor], &[Class::ConsistencyScan]],
-            Class::Resolution | Class::GrvProxy | Class::Ratekeeper => {
-                &[&[Class::Stateless, Class::Unset]]
-            }
+            Class::Master => &[&[Class::DataDistributor]],
+            Class::Resolution
+            | Class::CommitProxy
+            | Class::GrvProxy
+            | Class::Ratekeeper
+            | Class::ConsistencyScan => &[&[Class::Stateless, Class::Unset]],
             Class::Log | Class::Transaction => &[
                 &[Class::Stateless, Class::Unset],
                 &[Class::Storage, Class::Unset],
@@ -208,7 +211,6 @@ pub enum Support {
     Refused(&'static str),
 }
 
-const NO_ENCRYPTION: &str = "it cannot encrypt connections";
 const NO_AUTHORIZATION: &str = "it cannot check who connects";
 const NO_KEY_SERVICE: &str = "it cannot use encryption keys";
 const NO_TESTS: &str = "it runs no tests and tools";
@@ -235,13 +237,18 @@ pub fn support(step: &Step) -> Support {
         | Topic::DerivedKnob
         | Topic::Locality
         | Topic::TraceFormat
+        | Topic::AllowedPrograms
+        | Topic::TlsCertificates
+        | Topic::TlsKey
+        | Topic::TlsPeers
+        | Topic::TlsPassword
+        | Topic::TlsAuthorities
         | Topic::ProfilerReady => Support::Honoured,
         Topic::Tracer
         | Topic::Crash
         | Topic::Unbuffered
         | Topic::Buffered
         | Topic::TraceClock
-        | Topic::AllowedPrograms
         | Topic::BlobCredentials
         | Topic::UntestedCredentials
         | Topic::Profiler => Support::Ignored,
@@ -260,11 +267,6 @@ pub fn support(step: &Step) -> Support {
         Topic::TrustedSubnet | Topic::PublicKeyFile => Support::Refused(NO_AUTHORIZATION),
         Topic::InsecureKms => Support::Refused(NO_KEY_SERVICE),
         Topic::FutureProtocol => Support::Refused(NO_FUTURE),
-        Topic::TlsCertificates
-        | Topic::TlsKey
-        | Topic::TlsPeers
-        | Topic::TlsPassword
-        | Topic::TlsAuthorities => Support::Refused(NO_ENCRYPTION),
     }
 }
 
@@ -331,15 +333,12 @@ fn unplaceable(settings: &Settings) -> Option<String> {
     let [public] = settings.public.as_slice() else {
         None?
     };
-    let address: Address = public.parse().ok()?;
     let listened = settings.listened.iter();
     let elsewhere = listened.filter(|listened| *listened != "public" && *listened != public);
-    let elsewhere = elsewhere.map(|listened| {
+    let mut elsewhere = elsewhere.map(|listened| {
         format!("this program listens only on its public address, not on `{listened}'")
     });
-    let encrypted = (address.flags & ENCRYPTED != 0)
-        .then(|| format!("this program cannot listen on `{public}': {NO_ENCRYPTION}"));
-    encrypted.into_iter().chain(elsewhere).next()
+    elsewhere.next()
 }
 
 pub fn objection(settings: &Settings, class: Class, company: &Company) -> Option<String> {

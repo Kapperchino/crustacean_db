@@ -7,10 +7,12 @@ edition = "2024"
 bytes.workspace = true
 crustacean-backup.workspace = true
 crustacean-balancing.workspace = true
+crustacean-blob.workspace = true
 crustacean-configuration.workspace = true
 crustacean-coordination.workspace = true
 crustacean-core.workspace = true
 crustacean-encryption.workspace = true
+crustacean-granules.workspace = true
 crustacean-management.workspace = true
 crustacean-native-client.workspace = true
 crustacean-native-network.workspace = true
@@ -24,5 +26,6 @@ crustacean-wire.workspace = true
 futures.workspace = true
 
 [dev-dependencies]
+crustacean-tls.workspace = true
 crustacean-event-log.workspace = true
 crustacean-reactor.workspace = true

@@ -5,7 +5,10 @@ use crate::{
     database::FdbDatabase,
     external::Symbol,
     future::{FdbFuture, FdbKey, FdbKeyValue, FdbMappedKeyValue, Notify},
-    granules::{FdbResult, GranuleContext},
+    granules::{
+        FdbEncryptionContext, FdbFileDescription, FdbGranuleMutation, FdbGranuleSummary,
+        FdbKeyRange, FdbResult, FdbTenantPrefix, GranuleContext,
+    },
     tenant::FdbTenant,
     transaction::FdbTransaction,
 };
@@ -109,17 +112,17 @@ exports! {
     future::fdb_future_get_bool(future: *mut FdbFuture, out: *mut c_int) -> c_int;
     future::fdb_future_get_keyrange_array(
         future: *mut FdbFuture,
-        out_ranges: *mut *const c_void,
+        out_ranges: *mut *const FdbKeyRange,
         out_count: *mut c_int,
     ) -> c_int;
     future::fdb_future_get_granule_summary_array(
         future: *mut FdbFuture,
-        out_summaries: *mut *const c_void,
+        out_summaries: *mut *const FdbGranuleSummary,
         out_count: *mut c_int,
     ) -> c_int;
     future::fdb_future_readbg_get_descriptions(
         future: *mut FdbFuture,
-        out: *mut *mut c_void,
+        out: *mut *const FdbFileDescription,
         desc_count: *mut c_int,
     ) -> c_int;
     future::fdb_future_get_shared_state(
@@ -342,14 +345,14 @@ exports! {
     granules::fdb_readbg_parse_snapshot_file(
         file_data: *const u8,
         file_len: c_int,
-        tenant_prefix: *const c_void,
-        encryption_ctx: *const c_void,
+        tenant_prefix: *const FdbTenantPrefix,
+        encryption_ctx: *const FdbEncryptionContext,
     ) -> *mut FdbResult;
     granules::fdb_readbg_parse_delta_file(
         file_data: *const u8,
         file_len: c_int,
-        tenant_prefix: *const c_void,
-        encryption_ctx: *const c_void,
+        tenant_prefix: *const FdbTenantPrefix,
+        encryption_ctx: *const FdbEncryptionContext,
     ) -> *mut FdbResult;
     granules::fdb_result_destroy(result: *mut FdbResult);
     granules::fdb_result_get_keyvalue_array(
@@ -360,7 +363,7 @@ exports! {
     ) -> c_int;
     granules::fdb_result_get_bg_mutations_array(
         result: *mut FdbResult,
-        out_mutations: *mut *const c_void,
+        out_mutations: *mut *const FdbGranuleMutation,
         out_count: *mut c_int,
     ) -> c_int;
     tenant::fdb_database_open_tenant(

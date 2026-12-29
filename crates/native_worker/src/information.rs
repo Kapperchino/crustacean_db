@@ -13,6 +13,7 @@ use crustacean_runtime::{
     host::{Host, Operation},
     tasks::TaskId,
 };
+use crustacean_transport::station::Station;
 use crustacean_wire::{
     address::{AddressList, Endpoint, RequestStream},
     greeting::ProtocolVersion,
@@ -66,7 +67,7 @@ fn recipient(endpoint: Endpoint) -> Recipient {
 impl Post for Messenger {
     fn forward(&self, recipient: &Recipient, followers: &[Recipient]) -> Operation<Answer> {
         let place = Place {
-            contact: recipient.contact,
+            contact: recipient.contact.facing(&self.network.station().contact()),
             token: recipient.token,
         };
         let (network, information) = (self.network.clone(), self.information.clone());

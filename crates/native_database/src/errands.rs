@@ -4,7 +4,7 @@ use bytes::Bytes;
 use crustacean_backup::{database::Row, uid::Uid as Name};
 use crustacean_balancing::team::Delivery;
 use crustacean_core::{
-    address::{Address, Ip},
+    address::{Address, Contact, Ip, NOWHERE},
     error::ErrorCode,
     key::KeyRange,
 };
@@ -15,8 +15,10 @@ use crustacean_native_client::{
     upheaval,
 };
 use crustacean_native_network::{
-    cluster::{Cluster, well_known},
-    service::{Interface, Place},
+    cluster::{Cluster, Coordinator},
+    seat::Seat,
+    service::Interface,
+    socket::wire::contact,
     station::Native,
 };
 use crustacean_runtime::{
@@ -195,19 +197,19 @@ fn wire_exclusion(exclusion: &Exclusion) -> WireExclusion {
 }
 
 pub struct Canvass {
-    pub places: Vec<Address>,
+    pub places: Vec<Coordinator>,
     pub leaders: Vec<Shared<()>>,
 }
 
 impl Canvass {
     pub fn begin(database: &NativeDatabase, cluster: &Cluster) -> Self {
-        let places = cluster.coordinators.clone();
-        let ask = |address: &Address| {
+        let places = cluster.coordinators();
+        let ask = |coordinator: &Coordinator| {
             let network = database.network().clone();
-            let (place, key) = (well_known(*address, NOMINEE), cluster.key.clone());
+            let (coordinator, key) = (coordinator.clone(), cluster.key.clone());
             Shared::launch(async move {
                 let known = Uid::default();
-                nominee_of(&network, place, key.into(), known)
+                nominee_of(&network, &coordinator, key.into(), known)
                     .await
                     .map(drop)
             })
@@ -334,7 +336,9 @@ impl upheaval::Exclusion for Scale {
             let excluded = canvass.places.iter().zip(&answered);
             let excluded = excluded
                 .filter(|(place, answered)| {
-                    **answered && self.0.exclusions.iter().any(|entry| entry.excludes(place))
+                    let mut exclusions = self.0.exclusions.iter();
+                    let address = place.address().filter(|_| **answered);
+                    address.is_some_and(|address| exclusions.any(|entry| entry.excludes(&address)))
                 })
                 .count();
             excluded + silent <= (answered.len() - 1) / 2
@@ -367,12 +371,16 @@ pub async fn deems_safe(
 pub struct Workman(pub ClientWorkerInterface);
 
 impl Workman {
+    fn contact(&self) -> Contact {
+        contact(self.0.reboot.endpoint.addresses.clone()).facing(&NOWHERE)
+    }
+
     pub fn address(&self) -> Address {
-        Place::from(&self.0.reboot).contact.primary
+        self.contact().primary
     }
 
     pub fn second_address(&self) -> Option<Address> {
-        Place::from(&self.0.reboot).contact.secondary
+        self.contact().secondary
     }
 
     pub fn listing(&self) -> Bytes {
@@ -386,8 +394,11 @@ impl Workman {
             check_data: restart.check,
             wait_for_duration: restart.seconds,
         };
-        Place::from(&self.0.reboot)
-            .send(database.network(), &request, Manner::Connecting)
+        let network = database.network();
+        network
+            .station()
+            .place(&self.0.reboot)
+            .send(network, &request, Manner::Connecting)
             .unwrap_or_default();
     }
 
@@ -404,7 +415,7 @@ pub async fn workers(database: NativeDatabase) -> Result<Vec<Workman>, Fault> {
     let mut listed = None;
     while listed.is_none() {
         let controller = controller_of(&leadership).await?;
-        let place = Place::from(&controller.get_client_workers);
+        let place = database.host().place(&controller.get_client_workers);
         let controller = Interface::at(database.network(), place);
         let asked = async {
             match controller
@@ -466,14 +477,14 @@ impl upheaval::Knock for Visit {
     fn ask(&self) -> Operation<()> {
         let door = self.0.clone();
         async move {
-            let place = well_known(door.address, NOMINEE);
-            let interface = Interface::at(door.database.network(), place);
+            let coordinator = Coordinator::Address(door.address);
+            let seat = Seat::at(door.database.network(), &coordinator, NOMINEE);
             let request = |reply| GetLeaderRequest {
                 key: Bytes::new(),
                 known_leader: Uid::default(),
                 reply,
             };
-            match interface.insist(0, request).await {
+            match seat.insist(request).await {
                 Ok(_) => Ok(()),
                 Err(_) => pending().await,
             }

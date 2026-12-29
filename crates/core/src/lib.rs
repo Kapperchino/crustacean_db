@@ -6,6 +6,7 @@ pub mod city;
 pub mod conflict;
 pub mod error;
 pub mod error_table;
+pub mod hostname;
 pub mod interval;
 pub mod key;
 pub mod mapper;

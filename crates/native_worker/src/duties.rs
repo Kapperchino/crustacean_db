@@ -25,6 +25,8 @@ use crustacean_wire::{
 use crustacean_worker::role::Role;
 
 use crate::{
+    commit_proxy::NativeCommitProxy,
+    consistency_scan,
     doors::Doors,
     grv_proxy::NativeGrvProxy,
     household::{Household, Reboot},
@@ -182,7 +184,7 @@ impl Doors {
         let recruiting = self.clone();
         let crowning = self.clone();
         let selling = self.clone();
-        let keeping = self.clone();
+        let (keeping, scanning, trading) = (self.clone(), self.clone(), self.clone());
         WorkerInterface {
             client: ClientWorkerInterface {
                 reboot: self.hear(Priority::READ_SOCKET, move |request| {
@@ -205,7 +207,9 @@ impl Doors {
             sequencer: self.attend(Priority::WORKER, move |asked| {
                 NativeSequencer::recruit(&crowning, asked)
             }),
-            commit_proxy: self.turn_away::<InitializeCommitProxyRequest>(Role::CommitProxy),
+            commit_proxy: self.attend(Priority::WORKER, move |asked| {
+                NativeCommitProxy::recruit(&trading, asked)
+            }),
             grv_proxy: self.attend(Priority::WORKER, move |asked| {
                 NativeGrvProxy::recruit(&selling, asked)
             }),
@@ -216,8 +220,9 @@ impl Doors {
             }),
             blob_manager: self.turn_away::<InitializeBlobManagerRequest>(Role::BlobManager),
             blob_worker: self.turn_away::<InitializeBlobWorkerRequest>(Role::BlobWorker),
-            consistency_scan: self
-                .turn_away::<InitializeConsistencyScanRequest>(Role::ConsistencyScan),
+            consistency_scan: self.attend(Priority::WORKER, move |asked| {
+                consistency_scan::recruit(&scanning, asked)
+            }),
             blob_migrator: self.turn_away::<InitializeBlobMigratorRequest>(Role::BlobMigrator),
             resolver: self.attend(Priority::WORKER, move |asked| {
                 NativeResolver::recruit(&recruiting, asked)

@@ -11,28 +11,24 @@ use crustacean_runtime::{
 };
 use crustacean_transport::{
     directory::Stream,
-    failure::Endpoint,
+    failure::{Breach, Endpoint},
     network::Manner,
     station::{Content, Service, Station, Trust},
 };
 use crustacean_wire::{
-    address::RequestStream,
-    greeting::ProtocolVersion,
     identity::Identified,
     interface::common::{PingRequest, Void},
     packet::{decode, encode},
-    reply::{ReplyPromise, Request},
+    reply::{Audience, ReplyPromise, Request},
     uid::Uid,
     value::{Member, Value},
 };
-use futures::future::{Either, select};
+use futures::future::{Either, pending, select};
 
-use crate::{
-    socket::wire::contact,
-    station::{NativeNetwork, ReceiverId},
-};
+use crate::station::{NativeNetwork, ReceiverId};
 
 const LOST: Fault = Fault::genuine(ErrorCode::REQUEST_MAYBE_DELIVERED);
+const UNAUTHORIZED: Fault = Fault::genuine(ErrorCode::UNAUTHORIZED_ATTEMPT);
 const REPETITION: f64 = 0.05;
 const UNREADABLE: Fault = Fault::genuine(ErrorCode::SERIALIZATION_FAILED);
 
@@ -43,14 +39,20 @@ pub struct Mail {
 }
 
 pub trait Receiver: 'static {
-    fn admits(&self, _trust: Trust, _protocol: ProtocolVersion) -> Service {
-        Service::Served
+    fn audience(&self) -> Audience {
+        Audience::Everyone
+    }
+    fn admits(&self, trust: Trust) -> Service {
+        match (self.audience(), trust) {
+            (Audience::Everyone, _) | (Audience::Trusted, Trust::Trusted) => Service::Served,
+            (Audience::Trusted, Trust::Untrusted) => Service::Private,
+        }
     }
     fn receive(&self, mail: Mail) -> Result<(), Fault>;
     fn name(&self) -> &'static str;
 }
 
-fn read<M: Identified + Member>(message: Bytes) -> Result<M, Fault> {
+pub(crate) fn read<M: Identified + Member>(message: Bytes) -> Result<M, Fault> {
     decode(message).map_err(|_| UNREADABLE)
 }
 
@@ -58,15 +60,6 @@ fn read<M: Identified + Member>(message: Bytes) -> Result<M, Fault> {
 pub struct Place {
     pub contact: Contact,
     pub token: Uid,
-}
-
-impl From<&RequestStream> for Place {
-    fn from(RequestStream { endpoint }: &RequestStream) -> Self {
-        Self {
-            contact: contact(endpoint.addresses.clone()),
-            token: endpoint.token,
-        }
-    }
 }
 
 impl Place {
@@ -128,25 +121,31 @@ impl<T: Identified + Value + Clone + 'static> Receiver for ReplyDesk<T> {
     }
 }
 
-struct Post {
+pub(crate) struct Post {
     network: NativeNetwork,
     token: Uid,
     receiver: ReceiverId,
 }
 
 impl Post {
-    fn open(network: &NativeNetwork, receiver: impl Receiver, priority: Priority) -> Self {
-        let station = network.station();
-        let stream = station.employ(receiver, priority);
+    pub(crate) fn token(&self) -> Uid {
+        self.token
+    }
+
+    pub(crate) fn open(
+        network: &NativeNetwork,
+        token: Uid,
+        receiver: impl Receiver,
+        priority: Priority,
+    ) -> Self {
+        let stream = network.station().employ(receiver, priority);
         Self {
             receiver: stream.receiver,
-            token: network.insert(stream, station.random_id()),
+            token: network.insert(stream, token),
             network: network.clone(),
         }
     }
-}
 
-impl Post {
     fn reserve(
         network: &NativeNetwork,
         token: Uid,
@@ -179,8 +178,9 @@ impl<T: Identified + Value + Clone + 'static> Slot<T> {
     pub fn open(network: &NativeNetwork, priority: Priority) -> Self {
         let promise = Promise::default();
         let promised = promise.promised();
+        let token = network.station().random_id().as_reply();
         Self {
-            post: Post::open(network, ReplyDesk(promise), priority),
+            post: Post::open(network, token, ReplyDesk(promise), priority),
             promised,
         }
     }
@@ -236,7 +236,13 @@ impl Interface {
         place.send(&self.network, &request(slot.reply()), Manner::Connecting)?;
         match select(slot.answer(), lost).await {
             Either::Left((answer, _)) => answer,
-            Either::Right((lost, _)) => lost.and(Err(LOST)),
+            Either::Right((lost, _)) => {
+                let breach = self.network.failures().breach(place.endpoint());
+                lost.and(Err(match breach {
+                    Some(Breach::Forbidden) => UNAUTHORIZED,
+                    Some(Breach::Missing) | None => LOST,
+                }))
+            }
         }
     }
 
@@ -250,9 +256,15 @@ impl Interface {
     {
         let mut answer = self.inquire(channel, &request).await;
         while matches!(answer, Err(LOST)) {
-            let host = self.network.station();
-            host.pause_about(REPETITION, Priority::DEFAULT_DELAY)
-                .await?;
+            let endpoint = self.channel(channel).endpoint();
+            match self.network.failures().breach(endpoint) {
+                Some(_) => pending::<()>().await,
+                None => {
+                    let host = self.network.station();
+                    host.pause_about(REPETITION, Priority::DEFAULT_DELAY)
+                        .await?;
+                }
+            }
             answer = self.inquire(channel, &request).await;
         }
         answer
@@ -298,6 +310,10 @@ impl<Q> Remote<Q> {
             interface: Interface::at(network, place),
             request: PhantomData,
         }
+    }
+
+    pub fn place(&self) -> Place {
+        self.interface.place()
     }
 }
 
@@ -391,6 +407,10 @@ struct RequestDesk<Q: Request> {
 }
 
 impl<Q: Request + 'static> Receiver for RequestDesk<Q> {
+    fn audience(&self) -> Audience {
+        Q::AUDIENCE
+    }
+
     fn receive(&self, mail: Mail) -> Result<(), Fault> {
         let request: Q = read(mail.message)?;
         let place = Place {
@@ -434,9 +454,10 @@ impl<Q: Request + 'static> RequestDesk<Q> {
 impl<Q: Request + 'static> Inbox<Q> {
     pub fn open(network: &NativeNetwork, priority: Priority) -> Self {
         let desk = RequestDesk::new(network);
+        let token = network.station().random_id().as_stream();
         Self {
             queue: desk.queue.clone(),
-            post: Post::open(network, desk, priority),
+            post: Post::open(network, token, desk, priority),
         }
     }
 
@@ -502,6 +523,10 @@ struct Pile<M> {
 struct NoticeDesk<M>(Rc<Pile<M>>);
 
 impl<M: Identified + Member + 'static> Receiver for NoticeDesk<M> {
+    fn audience(&self) -> Audience {
+        Audience::Trusted
+    }
+
     fn receive(&self, mail: Mail) -> Result<(), Fault> {
         let notice = read(mail.message)?;
         self.0.waiting.borrow_mut().push_back(notice);
@@ -514,6 +539,44 @@ impl<M: Identified + Member + 'static> Receiver for NoticeDesk<M> {
     }
 }
 
+impl<M> Default for Pile<M> {
+    fn default() -> Self {
+        Self {
+            waiting: RefCell::default(),
+            arrived: Trigger::default(),
+        }
+    }
+}
+
+pub struct NoticeVacancy<M> {
+    pub stream: Stream<ReceiverId>,
+    network: NativeNetwork,
+    pile: Rc<Pile<M>>,
+}
+
+impl<M: Identified + Member + 'static> NoticeVacancy<M> {
+    pub fn new(network: &NativeNetwork, priority: Priority) -> Self {
+        let pile: Rc<Pile<M>> = Rc::default();
+        let desk = NoticeDesk(pile.clone());
+        Self {
+            stream: network.station().employ(desk, priority),
+            network: network.clone(),
+            pile,
+        }
+    }
+
+    pub fn at(self, token: Uid) -> Notices<M> {
+        Notices {
+            post: Post {
+                network: self.network,
+                token,
+                receiver: self.stream.receiver,
+            },
+            pile: self.pile,
+        }
+    }
+}
+
 pub struct Notices<M> {
     post: Post,
     pile: Rc<Pile<M>>,
@@ -521,12 +584,10 @@ pub struct Notices<M> {
 
 impl<M: Identified + Member + 'static> Notices<M> {
     pub fn open(network: &NativeNetwork, priority: Priority) -> Self {
-        let pile = Rc::new(Pile {
-            waiting: RefCell::default(),
-            arrived: Trigger::default(),
-        });
+        let pile: Rc<Pile<M>> = Rc::default();
+        let token = network.station().random_id().as_stream();
         Self {
-            post: Post::open(network, NoticeDesk(pile.clone()), priority),
+            post: Post::open(network, token, NoticeDesk(pile.clone()), priority),
             pile,
         }
     }

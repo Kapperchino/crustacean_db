@@ -1,4 +1,4 @@
-use std::{fs, path::PathBuf};
+use std::{fs, path::PathBuf, time::Duration};
 
 use bytes::Bytes;
 use crustacean_core::address::Address;
@@ -8,6 +8,7 @@ use crustacean_launch::{
     stop::Stop,
 };
 use crustacean_native_network::cluster::Cluster;
+use crustacean_tls::settings::{Settings as Security, Wish};
 use crustacean_wire::{interface::common::LocalityEntry, uid::Uid};
 
 use crate::{
@@ -33,11 +34,13 @@ pub struct Order {
     pub log_size: u64,
     pub log_total: u64,
     pub memory: u64,
+    pub programs: String,
     pub class: Class,
     pub company: Company,
     pub places: Vec<LocalityEntry>,
     pub machine: MachineId,
     pub tuned: Tuned,
+    pub security: Security,
     pub format: Format,
     pub ignored: Vec<Step>,
     pub remarks: Vec<Step>,
@@ -77,6 +80,24 @@ impl Chosen {
         let chosen = steps.filter(|step| step.topic == topic);
         let mut values = chosen.map(|step| step.value.as_str());
         values.find(|value| !value.is_empty())
+    }
+
+    fn security(&self, refresh: Duration) -> Security {
+        let wishes = self.0.iter().filter_map(|step| {
+            let wish = match step.topic {
+                Topic::TlsCertificates => Some(Wish::Certificate),
+                Topic::TlsKey => Some(Wish::Key),
+                Topic::TlsAuthorities => Some(Wish::Authorities),
+                Topic::TlsPassword => Some(Wish::Password),
+                Topic::TlsPeers => Some(Wish::Peers),
+                _ => None,
+            };
+            Some((wish?, step.value.as_str()))
+        });
+        Security {
+            refresh,
+            ..Security::wished(wishes)
+        }
     }
 
     fn places(&self) -> Vec<LocalityEntry> {
@@ -144,9 +165,7 @@ impl Order {
                 });
             }
         });
-        let tuned = Tuned::by(chosen.knobs()).map_err(|Knob { name, value }| {
-            refused(format!("invalid value `{value}' for knob `{name}'"))
-        })?;
+        let tuned = Tuned::by(chosen.knobs()).map_err(|rejected| refused(rejected.to_string()))?;
         let folder = |topic, usual: &str| PathBuf::from(chosen.last(topic).unwrap_or(usual));
         Ok(Self {
             words,
@@ -160,10 +179,15 @@ impl Order {
             log_size: settings.figures.log_size,
             log_total: settings.figures.log_total,
             memory: settings.figures.memory,
+            programs: chosen
+                .last(Topic::AllowedPrograms)
+                .unwrap_or_default()
+                .to_owned(),
             class,
             company,
             places,
             machine: known,
+            security: chosen.security(tuned.tuning.certificate_refresh),
             tuned,
             format: match chosen.last(Topic::TraceFormat) {
                 Some("json") => Format::Json,

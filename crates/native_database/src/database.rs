@@ -30,6 +30,7 @@ use crate::{
     atlas::Atlas,
     circle::QueueModel,
     conduct::{Conduct, Consequence},
+    feeds::FeedBook,
     knobs::{BALANCING, NEWEST_API, PROXY_BACKOFF},
     leader::{self, Leadership},
     proxies::{Generation, Proxies, is_same_generation},
@@ -91,6 +92,7 @@ struct Core {
     changed: Trigger,
     model: QueueModel,
     atlas: Atlas,
+    feeds: FeedBook,
     backoff: Cell<Backoff>,
     batchers: RefCell<HashMap<Terms, Batcher>>,
     watches: WatchBook<Sentinel>,
@@ -198,6 +200,7 @@ impl NativeDatabase {
             changed: Trigger::default(),
             model: QueueModel::new(host, BALANCING),
             atlas: Atlas::new(network, preferences.datacenter),
+            feeds: FeedBook::default(),
             backoff: Cell::default(),
             batchers: RefCell::default(),
             watches: WatchBook::default(),
@@ -301,7 +304,7 @@ impl NativeDatabase {
     }
 
     pub async fn connected(&self) -> Result<(), Fault> {
-        while self.0.directory.get().is_none() {
+        while self.0.directory.with(Option::is_none) {
             self.0.directory.next_change().await?;
         }
         Ok(())
@@ -313,6 +316,10 @@ impl NativeDatabase {
 
     pub fn atlas(&self) -> &Atlas {
         &self.0.atlas
+    }
+
+    pub fn feeds(&self) -> &FeedBook {
+        &self.0.feeds
     }
 
     pub fn watches(&self) -> &WatchBook<Sentinel> {
@@ -390,22 +397,24 @@ impl NativeDatabase {
         tenant: Option<&NativeTenant>,
         addressing: Addressing,
     ) -> Result<(), Fault> {
-        let info = self.directory();
-        let kind = info.as_ref().map(|info| info.cluster_type);
-        let mode = info.as_ref().map(|info| info.tenant_mode.mode);
-        let is_provisional = info
-            .iter()
-            .flat_map(|info| &info.grv_proxies)
-            .all(|proxy| proxy.provisional == Flag::On);
-        let refusal = match (addressing, kind, mode, tenant) {
-            (Addressing::Raw, ..) => None,
-            (_, Some(MANAGEMENT), ..) => Some(ErrorCode::MANAGEMENT_CLUSTER_INVALID_ACCESS),
-            (_, _, Some(TENANTS_REQUIRED), None) => Some(ErrorCode::TENANT_NAME_REQUIRED),
-            (_, _, Some(TENANTS_DISABLED), Some(_)) if !is_provisional => {
-                Some(ErrorCode::TENANTS_DISABLED)
+        let refusal = self.0.directory.with(|info| {
+            let info = info.as_ref();
+            let kind = info.map(|info| info.cluster_type);
+            let mode = info.map(|info| info.tenant_mode.mode);
+            let is_provisional = || {
+                let mut proxies = info.iter().flat_map(|info| &info.grv_proxies);
+                proxies.all(|proxy| proxy.provisional == Flag::On)
+            };
+            match (addressing, kind, mode, tenant) {
+                (Addressing::Raw, ..) => None,
+                (_, Some(MANAGEMENT), ..) => Some(ErrorCode::MANAGEMENT_CLUSTER_INVALID_ACCESS),
+                (_, _, Some(TENANTS_REQUIRED), None) => Some(ErrorCode::TENANT_NAME_REQUIRED),
+                (_, _, Some(TENANTS_DISABLED), Some(_)) if !is_provisional() => {
+                    Some(ErrorCode::TENANTS_DISABLED)
+                }
+                _ => None,
             }
-            _ => None,
-        };
+        });
         refusal.map_or(Ok(()), |code| Err(Fault::genuine(code)))
     }
 

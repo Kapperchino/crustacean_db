@@ -5,6 +5,7 @@ pub mod assertion;
 pub mod call;
 pub mod calls;
 pub mod codec;
+pub mod conveyor;
 pub mod crew;
 pub mod deadline;
 pub mod event;

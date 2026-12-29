@@ -66,11 +66,15 @@ impl Status {
         Phase::new(self.phase)
     }
 
+    pub fn is_unfinished(&self) -> bool {
+        self.phase < phase_code(Phase::Done)
+    }
+
     fn is_over(&self) -> bool {
         self.phase == phase_code(Phase::Done)
     }
 
-    fn encoded(&self) -> Bytes {
+    pub fn encoded(&self) -> Bytes {
         Writer::default()
             .u64(PROTOCOL)
             .bytes(&self.fields())
@@ -121,6 +125,23 @@ impl Status {
         }
         self
     }
+}
+
+pub fn command_key(range: &KeyRange) -> Bytes {
+    Writer::starting_with(COMMANDS).range(range).finish()
+}
+
+pub fn argument_key(range: &KeyRange) -> Bytes {
+    Writer::starting_with(ARGUMENTS).range(range).finish()
+}
+
+pub fn encoded_argument(target: Option<Version>) -> Bytes {
+    let writer = Writer::default().u64(PROTOCOL);
+    match target {
+        Some(version) => writer.bytes(&[1]).version(version),
+        None => writer.bytes(&[0]),
+    }
+    .finish()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -215,7 +236,7 @@ impl<H: Host, D: Database> Restoration<H, D> {
     }
 
     pub async fn advance(&self, status: Status, expected: Option<Phase>) -> Result<(), Fault> {
-        let key = Writer::starting_with(COMMANDS).range(&self.range).finish();
+        let key = command_key(&self.range);
         persevere(
             &self.database.begin(Dialect::Native),
             PRIVILEGES,

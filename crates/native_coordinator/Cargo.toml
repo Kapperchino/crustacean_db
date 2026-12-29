@@ -14,6 +14,7 @@ crustacean-native-files.workspace = true
 crustacean-native-network.workspace = true
 crustacean-reactor.workspace = true
 crustacean-runtime.workspace = true
+crustacean-tls.workspace = true
 crustacean-storage.workspace = true
 crustacean-transport.workspace = true
 crustacean-wire.workspace = true

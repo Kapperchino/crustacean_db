@@ -1,6 +1,8 @@
 import argparse
+import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -10,6 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
+import certificates
 import clusters
 import native
 
@@ -25,6 +28,7 @@ class Suite:
     connected: bool = True
     fault: str = None
     timeout: int = 0
+    town: clusters.Town = clusters.PLAIN
 
 
 def tester(name, *arguments):
@@ -35,8 +39,8 @@ def tester(name, *arguments):
     )
 
 
-def program(name, *arguments, connected=True):
-    return Suite(("{bin}/" + name, *arguments), program=name, connected=connected)
+def program(name, *arguments, connected=True, town=clusters.PLAIN):
+    return Suite(("{bin}/" + name, *arguments), program=name, connected=connected, town=town)
 
 
 def benchmark(name, timeout=0):
@@ -66,18 +70,18 @@ SUITES = {
     "c-ryw-benchmark": benchmark("ryw-benchmark"),
     "c-performance": benchmark("performance", timeout=600),
 }
-UNSUPPORTED = {
-    "BlobGranule": "blob granules are not implemented",
-    "TLS": "TLS is not implemented",
-}
-
 
 def workloads(source):
     return sorted(path.resolve() for path in (source / native.WORKLOADS).glob("*.toml"))
 
 
-def unsupported(workload):
-    return next((reason for name, reason in UNSUPPORTED.items() if name in workload.stem), None)
+def town_of(workload):
+    text = workload.read_text()
+    return clusters.Town(
+        sealed="tls_enabled = true" in text,
+        granules="blob_granules_enabled = true" in text,
+        encrypted="enable_encryption_at_rest = true" in text,
+    )
 
 
 def all_suites(source):
@@ -85,11 +89,17 @@ def all_suites(source):
         f"api-tester:{workload.stem.removeprefix('CApi')}": program(
             "api-tester", "--cluster-file", "{cluster}", "--test-file", str(workload), "--tmp-dir", "{tmp}",
             "--log", "--log-dir", "{tmp}", "--external-client-library", "{external}", "--retain-client-lib-copies",
+            town=town_of(workload),
         )
         for workload in workloads(source)
-        if not unsupported(workload)
     }
     return {**SUITES, **api_tests}
+
+
+def client_options(town, cluster):
+    seal = certificates.CLIENT.flags("--tls-cert-file") if town.sealed else []
+    granules = ["--blob-granule-local-file-path", f"{clusters.granule_folder(cluster)}/"] if town.granules else []
+    return [str(part) for part in (*seal, *granules)]
 
 
 def generate_options(source):
@@ -133,19 +143,23 @@ def execute(suite, log, cluster, arguments, libraries):
             "external": libraries / native.EXTERNAL,
         }
         command = [part.format(**fill) for part in suite.command]
+        command += client_options(suite.town, cluster)
         options = {"--seed": arguments.seed, "--api-version": arguments.api_version} if suite.seeded else {}
         command += [str(part) for name, value in options.items() if value for part in (name, value)]
         with log.open("w") as output:
+            client = subprocess.Popen(
+                command,
+                cwd=cluster.parent if suite.program else STAGE,
+                env=clusters.environment(libraries, STAGE / "bindings/python"),
+                stdout=output,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
             try:
-                code = subprocess.run(
-                    command,
-                    cwd=cluster.parent if suite.program else STAGE,
-                    env=clusters.environment(libraries, STAGE / "bindings/python"),
-                    stdout=output,
-                    stderr=subprocess.STDOUT,
-                    timeout=max(suite.timeout, arguments.timeout),
-                ).returncode
+                code = client.wait(timeout=max(suite.timeout, arguments.timeout))
             except subprocess.TimeoutExpired:
+                os.killpg(client.pid, signal.SIGKILL)
+                client.wait()
                 return "timeout"
         return "reported-errors" if code == 0 and suite.fault and suite.fault in log.read_text() else code
 
@@ -157,7 +171,7 @@ def run_suite(name, suite, attempt, arguments, implementation, libraries):
             started = time.monotonic()
             code = execute(suite, log, cluster, arguments, libraries)
             return name, code, time.monotonic() - started, log
-    with clusters.running(implementation) as (cluster, server):
+    with clusters.running(implementation, suite.town) as (cluster, server):
         started = time.monotonic()
         code = execute(suite, log, cluster, arguments, libraries)
         crashed = server.has_crashed()
@@ -193,6 +207,8 @@ def main():
     library_name = "official" if arguments.official and not arguments.client else "own" if arguments.official else "rust"
     libraries = native.stage_library(implementation.library, library_name)
     programs = sorted({suite.program for suite in chosen.values() if suite.program})
+    if any(suite.town.sealed for suite in chosen.values()):
+        certificates.forged()
     native.build(arguments.source, libraries, programs)
     with ThreadPoolExecutor(max_workers=arguments.workers) as pool:
         runs = [
@@ -203,9 +219,6 @@ def main():
         results = [run.result() for run in runs]
     for name, code, seconds, log in results:
         print(f"{'PASS' if code == 0 else 'FAIL'} {name:40} {seconds:6.1f}s exit={code} {log}")
-    if not arguments.suites:
-        for workload in filter(unsupported, workloads(arguments.source)):
-            print(f"SKIP {workload.stem:40} {unsupported(workload)}")
     failures = sum(code != 0 for _, code, _, _ in results)
     print(f"{len(results) - failures} of {len(results)} runs passed")
     sys.exit(failures > 0)

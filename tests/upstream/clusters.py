@@ -6,7 +6,10 @@ import sys
 import tempfile
 import threading
 import time
+from dataclasses import dataclass
 from pathlib import Path
+
+import certificates
 
 ROOT = Path(__file__).resolve().parents[2]
 LIBRARY = f"libfdb_c.{'dylib' if sys.platform == 'darwin' else 'so'}"
@@ -30,6 +33,36 @@ def wait_until_listening(port):
 
 
 ON_A_FULL_DISK = ["--knob_min_available_space", "1000000", "--knob_min_available_space_ratio", "0.0001"]
+SMALL_GRANULES = [
+    "--knob_bg_snapshot_file_target_bytes", "200000", "--knob_bg_delta_file_target_bytes", "10000",
+    "--knob_bg_delta_bytes_before_compact", "100000",
+]
+ENCRYPTED = ["--knob_kms_connector_type", "FDBPerfKmsConnector", "--knob_enable_configurable_encryption", "true"]
+
+
+@dataclass(frozen=True)
+class Town:
+    sealed: bool = False
+    granules: bool = False
+    encrypted: bool = False
+
+    def address(self, port):
+        return f"127.0.0.1:{port}{':tls' if self.sealed else ''}"
+
+    def classes(self):
+        return ["unset", "blob_worker"] if self.granules else ["unset"]
+
+    def settings(self):
+        storage = "ssd-redwood-1 encryption_at_rest_mode=cluster_aware" if self.encrypted else "memory"
+        granules = " blob_granules_enabled:=1" if self.granules else ""
+        return f"single {storage} tenant_mode=optional_experimental{granules}"
+
+
+PLAIN = Town()
+
+
+def granule_folder(cluster):
+    return cluster.parent / "fdbblob"
 
 
 class Official:
@@ -37,16 +70,19 @@ class Official:
         self.binaries = binaries.resolve()
         self.library = (client.resolve() if client else self.binaries) / LIBRARY
 
-    def server(self, address, cluster, directory):
+    def server(self, address, cluster, directory, town, role):
+        granules = ["--knob_bg_url", f"file://{granule_folder(cluster)}/", *SMALL_GRANULES] if town.granules else []
         return [
-            self.binaries / "fdbserver", "-p", address, "-C", cluster, "-d", directory, "-L", directory,
-            *ON_A_FULL_DISK,
+            self.binaries / "fdbserver", "-p", address, "-C", cluster, "-d", directory, "-L", cluster.parent,
+            "-c", role, *ON_A_FULL_DISK, *granules, *(ENCRYPTED if town.encrypted else []),
+            *(certificates.SERVER.flags() if town.sealed else []),
         ]
 
-    def configure(self, cluster):
-        command = "configure new single memory tenant_mode=optional_experimental"
+    def configure(self, cluster, town):
+        seal = certificates.CLIENT.flags() if town.sealed else []
+        command = f"configure new {town.settings()}"
         subprocess.run(
-            [self.binaries / "fdbcli", "-C", cluster, "--timeout", "30", "--exec", command],
+            [self.binaries / "fdbcli", "-C", cluster, "--timeout", "30", *seal, "--exec", command],
             check=True,
             stdout=subprocess.DEVNULL,
         )
@@ -59,10 +95,10 @@ class Rust:
         flags = ["--release"] if profile == "release" else []
         subprocess.run(["cargo", "build", "--workspace", *flags], cwd=ROOT, check=True)
 
-    def server(self, address, cluster, directory):
+    def server(self, address, cluster, directory, town, role):
         return [self.binaries / "crustacean-db", "--listen", address, "--data", directory]
 
-    def configure(self, cluster):
+    def configure(self, cluster, town):
         pass
 
 
@@ -96,21 +132,39 @@ class Supervised:
         self.process.wait()
 
 
-@contextlib.contextmanager
-def running(implementation):
-    port = free_port()
-    with tempfile.TemporaryDirectory(prefix="crustacean-") as directory:
-        cluster = Path(directory) / "fdb.cluster"
-        cluster.write_text(f"test:test@127.0.0.1:{port}\n")
-        command = implementation.server(f"127.0.0.1:{port}", cluster, directory)
-        log = (Path(directory) / "server.log").open("w")
-        server = Supervised(list(map(str, command)), log)
-        try:
-            wait_until_listening(port)
-            implementation.configure(cluster)
-            yield cluster, server
-        finally:
+class Servers:
+    def __init__(self, servers):
+        self.servers = servers
+
+    def has_crashed(self):
+        return any(server.has_crashed() for server in self.servers)
+
+    def stop(self):
+        for server in self.servers:
             server.stop()
+
+
+@contextlib.contextmanager
+def running(implementation, town=PLAIN):
+    ports = [free_port() for _ in town.classes()]
+    with tempfile.TemporaryDirectory(prefix="crustacean-") as directory:
+        cluster = Path(directory).resolve() / "fdb.cluster"
+        cluster.write_text(f"test:test@{town.address(ports[0])}\n")
+        granule_folder(cluster).mkdir()
+        log = (Path(directory) / "server.log").open("w")
+        servers = Servers([])
+        try:
+            for port, role in zip(ports, town.classes()):
+                data = Path(directory) / f"data-{port}"
+                data.mkdir()
+                command = implementation.server(town.address(port), cluster, data, town, role)
+                servers.servers.append(Supervised(list(map(str, command)), log))
+            for port in ports:
+                wait_until_listening(port)
+            implementation.configure(cluster, town)
+            yield cluster, servers
+        finally:
+            servers.stop()
             log.close()
 
 

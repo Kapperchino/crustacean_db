@@ -178,14 +178,27 @@ impl Ledger {
 
 impl<S: Source, H: Host> Reading<S, H> {
     fn view(&self) -> Result<View, Fault> {
+        self.view_at(&Bytes::new())
+    }
+
+    fn view_at(&self, key: &Bytes) -> Result<View, Fault> {
         let known = self.ledger.known.borrow();
-        let start = Bytes::new();
         match self.outlook {
             Outlook::Merged { sight, .. } => {
-                View::new(&known, &self.ledger.written.borrow(), sight, &start)
+                View::new(&known, &self.ledger.written.borrow(), sight, key)
             }
-            Outlook::Database => View::new(&known, &Written::default(), Sight::Unguarded, &start),
+            Outlook::Database => View::new(&known, &Written::default(), Sight::Unguarded, key),
         }
+    }
+
+    fn is_serializable(&self) -> bool {
+        matches!(
+            self.outlook,
+            Outlook::Merged {
+                isolation: Isolation::Serializable,
+                ..
+            }
+        )
     }
 
     fn reader(&self) -> Reader<'_, S, H> {
@@ -210,7 +223,7 @@ impl<S: Source, H: Host> Reading<S, H> {
             } => {
                 let mut conflicts = self.ledger.conflicts.borrow_mut();
                 conflicts
-                    .read_range(&range()?, view.written(), Tolerance::AnyWrites)
+                    .read_range(&range()?, view.written_mut(), Tolerance::AnyWrites)
                     .map(|size| self.ledger.grow(size))
             }
             _ => Ok(()),
@@ -218,18 +231,12 @@ impl<S: Source, H: Host> Reading<S, H> {
     }
 
     pub async fn value(self, key: Bytes) -> Result<Option<Bytes>, Fault> {
-        let reader = self.reader();
-        let mut view = self.view()?;
-        reader.view_at(&mut view, &key)?;
-        let value = reader.value(&key, &view).await?;
-        if let Outlook::Merged {
-            isolation: Isolation::Serializable,
-            ..
-        } = self.outlook
-        {
+        let view = self.view_at(&key)?;
+        let reads_database = view.written().reads_database();
+        let value = self.reader().value(&key, view).await?;
+        if self.is_serializable() && reads_database {
             let mut conflicts = self.ledger.conflicts.borrow_mut();
-            let size = conflicts.read_key(&key, view.written(), Tolerance::AnyWrites)?;
-            self.ledger.grow(size);
+            self.ledger.grow(conflicts.note_key(&key));
         }
         Ok(value)
     }

@@ -10,6 +10,7 @@ use crustacean_native_files::disk::Disk;
 use crustacean_native_network::{cluster::Cluster, rules::USUAL, station::Native};
 use crustacean_reactor::reactor::{Pace, Reactor};
 use crustacean_runtime::event::Severity;
+use crustacean_tls::settings::Settings as Security;
 use crustacean_transport::station::Role;
 
 const USAGE: &str = "crustacean-coordinator <cluster file> <address> <folder>";
@@ -59,7 +60,13 @@ impl Order {
             secondary: None,
         };
         let coordinator = Coordinator {
-            network: Native::open(reactor.clone(), Role::Server, own, USUAL),
+            network: Native::open(
+                reactor.clone(),
+                Role::Server,
+                own,
+                USUAL,
+                Security::default(),
+            ),
             disk: Disk::new(reactor.clone()).unwrap(),
             folder,
             cluster,

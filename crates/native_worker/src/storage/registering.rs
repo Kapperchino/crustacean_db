@@ -14,7 +14,7 @@ use crustacean_native_database::{
     listing::{listing, server_attribute},
     transaction::NativeTransaction,
 };
-use crustacean_native_network::service::{Place, Remote};
+use crustacean_native_network::service::Remote;
 use crustacean_runtime::{
     event::{Event, Severity},
     fault::Fault,
@@ -195,7 +195,8 @@ impl Registrar for Registering {
                     futures::future::pending::<()>().await;
                 }
                 let chosen = host.between(0..proxies.len() as i64) as usize;
-                let place = Place::from(&proxies[chosen].commit).adjusted(REJOIN);
+                let place = network.station().place(&proxies[chosen].commit);
+                let place = place.adjusted(REJOIN);
                 let remote: Remote<StorageServerRejoinInfoRequest> = Remote::at(&network, place);
                 let asked = remote.ask(|reply| StorageServerRejoinInfoRequest {
                     id,

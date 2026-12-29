@@ -18,7 +18,7 @@ use crustacean_native_database::{
     listing::server,
     message::{NO_COMMITS, NO_SPAN, NOBODY},
 };
-use crustacean_native_network::service::{Place, Remote};
+use crustacean_native_network::service::Remote;
 use crustacean_runtime::{fault::Fault, host::Host, priority::Priority};
 use crustacean_wire::{
     address::RequestStream,
@@ -107,7 +107,7 @@ impl Duel {
         Q::Reply: Clone + 'static,
     {
         let network = self.database.network();
-        let places = [0, 1].map(|server| Place::from(&door(&self.servers[server])));
+        let places = [0, 1].map(|server| network.station().place(&door(&self.servers[server])));
         let [first, second] = places.map(|place| Remote::<Q>::at(network, place));
         let (first, second) = join(first.ask(&draft), second.ask(&draft)).await;
         [first, second].map(|told| told.map_err(|fault: Fault| fault.code))

@@ -8,10 +8,7 @@ use std::{
     time::Instant,
 };
 
-use crustacean_core::{
-    address::{Address, Contact, Ip, Origin},
-    error::ErrorCode,
-};
+use crustacean_core::{address::NOWHERE, error::ErrorCode};
 use crustacean_native_network::{
     rules::USUAL,
     station::{Native, NativeNetwork},
@@ -119,18 +116,6 @@ fn is_unused() -> bool {
     matches!(*lock(&LINE), Line::Waiting(_))
 }
 
-fn nowhere() -> Contact {
-    Contact {
-        primary: Address {
-            flags: 0,
-            ip: Ip::Four(0),
-            port: 0,
-            origin: Origin::Literal,
-        },
-        secondary: None,
-    }
-}
-
 fn spent() -> f64 {
     let mut time = libc::timespec {
         tv_sec: 0,
@@ -156,7 +141,8 @@ fn serve() -> Result<(), ErrorCode> {
     let diary = Diary::default();
     let reactor =
         Reactor::new(Pace::default(), diary.clone()).map_err(|_| ErrorCode::INTERNAL_ERROR)?;
-    let network = Native::open(reactor.clone(), Role::Client, nowhere(), USUAL);
+    let security = options::security();
+    let network = Native::open(reactor.clone(), Role::Client, NOWHERE, USUAL, security);
     ROLE.set(ThreadRole::Network);
     STAGE.set(Some(Stage {
         reactor: reactor.clone(),

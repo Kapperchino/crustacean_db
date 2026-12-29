@@ -21,7 +21,7 @@ use crate::{
         tenancy, tenant_groups, tenants, throttles, transactions, versions,
         workers::{self, Deed, Roster},
     },
-    desk::{Availability, Desk, Verdict},
+    desk::{Desk, Verdict},
     manual::{Manual, Standing},
     number,
     session::{Extent, Session, interruptible},
@@ -89,13 +89,6 @@ fn spelled(words: &[Bytes]) -> String {
 fn unknown(command: &[u8]) -> String {
     format!(
         "ERROR: Unknown command `{}'. Try `help'?\n",
-        visible(command)
-    )
-}
-
-fn missing(command: &[u8]) -> String {
-    format!(
-        "ERROR: The command `{}' is not available in this fdbcli\n",
         visible(command)
     )
 }
@@ -301,16 +294,12 @@ impl<D: Desk> Shell<D> {
                 if company == Company::AmongOthers {
                     self.desk.tell(&format!(">>>{}\n", spelled(words)));
                 }
-                match (self.manual.standing(first), self.desk.availability(first)) {
-                    (Standing::Unknown, _) => {
+                match self.manual.standing(first) {
+                    Standing::Unknown => {
                         self.desk.warn(&unknown(first));
                         Ok(Verdict::Failed)
                     }
-                    (_, Availability::Missing) => {
-                        self.desk.warn(&missing(first));
-                        Ok(Verdict::Failed)
-                    }
-                    (_, Availability::Available) => match self.command(words).await? {
+                    _ => match self.command(words).await? {
                         Verdict::Misused => Ok(self.misuse(first)),
                         verdict => Ok(verdict),
                     },

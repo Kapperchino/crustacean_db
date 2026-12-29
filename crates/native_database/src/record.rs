@@ -1,13 +1,13 @@
 use std::{
-    cell::{Cell, RefCell},
+    cell::RefCell,
     fs::{self, File},
     io::{self, Write},
     path::{Path, PathBuf},
 };
 
-use crustacean_core::{address::Address, error::ErrorCode};
+use crustacean_core::error::ErrorCode;
 use crustacean_native_client::connection::Connection;
-use crustacean_native_network::cluster::Cluster;
+use crustacean_native_network::cluster::{Cluster, Coordinator};
 use crustacean_runtime::fault::Fault;
 
 const HEADING: &str =
@@ -32,23 +32,18 @@ pub enum Copy {
 pub struct Record {
     origin: Origin,
     cluster: RefCell<Cluster>,
-    consulted: Cell<Option<Address>>,
+    consulted: RefCell<Option<Coordinator>>,
 }
 
 pub fn parsed(text: &[u8]) -> Result<Cluster, Fault> {
     let connection = Connection::try_from(text).map_err(Fault::genuine)?;
-    let address = |text: &bytes::Bytes| {
+    let coordinator = |text: &bytes::Bytes| {
         let text = String::from_utf8_lossy(text);
-        text.parse::<Address>().map_err(|_| INVALID)
+        text.parse().map_err(|_| INVALID)
     };
-    Ok(Cluster {
-        key: String::from_utf8_lossy(&connection.key.text).into_owned(),
-        coordinators: connection
-            .coordinators
-            .iter()
-            .map(address)
-            .collect::<Result<_, _>>()?,
-    })
+    let coordinators = connection.coordinators.iter().map(coordinator);
+    let key = String::from_utf8_lossy(&connection.key.text).into_owned();
+    Cluster::new(key, coordinators.collect::<Result<_, _>>()?).ok_or(INVALID)
 }
 
 fn read(path: &Path) -> Result<Cluster, Fault> {
@@ -69,7 +64,7 @@ impl From<Cluster> for Record {
         Self {
             origin: Origin::Memory,
             cluster: RefCell::new(cluster),
-            consulted: Cell::default(),
+            consulted: RefCell::default(),
         }
     }
 }
@@ -78,7 +73,7 @@ impl Record {
     pub fn open(path: PathBuf) -> Result<Self, Fault> {
         Ok(Self {
             cluster: RefCell::new(read(&path)?),
-            consulted: Cell::default(),
+            consulted: RefCell::default(),
             origin: Origin::File(path),
         })
     }
@@ -87,12 +82,12 @@ impl Record {
         &self.origin
     }
 
-    pub fn consult(&self, coordinator: Address) {
-        self.consulted.set(Some(coordinator));
+    pub fn consult(&self, coordinator: Coordinator) {
+        self.consulted.replace(Some(coordinator));
     }
 
-    pub fn consulted(&self) -> Option<Address> {
-        self.consulted.get()
+    pub fn consulted(&self) -> Option<Coordinator> {
+        self.consulted.borrow().clone()
     }
 
     pub fn cluster(&self) -> Cluster {

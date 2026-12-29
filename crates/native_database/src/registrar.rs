@@ -4,11 +4,10 @@ use std::{
 };
 
 use bytes::Bytes;
-use crustacean_core::address::Address;
 use crustacean_native_client::monitoring::{Registrant, Reply, Staleness, register};
 use crustacean_native_network::{
-    cluster::{Cluster, well_known},
-    service::Interface,
+    cluster::{Cluster, Coordinator},
+    seat::Seat,
     station::{Native, NativeNetwork},
 };
 use crustacean_runtime::{
@@ -38,7 +37,7 @@ struct Desk {
     record: Rc<Record>,
     directory: Directory,
     cluster: Cluster,
-    order: Vec<Address>,
+    order: Vec<Coordinator>,
     coordinator: Cell<usize>,
     stored: RefCell<Option<Cluster>>,
     issues: RefCell<Vec<Bytes>>,
@@ -49,12 +48,12 @@ struct Desk {
 #[derive(Clone)]
 struct Registration(Rc<Desk>);
 
-fn shuffled(host: &impl Host, mut addresses: Vec<Address>) -> Vec<Address> {
-    (1..addresses.len()).for_each(|place| {
+fn shuffled(host: &impl Host, mut coordinators: Vec<Coordinator>) -> Vec<Coordinator> {
+    (1..coordinators.len()).for_each(|place| {
         let other = host.between(0..place as i64 + 1) as usize;
-        addresses.swap(place, other);
+        coordinators.swap(place, other);
     });
-    addresses
+    coordinators
 }
 
 impl Registration {
@@ -87,7 +86,7 @@ impl Registrant for Registration {
 
     fn prepare(&self, coordinator: usize) {
         self.0.coordinator.set(coordinator);
-        self.0.record.consult(self.0.order[coordinator]);
+        self.0.record.consult(self.0.order[coordinator].clone());
         self.0.stored.take();
         self.0.issues.take();
     }
@@ -105,9 +104,7 @@ impl Registrant for Registration {
 
     fn stored_coordinators(&self) -> usize {
         let stored = self.0.stored.borrow();
-        stored
-            .as_ref()
-            .map_or(0, |cluster| cluster.coordinators.len())
+        stored.as_ref().map_or(0, Cluster::len)
     }
 
     fn adopt_file(&self) -> Operation<()> {
@@ -132,20 +129,20 @@ impl Registrant for Registration {
         let desk = self.0.clone();
         let known = desk.directory.get().map(|info| info.id);
         async move {
-            let place = well_known(desk.order[desk.coordinator.get()], OPEN_DATABASE);
-            let coordinator = Interface::at(&desk.network, place);
+            let coordinator = &desk.order[desk.coordinator.get()];
+            let coordinator = Seat::at(&desk.network, coordinator, OPEN_DATABASE);
             let request = |reply| OpenDatabaseRequest {
                 issues: desk.issues.borrow().clone(),
                 supported_versions: Vec::new(),
                 trace_log_group: Bytes::new(),
                 known_client_info: known.unwrap_or_default(),
                 cluster_key: desk.cluster.key.clone().into(),
-                coordinators: desk.cluster.network_addresses(),
+                coordinators: desk.cluster.wire_addresses(),
                 reply,
-                hostnames: Vec::new(),
+                hostnames: desk.cluster.wire_names(),
                 internal: Flag::Off,
             };
-            let answer = coordinator.attempt(0, request).await;
+            let answer = coordinator.attempt(request).await;
             desk.reply.replace(Some(answer));
             Ok(())
         }
@@ -157,7 +154,7 @@ impl Registrant for Registration {
         match reply.as_ref() {
             None => Ok(Reply::Failed),
             Some(Err(fault)) => {
-                let coordinator = self.0.order[self.0.coordinator.get()];
+                let coordinator = &self.0.order[self.0.coordinator.get()];
                 self.report(
                     Event::info(c"MonitorProxiesConnectFailed")
                         .unnamed()
@@ -215,7 +212,7 @@ pub async fn follow(
             network: network.clone(),
             record: record.clone(),
             directory: directory.clone(),
-            order: shuffled(network.station(), cluster.coordinators.clone()),
+            order: shuffled(network.station(), cluster.coordinators()),
             cluster: cluster.clone(),
             coordinator: Cell::default(),
             stored: RefCell::default(),

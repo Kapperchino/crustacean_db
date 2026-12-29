@@ -106,7 +106,7 @@ impl Program {
         match self {
             Self::Native => match class {
                 "coordinator" => &[],
-                "master" => &["--elsewhere", "data_distributor,consistency_scan"],
+                "master" => &["--elsewhere", "data_distributor"],
                 "log" => &["--elsewhere", "unset", "--unproven-log", "redwood"],
                 "storage" => &[
                     "--elsewhere",

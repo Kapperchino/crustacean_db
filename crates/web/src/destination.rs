@@ -1,5 +1,7 @@
 use std::{fmt, net::Ipv6Addr};
 
+use crustacean_core::hostname::Hostname;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(i32)]
 pub enum Security {
@@ -20,23 +22,11 @@ impl fmt::Display for Destination {
 }
 
 pub fn is_reachable(text: &str) -> bool {
-    is_hostname(text) || is_address(text)
+    text.parse::<Hostname>().is_ok() || is_address(text)
 }
 
 fn is_number(text: &str) -> bool {
     !text.is_empty() && text.bytes().all(|digit| digit.is_ascii_digit())
-}
-
-fn is_hostname(text: &str) -> bool {
-    let text = text.strip_suffix(":tls").unwrap_or(text);
-    text.split_once(':').is_some_and(|(host, port)| {
-        let is_letter = |letter: u8| letter.is_ascii_alphanumeric() || b"_-.".contains(&letter);
-        let is_name = host.bytes().all(is_letter) && !host.starts_with('.') && !host.contains("..");
-        let digits = host.bytes().filter(u8::is_ascii_digit).count();
-        let dots = host.bytes().filter(|letter| *letter == b'.').count();
-        let is_numeric = digits >= 4 && digits + dots == host.len();
-        !host.is_empty() && is_name && !is_numeric && is_number(port)
-    })
 }
 
 fn is_address(text: &str) -> bool {

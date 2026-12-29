@@ -84,7 +84,7 @@ fn no_versions() -> VersionVector {
 }
 
 fn reply<T>() -> ReplyPromise<T> {
-    ReplyPromise::to(Uid::random_reply())
+    ReplyPromise::to(Uid::random().as_reply())
 }
 
 fn set(key: &'static str, value: &'static str) -> MutationRecord {
@@ -396,7 +396,7 @@ async fn a_changed_tenant_mode_reaches_waiting_clients() {
 async fn an_unknown_endpoint_is_reported() {
     let server = Server::start().await;
     let mut client = server.connect().await;
-    let stale = Uid::random_stream();
+    let stale = Uid::random().as_stream();
     client.send(stale, &PingRequest { reply: reply() }).await;
     let answer = client.receive().await;
     assert_eq!(answer.token, ENDPOINT_NOT_FOUND);

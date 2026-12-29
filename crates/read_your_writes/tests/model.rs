@@ -268,7 +268,7 @@ fn compare_reads(subject: Subject) {
                     let key = dice.key();
                     let mut view = view.clone();
                     reader.view_at(&mut view, &key).unwrap();
-                    let value = block_on(reader.value(&key, &view)).unwrap();
+                    let value = block_on(reader.value(&key, view.clone())).unwrap();
                     assert_eq!(value.as_ref(), merged.get(&key), "{story} {key:?}");
                 }
                 1 => {

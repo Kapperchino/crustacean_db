@@ -23,10 +23,12 @@ pub struct Layout {
     offsets: [u16; Self::MAX_SLOTS],
     size: usize,
     align: usize,
+    encoded: [u8; Self::MAX_ENCODED],
 }
 
 impl Layout {
     const MAX_SLOTS: usize = 40;
+    const MAX_ENCODED: usize = 2 * (Self::MAX_SLOTS + 2);
 
     pub const fn of(members: &[&[Shape]]) -> Self {
         let mut shapes = [Shape::NOTHING; Self::MAX_SLOTS];
@@ -57,11 +59,23 @@ impl Layout {
             }
             size /= 2;
         }
+        let mut encoded = [0; Self::MAX_ENCODED];
+        let mut entry = 0;
+        while entry < slots + 2 {
+            let number = match entry {
+                0 => 2 * (slots as u16 + 2),
+                1 => end as u16,
+                entry => offsets[entry - 2],
+            };
+            [encoded[2 * entry], encoded[2 * entry + 1]] = number.to_le_bytes();
+            entry += 1;
+        }
         Self {
             slots,
             offsets,
             size: end,
             align,
+            encoded,
         }
     }
 
@@ -77,12 +91,8 @@ impl Layout {
         usize::from(self.offsets[..self.slots][slot])
     }
 
-    pub fn encoded(&self) -> Vec<u8> {
-        [2 * (self.slots as u16 + 2), self.size as u16]
-            .iter()
-            .chain(&self.offsets[..self.slots])
-            .flat_map(|entry| entry.to_le_bytes())
-            .collect()
+    pub fn encoded(&self) -> &[u8] {
+        &self.encoded[..2 * (self.slots + 2)]
     }
 }
 

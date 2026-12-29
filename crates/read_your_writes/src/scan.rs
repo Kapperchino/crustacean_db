@@ -167,20 +167,18 @@ impl<S: Source, H: Host> Reader<'_, S, H> {
         range.map_or(Ok(()), |range| self.known.borrow_mut().learn(&range, rows))
     }
 
-    pub async fn value(&self, key: &Bytes, view: &View) -> Result<Option<Bytes>, Fault> {
+    pub async fn value(&self, key: &Bytes, view: View) -> Result<Option<Bytes>, Fault> {
         match view.kind()? {
             Kind::Empty | Kind::Value => view.value(),
             Kind::Unknown => {
-                let depends = view.depends();
+                let foresight = view.depends().then(|| view.clone().without_snapshot());
+                drop(view);
                 let found = self.source.value(key).await?;
-                self.known.borrow_mut().learn_value(key, found.clone())?;
-                match depends {
-                    false => Ok(found),
-                    true => {
-                        let mut view = view.clone();
-                        self.view_at(&mut view, key)?;
-                        view.value()
-                    }
+                let mut known = self.known.borrow_mut();
+                known.learn_value(key, found.clone())?;
+                match foresight {
+                    None => Ok(found),
+                    Some(foresight) => foresight.at(&known, key)?.value(),
                 }
             }
         }

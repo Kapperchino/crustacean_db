@@ -86,11 +86,11 @@ impl Cluster {
     pub fn new() -> Self {
         Self {
             id: Uid::random(),
-            grv_proxy: Uid::random_stream(),
-            commit_proxy: Uid::random_stream(),
-            storage: Uid::random_stream(),
-            controller: Uid::random_stream(),
-            worker: Uid::random_stream(),
+            grv_proxy: Uid::random().as_stream(),
+            commit_proxy: Uid::random().as_stream(),
+            storage: Uid::random().as_stream(),
+            controller: Uid::random().as_stream(),
+            worker: Uid::random().as_stream(),
         }
     }
 

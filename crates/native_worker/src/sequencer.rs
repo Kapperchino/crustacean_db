@@ -52,6 +52,7 @@ use crate::{
     employment::{Post, refresh},
     household::Household,
     insistence::{insist, unless_gone},
+    traces::trace,
     tuning::Tuning,
     voice::Voice,
 };
@@ -176,8 +177,8 @@ impl RemoteResolver {
     fn new(network: &NativeNetwork, interface: &ResolverInterface) -> Self {
         Self {
             network: network.clone(),
-            load: Place::from(&interface.metrics),
-            split: Place::from(&interface.split),
+            load: network.station().place(&interface.metrics),
+            split: network.station().place(&interface.split),
         }
     }
 }
@@ -241,9 +242,16 @@ impl Desks {
             },
             answer: Reply(asked.caller),
         });
-        let snapshots = arrivals(self.snapshots, |asked| Call {
-            question: (),
-            answer: Reply(asked.caller),
+        let host = network.station().clone();
+        let snapshots = arrivals(self.snapshots, move |asked| {
+            asked.request.debug_id.into_iter().for_each(|id| {
+                let location = "MasterServer.serveLiveCommittedVersion.GetRawCommittedVersion";
+                trace(&host, c"TransactionDebug", id, location);
+            });
+            Call {
+                question: (),
+                answer: Reply(asked.caller),
+            }
         });
         let reports = arrivals(self.reports, report);
         let known = network.clone();

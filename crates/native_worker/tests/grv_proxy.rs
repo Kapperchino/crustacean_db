@@ -4,13 +4,14 @@ mod town;
 use std::{collections::BTreeSet, thread, time::Duration};
 
 use bench::{Bench, place, two_workers, visit};
-use crustacean_core::{error::ErrorCode, version::Version};
+use crustacean_core::{error::ErrorCode, key::KeyRange, version::Version};
 use crustacean_native_network::service::Remote;
 use crustacean_runtime::{fault::Fault, host::Host, priority::Priority};
 use crustacean_wire::{
     domain::Flag,
     interface::{
         common::SpanContext,
+        distributor::DistributorMetricsRequest,
         proxy::{
             GetReadVersionReply, GetReadVersionRequest, GlobalConfigReply, GlobalConfigRequest,
             GrvProxyInterface, HealthMetricsRequest, TagCount,
@@ -25,6 +26,7 @@ use futures::future::{Either, join_all, select};
 use serde_json::Value;
 use town::{Program, Town, eventually};
 
+const MIDDLE_PATIENCE: f64 = 60.0;
 const PROGRAMS: [Program; 2] = [Program::Original, Program::Native];
 const FAR_RECOVERY: u64 = 1_000_000;
 const RISKY: u32 = 1;
@@ -67,6 +69,33 @@ async fn ask(
     asked.await
 }
 
+async fn measured_middle(bench: &Bench) -> Option<i64> {
+    let distributor = bench.information.distributor.as_ref()?;
+    let remote: Remote<DistributorMetricsRequest> =
+        Remote::at(&bench.network, place(&distributor.get_metrics));
+    let asked = remote.ask(|reply| DistributorMetricsRequest {
+        range: KeyRange::until_key(b"\xff"[..].into()),
+        limit: 1_000_000,
+        reply,
+        only_middle: Flag::On,
+    });
+    asked.await.ok()?.middle_shard_size
+}
+
+async fn await_the_middle_shard(bench: &Bench, proxy: &GrvProxyInterface) {
+    let host = bench.network.station();
+    let deadline = host.now() + MIDDLE_PATIENCE;
+    let is_known = async || {
+        let told = ask(bench, proxy, NORMAL, None).await.ok();
+        let told = told.map(|reply| reply.mid_shard_size);
+        told.is_some() && told == measured_middle(bench).await
+    };
+    while !is_known().await {
+        assert!(host.now() < deadline, "the proxy learns the middle shard");
+        host.pause(0.5, Priority::DEFAULT_DELAY).await.unwrap();
+    }
+}
+
 fn sells(town: &Town, member: usize) -> Option<()> {
     let status = town.status();
     let is_recovered = status.pointer("/cluster/recovery_state/name")? == "fully_recovered";
@@ -87,7 +116,6 @@ struct Form {
     locked: Option<Flag>,
     metadata_version: Option<bytes::Bytes>,
     throttles: Vec<(bytes::Bytes, String)>,
-    middle_shard: i64,
     throttled: [Option<Flag>; 2],
     is_from_the_proxy: bool,
     has_a_vector: bool,
@@ -107,6 +135,7 @@ fn a_listed_proxy_answers_every_kind_of_request_alike() {
         thread::sleep(Duration::from_secs(12));
         visit(&town, &[member], async |bench| {
             let proxy = bench.information.client.grv_proxies[0].clone();
+            await_the_middle_shard(&bench, &proxy).await;
             let mut forms = Vec::new();
             for tag in [None, Some("hot"), Some("cold")] {
                 for flags in [
@@ -143,7 +172,6 @@ fn a_listed_proxy_answers_every_kind_of_request_alike() {
                         locked: reply.map(|reply| reply.locked),
                         metadata_version: reply.and_then(|reply| reply.metadata_version.clone()),
                         throttles: throttles.unwrap_or_default(),
-                        middle_shard: reply.map_or(0, |reply| reply.mid_shard_size),
                         throttled: [
                             reply.map(|reply| reply.default_throttled),
                             reply.map(|reply| reply.batch_throttled),

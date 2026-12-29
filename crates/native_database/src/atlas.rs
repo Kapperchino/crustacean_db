@@ -11,10 +11,7 @@ use crustacean_native_client::{
     chart::{Chart, Direction, Located, Order, Side},
     patience::{Absences, Health, Verdict},
 };
-use crustacean_native_network::{
-    service::{Interface, Place},
-    station::NativeNetwork,
-};
+use crustacean_native_network::{service::Interface, station::NativeNetwork};
 use crustacean_runtime::host::Host;
 use crustacean_wire::{interface::storage::StorageServerInterface, uid::Uid};
 
@@ -35,6 +32,9 @@ pub mod channel {
     pub const HOT_RANGES: u32 = 11;
     pub const SPLIT_RANGE: u32 = 12;
     pub const MAPPED_RANGE: u32 = 14;
+    pub const FEED_STREAM: u32 = 15;
+    pub const FEED_POP: u32 = 17;
+    pub const FEED_VERSION: u32 = 18;
 }
 
 #[derive(Clone)]
@@ -97,7 +97,7 @@ impl Atlas {
     }
 
     fn interface(&self, server: &StorageServerInterface) -> Rc<Interface> {
-        let place = Place::from(&server.get_value);
+        let place = self.network.station().place(&server.get_value);
         let mut servers = self.servers.borrow_mut();
         let known = servers.get(&server.id).and_then(Weak::upgrade);
         known

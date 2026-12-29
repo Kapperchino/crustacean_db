@@ -7,49 +7,78 @@ use town::{Program, Town, eventually};
 const PROGRAMS: [Program; 2] = [Program::Original, Program::Native];
 
 struct Layout {
+    programs: &'static [Program],
     others: &'static [&'static str],
     own: &'static str,
     given: &'static [&'static str],
 }
 
-const SAFE: [Layout; 5] = [
+const NATIVE: [Program; 1] = [Program::Native];
+
+const SAFE: [Layout; 8] = [
     Layout {
-        others: &["unset", "data_distributor", "consistency_scan"],
+        programs: &PROGRAMS,
+        others: &["unset", "data_distributor"],
         own: "master",
-        given: &["MasterServer", "Ratekeeper", "Worker"],
+        given: &["ConsistencyScan", "MasterServer", "Ratekeeper", "Worker"],
     },
     Layout {
+        programs: &PROGRAMS,
+        others: &["storage", "log", "stateless"],
+        own: "consistency_scan",
+        given: &["ConsistencyScan", "Worker"],
+    },
+    Layout {
+        programs: &PROGRAMS,
         others: &["storage", "log", "stateless"],
         own: "resolution",
         given: &["Resolver", "Worker"],
     },
     Layout {
+        programs: &NATIVE,
+        others: &["storage", "log", "stateless"],
+        own: "commit_proxy",
+        given: &["CommitProxyServer", "Worker"],
+    },
+    Layout {
+        programs: &PROGRAMS,
+        others: &["storage", "log", "stateless", "cluster_controller"],
+        own: "commit_proxy",
+        given: &["CommitProxyServer", "Worker"],
+    },
+    Layout {
+        programs: &PROGRAMS,
         others: &["storage", "log", "stateless"],
         own: "grv_proxy",
         given: &["GrvProxyServer", "Worker"],
     },
     Layout {
+        programs: &PROGRAMS,
         others: &["storage", "log", "stateless"],
         own: "ratekeeper",
         given: &["Ratekeeper", "Worker"],
     },
     Layout {
+        programs: &PROGRAMS,
         others: &["unset"],
         own: "resolution",
         given: &["Resolver", "Worker"],
     },
 ];
 
-const UNSAFE: [(&[&str], &str); 5] = [
+const UNSAFE: [(&[&str], &str); 6] = [
     (&["unset"], "master"),
     (&["unset", "stateless", "stateless"], "master"),
-    (&["storage", "log"], "resolution"),
+    (&["storage", "log"], "commit_proxy"),
     (&["storage", "log"], "grv_proxy"),
     (&["storage", "log"], "ratekeeper"),
+    (&["storage", "log"], "consistency_scan"),
 ];
 
-const HARMLESS: [&str; 6] = [
+const HARMLESS: [&str; 8] = [
     "ClusterController",
+    "CommitProxyServer",
+    "ConsistencyScan",
     "GrvProxyServer",
     "MasterServer",
     "Ratekeeper",
@@ -78,7 +107,9 @@ fn try_out(others: &[&'static str], program: Program, own: &'static str) -> BTre
 fn with_the_promised_company_only_playable_roles_are_given() {
     PROGRAMS.iter().for_each(|program| {
         thread::scope(|scope| {
-            SAFE.iter().for_each(|layout| {
+            let layouts = SAFE.iter();
+            let layouts = layouts.filter(|layout| layout.programs.contains(program));
+            layouts.for_each(|layout| {
                 scope.spawn(|| {
                     let given = try_out(layout.others, *program, layout.own);
                     let expected = layout.given.iter().map(|role| role.to_string());

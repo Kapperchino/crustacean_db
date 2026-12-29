@@ -10,13 +10,14 @@ use crustacean_core::{
     address::{Address, Contact},
     error::ErrorCode,
 };
-use crustacean_reactor::reactor::Reactor;
+use crustacean_reactor::{offload::Offload, reactor::Reactor};
 use crustacean_runtime::{
     event::Event,
     fault::Fault,
     host::{Host, Hosted, Operation},
     priority::Priority,
 };
+use crustacean_tls::settings::Settings;
 use crustacean_transport::{
     directory::Stream,
     network::{Manner, Network, PING},
@@ -26,6 +27,7 @@ use crustacean_transport::{
     },
 };
 use crustacean_wire::{
+    address::RequestStream,
     greeting::ProtocolVersion,
     interface::common::{PingRequest, Void},
     uid::Uid,
@@ -34,9 +36,11 @@ use futures::{FutureExt, TryFutureExt, future::pending};
 
 use crate::{
     block::NativeBlock,
-    link::{TcpEntrance, TcpLink, Volume},
+    link::{Exchange, TcpEntrance, TcpLink, Volume},
     peer::{NativePeer, message},
+    security::Security,
     service::{Complaint, ComplaintDesk, Mail, PingDesk, Place, Receiver, Slot},
+    socket::wire::contact,
 };
 
 const FAILURE: i32 = 1;
@@ -53,7 +57,7 @@ pub enum Condition {
 }
 
 struct State {
-    reactor: Reactor,
+    exchange: Exchange,
     role: Role,
     rules: Rules,
     contact: Cell<Contact>,
@@ -63,7 +67,7 @@ struct State {
     peers: RefCell<BTreeMap<Address, NativePeer>>,
     network: RefCell<Option<Network<Native>>>,
     tallies: RefCell<BTreeMap<Counter, i64>>,
-    received: Volume,
+    clerk: RefCell<Option<Offload>>,
 }
 
 #[derive(Clone)]
@@ -72,10 +76,20 @@ pub struct Native(Rc<State>);
 pub type NativeNetwork = Network<Native>;
 
 impl Native {
-    pub fn open(reactor: Reactor, role: Role, own: Contact, rules: Rules) -> NativeNetwork {
+    pub fn open(
+        reactor: Reactor,
+        role: Role,
+        own: Contact,
+        rules: Rules,
+        settings: Settings,
+    ) -> NativeNetwork {
         const RESERVED: usize = 30;
         let native = Self(Rc::new(State {
-            reactor,
+            exchange: Exchange {
+                security: Security::new(&reactor, settings),
+                reactor,
+                received: Volume::default(),
+            },
             role,
             rules,
             contact: Cell::new(own),
@@ -85,7 +99,7 @@ impl Native {
             peers: RefCell::default(),
             network: RefCell::default(),
             tallies: RefCell::default(),
-            received: Volume::default(),
+            clerk: RefCell::default(),
         }));
         let id = fastrand::u64(2..);
         let network = Network::open(native.clone(), rules, id, RESERVED);
@@ -134,16 +148,47 @@ impl Native {
         drop(dismissed);
     }
 
+    pub fn place(&self, RequestStream { endpoint }: &RequestStream) -> Place {
+        Place {
+            contact: contact(endpoint.addresses.clone()).facing(&self.0.contact.get()),
+            token: endpoint.token,
+        }
+    }
+
     pub fn peer(&self, address: Address) -> Option<NativePeer> {
         self.0.peers.borrow().get(&address).cloned()
     }
 
     pub fn busy_seconds(&self) -> f64 {
-        self.0.reactor.busy_seconds()
+        self.0.exchange.reactor.busy_seconds()
     }
 
     pub fn received_bytes(&self) -> i64 {
-        self.0.received.get()
+        self.0.exchange.received.get()
+    }
+
+    pub async fn dial(&self, far_end: Address) -> Result<TcpLink, Fault> {
+        TcpLink::dial(self.0.exchange.clone(), far_end).await
+    }
+
+    pub fn seal(&self, tunnel: &TcpLink, far_end: Address) -> Result<TcpLink, Fault> {
+        tunnel.towards(&self.0.exchange, far_end)
+    }
+
+    pub fn clerk(&self) -> Result<Offload, Fault> {
+        let hire = || Offload::with_threads(1, self.0.exchange.reactor.bell());
+        let mut clerk = self.0.clerk.borrow_mut();
+        let hired = clerk.take().map_or_else(hire, Ok).map_err(|_| Fault::IO)?;
+        *clerk = Some(hired.clone());
+        Ok(hired)
+    }
+
+    pub fn is_secured(&self) -> bool {
+        self.0.exchange.security.is_ready()
+    }
+
+    pub fn tls_refusals(&self) -> i64 {
+        self.0.exchange.security.refusals()
     }
 
     pub fn tally(&self, counter: Counter) -> i64 {
@@ -173,7 +218,7 @@ impl Hosted for Native {
     type Host = Reactor;
 
     fn host(&self) -> &Reactor {
-        &self.0.reactor
+        &self.0.exchange.reactor
     }
 }
 
@@ -249,11 +294,11 @@ impl Station for Native {
     fn append_history(&self, _lines: String) {}
 
     fn connect(&self, address: Address) -> Operation<TcpLink> {
-        TcpLink::dial(self.0.reactor.clone(), address, self.0.received.clone()).boxed_local()
+        TcpLink::dial(self.0.exchange.clone(), address).boxed_local()
     }
 
     fn listen(&self, address: Address) -> Result<TcpEntrance, Fault> {
-        TcpEntrance::open(&self.0.reactor, address, self.0.received.clone())
+        TcpEntrance::open(self.0.exchange.clone(), address)
             .map_err(|_| Fault::genuine(ErrorCode::ADDRESS_IN_USE))
     }
 
@@ -309,9 +354,7 @@ impl Station for Native {
 
     fn serves(&self, receiver: ReceiverId, letter: &Letter<Self>) -> Service {
         let receiver = self.receiver(receiver);
-        receiver.map_or(Service::Private, |receiver| {
-            receiver.admits(letter.trust, letter.protocol)
-        })
+        receiver.map_or(Service::Private, |receiver| receiver.admits(letter.trust))
     }
 
     fn receive(&self, receiver: ReceiverId, letter: &Letter<Self>) -> Result<(), Fault> {

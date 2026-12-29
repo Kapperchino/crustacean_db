@@ -1,0 +1,16 @@
+[package]
+name = "crustacean-tls"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+bytes.workspace = true
+crustacean-core.workspace = true
+pkcs8 = { version = "0.10", features = ["encryption", "pem"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-pki-types = "1"
+rustls-webpki = { version = "0.103", default-features = false, features = ["ring", "std"] }
+
+[dev-dependencies]
+base64.workspace = true
+ring = "0.17"

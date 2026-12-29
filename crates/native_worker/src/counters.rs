@@ -42,6 +42,11 @@ impl Counter {
         }
     }
 
+    pub fn total(&self) -> i64 {
+        let course = self.course.get();
+        course.total + course.recent
+    }
+
     pub fn start_over(&self, now: f64) {
         let course = self.course.get();
         let changed_at = match course.changed_at == 0.0 {
@@ -74,11 +79,6 @@ impl Counter {
             true => -1.0,
             false => course.squares / stretch * course.recent as f64 / stretch - 1.0,
         }
-    }
-
-    pub fn total(&self) -> i64 {
-        let course = self.course.get();
-        course.total + course.recent
     }
 
     pub fn described(&self, now: f64) -> String {

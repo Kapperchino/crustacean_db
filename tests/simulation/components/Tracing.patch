@@ -10,7 +10,7 @@
  #include "flow/actorcompiler.h" // has to be last include
  
  #ifdef NO_INTELLISENSE
-@@ -132,7 +135,52 @@
+@@ -132,7 +135,54 @@
  }
  */
  
@@ -40,7 +40,9 @@
 +			                         { events.data(), events.size() },
 +			                         { attributes.data(), attributes.size() } };
 +		crustacean_span_pack(&packed, { &buf, [](void* buf, CrustaceanKey packet) {
-+			                               static_cast<MsgpackBuffer*>(buf)->write_bytes(packet.first, packet.count);
++			                               std::for_each(packet.first, packet.first + packet.count, [&](uint8_t byte) {
++			                                   static_cast<MsgpackBuffer*>(buf)->write_byte(byte);
++			                               });
 +		                               } });
 +	}
 +
@@ -63,7 +65,7 @@
  	// Serializes span fields as an array into the supplied TraceRequest
  	// buffer.
  	void serialize_span(const Span& span, MsgpackBuffer& buf) {
-@@ -221,6 +269,7 @@
+@@ -221,6 +271,7 @@
  		}
  	}
  };

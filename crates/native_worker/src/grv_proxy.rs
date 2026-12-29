@@ -268,7 +268,10 @@ impl NativeGrvProxy {
                 known.map_or(0, |news| news.0.recovery_count) as i64,
             );
         self.voice.report(started);
-        let master = Place::from(&self.terms.master.get_live_committed_version());
+        let master = self
+            .household
+            .host()
+            .place(&self.terms.master.get_live_committed_version());
         let booth = Rc::new(Booth::new(&self.household, self.voice.clone(), master));
         let _shift = Shift(booth.clone());
         let counterpart = Counterpart(booth.clone());
@@ -397,7 +400,12 @@ impl Survey {
         let distributor = news.0.distributor.as_ref()?;
         Some(Distribution {
             id: distributor.id,
-            metrics: Place::from(&distributor.get_metrics),
+            metrics: self
+                .booth
+                .household
+                .network
+                .station()
+                .place(&distributor.get_metrics),
         })
     }
 

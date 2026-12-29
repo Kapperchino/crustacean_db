@@ -47,7 +47,7 @@ use crate::{
     doors::Doors,
     employment::{Post, await_failure, refresh},
     household::Household,
-    resolving::{BatchCall, Loyal, Tally},
+    resolving::{BatchCall, Loyal, Stopwatches, Tally},
     tuning::Tuning,
     voice::Voice,
 };
@@ -198,6 +198,7 @@ impl NativeResolver {
         let tally = Tally {
             host: host.clone(),
             counters: Rc::new(Counters::named(&COUNTERS)),
+            stopwatches: Stopwatches::new(&household.histograms),
         };
         let id = Uid::random();
         Self {

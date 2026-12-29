@@ -409,13 +409,13 @@ impl HealthMetricsReply {
 }
 
 requests! {
-    GetReadVersionRequest -> GetReadVersionReply,
-    KeyLocationsRequest -> KeyLocationsReply,
-    CommitTransactionRequest -> CommitId,
-    TenantIdRequest -> TenantIdReply,
+    GetReadVersionRequest -> GetReadVersionReply as Everyone,
+    KeyLocationsRequest -> KeyLocationsReply as Everyone,
+    CommitTransactionRequest -> CommitId as Everyone,
+    TenantIdRequest -> TenantIdReply as Everyone,
     HealthMetricsRequest -> HealthMetricsReply,
     ShardMetricsRequest -> ShardMetricsReply,
     ExclusionSafetyRequest -> ExclusionSafetyReply,
     SnapshotRequest -> Void,
-    GlobalConfigRequest -> GlobalConfigReply,
+    GlobalConfigRequest -> GlobalConfigReply as Everyone,
 }

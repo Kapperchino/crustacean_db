@@ -11,7 +11,6 @@ use crustacean_log::{
     rejoining::{Introduction, Life, Listing, Phase, Primacy, Rejoiner, Roll},
 };
 use crustacean_log_cursor::{cursor::Shared, message::Message};
-use crustacean_native_network::service::Place;
 use crustacean_runtime::{
     event::Event,
     fault::Fault,
@@ -215,8 +214,9 @@ impl Rejoiner for Returner {
 
     fn introduce(&self) -> Operation<()> {
         let news = news_of(&self.house);
-        let place = news.map(|news| Place::from(&news.controller.rejoin_log));
         let network = self.house.household.network.clone();
+        let station = network.station();
+        let place = news.map(|news| station.place(&news.controller.rejoin_log));
         let interface = self.era.interface.clone();
         let (house, introduced_to) = (self.house.clone(), self.introduced_to.clone());
         async move {

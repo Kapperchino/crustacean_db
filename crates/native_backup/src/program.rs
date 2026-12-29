@@ -1,4 +1,5 @@
 use std::{
+    cell::RefCell,
     env,
     io::{self, Write},
     process,
@@ -10,24 +11,28 @@ use crustacean_backup::tool::{
     front::{Errand, Front},
     manual::{Manual, Release},
     program::{Action, Program},
+    security::{Secret, credentials, secure},
+    settings::{Settings, Stop},
 };
 use crustacean_core::{
     address::{Address, Contact, Ip, Origin},
     error::ErrorCode,
 };
+use crustacean_native_database::cluster_file::USUAL_FILE;
 use crustacean_native_network::{rules::USUAL, station::Native};
 use crustacean_reactor::{
     offload::Offload,
     reactor::{Pace, Reactor},
 };
 use crustacean_runtime::{event::Event, fault::Fault, host::Host};
+use crustacean_tls::settings::{Settings as Security, Wish};
 use crustacean_transport::station::Role;
 
 use crate::{
-    cluster_file::USUAL_FILE,
     journal::LateJournal,
     office::{NativeOffice, TIME_FORMAT, VERSION},
     settings::OFFICE,
+    storeroom::Storeroom,
     terminal::SystemTerminal,
 };
 
@@ -44,13 +49,10 @@ const URL_FORMS: [&str; 2] = [
     "file://</path/to/base/dir/>",
     "blobstore://<api_key>:<secret>:<security_token>@<host>[:<port>]/<name>[?<param>=<value>[&<param>=<value>]...] (Note: The 'bucket' parameter is required.)",
 ];
-const MISSING: [(Choice, &str); 6] = [
+const CREDENTIALS_VARIABLE: &str = "FDB_BLOB_CREDENTIALS";
+const MISSING: [(Choice, &str); 2] = [
     (Choice::Memory, "--memory"),
     (Choice::VirtualMemory, "--memory-vsize"),
-    (Choice::TlsCertificates, "--tls-certificate-file"),
-    (Choice::TlsKey, "--tls-key-file"),
-    (Choice::TlsPeers, "--tls-verify-peers"),
-    (Choice::TlsAuthorities, "--tls-ca-file"),
 ];
 
 fn manual() -> Manual {
@@ -110,22 +112,41 @@ fn concluded(outcome: Result<(), Fault>) -> i32 {
     }
 }
 
-fn perform(errand: Errand, command_line: &str) -> io::Result<i32> {
+fn security(settings: &Settings) -> Result<Security, Stop> {
+    let wishes = RefCell::new(Vec::new());
+    secure(settings, &SystemTerminal, |secret, text| {
+        let wish = match secret {
+            Secret::Certificates => Wish::Certificate,
+            Secret::Authorities => Wish::Authorities,
+            Secret::Password => Wish::Password,
+            Secret::Key => Wish::Key,
+            Secret::Peers => Wish::Peers,
+        };
+        wishes.borrow_mut().push((wish, text.to_owned()));
+        Ok(())
+    })?;
+    let wishes = wishes.take();
+    let wishes = wishes.iter().map(|(wish, text)| (*wish, text.as_str()));
+    Ok(Security::wished(wishes))
+}
+
+fn perform(errand: Errand, security: Security, command_line: &str) -> io::Result<i32> {
     let journal = LateJournal::default();
     let reactor = Reactor::new(Pace::default(), journal.clone())?;
-    let network = Native::open(reactor.clone(), Role::Client, nowhere(), USUAL);
+    let network = Native::open(reactor.clone(), Role::Client, nowhere(), USUAL, security);
     let offload = Offload::with_threads(THREADS, reactor.bell())?;
     let host = network.station().clone();
     let proxy = errand.settings.proxy.as_ref();
     let proxy = proxy.filter(|_| errand.action == Action::RunBackupAgent);
-    let office = NativeOffice::new(
-        network.clone(),
+    let environment = env::var_os(CREDENTIALS_VARIABLE).unwrap_or_default();
+    let storeroom = Storeroom::open(
         host.clone(),
         offload,
-        journal,
-        errand.settings.clone(),
         proxy.map(|proxy| proxy.text().to_owned()),
+        credentials(&errand.settings, &environment.to_string_lossy()),
     );
+    let settings = errand.settings.clone();
+    let office = NativeOffice::new(network.clone(), host.clone(), storeroom, journal, settings);
     let started = Event::info(c"ProgramStart")
         .detail(c"SourceVersion", PORTED_FROM)
         .detail(c"Version", VERSION)
@@ -162,7 +183,10 @@ pub fn run() -> ! {
             eprintln!("ERROR: {option} is not available in this program yet");
             Ok(FAILURE)
         }
-        Ok((None, errand)) => perform(errand, &command_line),
+        Ok((None, errand)) => match security(&errand.settings) {
+            Err(_) => Ok(FAILURE),
+            Ok(security) => perform(errand, security, &command_line),
+        },
     };
     let code = outcome.unwrap_or_else(|error| {
         eprintln!("ERROR: {error}");

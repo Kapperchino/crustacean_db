@@ -2,7 +2,6 @@ use std::{cell::RefCell, rc::Rc};
 
 use bytes::Bytes;
 use crustacean_backup::{
-    container::{place, place::locate},
     database::{Database, Dialect, Privilege, Transaction, persevere},
     file::{
         craft::FileCraft,
@@ -28,7 +27,6 @@ use crustacean_native_database::{
     database::NativeDatabase, office::NativeOffice, transaction::NativeTransaction,
 };
 use crustacean_native_network::station::Native;
-use crustacean_reactor::offload::Offload;
 use crustacean_runtime::{
     event::Event,
     fault::Fault,
@@ -38,10 +36,10 @@ use crustacean_tenancy::roster::{Census, Mode, Roster};
 use futures::{FutureExt, TryFutureExt, future::ready};
 
 use crate::{
-    archive::{FolderArchive, StoredPlace},
-    place::Gate,
+    archive::{NativeArchive, StoredPlace},
     settings::{FILES, READ_LIMIT, ROW_LIMIT, file_bucket, file_milestones},
-    shelf::{FolderShelf, random_id},
+    shelf::random_id,
+    storeroom::Storeroom,
     task::NativeTask,
 };
 
@@ -319,39 +317,19 @@ impl Craft<NativeDepot> for DepotCraft {
 #[derive(Clone)]
 pub struct NativeDepot {
     room: Room,
-    offload: Offload,
-    gate: Gate<Native>,
+    storeroom: Storeroom,
     milestones: Rc<Milestones>,
 }
 
 impl NativeDepot {
-    pub fn open(host: Native, offload: Offload, gate: Gate<Native>) -> Shop<Self> {
+    pub fn open(host: Native, storeroom: Storeroom) -> Shop<Self> {
         Shop {
             bucket: Rc::new(file_bucket()),
             depot: Self {
                 milestones: Rc::new(file_milestones()),
                 room: Room::new(host),
-                offload,
-                gate,
+                storeroom,
             },
-        }
-    }
-
-    pub fn shelf(&self, place: &Place) -> Result<FolderShelf<Native>, Fault> {
-        let url = String::from_utf8_lossy(&place.url);
-        let proxy = place.proxy.as_deref().map(String::from_utf8_lossy);
-        let located = locate(&self.gate, &url, proxy.as_deref())?;
-        match (located, &place.key_file) {
-            (place::Place::Folder(root), None) => {
-                let (host, offload) = (self.room.host.clone(), self.offload.clone());
-                Ok(FolderShelf::at(host, offload, &root))
-            }
-            (place::Place::Folder(_), Some(_)) => self
-                .gate
-                .decline("encrypted backups are not available in this program yet"),
-            (place::Place::Store(_), _) => self
-                .gate
-                .decline("backups in S3 are not available in this program yet"),
         }
     }
 }
@@ -456,7 +434,7 @@ impl Registry<NativeDatabase> for NativeDepot {
 }
 
 impl Depot for NativeDepot {
-    type Archive = FolderArchive;
+    type Archive = NativeArchive;
 
     fn knobs(&self) -> &Knobs {
         &FILES
@@ -464,14 +442,13 @@ impl Depot for NativeDepot {
 
     fn meet_agent(&self) {}
 
-    fn archive(&self, described: &Bytes) -> Result<FolderArchive, Fault> {
+    fn archive(&self, described: &Bytes) -> Result<NativeArchive, Fault> {
         let StoredPlace(place) = StoredPlace::try_from(described)?;
         self.open(&place)
     }
 
-    fn open(&self, place: &Place) -> Result<FolderArchive, Fault> {
-        let shelf = self.shelf(place)?;
-        Ok(FolderArchive::new(shelf, place.clone()))
+    fn open(&self, place: &Place) -> Result<NativeArchive, Fault> {
+        NativeArchive::open(self.storeroom.clone(), place.clone())
     }
 
     fn order_text(&self, _order: &Order<'_>) -> Bytes {

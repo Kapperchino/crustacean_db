@@ -4,10 +4,7 @@ use crustacean_core::error::ErrorCode;
 use crustacean_core::key::KeyRange;
 use crustacean_management::steward::{Audit, Presence, Steward, force_recovery};
 use crustacean_native_client::race::first;
-use crustacean_native_network::{
-    service::{Interface, Place},
-    station::Native,
-};
+use crustacean_native_network::{service::Interface, station::Native};
 use crustacean_runtime::{
     fault::Fault,
     host::{Host, Operation},
@@ -100,7 +97,7 @@ impl Steward for NativeSteward {
                 let datacenter = datacenter.clone();
                 async move {
                     let controller = controller_of(&database.leadership()).await?;
-                    let place = Place::from(&controller.force_recovery);
+                    let place = database.host().place(&controller.force_recovery);
                     let interface = Interface::at(database.network(), place);
                     let request = |reply| ForceRecoveryRequest { datacenter, reply };
                     interface.inquire(0, request).await.map(drop)
@@ -124,7 +121,7 @@ impl Steward for NativeSteward {
                 };
                 async move {
                     let controller = controller_of(&database.leadership()).await?;
-                    let place = Place::from(&controller.trigger_audit);
+                    let place = database.host().place(&controller.trigger_audit);
                     let interface = Interface::at(database.network(), place);
                     let audited = audit_type(number)?;
                     let Uid([first, second]) = id;

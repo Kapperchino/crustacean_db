@@ -283,13 +283,13 @@ table!(StorageMetricsReply = 15491478 => {
 table!(StorageMetricsRequest = 13290999 => { reply: ReplyPromise<StorageMetricsReply> });
 
 requests! {
-    GetValueRequest -> GetValueReply,
-    GetKeyRequest -> GetKeyReply,
-    GetKeyValuesRequest -> GetKeyValuesReply,
-    KeyValuesStreamRequest -> KeyValuesStreamReply,
-    GetMappedKeyValuesRequest -> GetMappedKeyValuesReply,
-    WatchValueRequest -> WatchValueReply,
-    WaitMetricsRequest -> StorageMetrics,
+    GetValueRequest -> GetValueReply as Everyone,
+    GetKeyRequest -> GetKeyReply as Everyone,
+    GetKeyValuesRequest -> GetKeyValuesReply as Everyone,
+    KeyValuesStreamRequest -> KeyValuesStreamReply as Everyone,
+    GetMappedKeyValuesRequest -> GetMappedKeyValuesReply as Everyone,
+    WatchValueRequest -> WatchValueReply as Everyone,
+    WaitMetricsRequest -> StorageMetrics as Everyone,
     SplitMetricsRequest -> SplitMetricsReply,
     SplitRangeRequest -> SplitRangeReply,
     ReadHotRangesRequest -> ReadHotRangesReply,

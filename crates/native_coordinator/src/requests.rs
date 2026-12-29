@@ -9,7 +9,6 @@ use crustacean_coordination::{
 use crustacean_native_network::{
     cluster::Cluster,
     service::{Asked, Caller, Inbox},
-    socket::wire::address,
     station::NativeNetwork,
 };
 use crustacean_runtime::{fault::Fault, priority::Priority};
@@ -22,7 +21,8 @@ use crustacean_wire::{
         coordination::{
             CandidacyRequest, DescriptorMutableReply, DescriptorMutableRequest,
             ElectionResultRequest, ForwardRequest, GetLeaderRequest, HeartbeatReply,
-            HeartbeatRequest, OpenDatabaseRequest, RegisterReadRequest, RegisterWriteRequest,
+            HeartbeatRequest, Hostname, OpenDatabaseRequest, RegisterReadRequest,
+            RegisterWriteRequest,
         },
     },
     reply::Request,
@@ -100,11 +100,8 @@ fn mutability(is_mutable: bool) -> DescriptorMutableReply {
     }
 }
 
-fn contacts(key: &Bytes, coordinators: Vec<NetworkAddress>) -> Cluster {
-    Cluster {
-        key: String::from_utf8_lossy(key).into_owned(),
-        coordinators: coordinators.into_iter().map(address).collect(),
-    }
+fn contacts(key: &Bytes, places: Vec<NetworkAddress>, names: Vec<Hostname>) -> Cluster {
+    Cluster::heard(String::from_utf8_lossy(key).into_owned(), places, names)
 }
 
 fn visit(Asked { request, caller }: Asked<OpenDatabaseRequest>) -> OfficeCall {
@@ -113,7 +110,11 @@ fn visit(Asked { request, caller }: Asked<OpenDatabaseRequest>) -> OfficeCall {
             key: request.cluster_key.clone(),
             known: identity(request.known_client_info),
         },
-        contacts: contacts(&request.cluster_key, request.coordinators),
+        contacts: contacts(
+            &request.cluster_key,
+            request.coordinators,
+            request.hostnames,
+        ),
         visitor: NativeVisitor { caller },
     }))
 }
@@ -124,7 +125,7 @@ fn inquire(Asked { request, caller }: Asked<ElectionResultRequest>) -> OfficeCal
             key: request.key.clone(),
             known: identity(request.known_leader),
         },
-        contacts: contacts(&request.key, request.coordinators),
+        contacts: contacts(&request.key, request.coordinators, request.hostnames),
         reply: reply(caller, nomination),
     }))
 }

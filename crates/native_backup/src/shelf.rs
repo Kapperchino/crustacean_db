@@ -33,7 +33,7 @@ use futures::FutureExt;
 const PLATFORM: Fault = Fault::genuine(ErrorCode(1500));
 const WRITTEN_BLOCK: i64 = 1 << 20;
 const VERSIONS_PER_SECOND: i64 = 1_000_000;
-const KNOBS: Knobs = Knobs {
+pub const KNOBS: Knobs = Knobs {
     longest_log: 21 * VERSIONS_PER_SECOND,
     concurrent_deletions: 100,
 };

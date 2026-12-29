@@ -379,8 +379,10 @@ impl Session for Sitting {
     }
 
     fn connection(&self) -> NativeConnection {
+        let database = self.attempt.database();
         NativeConnection {
-            cluster: self.attempt.database().record().cluster(),
+            network: database.network().clone(),
+            cluster: database.record().cluster(),
         }
     }
 

@@ -20,7 +20,7 @@ use crustacean_log::{
     upkeep::Upkeep,
 };
 use crustacean_native_files::disk::Disk;
-use crustacean_native_network::service::{Asked, Place};
+use crustacean_native_network::service::Asked;
 use crustacean_redwood_tree::foundation::Mode;
 use crustacean_runtime::{
     event::Event,
@@ -217,8 +217,9 @@ impl EncryptionDesk for Inquiry {
 
     fn ask(&self) -> Operation<()> {
         let news = news_of(&self.house);
-        let place = news.map(|news| Place::from(&news.controller.get_encryption_mode));
         let (network, log) = (self.house.household.network.clone(), self.house.id);
+        let station = network.station();
+        let place = news.map(|news| station.place(&news.controller.get_encryption_mode));
         let known = self.known.clone();
         async move {
             let place = match place {

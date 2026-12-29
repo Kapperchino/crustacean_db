@@ -1,8 +1,7 @@
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, fmt::Display};
 
 use crustacean_core::address::Address;
 use crustacean_encryption::json::Json;
-use crustacean_native_network::service::Place;
 use crustacean_runtime::host::Host;
 use crustacean_transport::station::{Availability, Correspondent, Latency};
 
@@ -14,8 +13,8 @@ fn text(text: impl ToString) -> Json {
     Json::Text(text.to_string().into_bytes())
 }
 
-fn texts(addresses: &[Address]) -> Json {
-    Json::Array(addresses.iter().map(text).collect())
+fn texts<T: Display>(places: &[T]) -> Json {
+    Json::Array(places.iter().map(text).collect())
 }
 
 fn number(number: impl Into<i128>) -> Json {
@@ -73,10 +72,11 @@ fn connection(database: &NativeDatabase, address: Address) -> (Availability, Jso
 
 pub fn client_report(database: &NativeDatabase) -> Json {
     let record = database.record();
-    let coordinators = record.cluster().coordinators;
+    let cluster = record.cluster();
+    let coordinators = cluster.coordinators();
     let info = database.directory();
     let info = info.as_ref();
-    let primary = |stream| Place::from(stream).contact.primary;
+    let primary = |stream| database.host().place(stream).contact.primary;
     let versions = info.iter().flat_map(|info| &info.grv_proxies);
     let versions: Vec<Address> = versions
         .map(|proxy| primary(&proxy.get_read_version))
@@ -84,7 +84,8 @@ pub fn client_report(database: &NativeDatabase) -> Json {
     let commits = info.iter().flat_map(|info| &info.commit_proxies);
     let commits: Vec<Address> = commits.map(|proxy| primary(&proxy.commit)).collect();
     let servers = database.atlas().known_servers();
-    let everyone: BTreeSet<Address> = coordinators
+    let everyone: BTreeSet<Address> = cluster
+        .addresses()
         .iter()
         .chain(&versions)
         .chain(&commits)

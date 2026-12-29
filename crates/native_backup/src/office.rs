@@ -2,7 +2,7 @@ use std::{
     cell::{Cell, RefCell},
     fs::{self, OpenOptions},
     io::Write,
-    net::{IpAddr, SocketAddr, UdpSocket},
+    net::{IpAddr, SocketAddr, ToSocketAddrs, UdpSocket},
     os::unix::fs::OpenOptionsExt,
     path::Path,
     process,
@@ -10,14 +10,7 @@ use std::{
 };
 
 use crustacean_backup::{
-    container::{
-        describing::{NONE, describe},
-        place::{Threshold, list_places},
-    },
-    file::{
-        depot::{Depth, Shop},
-        submission::Place,
-    },
+    file::{depot::Shop, submission::Place},
     layers::report::Vitals,
     tool::{
         office::{Office, OfficeKnobs, Requests},
@@ -25,40 +18,41 @@ use crustacean_backup::{
     },
     uid::Uid,
 };
-use crustacean_core::{address::Ip, error::ErrorCode};
+use crustacean_core::error::ErrorCode;
 use crustacean_encryption::json::Json;
-use crustacean_native_database::database::NativeDatabase;
-use crustacean_native_network::station::{Native, NativeNetwork};
+use crustacean_native_database::{cluster_file::ClusterFile, database::NativeDatabase};
+use crustacean_native_network::{
+    cluster::Coordinator,
+    socket::socket,
+    station::{Native, NativeNetwork},
+};
 use crustacean_native_vitals::process::Process;
-use crustacean_reactor::offload::Offload;
 use crustacean_runtime::{
     event::Event,
     fault::Fault,
     host::{Host, Operation},
 };
-use futures::{FutureExt, future::ready};
+use futures::FutureExt;
 
 use crate::{
-    cluster_file::ClusterFile,
     depot::NativeDepot,
     journal::LateJournal,
     mirror::NativeMirror,
-    place::Gate,
     settings::OFFICE,
-    shelf::{FolderShelf, random_id},
+    shelf::random_id,
+    shelves::NativeShelf,
+    storeroom::Storeroom,
     terminal::{SystemTerminal, WallCalendar},
 };
 
 pub const TIME_FORMAT: &str = "YYYY/MM/DD.HH:MI:SS[+/-]HHMM";
 pub const VERSION: &str = "7.3.63";
 const PLATFORM: Fault = Fault::genuine(ErrorCode(1500));
-const INVALID_URL: Fault = Fault::genuine(ErrorCode(2314));
 const LOOKUP_FAILED: Fault = Fault::genuine(ErrorCode(1041));
 
 struct Equipment {
     network: NativeNetwork,
-    offload: Offload,
-    gate: Gate<Native>,
+    storeroom: Storeroom,
     journal: LateJournal,
     settings: Settings,
     agent: Uid,
@@ -75,18 +69,16 @@ impl NativeOffice {
     pub fn new(
         network: NativeNetwork,
         host: Native,
-        offload: Offload,
+        storeroom: Storeroom,
         journal: LateJournal,
         settings: Settings,
-        agent_proxy: Option<String>,
     ) -> Self {
         Self {
             equipment: Rc::new(Equipment {
-                gate: Gate::open(host.clone(), agent_proxy),
                 agent: random_id(&host),
                 databases: RefCell::default(),
                 network,
-                offload,
+                storeroom,
                 journal,
                 settings,
             }),
@@ -100,12 +92,7 @@ impl NativeOffice {
     }
 
     fn depot(&self) -> Shop<NativeDepot> {
-        let equipment = &self.equipment;
-        NativeDepot::open(
-            self.host.clone(),
-            equipment.offload.clone(),
-            equipment.gate.clone(),
-        )
+        NativeDepot::open(self.host.clone(), self.equipment.storeroom.clone())
     }
 
     fn enter(&self, file: &ClusterFile) -> Result<NativeDatabase, Fault> {
@@ -116,25 +103,23 @@ impl NativeOffice {
     }
 }
 
-async fn delete(shelf: FolderShelf<Native>, deleted: Rc<Cell<i32>>) -> Result<(), Fault> {
-    let description = describe(&shelf, Depth::Surface, NONE).await?;
-    let is_backup = !description.snapshots.is_empty() || description.logs.is_some();
-    is_backup.then_some(()).ok_or(INVALID_URL)?;
-    deleted.set(shelf.erase().await?);
-    Ok(())
+fn target(coordinator: &Coordinator) -> Option<SocketAddr> {
+    match coordinator {
+        Coordinator::Address(address) => Some(socket(*address)),
+        Coordinator::Name(name) => {
+            let place = format!("{}:{}", name.host, name.service);
+            place.to_socket_addrs().ok()?.next()
+        }
+    }
 }
 
-fn source_towards(ip: Ip, port: u16) -> std::io::Result<IpAddr> {
-    let target = match ip {
-        Ip::Four(four) => IpAddr::from(four.to_be_bytes()),
-        Ip::Six(six) => IpAddr::from(six),
-    };
+fn source_towards(target: SocketAddr) -> std::io::Result<IpAddr> {
     let own = match target {
-        IpAddr::V4(_) => "0.0.0.0:0",
-        IpAddr::V6(_) => "[::]:0",
+        SocketAddr::V4(_) => "0.0.0.0:0",
+        SocketAddr::V6(_) => "[::]:0",
     };
     let socket = UdpSocket::bind(own)?;
-    socket.connect(SocketAddr::new(target, port))?;
+    socket.connect(target)?;
     socket.local_addr().map(|address| address.ip())
 }
 
@@ -143,7 +128,7 @@ impl Office for NativeOffice {
     type Database = NativeDatabase;
     type Depot = NativeDepot;
     type Mirror = NativeMirror;
-    type Shelf = FolderShelf<Native>;
+    type Shelf = NativeShelf;
     type Calendar = WallCalendar;
     type Terminal = SystemTerminal;
 
@@ -208,11 +193,11 @@ impl Office for NativeOffice {
     }
 
     fn connect(&self, cluster_file: &str) -> Result<NativeDatabase, Fault> {
-        self.enter(&ClusterFile::sought(cluster_file))
+        self.enter(&ClusterFile::sought(Some(cluster_file)))
     }
 
     fn join(&self, cluster_file: &str) -> Result<NativeDatabase, String> {
-        let file = ClusterFile::sought(cluster_file);
+        let file = ClusterFile::sought(Some(cluster_file));
         self.enter(&file).map_err(|fault| file.complaint(fault))
     }
 
@@ -224,37 +209,33 @@ impl Office for NativeOffice {
         NativeMirror::open(self.host.clone(), source)
     }
 
-    fn open(&self, place: &Place) -> Result<FolderShelf<Native>, Fault> {
-        self.depot().depot.shelf(place)
+    fn open(&self, place: &Place) -> Result<NativeShelf, Fault> {
+        self.equipment.storeroom.shelf(place)
     }
 
     fn opening_error(&self) -> String {
-        self.equipment.gate.refusal()
+        self.equipment.storeroom.refusal()
     }
 
-    fn create(&self, _shelf: &FolderShelf<Native>) -> Operation<()> {
-        ready(Ok(())).boxed_local()
+    fn create(&self, shelf: &NativeShelf) -> Operation<()> {
+        shelf.settle()
     }
 
-    fn delete(&self, shelf: &FolderShelf<Native>, deleted: Rc<Cell<i32>>) -> Operation<()> {
-        delete(shelf.clone(), deleted).boxed_local()
+    fn delete(&self, shelf: &NativeShelf, deleted: Rc<Cell<i32>>) -> Operation<()> {
+        shelf.demolish(deleted)
     }
 
     fn containers(&self, place: &Place) -> Operation<Vec<String>> {
-        let gate = self.equipment.gate.clone();
-        let url = String::from_utf8_lossy(&place.url).into_owned();
-        async move {
-            let declined = "backups in S3 are not available in this program yet";
-            list_places(&gate, &url, None, async |_| gate.decline(declined)).await
-        }
-        .boxed_local()
+        let storeroom = self.equipment.storeroom.clone();
+        storeroom.containers(place.clone()).boxed_local()
     }
 
     fn address_towards(&self, database: &NativeDatabase) -> Result<String, Fault> {
-        let coordinators = database.record().cluster().coordinators;
+        let coordinators = database.record().cluster().coordinators();
         coordinators
             .iter()
-            .find_map(|address| source_towards(address.ip, address.port).ok())
+            .filter_map(target)
+            .find_map(|target| source_towards(target).ok())
             .map(|address| address.to_string())
             .ok_or(LOOKUP_FAILED)
     }
@@ -276,6 +257,6 @@ impl Office for NativeOffice {
     }
 
     fn requests(&self) -> Requests {
-        Requests::default()
+        self.equipment.storeroom.requests()
     }
 }

@@ -7,6 +7,7 @@ use crustacean_native_coordinator::{
     audience::{Elected, Foyer},
     watch::Nominees,
 };
+use crustacean_native_database::database::NativeDatabase;
 use crustacean_native_network::{
     cluster::Cluster,
     rules::USUAL,
@@ -23,7 +24,8 @@ use crustacean_runtime::{
     tasks::TaskId,
     trigger::Watched,
 };
-use crustacean_transport::station::Role;
+use crustacean_tls::settings::Settings;
+use crustacean_transport::{entrance::Entrance, station::Role};
 use crustacean_wire::{
     address::RequestStream,
     interface::{
@@ -88,6 +90,47 @@ async fn elected(network: &NativeNetwork, cluster: Cluster) -> ControllerInterfa
     decode(leader.information.slice(HEADER..)).unwrap()
 }
 
+pub fn with_server<T: 'static>(
+    town: &Town,
+    work: impl AsyncFnOnce(NativeDatabase, NativeNetwork) -> T + 'static,
+) -> T {
+    let reactor = Reactor::new(Pace::default(), Quiet).unwrap();
+    let nowhere = Contact {
+        primary: "127.0.0.1:1".parse().unwrap(),
+        secondary: None,
+    };
+    let network = Native::open(
+        reactor.clone(),
+        Role::Client,
+        nowhere,
+        USUAL,
+        Settings::default(),
+    );
+    let own = free_contact();
+    let server = Native::open(
+        reactor.clone(),
+        Role::Server,
+        own,
+        USUAL,
+        Settings::default(),
+    );
+    let _listening = TaskId::spawn(Entrance(server.clone()).listen(own.primary), |_| {});
+    let database = NativeDatabase::open(&network, town.folder.join("fdb.cluster")).unwrap();
+    let (visited, served) = (database.clone(), server.clone());
+    let outcome = reactor.block_on(async move { Ok(work(visited, served).await) });
+    database.close();
+    network.station().close();
+    server.station().close();
+    outcome.unwrap().unwrap()
+}
+
+pub fn with_database<T: 'static>(
+    town: &Town,
+    work: impl AsyncFnOnce(NativeDatabase) -> T + 'static,
+) -> T {
+    with_server(town, async move |database, _| work(database).await)
+}
+
 pub fn visit<T: 'static>(
     town: &Town,
     members: &[usize],
@@ -104,7 +147,15 @@ pub fn visit<T: 'static>(
 
 impl Bench {
     async fn open(reactor: &Reactor, cluster: Cluster, ports: Vec<u16>) -> Self {
-        let network = |_| Native::open(reactor.clone(), Role::Client, free_contact(), USUAL);
+        let network = |_| {
+            Native::open(
+                reactor.clone(),
+                Role::Client,
+                free_contact(),
+                USUAL,
+                Settings::default(),
+            )
+        };
         let proxies: Vec<NativeNetwork> = (0..PROXIES).map(network).collect();
         let network = network(PROXIES);
         let controller = elected(&network, cluster).await;

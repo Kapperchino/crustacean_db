@@ -24,6 +24,7 @@ use crustacean_runtime::{
     host::Host,
     priority::Priority,
 };
+use crustacean_tls::settings::Settings;
 use crustacean_transport::station::Role;
 use fastrand::Rng;
 use futures::future::join_all;
@@ -67,7 +68,13 @@ pub fn visit<T: 'static>(
         primary: "127.0.0.1:1".parse().unwrap(),
         secondary: None,
     };
-    let network = Native::open(reactor.clone(), Role::Client, nowhere, USUAL);
+    let network = Native::open(
+        reactor.clone(),
+        Role::Client,
+        nowhere,
+        USUAL,
+        Settings::default(),
+    );
     let database = NativeDatabase::open(&network, folder.join("fdb.cluster")).unwrap();
     let visited = database.clone();
     let outcome = reactor.block_on(async move { Ok(work(visited).await) });

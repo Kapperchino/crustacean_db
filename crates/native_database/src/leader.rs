@@ -8,8 +8,8 @@ use crustacean_coordination::{
 };
 use crustacean_native_client::monitoring::{Election, Electorate, Nomination, watch_election};
 use crustacean_native_network::{
-    cluster::{Cluster, well_known},
-    service::{Place, Remote},
+    cluster::{Cluster, Coordinator},
+    seat::Seat,
     station::{Native, NativeNetwork},
 };
 use crustacean_runtime::{
@@ -81,7 +81,7 @@ pub fn leader(info: LeaderInfo) -> Leader {
 struct Ballots {
     network: NativeNetwork,
     key: Bytes,
-    places: Vec<Place>,
+    places: Vec<Coordinator>,
     nominees: RefCell<Vec<Option<Leader>>>,
     answers: RefCell<Vec<Option<Leader>>>,
     leadership: Leadership,
@@ -111,7 +111,7 @@ impl Electorate for Nominees {
         let ballots = self.0.clone();
         async move {
             let known = change_of(ballots.nominees.borrow()[coordinator].as_ref());
-            let place = ballots.places[coordinator];
+            let place = &ballots.places[coordinator];
             let nominee =
                 nominee_of(&ballots.network, place, ballots.key.clone(), uid(known)).await?;
             ballots.answers.borrow_mut()[coordinator] = nominee;
@@ -165,11 +165,11 @@ impl Electorate for Nominees {
 
 pub async fn nominee_of(
     network: &NativeNetwork,
-    place: Place,
+    coordinator: &Coordinator,
     key: Bytes,
     known: Uid,
 ) -> Result<Option<Leader>, Fault> {
-    let remote: Remote<GetLeaderRequest> = Remote::at(network, place);
+    let remote = Seat::at(network, coordinator, NOMINEE);
     let ask = || {
         remote.attempt(|reply| GetLeaderRequest {
             key: key.clone(),
@@ -192,10 +192,7 @@ pub async fn watch(
     cluster: &Cluster,
     leadership: &Leadership,
 ) -> Result<Bytes, Fault> {
-    let places = cluster.coordinators.iter();
-    let places: Vec<Place> = places
-        .map(|address| well_known(*address, NOMINEE))
-        .collect();
+    let places = cluster.coordinators();
     let nominees = Nominees(Rc::new(Ballots {
         network: network.clone(),
         key: cluster.key.clone().into(),

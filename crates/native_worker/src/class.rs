@@ -34,6 +34,13 @@ pub enum Class {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Candidacy {
+    Never,
+    Prompt,
+    Late,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UnknownClass;
 
 impl Class {
@@ -74,6 +81,16 @@ impl Class {
     pub fn name(self) -> &'static str {
         let named = Self::NAMED.iter().find(|(class, _)| *class == self);
         named.map_or("invalid", |(_, name)| *name)
+    }
+
+    pub fn candidacy(self) -> Candidacy {
+        match self {
+            Self::Coordinator | Self::Tester | Self::StorageCache | Self::BlobWorker => {
+                Candidacy::Never
+            }
+            Self::ClusterController | Self::Stateless | Self::Unset => Candidacy::Prompt,
+            _ => Candidacy::Late,
+        }
     }
 
     pub fn chosen(self) -> ProcessClass {

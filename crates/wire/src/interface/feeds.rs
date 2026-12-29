@@ -7,7 +7,7 @@ use crate::{
         common::{ReadOptions, SpanContext, Void},
         proxy::MutationRecord,
     },
-    reply::ReplyPromise,
+    reply::{ReplyPromise, Streamed},
     requests, table,
     uid::Uid,
 };
@@ -26,6 +26,34 @@ table!(ChangeFeedStreamReply = 1783066 => {
     minimum_stream_version: Version,
     popped_version: Version,
 });
+
+const REPLY_BYTES: usize = 80;
+const BATCH_BYTES: usize = 32;
+const MUTATION_BYTES: usize = 44;
+
+impl VersionedMutations {
+    fn expected_bytes(&self) -> usize {
+        let mutations = self.mutations.iter();
+        let mutations = mutations.map(|mutation| MUTATION_BYTES + mutation.expanded_bytes());
+        BATCH_BYTES + mutations.sum::<usize>()
+    }
+}
+
+impl Streamed for ChangeFeedStreamReply {
+    fn acknowledgements(&self) -> Option<Uid> {
+        self.acknowledge
+    }
+
+    fn sequence(&self) -> u16 {
+        self.sequence
+    }
+
+    fn expected_bytes(&self) -> i64 {
+        let batches = self.mutations.iter();
+        let batches = batches.map(VersionedMutations::expected_bytes);
+        (REPLY_BYTES + batches.sum::<usize>()) as i64
+    }
+}
 
 table!(ChangeFeedStreamRequest = 6795746 => {
     feed: Bytes,

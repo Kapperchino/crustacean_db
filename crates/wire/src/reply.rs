@@ -82,10 +82,24 @@ impl<T: Identified + Value + Send + Sync> Request for ReplyPromise<T> {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Audience {
+    Trusted,
+    Everyone,
+}
+
 pub trait Request: Identified + Value + Send {
     type Reply: Identified + Value + Send + Sync;
 
+    const AUDIENCE: Audience = Audience::Trusted;
+
     fn reply(&self) -> ReplyPromise<Self::Reply>;
+}
+
+pub trait Streamed {
+    fn acknowledgements(&self) -> Option<Uid>;
+    fn sequence(&self) -> u16;
+    fn expected_bytes(&self) -> i64;
 }
 
 pub trait Balanced: Sized {
@@ -98,9 +112,11 @@ pub trait Balanced: Sized {
 
 #[macro_export]
 macro_rules! requests {
-    ($($request:ident -> $reply:ty),* $(,)?) => {
+    ($($request:ident -> $reply:ty $(as $audience:ident)?),* $(,)?) => {
         $(impl $crate::reply::Request for $request {
             type Reply = $reply;
+
+            $(const AUDIENCE: $crate::reply::Audience = $crate::reply::Audience::$audience;)?
 
             fn reply(&self) -> $crate::reply::ReplyPromise<$reply> {
                 self.reply

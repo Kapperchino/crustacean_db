@@ -16,7 +16,6 @@ use crate::{drive::Drive, machine::Machine, process::Process};
 
 const MEGABITS: f64 = 8e-6;
 const NANOSECOND: f64 = 1e-9;
-const NO_TLS_YET: i64 = 0;
 const NO_OWN_ALLOCATOR: i64 = 0;
 const UNTOLD_BY_THE_SYSTEM: i64 = 0;
 
@@ -181,7 +180,7 @@ impl Monitor {
             )
             .detail(c"ConnectionsClosed", rate(closed + failed))
             .detail(c"ConnectionErrors", rate(failed))
-            .detail(c"TLSPolicyFailures", NO_TLS_YET)
+            .detail(c"TLSPolicyFailures", self.network.tls_refusals())
             .tracked("ProcessMetrics".to_owned())
     }
 

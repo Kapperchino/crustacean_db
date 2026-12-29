@@ -124,7 +124,7 @@ impl FdbTransaction {
         self.table.visit(move |table| table.note(change));
     }
 
-    fn ask(
+    pub fn ask(
         &self,
         question: impl FnOnce(&NativeTransaction) -> Operation<Value> + Send + 'static,
     ) -> *mut FdbFuture {
@@ -171,7 +171,7 @@ fn limits(
     })
 }
 
-unsafe fn range(
+pub unsafe fn range(
     begin: *const u8,
     begin_len: c_int,
     end: *const u8,

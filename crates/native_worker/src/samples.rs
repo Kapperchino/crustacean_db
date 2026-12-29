@@ -110,7 +110,7 @@ impl LatencyBands {
         band.into_iter().for_each(|band| band.counter.add(now, 1));
     }
 
-    pub fn filter(&self, now: f64) {
+    pub fn leave_out(&self, now: f64) {
         self.filtered.add(now, 1);
     }
 

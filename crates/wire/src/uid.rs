@@ -39,19 +39,17 @@ impl Uid {
         }
     }
 
-    pub fn random_stream() -> Self {
-        let Self { first, second } = Self::random();
+    pub fn as_stream(self) -> Self {
         Self {
-            first: first | Self::STREAM,
-            second,
+            first: self.first | Self::STREAM,
+            ..self
         }
     }
 
-    pub fn random_reply() -> Self {
-        let Self { first, second } = Self::random();
+    pub fn as_reply(self) -> Self {
         Self {
-            first: first & !Self::STREAM,
-            second,
+            first: self.first & !Self::STREAM,
+            ..self
         }
     }
 

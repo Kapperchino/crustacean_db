@@ -62,7 +62,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="crustacean-") as directory:
         cluster = Path(directory) / "fdb.cluster"
         cluster.write_text(f"test:test@{address}\n")
-        command = list(map(str, implementation.server(address, cluster, directory)))
+        command = list(map(str, implementation.server(address, cluster, directory, clusters.PLAIN, "unset")))
 
         def start():
             server = subprocess.Popen(command, stdout=subprocess.DEVNULL)

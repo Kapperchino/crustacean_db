@@ -30,9 +30,14 @@ use crustacean_wire::{
             StateTransaction,
         },
     },
+    uid::Uid,
 };
 
-use crate::counters::Counters;
+use crate::{
+    counters::Counters,
+    histograms::{Histogram, Histograms, Unit},
+    traces::{attach, trace},
+};
 
 const CONFLICT: u8 = 0;
 const TOO_OLD: u8 = 1;
@@ -41,6 +46,8 @@ const TRANSACTION_BYTES: usize = 144;
 const RANGE_BYTES: usize = 24;
 const MUTATION_BYTES: usize = 44;
 const FOUR: u8 = 4;
+const GROUP: &str = "Resolver";
+const DEEPEST: u32 = 31;
 
 pub struct Loyal;
 
@@ -58,6 +65,26 @@ impl Saboteur for Loyal {
 pub struct Tally {
     pub host: Native,
     pub counters: Rc<Counters>,
+    pub stopwatches: Rc<Stopwatches>,
+}
+
+pub struct Stopwatches {
+    total: Rc<Histogram>,
+    queue: Rc<Histogram>,
+    computation: Rc<Histogram>,
+    depth: Rc<Histogram>,
+}
+
+impl Stopwatches {
+    pub fn new(histograms: &Histograms) -> Rc<Self> {
+        let times = |operation| histograms.times(GROUP, operation);
+        Rc::new(Self {
+            total: times("Latency"),
+            queue: times("QueueWait"),
+            computation: times("ComputeTime"),
+            depth: histograms.named(GROUP, "QueueDepth", Unit::CountUpTo(DEEPEST)),
+        })
+    }
 }
 
 impl Meter for Tally {
@@ -65,9 +92,18 @@ impl Meter for Tally {
         self.counters.add(self.host.now(), metric as usize, amount);
     }
 
-    fn time(&self, _timing: Timing, _seconds: f64) {}
+    fn time(&self, timing: Timing, seconds: f64) {
+        let histogram = match timing {
+            Timing::Queue => &self.stopwatches.queue,
+            Timing::Computation => &self.stopwatches.computation,
+            Timing::Total => &self.stopwatches.total,
+        };
+        histogram.sample_seconds(seconds);
+    }
 
-    fn depth(&self, _waiters: usize) {}
+    fn depth(&self, waiters: usize) {
+        self.stopwatches.depth.sample_count(waiters);
+    }
 }
 
 fn range_bytes(ranges: &[KeyRange]) -> usize {
@@ -155,6 +191,8 @@ impl Draft<State> for ReplyDraft {
 pub struct BatchCall {
     request: ResolveBatchRequest,
     caller: Caller<ResolveBatchReply>,
+    host: Native,
+    debug_id: Option<Uid>,
     sender: SenderId,
     asked_at: f64,
 }
@@ -167,6 +205,8 @@ impl BatchCall {
             sender: proxy
                 .filter(|_| !is_recovery)
                 .map_or(SenderId::Recovery, sender),
+            host: host.clone(),
+            debug_id: request.debug_id.map(|_| Uid::random()),
             asked_at: host.timer(),
             request,
             caller,
@@ -237,7 +277,21 @@ impl Batch for BatchCall {
         None
     }
 
-    fn mark(&self, _stage: Stage) {}
+    fn mark(&self, stage: Stage) {
+        let ids = self.request.debug_id.into_iter().zip(self.debug_id);
+        ids.for_each(|(asked, own)| {
+            let location = match stage {
+                Stage::Arrived => {
+                    attach(&self.host, c"CommitAttachID", asked, own);
+                    "Resolver.resolveBatch.Before"
+                }
+                Stage::Admitted => "Resolver.resolveBatch.AfterQueueSizeCheck",
+                Stage::Ordered => "Resolver.resolveBatch.AfterOrderer",
+                Stage::Resolved => "Resolver.resolveBatch.After",
+            };
+            trace(&self.host, c"CommitDebug", own, location);
+        });
+    }
 
     fn draft(&self, rulings: &[Ruling]) -> Drafted<State, ReplyDraft> {
         let committed: Vec<u8> = rulings.iter().map(|ruling| code(&ruling.verdict)).collect();

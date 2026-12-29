@@ -14,7 +14,7 @@ use crustacean_blob::{
 };
 use crustacean_core::{key::KeyRange, version::Version};
 use crustacean_runtime::fault::Fault;
-use crustacean_tenancy::stored::stored;
+use crustacean_tenancy::stored::{storable, stored};
 use crustacean_wire::{table, uid};
 
 use crate::records::{PROTOCOL, after, id_of, identified, stamped_last};
@@ -25,6 +25,8 @@ pub const MERGE_BOUNDARIES: &[u8] = b"\xff\x02/bgmergebounds/";
 pub const PURGES: &[u8] = b"\xff\x02/bgp/";
 pub const PURGES_CHANGED: &[u8] = b"\xff\x02/bgpChange";
 pub const LAST_FLUSH: &[u8] = b"\xff\x02/blobGranulesLastFlushTs";
+pub const BLOBBED: &[u8] = b"1";
+pub const UNBLOBBED: &[u8] = b"";
 pub const PURGED: &[u8] = b"1";
 pub const UNPURGED: &[u8] = b"0";
 
@@ -68,6 +70,33 @@ pub fn range_log_key(version: Version) -> Bytes {
     Writer::starting_with(RANGE_LOG)
         .bytes(&version.0.to_be_bytes())
         .finish()
+}
+
+pub fn noted_change(range: &KeyRange, value: &'static [u8]) -> Row {
+    let change = RangeChange {
+        range: range.clone(),
+        value: Bytes::from_static(value),
+    };
+    Row {
+        key: stamped_last(Writer::starting_with(RANGE_LOG)),
+        value: storable(&change),
+    }
+}
+
+pub fn noted_intent(intent: &Intent) -> Row {
+    let force = match intent.purge.reach {
+        Reach::Expired => 0,
+        Reach::Everything => 1,
+    };
+    let value = Writer::default()
+        .u64(PROTOCOL)
+        .version(intent.purge.until)
+        .range(&intent.range)
+        .bytes(&[force]);
+    Row {
+        key: stamped_last(Writer::starting_with(PURGES)),
+        value: value.finish(),
+    }
 }
 
 pub fn range_log_since(version: Version) -> Result<KeyRange, Fault> {

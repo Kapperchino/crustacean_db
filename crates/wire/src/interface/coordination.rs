@@ -160,9 +160,9 @@ table!(ClientInfoRequest = 2799502 => {
 });
 
 requests! {
-    GetLeaderRequest -> Nomination,
-    OpenDatabaseRequest -> ClientDbInfo,
-    ProtocolInfoRequest -> ProtocolInfoReply,
+    GetLeaderRequest -> Nomination as Everyone,
+    OpenDatabaseRequest -> ClientDbInfo as Everyone,
+    ProtocolInfoRequest -> ProtocolInfoReply as Everyone,
     DescriptorMutableRequest -> DescriptorMutableReply,
     RegisterReadRequest -> RegisterReadReply,
     RegisterWriteRequest -> UniqueGeneration,

@@ -7,44 +7,12 @@ use std::{
 
 use crustacean_backup::container::place::{RelativePaths, Threshold};
 use crustacean_core::error::ErrorCode;
+use crustacean_native_web::store::{DEFAULTS, SIGNATURE};
 use crustacean_runtime::{fault::Fault, host::Host};
-use crustacean_web::blob::{
-    address::{Reading, Signature},
-    knobs::BlobKnobs,
-};
+use crustacean_web::blob::address::Reading;
 
 const PLATFORM: Fault = Fault::genuine(ErrorCode(1500));
 const INVALID_URL: Fault = Fault::genuine(ErrorCode(2314));
-const STORE_KNOBS: BlobKnobs = BlobKnobs([
-    1,
-    10,
-    10,
-    120,
-    10,
-    60,
-    200,
-    200,
-    50,
-    100,
-    200,
-    45,
-    20_000_000,
-    5_242_880,
-    20,
-    20,
-    3,
-    5,
-    1,
-    1 << 20,
-    0,
-    2,
-    1_000_000_000,
-    1_000_000_000,
-    0,
-    0,
-    60,
-    10,
-]);
 
 #[derive(Clone)]
 pub struct Gate<H> {
@@ -120,8 +88,8 @@ impl<H: Host> Threshold for Gate<H> {
     fn reading<'a>(&self, proxy: Option<&'a str>) -> Reading<'a> {
         Reading {
             proxy,
-            defaults: STORE_KNOBS,
-            signature: Signature::Fourth,
+            defaults: DEFAULTS,
+            signature: SIGNATURE,
         }
     }
 

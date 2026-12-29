@@ -1,0 +1,17 @@
+[package]
+name = "crustacean-native-web"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+bytes.workspace = true
+crustacean-core.workspace = true
+crustacean-native-network.workspace = true
+crustacean-reactor.workspace = true
+crustacean-runtime.workspace = true
+crustacean-transport.workspace = true
+crustacean-web.workspace = true
+futures.workspace = true
+
+[dev-dependencies]
+crustacean-tls.workspace = true

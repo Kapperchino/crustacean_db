@@ -22,6 +22,9 @@ use crate::{
     convert::lock,
     database::FdbDatabase,
     errors::{BLOCKED_FROM_NETWORK_THREAD, FUTURE_NOT_SET},
+    granules::{
+        FdbFileDescription, FdbGranuleSummary, FdbKeyRange, GranuleArray, RangeArray, SummaryArray,
+    },
     network::{self, ThreadRole, post},
     seats::{Remote, issue},
 };
@@ -37,6 +40,12 @@ pub type Notify = unsafe extern "C" fn(*mut FdbFuture, *mut c_void);
 pub struct FdbKey {
     key: *const u8,
     key_length: c_int,
+}
+
+impl FdbKey {
+    pub unsafe fn bytes(self) -> Bytes {
+        unsafe { crate::convert::bytes(self.key, self.key_length) }
+    }
 }
 
 impl From<&Bytes> for FdbKey {
@@ -170,6 +179,20 @@ pub struct StringArray {
     entries: Vec<*const c_char>,
 }
 
+impl RowArray {
+    pub fn complete(rows: Vec<Row>) -> Self {
+        Self {
+            entries: rows.iter().map(FdbKeyValue::from).collect(),
+            _rows: rows,
+            continuation: Continuation::Exhausted,
+        }
+    }
+
+    pub fn entries(&self) -> &[FdbKeyValue] {
+        &self.entries
+    }
+}
+
 pub enum Value {
     Nothing,
     Boolean(bool),
@@ -184,6 +207,9 @@ pub enum Value {
     Database(FdbDatabase),
     Keys(KeyArray),
     Strings(StringArray),
+    Ranges(RangeArray),
+    Summaries(SummaryArray),
+    Granules(GranuleArray),
 }
 
 unsafe impl Send for Value {}
@@ -365,6 +391,14 @@ impl FdbFuture {
         }
     }
 
+    pub fn outcome(&self) -> Result<(), ErrorCode> {
+        self.block()?;
+        match self.error() {
+            0 => Ok(()),
+            error => Err(ErrorCode(error)),
+        }
+    }
+
     fn release(&self) {
         let mut status = lock(&self.shared.status);
         match &mut *status {
@@ -502,26 +536,53 @@ pub unsafe extern "C" fn fdb_future_get_bool(future: *mut FdbFuture, out: *mut c
 
 pub unsafe extern "C" fn fdb_future_get_keyrange_array(
     future: *mut FdbFuture,
-    _: *mut *const c_void,
-    _: *mut c_int,
+    out_entries: *mut *const FdbKeyRange,
+    out_count: *mut c_int,
 ) -> c_int {
-    unsafe { &*future }.inspect(|_| None)
+    unsafe { &*future }.inspect(|value| match value {
+        Value::Ranges(found) => {
+            unsafe {
+                *out_entries = found.entries.as_ptr();
+                *out_count = found.entries.len() as c_int;
+            }
+            Some(())
+        }
+        _ => None,
+    })
 }
 
 pub unsafe extern "C" fn fdb_future_get_granule_summary_array(
     future: *mut FdbFuture,
-    _: *mut *const c_void,
-    _: *mut c_int,
+    out_entries: *mut *const FdbGranuleSummary,
+    out_count: *mut c_int,
 ) -> c_int {
-    unsafe { &*future }.inspect(|_| None)
+    unsafe { &*future }.inspect(|value| match value {
+        Value::Summaries(found) => {
+            unsafe {
+                *out_entries = found.entries.as_ptr();
+                *out_count = found.entries.len() as c_int;
+            }
+            Some(())
+        }
+        _ => None,
+    })
 }
 
 pub unsafe extern "C" fn fdb_future_readbg_get_descriptions(
     future: *mut FdbFuture,
-    _: *mut *mut c_void,
-    _: *mut c_int,
+    out_entries: *mut *const FdbFileDescription,
+    out_count: *mut c_int,
 ) -> c_int {
-    unsafe { &*future }.inspect(|_| None)
+    unsafe { &*future }.inspect(|value| match value {
+        Value::Granules(found) => {
+            unsafe {
+                *out_entries = found.entries.as_ptr();
+                *out_count = found.entries.len() as c_int;
+            }
+            Some(())
+        }
+        _ => None,
+    })
 }
 
 pub unsafe extern "C" fn fdb_future_get_shared_state(

@@ -77,7 +77,7 @@ impl Office for NativeOffice {
 
     fn coordinators_in(&self, contacts: &Cluster) -> Bytes {
         let places: Vec<String> = contacts
-            .coordinators
+            .coordinators()
             .iter()
             .map(ToString::to_string)
             .collect();

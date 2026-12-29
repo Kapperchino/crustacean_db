@@ -1,4 +1,4 @@
-use std::io::Write;
+use std::{collections::BTreeSet, io::Write};
 
 use bytes::Bytes;
 use crustacean_backup::uid::Uid;
@@ -20,9 +20,10 @@ use crustacean_management::{
     survey::Usual,
 };
 use crustacean_native_network::{
-    cluster::{Cluster, well_known},
-    service::Remote,
+    cluster::{Cluster, Coordinator},
+    seat::{Seat, resolve},
     station::Native,
+    station::NativeNetwork,
 };
 use crustacean_runtime::{
     event::Event,
@@ -41,14 +42,17 @@ use crustacean_wire::{
     packet::{decode, encode},
     uid::Uid as WireId,
 };
-use futures::{FutureExt, future::try_join_all};
+use futures::{
+    FutureExt,
+    future::{join_all, try_join_all},
+};
 
 use crate::{
     blueprint::{Plan, is_locality_filter},
     configuring::confirm,
     database::NativeDatabase,
     errands::unique_id,
-    leader::{NOMINEE, nominee_of},
+    leader::nominee_of,
     listing::{self, Process},
     record::parsed,
     transaction::NativeTransaction,
@@ -80,6 +84,7 @@ pub fn letters(host: &impl Host, count: usize) -> String {
 
 #[derive(Clone)]
 pub struct NativeConnection {
+    pub network: NativeNetwork,
     pub cluster: Cluster,
 }
 
@@ -93,21 +98,30 @@ impl Connection for NativeConnection {
     }
 
     fn size(&self) -> usize {
-        self.cluster.coordinators.len()
+        self.cluster.len()
     }
 
     fn has_same_places(&self, other: &Self) -> bool {
-        self.cluster.coordinators == other.cluster.coordinators
+        self.cluster.has_same_places(&other.cluster)
     }
 
-    fn sorted(mut self) -> Self {
-        self.cluster.coordinators.sort();
-        self
+    fn sorted(self) -> Self {
+        Self {
+            cluster: self.cluster.sorted(),
+            ..self
+        }
     }
 
     fn resolve(&self) -> Operation<Vec<Address>> {
-        let places = self.cluster.coordinators.clone();
-        async move { Ok(places) }.boxed_local()
+        let (network, cluster) = (self.network.clone(), self.cluster.clone());
+        async move {
+            let names = cluster.names().iter().map(|name| resolve(&network, name));
+            let found = join_all(names).await.into_iter().filter_map(Result::ok);
+            let places: BTreeSet<Address> =
+                cluster.addresses().iter().copied().chain(found).collect();
+            Ok(places.into_iter().collect())
+        }
+        .boxed_local()
     }
 }
 
@@ -120,6 +134,13 @@ impl NativeOffice {
 
     pub fn database(&self) -> &NativeDatabase {
         &self.database
+    }
+
+    fn connection_to(&self, cluster: Cluster) -> NativeConnection {
+        NativeConnection {
+            network: self.database.network().clone(),
+            cluster,
+        }
     }
 
     fn fresh_key(&self, name: &[u8]) -> String {
@@ -157,7 +178,9 @@ impl Office for NativeOffice {
         std::io::stdout().flush().unwrap_or_default();
     }
 
-    fn forget_feed(&self, _: &[u8]) {}
+    fn forget_feed(&self, id: &[u8]) {
+        self.database.feeds().forget(id);
+    }
 
     fn contact(&self, listing: &[u8]) -> Result<Contact, Fault> {
         listing::server(listing).map(|server| listing::server_contact(&server))
@@ -188,25 +211,17 @@ impl Council for NativeOffice {
     }
 
     fn connection(&self, text: &[u8]) -> Result<NativeConnection, Fault> {
-        parsed(text).map(|cluster| NativeConnection { cluster })
+        parsed(text).map(|cluster| self.connection_to(cluster))
     }
 
     fn at(&self, places: &[Address], name: &[u8]) -> NativeConnection {
-        NativeConnection {
-            cluster: Cluster {
-                key: self.fresh_key(name),
-                coordinators: places.to_vec(),
-            },
-        }
+        let places = places.iter().copied().map(Coordinator::Address);
+        self.connection_to(Cluster::found(self.fresh_key(name), places.collect()))
     }
 
     fn renamed(&self, connection: &NativeConnection, name: &[u8]) -> NativeConnection {
-        NativeConnection {
-            cluster: Cluster {
-                key: self.fresh_key(name),
-                ..connection.cluster.clone()
-            },
-        }
+        let cluster = connection.cluster.clone();
+        self.connection_to(cluster.keyed(self.fresh_key(name)))
     }
 
     fn recorded_name(&self, _: &NativeTransaction) -> Option<Bytes> {
@@ -228,12 +243,9 @@ impl Council for NativeOffice {
     fn poll(&self, connection: &NativeConnection) -> Operation<Vec<Recognition>> {
         let network = self.database.network().clone();
         let key: Bytes = connection.cluster.key.clone().into();
-        let places = connection.cluster.coordinators.clone();
+        let places = connection.cluster.coordinators();
         async move {
-            let ask = |address: &Address| {
-                let place = well_known(*address, NOMINEE);
-                nominee_of(&network, place, key.clone(), WireId::default())
-            };
+            let ask = |place| nominee_of(&network, place, key.clone(), WireId::default());
             let leaders = try_join_all(places.iter().map(ask)).await?;
             let recognition = |leader: Option<_>| match leader {
                 Some(_) => Recognition::Known,
@@ -246,14 +258,12 @@ impl Council for NativeOffice {
 
     fn is_mutable(&self, connection: &NativeConnection) -> Operation<bool> {
         let network = self.database.network().clone();
-        let first = connection.cluster.coordinators.first().copied();
+        let first = connection.cluster.coordinators().into_iter().next();
         async move {
-            let address = first.ok_or(Fault::INTERNAL)?;
-            let place = well_known(address, MUTABILITY);
-            let remote: Remote<DescriptorMutableRequest> = Remote::at(&network, place);
-            let reply = remote
-                .ask(|reply| DescriptorMutableRequest { reply })
-                .await?;
+            let coordinator = first.ok_or(Fault::INTERNAL)?;
+            let remote = Seat::at(&network, &coordinator, MUTABILITY);
+            let request = |reply| DescriptorMutableRequest { reply };
+            let reply = remote.insist(request).await?;
             Ok(reply.mutable == Flag::On)
         }
         .boxed_local()
@@ -286,12 +296,7 @@ impl Registrar for NativeOffice {
     }
 
     fn nowhere(&self) -> NativeConnection {
-        NativeConnection {
-            cluster: Cluster {
-                key: String::new(),
-                coordinators: Vec::new(),
-            },
-        }
+        self.connection_to(Cluster::found(String::new(), Vec::new()))
     }
 
     fn residence(&self, listing: &[u8], attribute: &[u8]) -> Result<Option<Bytes>, Fault> {
@@ -305,19 +310,21 @@ impl Registrar for NativeOffice {
         place: &[u8],
     ) -> Result<Option<NativeConnection>, Fault> {
         let place = String::from_utf8_lossy(place);
-        let address: Result<Address, _> = place.parse();
-        let mut cluster = connection.cluster;
-        address
-            .map(|address| {
-                cluster.coordinators.push(address);
-                Some(NativeConnection { cluster })
+        let coordinator = place.parse();
+        coordinator
+            .map(|coordinator| {
+                let cluster = connection.cluster.with(coordinator);
+                Some(NativeConnection {
+                    cluster,
+                    ..connection
+                })
             })
             .map_err(|_| Fault::genuine(ErrorCode::CONNECTION_STRING_INVALID))
     }
 
     fn members(&self, connection: &NativeConnection) -> Vec<String> {
-        let places = connection.cluster.coordinators.iter();
-        places.map(Address::to_string).collect()
+        let places = connection.cluster.coordinators();
+        places.iter().map(Coordinator::to_string).collect()
     }
 }
 
