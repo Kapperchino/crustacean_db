@@ -105,8 +105,8 @@ pub enum Verdict {
 
 enum Stop {
     Unready,
-    Better(Event),
-    Worse(Event),
+    Better(Box<Event>),
+    Worse(Box<Event>),
     Refused(Refusal),
 }
 
@@ -118,11 +118,11 @@ impl From<Refusal> for Stop {
 
 impl Stop {
     fn better(explain: impl FnOnce(Event) -> Event) -> Self {
-        Self::Better(explain(Event::info(c"BetterMasterExists")))
+        Self::Better(Box::new(explain(Event::info(c"BetterMasterExists"))))
     }
 
     fn worse(explain: impl FnOnce(Event) -> Event) -> Self {
-        Self::Worse(explain(Event::info(c"NewRecruitmentIsWorse")))
+        Self::Worse(Box::new(explain(Event::info(c"NewRecruitmentIsWorse"))))
     }
 
     fn unless_equal(
@@ -233,11 +233,11 @@ impl<'c, 'a, H: Host> Judge<'c, 'a, H> {
         match self.review(incumbents, preferred) {
             Ok(()) | Err(Stop::Unready) => Ok(Verdict::Equal),
             Err(Stop::Better(event)) => {
-                self.scene.host.report(event);
+                self.scene.host.report(*event);
                 Ok(Verdict::Better)
             }
             Err(Stop::Worse(event)) => {
-                self.scene.host.report(event);
+                self.scene.host.report(*event);
                 Ok(Verdict::Worse)
             }
             Err(Stop::Refused(refusal)) => Err(refusal),

@@ -186,11 +186,11 @@ impl<H: Host, C: Cluster, P: Post> Scan<H, C, P> {
 
     pub async fn serve(self) -> Result<(), Fault> {
         self.report(Event::info(c"ConsistencyScan_Starting"));
+        let crew = Crew::default();
         let _configured = match self.inspection.host.setting() {
             Setting::Simulated => Some(self.set_up_simulation().await?),
             Setting::Real => None,
         };
-        let crew = Crew::default();
         crew.rely_on(self.post.companions());
         let journal = self.inspection.cluster.journal();
         crew.rely_on(self.plan.clone().follow(journal));

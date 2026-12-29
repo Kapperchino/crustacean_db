@@ -12,3 +12,6 @@ crustacean-management.workspace = true
 crustacean-runtime.workspace = true
 crustacean-shard-movement.workspace = true
 futures.workspace = true
+
+[dev-dependencies]
+crustacean-bench.workspace = true

@@ -240,7 +240,7 @@ impl Desk for FlowAudit {
     }
 
     fn refuse(&self, code: ErrorCode) {
-        unsafe { crustacean_storage_audit_refuse(self.raw(), code.0.into()) };
+        unsafe { crustacean_storage_audit_refuse(self.raw(), code.0) };
     }
 
     fn report_partial(&self, claim: &KeyRange, pace: Pace) {

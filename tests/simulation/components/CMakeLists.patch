@@ -181,7 +181,7 @@
 +  list(REMOVE_ITEM CRUSTACEAN_SRCS ${CRUSTACEAN_CLIENT_BRIDGE})
 +  set(CRUSTACEAN_PORTED ${CRUSTACEAN_SRCS})
 +  foreach(source ${FDBSERVER_SRCS})
-+    file(STRINGS ${source} markers REGEX "CRUSTACEAN|metacluster/|TenantManagement" LIMIT_COUNT 1)
++    file(STRINGS ${source} markers REGEX "CRUSTACEAN|metacluster/|TenantManagement|StorageWiggler" LIMIT_COUNT 1)
 +    if(markers)
 +      string(REGEX REPLACE "^(.*)\\.actor\\.cpp$" "${CMAKE_CURRENT_BINARY_DIR}/\\1.actor.g.cpp" compiled ${source})
 +      list(APPEND CRUSTACEAN_PORTED ${compiled})

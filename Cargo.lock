@@ -894,6 +894,7 @@ dependencies = [
  "anyhow",
  "bytes",
  "crustacean-backup",
+ "crustacean-bench",
  "crustacean-core",
  "crustacean-management",
  "crustacean-runtime",

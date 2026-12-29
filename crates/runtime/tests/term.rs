@@ -140,7 +140,7 @@ fn a_term_and_its_watch_hear_news_in_their_own_places() {
     let watch = attentive("watch", bell.clone(), journal.clone());
     let office = Rc::new(Office(Journal::default()));
     let _term = Eventual::launch(serve_term(office, work, watch));
-    let mut heard = || {
+    let heard = || {
         bell.ring();
         journal.take()
     };

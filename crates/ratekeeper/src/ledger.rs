@@ -39,21 +39,21 @@ const INVALID_ELEMENT: Fault = Fault::genuine(ErrorCode::INVALID_TUPLE_TYPE);
 #[derive(Clone, Debug)]
 pub struct Rejection {
     pub fault: Fault,
-    pub warning: Option<Event>,
+    pub warning: Option<Box<Event>>,
 }
 
 impl Rejection {
     fn explained(fault: Fault, warning: Event) -> Self {
         Self {
             fault,
-            warning: Some(warning.by(Reporter::Nobody)),
+            warning: Some(Box::new(warning.by(Reporter::Nobody))),
         }
     }
 
     pub fn reported(self, host: &impl Host) -> Fault {
         self.warning
             .into_iter()
-            .for_each(|warning| host.report(warning));
+            .for_each(|warning| host.report(*warning));
         self.fault
     }
 }

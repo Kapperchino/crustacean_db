@@ -81,6 +81,16 @@ pub unsafe extern "C-unwind" fn crustacean_crew_average_cpu(crew: RawCrew) -> f6
 }
 
 #[exported]
+pub unsafe extern "C-unwind" fn crustacean_crew_data_in_flight(crew: RawCrew) -> i64 {
+    unsafe { consult(&crew, |crew| crew.data_in_flight()) }
+}
+
+#[exported]
+pub unsafe extern "C-unwind" fn crustacean_crew_reads_in_flight(crew: RawCrew) -> i64 {
+    unsafe { consult(&crew, |crew| crew.read_in_flight()) }
+}
+
+#[exported]
 pub unsafe extern "C-unwind" fn crustacean_crew_longest_queue(crew: RawCrew) -> i64 {
     unsafe { consult(&crew, |crew| crew.longest_queue()) }.unwrap_or(-1)
 }

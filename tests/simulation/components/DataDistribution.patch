@@ -1,237 +1,90 @@
 --- x/fdbserver/DataDistribution.actor.cpp
 +++ x/fdbserver/DataDistribution.actor.cpp
-@@ -45,6 +45,10 @@
- #include "fdbserver/TenantCache.h"
- #include "fdbserver/WaitFailure.h"
- #include "fdbserver/workloads/workloads.actor.h"
-+#ifdef CRUSTACEAN
-+#include "CrustaceanDistributor.h"
-+#include "CrustaceanSnapshots.h"
-+#endif
- #include "flow/ActorCollection.h"
- #include "flow/Arena.h"
- #include "flow/BooleanParam.h"
-@@ -72,6 +76,7 @@
- 		                                                      .opsReadPerKSecond = StorageMetrics::infinity } };
- }
+@@ -54,6 +54,7 @@
+ #include "flow/genericactors.actor.h"
+ #include "flow/serialize.h"
  
 +#ifndef CRUSTACEAN
- enum class DDAuditContext : uint8_t {
- 	Invalid = 0,
- 	Resume = 1,
-@@ -114,6 +119,8 @@
- 	bool isCancelled() const { return cancelled; }
- };
+ ShardSizeBounds ShardSizeBounds::shardSizeBoundsBeforeTrack() {
+ 	return ShardSizeBounds{ .max = StorageMetrics{ .bytes = -1,
+ 		                                           .bytesWrittenPerKSecond = StorageMetrics::infinity,
+@@ -3377,6 +3378,9 @@
  
-+#endif
-+
- void DataMove::validateShard(const DDShardInfo& shard, KeyRangeRef range, int priority) {
- 	if (!valid) {
- 		if (shard.hasDest && shard.destId != anonymousShardId) {
-@@ -268,6 +275,7 @@
  	return Void();
  }
- 
-+#ifndef CRUSTACEAN
- // Ensures that the serverKeys key space is properly coalesced
- // This method is only used for testing and is not implemented in a manner that is safe for large databases
- ACTOR Future<Void> debugCheckCoalescing(Database cx) {
-@@ -874,6 +882,8 @@
- 	return self->audits[auditType];
- }
- 
-+#endif
-+
- // Periodically check and log the physicalShard status; clean up empty physicalShard;
- ACTOR Future<Void> monitorPhysicalShardStatus(Reference<PhysicalShardCollection> self) {
- 	ASSERT(SERVER_KNOBS->SHARD_ENCODE_LOCATION_METADATA);
-@@ -885,6 +895,7 @@
- 	}
- }
- 
-+#ifndef CRUSTACEAN
- // Runs the data distribution algorithm for FDB, including the DD Queue, DD tracker, and DD team collection
- ACTOR Future<Void> dataDistribution(Reference<DataDistributor> self,
-                                     PromiseStream<GetMetricsListRequest> getShardMetricsList) {
-@@ -1161,6 +1172,8 @@
- 	}
- }
- 
-+#endif
-+
- static std::set<int> const& normalDataDistributorErrors() {
- 	static std::set<int> s;
- 	if (s.empty()) {
-@@ -1177,6 +1190,7 @@
- 	return s;
- }
- 
-+#ifndef CRUSTACEAN
- ACTOR template <class Req>
- Future<Void> sendSnapReq(RequestStream<Req> stream, Req req, Error e) {
- 	ErrorOr<REPLY_TYPE(Req)> reply = wait(stream.tryGetReply(req));
-@@ -1566,6 +1580,8 @@
- 	ASSERT(success);
- 	return Void();
- }
-+
-+#endif
- 
- ACTOR Future<Void> ddExclusionSafetyCheck(DistributorExclusionSafetyCheckRequest req,
-                                           Reference<DataDistributor> self,
-@@ -1602,6 +1618,7 @@
- 	return Void();
- }
- 
-+#ifndef CRUSTACEAN
- ACTOR Future<Void> waitFailCacheServer(Database* db, StorageServerInterface ssi) {
- 	state Transaction tr(*db);
- 	state Key key = storageCacheServerKey(ssi.id());
-@@ -1652,6 +1669,8 @@
- 	}
- }
- 
-+#endif
-+
- static int64_t getMedianShardSize(VectorRef<DDMetricsRef> metricVec) {
- 	std::nth_element(metricVec.begin(),
- 	                 metricVec.begin() + metricVec.size() / 2,
-@@ -1705,6 +1724,7 @@
- 	return Void();
- }
- 
-+#ifndef CRUSTACEAN
- ACTOR Future<bool> checkAuditProgressCompleteForSSShard(Database cx, std::shared_ptr<DDAudit> audit) {
- 	ASSERT(audit->coreState.getType() == AuditType::ValidateStorageServerShard);
- 	state ActorCollection actors(true);
-@@ -3284,6 +3304,68 @@
- 	return Void();
- }
- 
-+#endif
-+
-+#ifdef CRUSTACEAN
-+using SnapshotRequests = CrustaceanSnapshots;
 +#else
-+struct SnapshotRequests : NonCopyable {
-+	Reference<AsyncVar<ServerDBInfo> const> db;
-+	DDEnabledState* ddEnabledState;
-+	std::map<UID, DistributorSnapRequest> ddSnapReqMap;
-+	std::map<UID, ErrorOr<Void>> ddSnapReqResultMap;
-+
-+	SnapshotRequests(Reference<AsyncVar<ServerDBInfo> const> const& db, DDEnabledState* ddEnabledState)
-+	  : db(db), ddEnabledState(ddEnabledState) {}
-+
-+	Future<Void> handle(const DistributorSnapRequest& snapReq) {
-+		UID snapUID = snapReq.snapUID;
-+		if (ddSnapReqResultMap.count(snapUID)) {
-+			CODE_PROBE(true,
-+			           "Data distributor received a duplicate finished snapshot request",
-+			           probe::decoration::rare);
-+			auto result = ddSnapReqResultMap[snapUID];
-+			result.isError() ? snapReq.reply.sendError(result.getError()) : snapReq.reply.send(result.get());
-+			TraceEvent("RetryFinishedDistributorSnapRequest")
-+			    .detail("SnapUID", snapUID)
-+			    .detail("Result", result.isError() ? result.getError().code() : 0);
-+		} else if (ddSnapReqMap.count(snapReq.snapUID)) {
-+			CODE_PROBE(true, "Data distributor received a duplicate ongoing snapshot request");
-+			TraceEvent("RetryOngoingDistributorSnapRequest").detail("SnapUID", snapUID);
-+			ASSERT(snapReq.snapPayload == ddSnapReqMap[snapUID].snapPayload);
-+			// Discard the old request if a duplicate new request is received
-+			ddSnapReqMap[snapUID].reply.sendError(duplicate_snapshot_request());
-+			ddSnapReqMap[snapUID] = snapReq;
-+		} else {
-+			ddSnapReqMap[snapUID] = snapReq;
-+			auto* ddSnapReqResultMapPtr = &ddSnapReqResultMap;
-+			return fmap(
-+			    [ddSnapReqResultMapPtr, snapUID](Void _) {
-+				    ddSnapReqResultMapPtr->erase(snapUID);
-+				    return Void();
-+			    },
-+			    delayed(
-+			        ddSnapCreate(
-+			            snapReq, db, ddEnabledState, &ddSnapReqMap, &ddSnapReqResultMap),
-+			        SERVER_KNOBS->SNAP_MINIMUM_TIME_GAP));
-+		}
-+		return Void();
-+	}
++#include "CrustaceanDistributorOffice.h"
++#endif
+ 
+ namespace data_distribution_test {
+ 
+--- x/fdbserver/include/fdbserver/DataDistribution.actor.h
++++ x/fdbserver/include/fdbserver/DataDistribution.actor.h
+@@ -560,6 +560,12 @@
+ struct DDTeamCollectionInitParams;
+ class DDTeamCollection;
+ 
++#ifdef CRUSTACEAN
++struct CrustaceanWiggleLine;
++struct CrustaceanWiggleLineRelease {
++	void operator()(CrustaceanWiggleLine*) const;
 +};
 +#endif
-+
-+static Future<Void> handleAudit(Reference<DataDistributor> self, TriggerAuditRequest req) {
-+#ifdef CRUSTACEAN
-+	return self->audits->handle(req);
-+#else
-+	if (req.cancel) {
-+		ASSERT(req.id.isValid());
-+		return cancelAuditStorage(self, req);
-+	}
-+	return auditStorage(self, req);
-+#endif
-+}
-+
- ACTOR Future<Void> dataDistributor(DataDistributorInterface di, Reference<AsyncVar<ServerDBInfo> const> db) {
- 	state Reference<DDSharedContext> context(new DDSharedContext(di.id()));
- 	state Reference<DataDistributor> self(new DataDistributor(db, di.id(), context));
-@@ -3291,8 +3373,7 @@
- 	state PromiseStream<GetMetricsListRequest> getShardMetricsList;
- 	state Database cx = openDBOnServer(db, TaskPriority::DefaultDelay, LockAware::True);
- 	state ActorCollection actors(false);
--	state std::map<UID, DistributorSnapRequest> ddSnapReqMap;
--	state std::map<UID, ErrorOr<Void>> ddSnapReqResultMap;
-+	state SnapshotRequests snapshots(db, self->context->ddEnabledState.get());
- 	self->addActor.send(actors.getResult());
- 	self->addActor.send(traceRole(Role::DATA_DISTRIBUTOR, di.id()));
+ struct StorageWiggler : ReferenceCounted<StorageWiggler> {
+ 	static constexpr double MIN_ON_CHECK_DELAY_SEC = 5.0;
+ 	enum State : uint8_t { INVALID = 0, RUN = 1, PAUSE = 2 };
+@@ -569,17 +575,25 @@
  
-@@ -3317,36 +3398,7 @@
- 				actors.add(ddGetMetrics(req, getShardMetricsList));
- 			}
- 			when(DistributorSnapRequest snapReq = waitNext(di.distributorSnapReq.getFuture())) {
--				auto& snapUID = snapReq.snapUID;
--				if (ddSnapReqResultMap.count(snapUID)) {
--					CODE_PROBE(true,
--					           "Data distributor received a duplicate finished snapshot request",
--					           probe::decoration::rare);
--					auto result = ddSnapReqResultMap[snapUID];
--					result.isError() ? snapReq.reply.sendError(result.getError()) : snapReq.reply.send(result.get());
--					TraceEvent("RetryFinishedDistributorSnapRequest")
--					    .detail("SnapUID", snapUID)
--					    .detail("Result", result.isError() ? result.getError().code() : 0);
--				} else if (ddSnapReqMap.count(snapReq.snapUID)) {
--					CODE_PROBE(true, "Data distributor received a duplicate ongoing snapshot request");
--					TraceEvent("RetryOngoingDistributorSnapRequest").detail("SnapUID", snapUID);
--					ASSERT(snapReq.snapPayload == ddSnapReqMap[snapUID].snapPayload);
--					// Discard the old request if a duplicate new request is received
--					ddSnapReqMap[snapUID].reply.sendError(duplicate_snapshot_request());
--					ddSnapReqMap[snapUID] = snapReq;
--				} else {
--					ddSnapReqMap[snapUID] = snapReq;
--					auto* ddSnapReqResultMapPtr = &ddSnapReqResultMap;
--					actors.add(fmap(
--					    [ddSnapReqResultMapPtr, snapUID](Void _) {
--						    ddSnapReqResultMapPtr->erase(snapUID);
--						    return Void();
--					    },
--					    delayed(
--					        ddSnapCreate(
--					            snapReq, db, self->context->ddEnabledState.get(), &ddSnapReqMap, &ddSnapReqResultMap),
--					        SERVER_KNOBS->SNAP_MINIMUM_TIME_GAP)));
--				}
-+				actors.add(snapshots.handle(snapReq));
- 			}
- 			when(DistributorExclusionSafetyCheckRequest exclCheckReq =
- 			         waitNext(di.distributorExclCheckReq.getFuture())) {
-@@ -3356,12 +3408,7 @@
- 				req.reply.send(getStorageWigglerStates(self));
- 			}
- 			when(TriggerAuditRequest req = waitNext(di.triggerAudit.getFuture())) {
--				if (req.cancel) {
--					ASSERT(req.id.isValid());
--					actors.add(cancelAuditStorage(self, req));
--					continue;
--				}
--				actors.add(auditStorage(self, req));
-+				actors.add(handleAudit(self, req));
- 			}
- 			when(TenantsOverStorageQuotaRequest req = waitNext(di.tenantsOverStorageQuota.getFuture())) {
- 				req.reply.send(getTenantsOverStorageQuota(self));
+ 	StorageWiggleMetrics metrics;
+ 	AsyncVar<bool> stopWiggleSignal;
++#ifndef CRUSTACEAN
+ 	// data structures
+ 	typedef std::pair<StorageMetadataType, UID> MetadataUIDP;
+ 	// min-heap
+ 	boost::heap::skew_heap<MetadataUIDP, boost::heap::mutable_<true>, boost::heap::compare<std::greater<MetadataUIDP>>>
+ 	    wiggle_pq;
+ 	std::unordered_map<UID, decltype(wiggle_pq)::handle_type> pq_handles;
++#endif
+ 
+ 	State wiggleState = State::INVALID;
+ 	double lastStateChangeTs = 0.0; // timestamp describes when did the state change
+ 
++#ifdef CRUSTACEAN
++	std::unique_ptr<CrustaceanWiggleLine, CrustaceanWiggleLineRelease> line;
++
++	explicit StorageWiggler(DDTeamCollection* collection);
++#else
+ 	explicit StorageWiggler(DDTeamCollection* collection) : teamCollection(collection), stopWiggleSignal(true){};
++#endif
+ 	// wiggle related actors will quit when this signal is set to true
+ 	void setStopSignal(bool value) { stopWiggleSignal.set(value); }
+ 	bool isStopped() const { return stopWiggleSignal.get(); }
+@@ -589,8 +603,13 @@
+ 	void removeServer(const UID& serverId);
+ 	// update metadata and adjust priority_queue
+ 	void updateMetadata(const UID& serverId, const StorageMetadataType& metadata);
++#ifdef CRUSTACEAN
++	bool contains(const UID& serverId) const;
++	bool empty() const;
++#else
+ 	bool contains(const UID& serverId) const { return pq_handles.count(serverId) > 0; }
+ 	bool empty() const { return wiggle_pq.empty(); }
++#endif
+ 
+ 	// It's guarantee that When a.metadata >= b.metadata, if !necessary(a) then !necessary(b)
+ 	bool necessary(const UID& serverId, const StorageMetadataType& metadata) const;
+@@ -626,12 +645,14 @@
+ 	// called when start wiggling a SS
+ 	Future<Void> startWiggle();
+ 	Future<Void> finishWiggle();
++#ifndef CRUSTACEAN
+ 	bool shouldStartNewRound() const { return metrics.last_round_finish >= metrics.last_round_start; }
+ 	bool shouldFinishRound() const {
+ 		if (wiggle_pq.empty())
+ 			return true;
+ 		return (wiggle_pq.top().first.createdTime >= metrics.last_round_start);
+ 	}
++#endif
+ };
+ 
+ #ifndef __INTEL_COMPILER

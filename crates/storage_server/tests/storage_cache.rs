@@ -423,8 +423,7 @@ fn warmed(reads: &[Result<Reply, ErrorCode>]) -> (Result<(), Fault>, Vec<String>
 fn cancelled(hang: Hang) -> Vec<String> {
     let (cached, log) = Cached::new(&[Ok(Reply::Last)], hang);
     assert!(warm(cached).now_or_never().is_none());
-    let log = log.borrow().clone();
-    log
+    log.take()
 }
 
 #[test]

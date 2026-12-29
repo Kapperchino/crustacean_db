@@ -27,6 +27,7 @@ pub mod merging;
 pub use crustacean_core::metrics;
 pub mod mover;
 pub mod moves;
+pub mod office;
 pub mod ownership;
 pub mod partition;
 pub mod patience;

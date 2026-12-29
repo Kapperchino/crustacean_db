@@ -40,7 +40,7 @@ unsafe extern "C-unwind" {
     );
     fn crustacean_attendant_tenant_added(attendant: *mut RawAttendant, id: i64, name: Items<u8>);
     fn crustacean_attendant_tenants_removed(attendant: *mut RawAttendant, first: i64, end: i64);
-    fn crustacean_attendant_restores(attendant: *mut RawAttendant) -> *const FlowRestorations;
+    fn crustacean_attendant_restores(attendant: *mut RawAttendant) -> *const c_void;
 }
 
 pub struct FlowAttendant(pub *mut RawAttendant);
@@ -61,7 +61,9 @@ impl Attendant for FlowAttendant {
     }
 
     fn restores(&self) -> Option<&dyn Restores> {
-        let restorations = unsafe { crustacean_attendant_restores(self.0).as_ref() };
+        let restorations =
+            unsafe { crustacean_attendant_restores(self.0) }.cast::<FlowRestorations>();
+        let restorations = unsafe { restorations.as_ref() };
         restorations.map(|restorations| restorations as &dyn Restores)
     }
 }

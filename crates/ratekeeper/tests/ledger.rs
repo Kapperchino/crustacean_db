@@ -28,13 +28,13 @@ fn quota(packed: &'static [u8]) -> Result<TagQuota, Fault> {
     TagQuota::try_from(&Bytes::from_static(packed)).map_err(|rejection| rejection.fault)
 }
 
-fn quota_warning(packed: &'static [u8]) -> Option<Event> {
+fn quota_warning(packed: &'static [u8]) -> Option<Box<Event>> {
     TagQuota::try_from(&Bytes::from_static(packed))
         .expect_err("the quota is unusable")
         .warning
 }
 
-fn value_of(protocol: u64, fields: &[u8]) -> Result<ThrottleValue, (Fault, Option<Event>)> {
+fn value_of(protocol: u64, fields: &[u8]) -> Result<ThrottleValue, (Fault, Option<Box<Event>>)> {
     ThrottleValue::try_from(&Bytes::from([&protocol.to_le_bytes(), fields].concat()))
         .map_err(|rejection| (rejection.fault, rejection.warning))
 }
