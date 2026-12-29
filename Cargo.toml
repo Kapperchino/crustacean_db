@@ -43,6 +43,7 @@ crustacean-monitor = { path = "crates/monitor" }
 crustacean-metacluster = { path = "crates/metacluster" }
 crustacean-ratekeeper = { path = "crates/ratekeeper" }
 crustacean-reactor = { path = "crates/reactor" }
+crustacean-native-backup = { path = "crates/native_backup" }
 crustacean-native-client = { path = "crates/native_client" }
 crustacean-read-your-writes = { path = "crates/read_your_writes" }
 crustacean-redwood-pager = { path = "crates/redwood_pager" }

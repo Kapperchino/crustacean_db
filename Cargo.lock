@@ -602,6 +602,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "crustacean-native-backup"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "crustacean-backup",
+ "crustacean-core",
+ "crustacean-encryption",
+ "crustacean-event-log",
+ "crustacean-management",
+ "crustacean-native-database",
+ "crustacean-native-network",
+ "crustacean-native-vitals",
+ "crustacean-reactor",
+ "crustacean-runtime",
+ "crustacean-tenancy",
+ "crustacean-transport",
+ "crustacean-web",
+ "futures",
+]
+
+[[package]]
 name = "crustacean-native-client"
 version = "0.1.0"
 dependencies = [

@@ -238,6 +238,11 @@ impl<O: Office> Assignment<O> {
                 self.opening().open(&self.container())?;
                 Ok(())
             }
+            (_, Action::Backup(BackupAction::Dump)) => {
+                let place = self.unlocked_place(Choice::Container);
+                self.opening().open(&place)?;
+                Ok(())
+            }
             (_, Action::RestoreInParallel(RestoreAction::Wait)) => unfinished("WAIT"),
             (_, Action::RestoreInParallel(RestoreAction::Abort)) => unfinished("ABORT"),
             (_, Action::RestoreInParallel(RestoreAction::Status)) => unfinished("STATUS"),

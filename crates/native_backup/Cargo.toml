@@ -1,0 +1,21 @@
+[package]
+name = "crustacean-native-backup"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+bytes.workspace = true
+crustacean-backup.workspace = true
+crustacean-core.workspace = true
+crustacean-encryption.workspace = true
+crustacean-event-log.workspace = true
+crustacean-management.workspace = true
+crustacean-native-database.workspace = true
+crustacean-native-network.workspace = true
+crustacean-native-vitals.workspace = true
+crustacean-reactor.workspace = true
+crustacean-runtime.workspace = true
+crustacean-tenancy.workspace = true
+crustacean-transport.workspace = true
+crustacean-web.workspace = true
+futures.workspace = true
