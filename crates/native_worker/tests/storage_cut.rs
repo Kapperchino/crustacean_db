@@ -717,7 +717,7 @@ impl World {
                 tenant: NOBODY,
             },
             reply: Box::new(move |outcome| {
-                drop(slot.replace(Some(outcome.map(|reply| reply.version))));
+                *slot.borrow_mut() = Some(outcome.map(|reply| reply.version));
             }),
         });
         Watched {
@@ -837,7 +837,7 @@ fn survive(seed: u64, kind: Kind, census: &Census) {
             }
         }
         if dice.one_in(2) {
-            version = world.judge(watched, version, &census);
+            version = world.judge(watched, version, census);
         }
         drop(hall);
         world = world.cut();

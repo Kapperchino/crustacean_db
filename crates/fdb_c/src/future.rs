@@ -273,15 +273,15 @@ impl From<Vec<CString>> for Value {
 #[derive(Clone, Copy)]
 struct Callback {
     notify: Notify,
-    future: *mut FdbFuture,
     parameter: *mut c_void,
 }
 
 unsafe impl Send for Callback {}
 
 impl Callback {
-    fn invoke(self) {
-        unsafe { (self.notify)(self.future, self.parameter) }
+    fn invoke(self, future: &FdbFuture) {
+        let future = ptr::from_ref(future).cast_mut();
+        unsafe { (self.notify)(future, self.parameter) }
     }
 }
 
@@ -300,14 +300,36 @@ impl From<Result<Value, ErrorCode>> for Status {
     }
 }
 
-struct Shared {
+pub struct FdbFuture {
     status: Mutex<Status>,
     settled: Condvar,
+    task: Option<u64>,
 }
 
-impl Shared {
-    fn is_settled(&self) -> bool {
-        !matches!(*lock(&self.status), Status::Pending(_))
+struct Completer(Arc<FdbFuture>);
+
+impl Drop for Completer {
+    fn drop(&mut self) {
+        self.0.settle(Err(ErrorCode::OPERATION_CANCELLED));
+    }
+}
+
+pub unsafe fn owned(future: *mut FdbFuture) -> Arc<FdbFuture> {
+    unsafe { Arc::from_raw(future) }
+}
+
+unsafe fn held(future: *mut FdbFuture) -> Arc<FdbFuture> {
+    unsafe { Arc::increment_strong_count(future) };
+    unsafe { owned(future) }
+}
+
+impl FdbFuture {
+    fn new(status: Status, task: Option<u64>) -> Arc<Self> {
+        Arc::new(Self {
+            status: Mutex::new(status),
+            settled: Condvar::new(),
+            task,
+        })
     }
 
     fn settle(&self, outcome: Result<Value, ErrorCode>) {
@@ -323,26 +345,13 @@ impl Shared {
                 Status::Holding { .. } | Status::Failed(_) => None,
             }
         };
-        let _ = callback.map(Callback::invoke);
+        callback
+            .into_iter()
+            .for_each(|callback| callback.invoke(self));
     }
-}
 
-struct Completer(Arc<Shared>);
-
-impl Drop for Completer {
-    fn drop(&mut self) {
-        self.0.settle(Err(ErrorCode::OPERATION_CANCELLED));
-    }
-}
-
-pub struct FdbFuture {
-    shared: Arc<Shared>,
-    task: Option<u64>,
-}
-
-impl FdbFuture {
     fn cancel(&self) {
-        self.shared.settle(Err(ErrorCode::OPERATION_CANCELLED));
+        self.settle(Err(ErrorCode::OPERATION_CANCELLED));
         if let Some(task) = self.task {
             post(move || {
                 let task = TASKS.with_borrow_mut(|tasks| tasks.remove(&task));
@@ -352,7 +361,7 @@ impl FdbFuture {
     }
 
     fn is_ready(&self) -> bool {
-        self.shared.is_settled()
+        !matches!(*lock(&self.status), Status::Pending(_))
     }
 
     fn block(&self) -> Result<(), ErrorCode> {
@@ -360,10 +369,9 @@ impl FdbFuture {
             (true, _) => Ok(()),
             (false, ThreadRole::Network) => Err(BLOCKED_FROM_NETWORK_THREAD),
             (false, ThreadRole::Application) => {
-                let status = lock(&self.shared.status);
+                let status = lock(&self.status);
                 drop(
-                    self.shared
-                        .settled
+                    self.settled
                         .wait_while(status, |status| matches!(status, Status::Pending(_)))
                         .unwrap_or_else(PoisonError::into_inner),
                 );
@@ -373,7 +381,7 @@ impl FdbFuture {
     }
 
     fn error(&self) -> c_int {
-        match &*lock(&self.shared.status) {
+        match &*lock(&self.status) {
             Status::Pending(_) => FUTURE_NOT_SET.0,
             Status::Failed(error) => error.0,
             Status::Holding { .. } => 0,
@@ -381,7 +389,7 @@ impl FdbFuture {
     }
 
     pub fn inspect(&self, extract: impl FnOnce(&Value) -> Option<()>) -> c_int {
-        match &mut *lock(&self.shared.status) {
+        match &mut *lock(&self.status) {
             Status::Pending(_) => FUTURE_NOT_SET.0,
             Status::Failed(error) => error.0,
             Status::Holding { value, borrows } => {
@@ -400,7 +408,7 @@ impl FdbFuture {
     }
 
     fn release(&self) {
-        let mut status = lock(&self.shared.status);
+        let mut status = lock(&self.status);
         match &mut *status {
             Status::Holding { borrows: 1, .. } => {
                 *status = Status::Failed(ErrorCode::FUTURE_RELEASED);
@@ -412,7 +420,7 @@ impl FdbFuture {
 
     fn subscribe(&self, callback: Callback) -> Result<(), ErrorCode> {
         let immediate = {
-            let mut status = lock(&self.shared.status);
+            let mut status = lock(&self.status);
             match &mut *status {
                 Status::Pending(Some(_)) => Err(ErrorCode::CLIENT_INVALID_OPERATION),
                 Status::Pending(slot) => {
@@ -422,18 +430,20 @@ impl FdbFuture {
                 Status::Holding { .. } | Status::Failed(_) => Ok(Some(callback)),
             }
         }?;
-        let _ = immediate.map(Callback::invoke);
+        immediate
+            .into_iter()
+            .for_each(|callback: Callback| callback.invoke(self));
         Ok(())
     }
 }
 
 fn follow(task: u64, operation: Operation<Value>, completer: Completer) {
-    let shared = completer.0.clone();
+    let future = completer.0.clone();
     let running = TaskId::spawn(operation, move |outcome| {
         TASKS.with_borrow_mut(|tasks| tasks.remove(&task));
         completer.0.settle(outcome.map_err(|fault| fault.code));
     });
-    if !shared.is_settled() {
+    if !future.is_ready() {
         TASKS.with_borrow_mut(|tasks| tasks.insert(task, running));
     }
 }
@@ -442,34 +452,23 @@ pub fn launch<T: 'static>(
     seat: &Remote<T>,
     operation: impl FnOnce(&T) -> Operation<Value> + Send + 'static,
 ) -> *mut FdbFuture {
-    let shared = Arc::new(Shared {
-        status: Mutex::new(Status::Pending(None)),
-        settled: Condvar::new(),
-    });
-    let (task, completer) = (issue(), Completer(shared.clone()));
+    let task = issue();
+    let future = FdbFuture::new(Status::Pending(None), Some(task));
+    let completer = Completer(future.clone());
     seat.visit(move |seat| {
-        if !completer.0.is_settled() {
+        if !completer.0.is_ready() {
             follow(task, operation(seat), completer);
         }
     });
-    Box::into_raw(Box::new(FdbFuture {
-        shared,
-        task: Some(task),
-    }))
+    Arc::into_raw(future).cast_mut()
 }
 
 pub fn ready(outcome: Result<Value, ErrorCode>) -> *mut FdbFuture {
-    Box::into_raw(Box::new(FdbFuture {
-        shared: Arc::new(Shared {
-            status: Mutex::new(outcome.into()),
-            settled: Condvar::new(),
-        }),
-        task: None,
-    }))
+    Arc::into_raw(FdbFuture::new(outcome.into(), None)).cast_mut()
 }
 
 pub unsafe extern "C" fn fdb_future_cancel(future: *mut FdbFuture) {
-    unsafe { &*future }.cancel();
+    unsafe { held(future) }.cancel();
 }
 
 pub unsafe extern "C" fn fdb_future_release_memory(future: *mut FdbFuture) {
@@ -477,12 +476,8 @@ pub unsafe extern "C" fn fdb_future_release_memory(future: *mut FdbFuture) {
 }
 
 pub unsafe extern "C" fn fdb_future_destroy(future: *mut FdbFuture) {
-    match future.is_null() {
-        true => (),
-        false => {
-            let future = unsafe { Box::from_raw(future) };
-            future.cancel();
-        }
+    if !future.is_null() {
+        unsafe { owned(future) }.cancel();
     }
 }
 
@@ -499,11 +494,7 @@ pub unsafe extern "C" fn fdb_future_set_callback(
     notify: Notify,
     parameter: *mut c_void,
 ) -> c_int {
-    crate::convert::status(unsafe { &*future }.subscribe(Callback {
-        notify,
-        future,
-        parameter,
-    }))
+    crate::convert::status(unsafe { held(future) }.subscribe(Callback { notify, parameter }))
 }
 
 pub unsafe extern "C" fn fdb_future_get_error(future: *mut FdbFuture) -> c_int {
@@ -720,4 +711,45 @@ pub unsafe extern "C" fn fdb_future_get_string_array(
         }
         _ => None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        sync::mpsc::{Receiver, Sender, channel},
+        thread,
+    };
+
+    use super::*;
+
+    struct Meeting {
+        destroyed: Receiver<()>,
+        seen: Sender<c_int>,
+    }
+
+    unsafe extern "C" fn look_late(future: *mut FdbFuture, parameter: *mut c_void) {
+        let meeting = unsafe { Box::from_raw(parameter.cast::<Meeting>()) };
+        meeting.destroyed.recv().unwrap();
+        let seen = unsafe { fdb_future_get_error(future) };
+        meeting.seen.send(seen).unwrap();
+    }
+
+    #[test]
+    fn a_callback_may_use_its_future_after_the_application_destroyed_it() {
+        let (destroy, destroyed) = channel();
+        let (seen, sight) = channel();
+        let pending = FdbFuture::new(Status::Pending(None), None);
+        let completer = Completer(pending.clone());
+        let handle = Arc::into_raw(pending).cast_mut();
+        let meeting = Box::into_raw(Box::new(Meeting { destroyed, seen }));
+        let listening = unsafe { fdb_future_set_callback(handle, look_late, meeting.cast()) };
+        assert_eq!(listening, 0);
+        let failure = ErrorCode::NOT_COMMITTED;
+        let settling = thread::spawn(move || completer.0.settle(Err(failure)));
+        assert_eq!(unsafe { fdb_future_block_until_ready(handle) }, 0);
+        unsafe { fdb_future_destroy(handle) };
+        destroy.send(()).unwrap();
+        assert_eq!(sight.recv(), Ok(failure.0));
+        settling.join().unwrap();
+    }
 }

@@ -290,6 +290,13 @@ impl Town {
         self.members[member].process = process;
     }
 
+    pub fn retune(&mut self, member: usize, knobs: &[&str]) {
+        self.strike(&[member]);
+        let knobs = knobs.iter().map(|knob| (*knob).to_owned());
+        self.members[member].knobs.extend(knobs);
+        self.resume(member);
+    }
+
     pub fn signal(&self, member: usize, signal: &str) {
         let process = self.process_id(member).to_string();
         let sent = Command::new("kill").args([signal, &process]).status();

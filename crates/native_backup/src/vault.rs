@@ -74,10 +74,8 @@ impl Item {
             let item = self.clone();
             Eventual::launch(async move {
                 let permit = item.reads.clone().take(1, Priority::DEFAULT_YIELD).await?;
-                let size = item.size().await?;
                 let bytes = item.knob(Knob::ReadBlockSize);
-                let offset = number * bytes;
-                let read = item.fetch(offset, bytes.min(size - offset)).await;
+                let read = item.fetch(number * bytes, bytes).await;
                 drop(permit);
                 read
             })

@@ -8,6 +8,7 @@ use crustacean_launch::{
 };
 use crustacean_native_files::disk::Disk;
 use crustacean_native_network::{rules::USUAL, station::Native};
+use crustacean_native_vitals::guard::{Conclusion, MemoryLimit, OUT_OF_MEMORY};
 use crustacean_native_worker::{
     folder::DataFolder, household::Reboot, order::Order, worker::Worker,
 };
@@ -35,7 +36,7 @@ fn remark(steps: &[Step]) {
     });
 }
 
-fn work(order: Order) -> std::io::Result<Result<Reboot, Fault>> {
+fn work(order: Order) -> std::io::Result<Result<Conclusion<Reboot>, Fault>> {
     remark(&order.remarks);
     let folder = DataFolder::prepared(order.data_folder.clone())?;
     let log = Rc::new(EventLog::open(Settings {
@@ -50,6 +51,7 @@ fn work(order: Order) -> std::io::Result<Result<Reboot, Fault>> {
         most_bytes: order.log_total,
         partial_suffix: String::new(),
     })?);
+    let memory = MemoryLimit(order.memory);
     let reactor = Reactor::new(Pace::default(), log.clone())?;
     let own = Contact {
         primary: order.address,
@@ -68,7 +70,7 @@ fn work(order: Order) -> std::io::Result<Result<Reboot, Fault>> {
         folder,
         order,
     };
-    let ended = reactor.block_on(worker.run());
+    let ended = reactor.block_on(memory.guard(reactor.clone(), worker.run()));
     log.close();
     ended
 }
@@ -86,7 +88,8 @@ fn main() {
     seed_from_system().expect("the system has random numbers");
     let status = match Order::read(env::args().collect()) {
         Ok(order) => match work(announced(order)) {
-            Ok(Ok(Reboot { seconds })) => {
+            Ok(Ok(Conclusion::OutOfMemory)) => OUT_OF_MEMORY,
+            Ok(Ok(Conclusion::Finished(Reboot { seconds }))) => {
                 thread::sleep(Duration::from_secs(seconds.into()));
                 0
             }

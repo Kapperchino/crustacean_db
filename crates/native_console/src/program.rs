@@ -19,6 +19,7 @@ use crustacean_native_database::{
     database::NativeDatabase,
 };
 use crustacean_native_network::{cluster::Coordinator, rules::USUAL, station::Native};
+use crustacean_native_vitals::guard::{Conclusion, MemoryLimit, OUT_OF_MEMORY};
 use crustacean_reactor::{
     journal::{Journal, Silence},
     reactor::{Pace, Reactor},
@@ -48,11 +49,10 @@ const SECURITY: [(Choice, Wish); 5] = [
     (Choice::TlsPassword, Wish::Password),
     (Choice::TlsPeers, Wish::Peers),
 ];
-const MISSING: [(Choice, &str); 4] = [
+const MISSING: [(Choice, &str); 3] = [
     (Choice::BuildFlags, "--build-flags"),
     (Choice::DescribeSecurity, "--debug-tls"),
     (Choice::FutureProtocol, "--use-future-protocol-version"),
-    (Choice::Memory, "--memory"),
 ];
 
 struct Program {
@@ -228,13 +228,18 @@ impl Program {
             };
             first(performed, expired).await
         };
-        let outcome = reactor.block_on(work)?;
+        let guard = MemoryLimit(self.settings.memory);
+        let outcome = reactor.block_on(guard.guard(reactor.clone(), work))?;
         database.close();
-        Ok(outcome.unwrap_or_else(|fault| {
-            let ErrorCode(code) = fault.code;
-            eprintln!("ERROR: {} ({code})", fault.code.description());
-            FAILURE
-        }))
+        Ok(match outcome {
+            Ok(Conclusion::Finished(code)) => code,
+            Ok(Conclusion::OutOfMemory) => OUT_OF_MEMORY,
+            Err(fault) => {
+                let ErrorCode(code) = fault.code;
+                eprintln!("ERROR: {} ({code})", fault.code.description());
+                FAILURE
+            }
+        })
     }
 
     fn run(&self) -> io::Result<i32> {

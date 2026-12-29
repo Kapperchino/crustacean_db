@@ -111,20 +111,20 @@ fn status_describes_the_limits_alike() {
     assert_eq!(described[0].1, "workload");
 }
 
-const SPACE_REASONS: [&str; 4] = ["6", "7", "8", "9"];
+const LOG_HAS_NO_SPACE: &str = "8";
 
 #[test]
 #[ignore = "needs an original fdbserver and fdbcli"]
 fn a_full_disk_stops_transactions_alike() {
     let told = PROGRAMS.map(|program| {
         let mut town = Town::found(&["unset"]);
-        let full = ["--knob_min_available_space_ratio", "0.9999"];
+        let full = ["--knob_min_available_space", "1000000000000000"];
         let member = town.join_with(program, "ratekeeper", &full);
         let limits = eventually(60, "the limit", || {
             let status = town.status();
             let is_there = town.roles(&status, member).contains("ratekeeper");
             let update = town.events_of(member, "RkUpdate").pop()?;
-            let is_about_space = SPACE_REASONS.contains(&update["Reason"].as_str());
+            let is_about_space = update["Reason"] == LOG_HAS_NO_SPACE;
             let is_stopped = number(&update, "TPSLimit") == 0.0;
             (is_there && is_stopped && is_about_space).then_some(update)
         });

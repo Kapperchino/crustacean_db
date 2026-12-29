@@ -1,5 +1,6 @@
 pub mod archive;
 pub mod depot;
+pub mod files;
 pub mod journal;
 pub mod mirror;
 pub mod office;
@@ -8,6 +9,7 @@ pub mod program;
 pub mod settings;
 pub mod shelf;
 pub mod shelves;
+pub mod stage;
 pub mod storeroom;
 pub mod task;
 pub mod terminal;

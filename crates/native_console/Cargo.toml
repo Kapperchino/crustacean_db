@@ -22,6 +22,7 @@ crustacean-metacluster.workspace = true
 crustacean-native-client.workspace = true
 crustacean-native-database.workspace = true
 crustacean-native-network.workspace = true
+crustacean-native-vitals.workspace = true
 crustacean-reactor.workspace = true
 crustacean-runtime.workspace = true
 crustacean-tls.workspace = true

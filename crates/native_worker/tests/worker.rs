@@ -168,7 +168,15 @@ fn unsuitable_classes_and_options_are_refused_at_the_start() {
     let usual = ["-C", "fdb.cluster", "-d", "data", "-L", "."];
     let address = ["-p", "127.0.0.1:2"];
     let class = ["-c", "coordinator"];
-    let refusals: [(&[&str], &str); 22] = [
+    let refusals: [(&[&str], &str); 24] = [
+        (
+            &["--memory", "2GiB"],
+            "--memory has to be larger than --cache-memory",
+        ),
+        (
+            &["--memory-vsize", "4GiB"],
+            "--memory-vsize has to be no less than --memory",
+        ),
         (&["-c", "storage"], "class `storage'"),
         (&["-c", "stateless"], "class `stateless'"),
         (&["-c", "router"], "class `router'"),

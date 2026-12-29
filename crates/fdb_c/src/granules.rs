@@ -36,7 +36,7 @@ use futures::{FutureExt, TryFutureExt};
 use crate::{
     convert::bytes,
     database::FdbDatabase,
-    future::{FdbFuture, FdbKey, FdbKeyValue, RowArray, Value, ready},
+    future::{FdbFuture, FdbKey, FdbKeyValue, RowArray, Value, owned, ready},
     network::{ClientMode, client_mode},
     offstage::Offstage,
     tenant::FdbTenant,
@@ -836,7 +836,8 @@ pub unsafe extern "C" fn fdb_transaction_read_blob_granules_finish(
         until: Version(read_version),
     };
     let keys = unsafe { range(begin, begin_len, end, end_len) };
-    resulting(unsafe { finished(&*future, keys, window, &*context) })
+    let future = unsafe { owned(future) };
+    resulting(finished(&future, keys, window, unsafe { &*context }))
 }
 
 pub unsafe extern "C" fn fdb_transaction_read_blob_granules(
@@ -865,7 +866,7 @@ pub unsafe extern "C" fn fdb_transaction_read_blob_granules(
                     &raw mut version,
                 )
             };
-            let future = unsafe { Box::from_raw(future) };
+            let future = unsafe { owned(future) };
             let outcome = future.outcome();
             resulting(match (outcome, skip) {
                 (Err(error), _) => Err(error),

@@ -11,9 +11,9 @@ use crustacean_backup::{
         choices::Choice,
         console::{Console, Terminal},
         files::{
+            assignment::{FileAssignment, FileErrand},
             conversion::Conversion,
-            converting::{ConvertKnobs, convert},
-            inspecting::Inspector,
+            converting::ConvertKnobs,
             inspection::Search,
         },
         front::{Errand, Exit, Front},
@@ -488,59 +488,6 @@ pub unsafe extern "C-unwind" fn crustacean_tool_perform(
     completion.run(async move { assignment.run().await })
 }
 
-enum FileErrand {
-    Convert(Conversion),
-    Inspect(Search),
-}
-
-impl FileErrand {
-    fn settings(&self) -> &Settings {
-        match self {
-            Self::Convert(conversion) => &conversion.settings,
-            Self::Inspect(search) => &search.inspection.settings,
-        }
-    }
-
-    fn container(&self) -> &str {
-        match self {
-            Self::Convert(conversion) => conversion.container(),
-            Self::Inspect(search) => search.container(),
-        }
-    }
-}
-
-struct FileAssignment {
-    office: FlowOffice,
-    errand: FileErrand,
-    shelf: <FlowOffice as Office>::Shelf,
-}
-
-impl FileAssignment {
-    fn prepare(office: FlowOffice, errand: FileErrand) -> Result<Self, Fault> {
-        let shelf = office.open(&Place {
-            url: errand.container().to_string().into(),
-            proxy: None,
-            key_file: None,
-        })?;
-        Ok(Self {
-            office,
-            errand,
-            shelf,
-        })
-    }
-
-    async fn run(self, knobs: ConvertKnobs) -> Result<(), Fault> {
-        let (office, shelf) = (&self.office, &self.shelf);
-        match &self.errand {
-            FileErrand::Convert(conversion) => convert(office, shelf, conversion, &knobs).await,
-            FileErrand::Inspect(search) => {
-                let inspector = Inspector::new(office, shelf, search, knobs.versions_per_hash);
-                inspector.run().await
-            }
-        }
-    }
-}
-
 unsafe fn received<T>(
     words: Items<Items<u8>>,
     build: Items<u8>,
@@ -616,6 +563,6 @@ pub unsafe extern "C-unwind" fn crustacean_files_perform(
     knobs: ConvertKnobs,
     completion: RawCompletion,
 ) -> u64 {
-    let assignment = unsafe { Box::from_raw(assignment.cast::<FileAssignment>()) };
+    let assignment = unsafe { Box::from_raw(assignment.cast::<FileAssignment<FlowOffice>>()) };
     completion.run(assignment.run(knobs))
 }

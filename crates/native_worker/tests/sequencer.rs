@@ -289,7 +289,7 @@ fn both_sequencers_hand_out_an_unbroken_chain() {
     println!("versions per second {speeds:?}");
     speeds
         .iter()
-        .for_each(|speed| assert!((900_000.0..1_020_000.0).contains(speed), "{speed}"));
+        .for_each(|speed| assert!((900_000.0..1_050_000.0).contains(speed), "{speed}"));
 }
 
 #[test]

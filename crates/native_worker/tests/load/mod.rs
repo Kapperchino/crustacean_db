@@ -91,11 +91,28 @@ pub struct Weight {
     pub kept: u64,
 }
 
+#[derive(Clone, Default)]
+pub struct Gate(Arc<AtomicBool>);
+
+impl Gate {
+    pub fn hold(&self) {
+        self.0.store(true, SeqCst);
+    }
+
+    pub fn release(&self) {
+        self.0.store(false, SeqCst);
+    }
+
+    fn is_held(&self) -> bool {
+        self.0.load(SeqCst)
+    }
+}
+
 pub struct Load {
     folder: PathBuf,
     weight: Weight,
     acknowledged: Arc<Vec<AtomicU64>>,
-    held: Arc<AtomicBool>,
+    gate: Gate,
     parked: Arc<AtomicUsize>,
     over: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
@@ -204,7 +221,7 @@ impl Load {
         let counters = reached.iter().map(|number| AtomicU64::new(*number));
         let acknowledged: Arc<Vec<AtomicU64>> = Arc::new(counters.collect());
         let over = Arc::new(AtomicBool::new(false));
-        let (held, parked) = <(Arc<AtomicBool>, Arc<AtomicUsize>)>::default();
+        let (held, parked) = <(Gate, Arc<AtomicUsize>)>::default();
         let (place, counters, ending) = (folder.to_owned(), acknowledged.clone(), over.clone());
         let (gate, waiting) = (held.clone(), parked.clone());
         let thread = thread::spawn(move || {
@@ -212,7 +229,7 @@ impl Load {
                 let clients = (0..weight.clients).map(async |client| {
                     while !ending.load(SeqCst) {
                         waiting.fetch_add(1, SeqCst);
-                        while gate.load(SeqCst) {
+                        while gate.is_held() {
                             let pause = database.host().pause(0.005, Priority::DEFAULT_DELAY);
                             pause.await.unwrap();
                         }
@@ -229,7 +246,7 @@ impl Load {
             folder: folder.to_owned(),
             weight,
             acknowledged,
-            held,
+            gate: held,
             parked,
             over,
             thread: Some(thread),
@@ -250,8 +267,12 @@ impl Load {
         self.commits() as f64 / self.began.elapsed().as_secs_f64()
     }
 
+    pub fn gate(&self) -> Gate {
+        self.gate.clone()
+    }
+
     pub fn hold(&self) {
-        self.held.store(true, SeqCst);
+        self.gate.hold();
     }
 
     pub fn is_parked(&self) -> bool {
@@ -259,7 +280,7 @@ impl Load {
     }
 
     pub fn release(&self) {
-        self.held.store(false, SeqCst);
+        self.gate.release();
     }
 
     pub fn verification(&self) -> JoinHandle<Result<usize, String>> {

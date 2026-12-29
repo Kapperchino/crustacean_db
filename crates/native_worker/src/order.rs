@@ -18,6 +18,8 @@ use crate::{
     tuning::{Knob, Tuned},
 };
 
+const PAGE_CACHE: &str = "page_cache_4k";
+const USUAL_PAGE_CACHE: i64 = 2 << 30;
 const ZONE: &str = "zoneid";
 const MACHINE: &str = "machineid";
 const USUAL_CLUSTER_FILE: &str = "fdb.cluster";
@@ -44,6 +46,13 @@ pub struct Order {
     pub format: Format,
     pub ignored: Vec<Step>,
     pub remarks: Vec<Step>,
+}
+
+fn page_cache(steps: &[Step]) -> i64 {
+    let mut chosen = steps.iter().rev();
+    let chosen = chosen.find(|step| step.name == PAGE_CACHE);
+    let chosen = chosen.and_then(|step| step.value.parse().ok());
+    chosen.unwrap_or(USUAL_PAGE_CACHE)
 }
 
 fn refused(complaint: String) -> Stop {
@@ -137,6 +146,7 @@ impl Order {
             .map_err(|_| refused(format!("unknown process class `{class}'")))?;
         objection(&settings, class, &company)
             .map_or(Ok(()), |objection| Err(refused(objection)))?;
+        settings.check_memory(page_cache(&settings.steps))?;
         let ignored = ignored(&settings.steps);
         let remarks = settings.steps.iter();
         let remarks = remarks.filter(|step| matches!(step.topic, Topic::Say | Topic::Complain));

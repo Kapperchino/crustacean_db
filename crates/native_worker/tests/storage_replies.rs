@@ -37,7 +37,7 @@ use crustacean_wire::{
 use fastrand::Rng;
 use futures::future::{join, join_all};
 use load::{LIGHT, Load, progress, verified, visit};
-use team::{paired, paired_with};
+use team::{alone, paired};
 use town::Program;
 
 const RAW: Dialect = Dialect::Native;
@@ -396,13 +396,23 @@ fn a_native_server_replies_as_the_original() {
 
 const EARLY_BRAKE: [&str; 4] = [
     "--knob_storage_hard_limit_bytes",
-    "300000",
+    "1000000",
     "--knob_storage_hard_limit_bytes_overage",
     "100000",
 ];
 
-const QUESTIONS: usize = 40;
+const USUAL_BRAKE: [&str; 4] = [
+    "--knob_storage_hard_limit_bytes",
+    "1500000000",
+    "--knob_storage_hard_limit_bytes_overage",
+    "5000000",
+];
+
+const ROUNDS: usize = 20;
+const QUESTIONS: usize = 4;
+const ROUND: f64 = 0.3;
 const FROZEN: Duration = Duration::from_secs(8);
+const QUIET: Duration = Duration::from_secs(8);
 
 fn signal(processes: &[String], signal: &str) {
     let sent = Command::new("kill").arg(signal).args(processes).status();
@@ -411,21 +421,12 @@ fn signal(processes: &[String], signal: &str) {
 
 type Codes = BTreeMap<&'static str, usize>;
 
-fn braked(programs: [Program; 2]) -> [Codes; 2] {
-    let (mut town, storage) = paired_with(programs, &EARLY_BRAKE);
-    let mut load = Load::begin(&town.folder, LIGHT);
-    progress(&mut town, &storage, &load, 0, 200);
-    let processes = storage.map(|member| town.process_id(member).to_string());
-    let seen = visit(&town.folder, async move |database| {
-        let mut duel = Duel::between(database, 11).await;
-        let mut seen = [Codes::new(), Codes::new()];
-        signal(&processes, "-STOP");
-        thread::sleep(FROZEN);
-        signal(&processes, "-CONT");
-        duel.catch_up().await;
-        let version = duel.version;
-        let keys: Vec<Bytes> = (0..QUESTIONS).map(|_| duel.key()).collect();
-        let duel = &duel;
+impl Duel {
+    async fn probe(&mut self, seen: &mut [Codes; 2]) {
+        self.catch_up().await;
+        let version = self.version;
+        let keys: Vec<Bytes> = (0..QUESTIONS).map(|_| self.key()).collect();
+        let duel = &*self;
         let asked = keys.iter().map(|key| {
             duel.ask(
                 |server| server.get_value.clone(),
@@ -442,17 +443,53 @@ fn braked(programs: [Program; 2]) -> [Codes; 2] {
             )
         });
         join_all(asked).await.into_iter().for_each(|told| {
-            told.into_iter().zip(&mut seen).for_each(|(told, seen)| {
-                let code = told.map_or_else(Some, |reply| reply.error);
-                *seen
-                    .entry(code.map_or("answered", ErrorCode::name))
-                    .or_default() += 1;
-            });
+            told.into_iter()
+                .zip(seen.iter_mut())
+                .for_each(|(told, seen)| {
+                    let code = told.map_or_else(Some, |reply| reply.error);
+                    let code = code.map_or("answered", ErrorCode::name);
+                    *seen.entry(code).or_default() += 1;
+                });
         });
+    }
+}
+
+fn braked(programs: [Program; 2]) -> [Codes; 2] {
+    let (mut town, storage) = paired(programs);
+    let mut load = Load::begin(&town.folder, LIGHT);
+    progress(&mut town, &storage, &load, 0, 200);
+    load.hold();
+    storage
+        .iter()
+        .for_each(|member| town.retune(*member, &EARLY_BRAKE));
+    alone(&town, &storage);
+    verified(&mut town, &storage, &load);
+    load.hold();
+    thread::sleep(QUIET);
+    let burst = load.gate();
+    let processes = storage.map(|member| town.process_id(member).to_string());
+    let seen = visit(&town.folder, async move |database| {
+        let mut duel = Duel::between(database, 11).await;
+        let mut seen = [Codes::new(), Codes::new()];
+        signal(&processes, "-STOP");
+        burst.release();
+        thread::sleep(FROZEN);
+        signal(&processes, "-CONT");
+        for _ in 0..ROUNDS {
+            duel.probe(&mut seen).await;
+            let pause = duel.database.host().pause(ROUND, Priority::DEFAULT_DELAY);
+            pause.await.unwrap();
+        }
+        burst.hold();
         seen
     });
+    storage
+        .iter()
+        .for_each(|member| town.retune(*member, &USUAL_BRAKE));
+    alone(&town, &storage);
+    let rows = verified(&mut town, &storage, &load);
     load.finish();
-    println!("{programs:?} {seen:?}");
+    println!("{programs:?} {seen:?}, then {rows} rows complete");
     seen
 }
 

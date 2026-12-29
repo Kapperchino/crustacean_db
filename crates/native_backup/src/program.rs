@@ -1,5 +1,4 @@
 use std::{
-    cell::RefCell,
     env,
     io::{self, Write},
     process,
@@ -11,34 +10,21 @@ use crustacean_backup::tool::{
     front::{Errand, Front},
     manual::{Manual, Release},
     program::{Action, Program},
-    security::{Secret, credentials, secure},
-    settings::{Settings, Stop},
 };
-use crustacean_core::{
-    address::{Address, Contact, Ip, Origin},
-    error::ErrorCode,
-};
+use crustacean_core::error::ErrorCode;
 use crustacean_native_database::cluster_file::USUAL_FILE;
-use crustacean_native_network::{rules::USUAL, station::Native};
-use crustacean_reactor::{
-    offload::Offload,
-    reactor::{Pace, Reactor},
-};
-use crustacean_runtime::{event::Event, fault::Fault, host::Host};
-use crustacean_tls::settings::{Settings as Security, Wish};
-use crustacean_transport::station::Role;
+use crustacean_native_vitals::guard::{Conclusion, MemoryLimit, OUT_OF_MEMORY};
+use crustacean_runtime::{fault::Fault, host::Host};
+use crustacean_tls::settings::Settings as Security;
 
 use crate::{
-    journal::LateJournal,
-    office::{NativeOffice, TIME_FORMAT, VERSION},
+    office::{TIME_FORMAT, VERSION},
     settings::OFFICE,
-    storeroom::Storeroom,
+    stage::{PACKAGE, PORTED_FROM, Stage, build, security},
     terminal::SystemTerminal,
 };
 
-const PORTED_FROM: &str = "5140696da2df47c143ae74c0f4207b65d0d94876";
 const PROTOCOL: u64 = 0x0FDB_00B0_7300_0000;
-const THREADS: usize = 16;
 const SUCCESS: i32 = 0;
 const FAILURE: i32 = 1;
 const MAIN_FAILURE: i32 = 10;
@@ -49,23 +35,16 @@ const URL_FORMS: [&str; 2] = [
     "file://</path/to/base/dir/>",
     "blobstore://<api_key>:<secret>:<security_token>@<host>[:<port>]/<name>[?<param>=<value>[&<param>=<value>]...] (Note: The 'bucket' parameter is required.)",
 ];
-const CREDENTIALS_VARIABLE: &str = "FDB_BLOB_CREDENTIALS";
-const MISSING: [(Choice, &str); 2] = [
-    (Choice::Memory, "--memory"),
-    (Choice::VirtualMemory, "--memory-vsize"),
-];
+const USUAL_MEMORY: i64 = 8 << 30;
 
 fn manual() -> Manual {
-    let build = format!(
-        "{{\n    \"fdb_version\" : \"{VERSION}\",\n    \"git_hash\" : \"{PORTED_FROM}\"\n}}\n"
-    );
     Manual {
         release: Release {
-            package: "7.3".to_owned(),
+            package: PACKAGE.to_owned(),
             version: VERSION.to_owned(),
             source: PORTED_FROM.to_owned(),
             protocol: PROTOCOL,
-            build,
+            build: build(),
         },
         cluster_file: USUAL_FILE.to_owned(),
         time_format: TIME_FORMAT.to_owned(),
@@ -74,29 +53,12 @@ fn manual() -> Manual {
     }
 }
 
-fn nowhere() -> Contact {
-    Contact {
-        primary: Address {
-            flags: 0,
-            ip: Ip::Four(0),
-            port: 0,
-            origin: Origin::Literal,
-        },
-        secondary: None,
-    }
-}
-
 fn missing(errand: &Errand) -> Option<String> {
     let settings = &errand.settings;
-    let options = MISSING.iter().filter(|(choice, _)| settings.has(*choice));
     let knobs = settings.knobs.iter();
     let knobs = knobs.map(|knob| format!("--knob-{}", knob.name));
     let fast = (errand.program == Program::ParallelRestore).then(|| "fast restore".to_owned());
-    options
-        .map(|(_, name)| (*name).to_owned())
-        .chain(knobs)
-        .chain(fast)
-        .next()
+    knobs.chain(fast).next()
 }
 
 fn concluded(outcome: Result<(), Fault>) -> i32 {
@@ -112,52 +74,35 @@ fn concluded(outcome: Result<(), Fault>) -> i32 {
     }
 }
 
-fn security(settings: &Settings) -> Result<Security, Stop> {
-    let wishes = RefCell::new(Vec::new());
-    secure(settings, &SystemTerminal, |secret, text| {
-        let wish = match secret {
-            Secret::Certificates => Wish::Certificate,
-            Secret::Authorities => Wish::Authorities,
-            Secret::Password => Wish::Password,
-            Secret::Key => Wish::Key,
-            Secret::Peers => Wish::Peers,
-        };
-        wishes.borrow_mut().push((wish, text.to_owned()));
-        Ok(())
-    })?;
-    let wishes = wishes.take();
-    let wishes = wishes.iter().map(|(wish, text)| (*wish, text.as_str()));
-    Ok(Security::wished(wishes))
-}
-
 fn perform(errand: Errand, security: Security, command_line: &str) -> io::Result<i32> {
-    let journal = LateJournal::default();
-    let reactor = Reactor::new(Pace::default(), journal.clone())?;
-    let network = Native::open(reactor.clone(), Role::Client, nowhere(), USUAL, security);
-    let offload = Offload::with_threads(THREADS, reactor.bell())?;
-    let host = network.station().clone();
     let proxy = errand.settings.proxy.as_ref();
-    let proxy = proxy.filter(|_| errand.action == Action::RunBackupAgent);
-    let environment = env::var_os(CREDENTIALS_VARIABLE).unwrap_or_default();
-    let storeroom = Storeroom::open(
-        host.clone(),
-        offload,
-        proxy.map(|proxy| proxy.text().to_owned()),
-        credentials(&errand.settings, &environment.to_string_lossy()),
-    );
-    let settings = errand.settings.clone();
-    let office = NativeOffice::new(network.clone(), host.clone(), storeroom, journal, settings);
-    let started = Event::info(c"ProgramStart")
-        .detail(c"SourceVersion", PORTED_FROM)
-        .detail(c"Version", VERSION)
-        .detail(c"PackageName", "7.3")
-        .detail(c"CommandLine", command_line.to_owned());
+    let proxy = proxy.map(|proxy| proxy.text().to_owned());
+    let agent_proxy = proxy
+        .clone()
+        .filter(|_| errand.action == Action::RunBackupAgent);
+    let memory = errand.settings.number(Choice::Memory);
+    let memory = memory.unwrap_or(USUAL_MEMORY);
+    let Stage {
+        reactor,
+        host,
+        office,
+        ..
+    } = Stage::open(&errand.settings, security, agent_proxy)?;
+    let started = Stage::started(command_line)
+        .detail(c"MemoryLimit", memory)
+        .detail(c"Proxy", proxy.unwrap_or_default());
     let code = match Assignment::prepare(office.clone(), errand) {
         Err(Halt::Refused) => FAILURE,
         Err(Halt::Failed(_)) => MAIN_FAILURE,
         Ok(assignment) => {
             host.report(started);
-            concluded(reactor.block_on(async move { assignment.run().await })?)
+            let guard = MemoryLimit(memory as u64);
+            let work = guard.guard(host, async move { assignment.run().await });
+            match reactor.block_on(work)? {
+                Ok(Conclusion::OutOfMemory) => OUT_OF_MEMORY,
+                Ok(Conclusion::Finished(())) => SUCCESS,
+                Err(fault) => concluded(Err(fault)),
+            }
         }
     };
     office.close();
