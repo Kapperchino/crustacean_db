@@ -1,4 +1,5 @@
 #pragma once
+#include "CrustaceanCommitBatch.h"
 #include "CrustaceanFlow.h"
 #include "CrustaceanIncoming.h"
 
@@ -44,7 +45,6 @@ struct CrustaceanProxyOffice : NonCopyable {
 		Future<Void> onError;
 		Future<Void> news;
 		int64_t memoryLimit = 0;
-		std::unique_ptr<TransactionStateResolveContext> state;
 	};
 
 	CrustaceanProxyOffice(const CommitProxyInterface& proxy,
@@ -54,6 +54,7 @@ struct CrustaceanProxyOffice : NonCopyable {
 	  : proxy(proxy), request(request), db(db), whitelist(whitelist) {}
 
 	const ServerDBInfo& info() const { return ownDb->get(); }
+	CrustaceanFront& front() { return *room->data.front; }
 	bool isOurs() { return request.masterLifetime.isEqual(info().masterLifetime); }
 	void openLogSystem() {
 		room->data.logSystem = ILogSystem::fromServerDBInfo(proxy.id(), info(), false, room->addActor);
@@ -110,7 +111,9 @@ CrustaceanOutcome crustacean_proxy_office_open(CrustaceanProxyOffice* office) {
 			data.stats.resolverDist.push_back(Histogram::getHistogram(
 			    "CommitProxy"_sr, "ToResolver_" + resolver.id().toString(), Histogram::Unit::milliseconds));
 		}
-		CommitBatch::startResolverMap(data);
+		const auto map = SERVER_KNOBS->PROXY_USE_RESOLVER_PRIVATE_MUTATIONS ? crustacean_resolvers_sharing_system_keys
+		                                                                    : crustacean_resolvers_assigning_every_key;
+		data.resolverMap.reset(map(data.resolvers.size()));
 		office->openLogSystem();
 		data.logAdapter = new LogSystemDiskQueueAdapter(data.logSystem, Reference<AsyncVar<PeekTxsInfo>>(), 1, false);
 		data.txnStateStore = keyValueStoreLogSystem(data.logAdapter,
@@ -121,7 +124,8 @@ CrustaceanOutcome crustacean_proxy_office_open(CrustaceanProxyOffice* office) {
 		                                            true,
 		                                            true,
 		                                            office->request.encryptMode.isEncryptionEnabled());
-		openProxy(&data, proxy, room.addActor, office->whitelist);
+		data.front = std::make_unique<CrustaceanFront>(
+		    data, registry(&data), proxy, room.addActor, StringRef(office->whitelist));
 		data.updateLatencyBandConfig(office->info().latencyBandConfig);
 		room.memoryLimit =
 		    crustacean_proxy_memory_limit({ SERVER_KNOBS->COMMIT_BATCHES_MEM_BYTES_HARD_LIMIT,
@@ -129,7 +133,16 @@ CrustaceanOutcome crustacean_proxy_office_open(CrustaceanProxyOffice* office) {
 		                                    SERVER_KNOBS->COMMIT_BATCHES_MEM_FRACTION_OF_TOTAL,
 		                                    SERVER_KNOBS->COMMIT_BATCHES_MEM_TO_TOTAL_MEM_SCALE_FACTOR });
 		TraceEvent(SevInfo, "CommitBatchesMemoryLimit").detail("BytesLimit", room.memoryLimit);
-		startServices(proxy, room.addActor, &data, office->ownDb);
+		for (const auto service : { crustacean_proxy_follow_remote_logs,
+		                            crustacean_proxy_serve_tenant_ids,
+		                            crustacean_proxy_serve_locations,
+		                            crustacean_proxy_serve_granules,
+		                            crustacean_proxy_serve_rejoins,
+		                            crustacean_proxy_relay_metrics,
+		                            crustacean_proxy_report_costs,
+		                            crustacean_proxy_log_burstiness }) {
+			room.addActor.send(data.front->run(service));
+		}
 		Database database = openDBOnServer(office->ownDb);
 		if (office->request.firstProxy) {
 			room.addActor.send(recurringAsync(
@@ -140,8 +153,11 @@ CrustaceanOutcome crustacean_proxy_office_open(CrustaceanProxyOffice* office) {
 			    true,
 			    SERVER_KNOBS->IDEMPOTENCY_IDS_CLEANER_POLLING_INTERVAL));
 		}
-		startExpiry(proxy, room.addActor, &data, office->ownDb, database);
-		openRegistry(data);
+		room.addActor.send(holdWhile(database, data.front->run(crustacean_proxy_expire_idempotency_ids)));
+		if (SERVER_KNOBS->STORAGE_QUOTA_ENABLED) {
+			room.addActor.send(data.front->run(crustacean_proxy_learn_quotas));
+		}
+		registry(&data).open(data.txnStateStore, data.dbgid);
 	});
 }
 CrustaceanOperation* crustacean_proxy_office_recovered(CrustaceanProxyOffice* office) {
@@ -154,8 +170,7 @@ void crustacean_proxy_office_begin_batching(CrustaceanProxyOffice* office) {
 	                                                 SERVER_KNOBS->COMMIT_TRANSACTION_BATCH_BYTES_SCALE_BASE,
 	                                                 SERVER_KNOBS->COMMIT_TRANSACTION_BATCH_BYTES_SCALE_POWER },
 	                                               office->info().client.commitProxies.size());
-	room.batcher = commitBatcher(&room.data, room.batches, office->proxy.commit.getFuture(), bytes, room.memoryLimit);
-	room.state = std::make_unique<TransactionStateResolveContext>(&room.data, &room.addActor);
+	room.batcher = office->front().batchCommits(room.batches, bytes, room.memoryLimit);
 }
 CrustaceanOperation* crustacean_proxy_office_listen(CrustaceanProxyOffice* office, CrustaceanProxyCall call) {
 	switch (call) {
@@ -191,7 +206,7 @@ CrustaceanOutcome crustacean_proxy_office_adopt_log_system(CrustaceanProxyOffice
 		for (const auto& [tag, popped] : data.tag_popped) {
 			data.logSystem->pop(popped, tag);
 		}
-		data.logSystem->popTxs(lastTxsPop(&data), tagLocalityRemoteLog);
+		data.logSystem->popTxs(crustacean_proxy_last_pop(portedProxy(&data)), tagLocalityRemoteLog);
 	});
 }
 void crustacean_proxy_office_adopt_latency_bands(CrustaceanProxyOffice* office) {
@@ -207,7 +222,7 @@ void crustacean_proxy_office_commit(CrustaceanProxyOffice* office) {
 	CrustaceanProxyOffice::Room& room = *office->room;
 	CrustaceanProxyOffice::Batch batch = std::exchange(office->batch, {}).get();
 	room.lastCommit = transformError(
-	    timeoutError(commitBatch(&room.data, &batch.first, batch.second), SERVER_KNOBS->COMMIT_PROXY_LIVENESS_TIMEOUT),
+	    timeoutError(commitBatch(&room.data, std::move(batch.first), batch.second), SERVER_KNOBS->COMMIT_PROXY_LIVENESS_TIMEOUT),
 	    timed_out(),
 	    failed_to_progress());
 	room.addActor.send(room.lastCommit);
@@ -217,14 +232,13 @@ void crustacean_proxy_office_skip_batch(CrustaceanProxyOffice* office) {
 }
 void crustacean_proxy_office_take_snapshot(CrustaceanProxyOffice* office) {
 	TraceEvent(SevDebug, "SnapMasterEnqueue").log();
-	office->room->addActor.send(proxySnapCreate(std::exchange(office->snapshot, {}).get(), &office->room->data));
+	office->room->addActor.send(office->front().takeSnapshot(std::exchange(office->snapshot, {}).get()));
 }
 void crustacean_proxy_office_check_exclusion(CrustaceanProxyOffice* office) {
-	office->room->addActor.send(checkSafeExclusion(&office->room->data, std::exchange(office->exclusion, {}).get()));
+	office->room->addActor.send(office->front().checkExclusion(std::exchange(office->exclusion, {}).get()));
 }
 void crustacean_proxy_office_receive_state(CrustaceanProxyOffice* office) {
-	office->room->addActor.send(
-	    processTransactionStateRequestPart(office->room->state.get(), std::exchange(office->state, {}).get()));
+	office->room->addActor.send(office->front().receiveState(std::exchange(office->state, {}).get()));
 }
 CrustaceanProxyRoll crustacean_proxy_office_roll(CrustaceanProxyOffice* office) {
 	const ServerDBInfo& info = office->db->get();

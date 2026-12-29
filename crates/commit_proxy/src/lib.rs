@@ -2,6 +2,7 @@ pub mod access;
 pub mod admission;
 pub mod assembly;
 pub mod backups;
+pub mod batch;
 pub mod batcher;
 pub mod batching;
 pub mod books;

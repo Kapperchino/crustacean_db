@@ -142,6 +142,7 @@ mod placement;
 mod portrait;
 mod precedence;
 mod priorities;
+mod proxy_batch;
 mod proxy_office;
 mod pull;
 mod queue;
