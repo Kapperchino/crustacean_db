@@ -6,10 +6,10 @@ use crustacean_backup::{
     file::{depot::Shop, restoring::moving::Moving},
     replica::{
         agency::{
-            Abort, Awaited, Course, Destination, Generation, Locking, Partners, Patience,
-            ReplicaSubmission, Scrutiny, Switchover, abort_replica, destination_of,
-            discontinue_replica, job_of, state_of, submit_replica, switch_over, unlock_replica,
-            wait_for_replica, wait_for_upgrade,
+            Abort, Awaited, Course, Destination, Locking, Partners, Patience, ReplicaSubmission,
+            Scrutiny, Switchover, abort_replica, destination_of, discontinue_replica, job_of,
+            state_of, submit_replica, switch_over, unlock_replica, wait_for_replica,
+            wait_for_upgrade,
         },
         start::Preparation,
         status::describe_replica,
@@ -42,7 +42,6 @@ pub struct RawReplicaSubmission {
 pub struct RawAbort {
     tag: Items<u8>,
     is_partial: i32,
-    is_legacy: i32,
     is_copy_only: i32,
     needs_destination: i32,
 }
@@ -136,7 +135,6 @@ pub unsafe extern "C-unwind" fn crustacean_replica_abort(
     let abort = Abort {
         tag: unsafe { abort.tag.to_bytes() },
         patience: flagged(abort.is_partial, Patience::Limited, Patience::Endless),
-        generation: flagged(abort.is_legacy, Generation::Legacy, Generation::Current),
         partners: flagged(abort.is_copy_only, Partners::CopyOnly, Partners::Both),
         destination: flagged(
             abort.needs_destination,

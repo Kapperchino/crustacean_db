@@ -1,0 +1,34 @@
+--- x/fdbclient/S3BlobStore.actor.cpp
++++ x/fdbclient/S3BlobStore.actor.cpp
+@@ -45,6 +45,7 @@
+ 
+ using namespace rapidxml;
+ 
++#ifndef CRUSTACEAN
+ json_spirit::mObject S3BlobStoreEndpoint::Stats::getJSON() {
+ 	json_spirit::mObject o;
+ 
+@@ -64,6 +65,7 @@
+ }
+ 
+ S3BlobStoreEndpoint::Stats S3BlobStoreEndpoint::s_stats;
++#endif
+ std::unique_ptr<S3BlobStoreEndpoint::BlobStats> S3BlobStoreEndpoint::blobStats;
+ Future<Void> S3BlobStoreEndpoint::statsLogger = Never();
+ 
+@@ -101,6 +103,7 @@
+ 	global_connection_pool = CLIENT_KNOBS->BLOBSTORE_GLOBAL_CONNECTION_POOL;
+ }
+ 
++#ifndef CRUSTACEAN
+ bool S3BlobStoreEndpoint::BlobKnobs::set(StringRef name, int value) {
+ #define TRY_PARAM(n, sn)                                                                                               \
+ 	if (name == #n || name == #sn) {                                                                                   \
+@@ -1861,6 +1864,7 @@
+                                                         MultiPartSetT const& parts) {
+ 	return finishMultiPartUpload_impl(Reference<S3BlobStoreEndpoint>::addRef(this), bucket, object, uploadID, parts);
+ }
++#endif
+ 
+ TEST_CASE("/backup/s3/v4headers") {
+ 	S3BlobStoreEndpoint::Credentials creds{ "AKIAIOSFODNN7EXAMPLE", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", "" };

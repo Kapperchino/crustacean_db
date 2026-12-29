@@ -7,22 +7,20 @@ use crate::{
     file::{
         back_range,
         depot::{Depot, Shop},
-        dispatch_logs, erase_logs, finished, legacy, log_range, manifest,
+        dispatch_logs, finished, log_range, manifest,
         records::BackupRecords,
         restoring::{self, complete, load_logs, load_range, records::RestoreRecords},
         snapshot, start,
     },
-    task_bucket::workshop::TransactionOf,
+    task_bucket::{retired::refuse, workshop::TransactionOf},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FileCraft {
-    AbortFiveZero,
-    AbortFiveOne,
+    Retired,
     BackRange,
     DispatchSnapshot,
     BackLogs,
-    EraseLogs,
     DispatchLogs,
     Conclude,
     WriteManifest,
@@ -45,20 +43,20 @@ impl FileCraft {
             | "file_backup_restorable"
             | "file_finish_full_backup"
             | "file_finished_full_backup"
-            | "file_start_full_backup" => Some(Self::AbortFiveZero),
-            "abort_legacy_backup_5.2"
+            | "file_start_full_backup"
+            | "abort_legacy_backup_5.2"
             | "file_backup_write_range"
             | "file_backup_dispatch_ranges"
             | "file_backup_write_logs"
             | "file_backup_erase_logs"
+            | "file_backup_erase_logs_5.2"
             | "file_backup_dispatch_logs"
             | "file_backup_finished"
             | "file_backup_write_snapshot_manifest"
-            | "file_backup_start" => Some(Self::AbortFiveOne),
+            | "file_backup_start" => Some(Self::Retired),
             name if name == back_range::TRADE.name => Some(Self::BackRange),
             name if name == snapshot::TRADE.name => Some(Self::DispatchSnapshot),
             name if name == log_range::TRADE.name => Some(Self::BackLogs),
-            name if name == erase_logs::TRADE.name => Some(Self::EraseLogs),
             name if name == dispatch_logs::TRADE.name => Some(Self::DispatchLogs),
             name if name == finished::TRADE.name => Some(Self::Conclude),
             name if name == manifest::TRADE.name => Some(Self::WriteManifest),
@@ -79,6 +77,7 @@ impl FileCraft {
         task: D::Task,
     ) -> Operation<()> {
         match self {
+            Self::Retired => begun(refuse(shop.host().clone(), task)),
             Self::BackRange => begun(back_range::execute(shop, database, task)),
             Self::DispatchSnapshot => begun(snapshot::execute(shop, database, task)),
             Self::BackLogs => begun(log_range::execute(shop, database, task)),
@@ -87,13 +86,9 @@ impl FileCraft {
             Self::StartRestore => begun(restoring::start::execute(shop, database, task)),
             Self::LoadRange => begun(load_range::execute(shop, database, task)),
             Self::LoadLogs => begun(load_logs::execute(shop, database, task)),
-            Self::DispatchRestore
-            | Self::CompleteRestore
-            | Self::AbortFiveZero
-            | Self::AbortFiveOne
-            | Self::EraseLogs
-            | Self::DispatchLogs
-            | Self::Conclude => Promised::settled(Ok(())).boxed_local(),
+            Self::DispatchRestore | Self::CompleteRestore | Self::DispatchLogs | Self::Conclude => {
+                Promised::settled(Ok(())).boxed_local()
+            }
         }
     }
 
@@ -104,12 +99,10 @@ impl FileCraft {
         task: D::Task,
     ) -> Operation<()> {
         match self {
-            Self::AbortFiveZero => begun(legacy::finish_five_zero(shop, transaction, task)),
-            Self::AbortFiveOne => begun(legacy::finish_five_one(shop, transaction, task)),
+            Self::Retired => begun(refuse(shop.host().clone(), task)),
             Self::BackRange => begun(back_range::finish(shop, transaction, task)),
             Self::DispatchSnapshot => begun(snapshot::finish(shop, transaction, task)),
             Self::BackLogs => begun(log_range::finish(shop, transaction, task)),
-            Self::EraseLogs => begun(erase_logs::finish(shop, transaction, task)),
             Self::DispatchLogs => begun(dispatch_logs::finish(shop, transaction, task)),
             Self::Conclude => begun(finished::finish(shop, transaction, task)),
             Self::WriteManifest => begun(manifest::finish(shop, transaction, task)),
@@ -130,11 +123,10 @@ impl FileCraft {
         fault: Fault,
     ) -> Operation<()> {
         match self {
-            Self::AbortFiveZero | Self::AbortFiveOne => Promised::settled(Ok(())).boxed_local(),
+            Self::Retired => Promised::settled(Ok(())).boxed_local(),
             Self::BackRange
             | Self::DispatchSnapshot
             | Self::BackLogs
-            | Self::EraseLogs
             | Self::DispatchLogs
             | Self::Conclude
             | Self::WriteManifest

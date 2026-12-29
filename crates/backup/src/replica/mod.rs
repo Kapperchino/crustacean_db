@@ -10,6 +10,6 @@ pub mod mirror;
 pub mod order;
 pub mod records;
 pub mod restorable;
+pub mod sites;
 pub mod start;
 pub mod status;
-pub mod upgrade;

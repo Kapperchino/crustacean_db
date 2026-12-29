@@ -1,4 +1,4 @@
-use crustacean_backup::local_time::LocalTime;
+use crustacean_backup::local_time::{LocalTime, Timestamp};
 
 #[test]
 fn reads_what_it_writes() {
@@ -34,4 +34,14 @@ fn refuses_other_forms() {
     ] {
         assert_eq!(LocalTime::parse(text), None);
     }
+}
+
+#[test]
+fn a_timestamp_counts_microseconds() {
+    let whole = LocalTime(1_552_931_471).formatted(c"%Y-%m-%d-%H-%M-%S");
+    let whole = whole.expect("a representable time");
+    let shown = Timestamp(1_552_931_471.25).to_string();
+    assert_eq!(shown, format!("{whole}.250000"));
+    assert_eq!(shown.len(), 26);
+    assert!(Timestamp(7.0).to_string().ends_with(".000000"));
 }

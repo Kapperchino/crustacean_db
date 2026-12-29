@@ -67,7 +67,7 @@ pub async fn version_epoch(
     database: impl Database,
 ) -> Result<Object, Fault> {
     database.discard_unbound(Dialect::Native);
-    let transaction = database.begin(Dialect::Native);
+    let transaction = database.begin_untraced(Dialect::Native);
     let document = RefCell::new(Object::default());
     let found = persevere(&transaction, OVERSEER, async |transaction| {
         let reading = perhaps_lost(&notebook, LOST_EPOCH, transaction, VERSION_EPOCH);
@@ -93,7 +93,7 @@ pub async fn consistency_check(
     database: impl Database,
 ) -> Result<(), Fault> {
     database.discard_unbound(Dialect::Native);
-    let transaction = database.begin(Dialect::Native);
+    let transaction = database.begin_untraced(Dialect::Native);
     let suspended = persevere_unless(&transaction, OVERSEER, is_late, async |transaction| {
         let reading = perhaps_lost(&notebook, LOST_SUSPENSION, transaction, CHECK_SUSPENDED);
         let stored = within(&notebook, PATIENCE, reading).await?;

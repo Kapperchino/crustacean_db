@@ -7,18 +7,20 @@ use crustacean_backup::{
         describing::{Description, LogRange, RestorableRange, describe},
         entry::{Listed, LogEntry, Partition, RangeEntry, Restorability, SnapshotEntry},
         expiring::{Expiry, Insistence, Witness},
+        key_file::{Safe, read_key},
         listing::{Inventory, NewLog, NewRange, log_path, range_path},
         manifest,
         path::{Folders, LogKind},
         restoring::{RestorableSet, find_restorable},
-        shelf::{Contents, Knobs, Presence, Rank, Shelf, write_whole},
+        shelf::{Knobs, Presence, Rank, Shelf, write_whole},
         spanning::{Blocks, RangeSource, span_of},
         telling::{Calendar, Tale, Times, find_times},
     },
     database::Row,
     file::{
-        depot::{Consistency, Depth, KeyMap, Wanted},
-        timekeeping::version_at,
+        decoding::read_ranges,
+        depot::{Block, Consistency, Depth, KeyMap, Wanted},
+        timekeeping::{epochs_of, version_at},
     },
     local_time::LocalTime,
     uid::Uid,
@@ -31,9 +33,9 @@ use futures::{FutureExt, TryFutureExt};
 
 use crate::{
     backup_worker::FlowLogFile,
-    database::{FlowDatabase, RawDatabase, scanned},
+    database::{FlowDatabase, FlowTransaction, RawDatabase, RawTransaction},
     file_agency::{owned_database, owned_ranges},
-    file_backup::{dated, lossy},
+    file_backup::{FlowRegistry, FlowSource, dated, lossy},
     flow::{RawCompletion, RawOperation, fetched, finished, started},
     host::FlowHost,
     memory::{Items, Span},
@@ -41,11 +43,6 @@ use crate::{
 
 #[repr(C)]
 pub struct RawShelf {
-    opaque: [u8; 0],
-}
-
-#[repr(C)]
-struct RawReading {
     opaque: [u8; 0],
 }
 
@@ -75,20 +72,9 @@ unsafe extern "C-unwind" {
     ) -> *mut RawOperation;
     fn crustacean_shelf_delete(shelf: *mut RawShelf, path: Items<u8>) -> *mut RawOperation;
     fn crustacean_shelf_order(ranks: Items<[i64; 3]>, order: *mut usize);
-    fn crustacean_reading_size(reading: *mut RawReading) -> *mut RawOperation;
-    fn crustacean_reading_name(reading: *mut RawReading) -> *mut c_void;
-    fn crustacean_reading_read(
-        reading: *mut RawReading,
-        offset: i64,
-        bytes: i64,
-    ) -> *mut RawOperation;
-    fn crustacean_reading_rows(
-        reading: *mut RawReading,
-        offset: i64,
-        bytes: i64,
-        database: *mut RawDatabase,
-    ) -> *mut RawOperation;
-    fn crustacean_reading_drop(reading: *mut RawReading);
+    fn crustacean_key_file_open(path: Items<u8>) -> *mut RawOperation;
+    fn crustacean_key_file_bytes() -> usize;
+    fn crustacean_key_file_keep(key: Items<u8>);
     fn crustacean_expiry_enter(
         progress: *mut RawProgress,
         step: Items<u8>,
@@ -114,7 +100,7 @@ pub struct FlowShelf {
 }
 
 impl FlowShelf {
-    unsafe fn received(shelf: *mut RawShelf) -> Self {
+    pub unsafe fn received(shelf: *mut RawShelf) -> Self {
         unsafe { crustacean_shelf_retain(shelf) };
         unsafe { Self::adopted(shelf) }
     }
@@ -132,56 +118,30 @@ impl FlowShelf {
     }
 }
 
-pub struct FlowReading(*mut RawReading);
-
-impl Drop for FlowReading {
-    fn drop(&mut self) {
-        unsafe { crustacean_reading_drop(self.0) };
-    }
-}
-
-impl Contents for FlowReading {
-    fn size(&self) -> Operation<i64> {
-        started(unsafe { crustacean_reading_size(self.0) })
-            .map_ok(|size| size as i64)
-            .boxed_local()
-    }
-
-    fn name(&self) -> String {
-        lossy(unsafe { crustacean_reading_name(self.0) })
-    }
-
-    fn read(&self, offset: i64, bytes: i64) -> Operation<Bytes> {
-        fetched(unsafe { crustacean_reading_read(self.0, offset, bytes) })
-            .map_ok(Bytes::from)
-            .boxed_local()
-    }
-}
-
-struct FlowRanges {
-    shelf: FlowShelf,
-    database: FlowDatabase,
-    path: String,
+pub struct FlowRanges {
+    pub shelf: FlowShelf,
+    pub database: FlowDatabase,
+    pub path: String,
 }
 
 impl RangeSource for FlowRanges {
     type Host = FlowHost;
-    type File = FlowReading;
+    type File = FlowSource;
 
     fn host(&self) -> &FlowHost {
         self.shelf.host()
     }
 
-    fn open(&self) -> Operation<FlowReading> {
+    fn open(&self) -> Operation<FlowSource> {
         self.shelf.open(&self.path)
     }
 
-    fn rows(&self, file: &FlowReading, extent: Range<i64>) -> Operation<Vec<Row>> {
-        let bytes = extent.end - extent.start;
-        let database = self.database.raw();
-        scanned(unsafe { crustacean_reading_rows(file.0, extent.start, bytes, database) })
-            .map_ok(Vec::from)
-            .boxed_local()
+    async fn rows(&self, file: &FlowSource, extent: Range<i64>) -> Result<Vec<Row>, Fault> {
+        let block = Block {
+            offset: extent.start,
+            bytes: extent.end - extent.start,
+        };
+        read_ranges(self.host(), &FlowRegistry, &self.database, file, block).await
     }
 }
 
@@ -199,7 +159,7 @@ fn listed(files: Vec<u8>) -> Result<Vec<Listed>, Fault> {
 
 impl Shelf for FlowShelf {
     type Host = FlowHost;
-    type Contents = FlowReading;
+    type Contents = FlowSource;
     type File = FlowLogFile;
 
     fn host(&self) -> &FlowHost {
@@ -237,9 +197,9 @@ impl Shelf for FlowShelf {
             .boxed_local()
     }
 
-    fn open(&self, path: &str) -> Operation<FlowReading> {
+    fn open(&self, path: &str) -> Operation<FlowSource> {
         started(unsafe { crustacean_shelf_open(self.raw(), path.as_bytes().into()) })
-            .map_ok(|reading| FlowReading(reading as *mut RawReading))
+            .map_ok(FlowSource::received)
             .boxed_local()
     }
 
@@ -733,6 +693,60 @@ pub unsafe extern "C-unwind" fn crustacean_moment_version(
         let version = version_at(&database, epochs, versions_per_second).await?;
         Ok(Writer::default().version(version).finish())
     })
+}
+
+#[exported]
+pub unsafe extern "C-unwind" fn crustacean_moment_epochs(
+    version: i64,
+    transaction: *mut RawTransaction,
+    versions_per_second: i64,
+    completion: RawCompletion,
+) -> u64 {
+    let transaction = FlowTransaction::received(transaction);
+    completion.run(async move {
+        let host = FlowHost { id: [0; 2] };
+        let epochs = epochs_of(&host, &transaction, Version(version), versions_per_second).await?;
+        let writer = epochs
+            .into_iter()
+            .fold(Writer::default(), |writer, epochs| {
+                writer.version(Version(epochs))
+            });
+        Ok(writer.finish())
+    })
+}
+
+struct FlowSafe(FlowHost);
+
+impl Safe for FlowSafe {
+    type Host = FlowHost;
+    type File = FlowSource;
+
+    fn host(&self) -> &FlowHost {
+        &self.0
+    }
+
+    fn open(&self, path: &str) -> Operation<FlowSource> {
+        started(unsafe { crustacean_key_file_open(path.as_bytes().into()) })
+            .map_ok(FlowSource::received)
+            .boxed_local()
+    }
+
+    fn key_bytes(&self) -> usize {
+        unsafe { crustacean_key_file_bytes() }
+    }
+
+    fn keep(&self, key: &[u8]) {
+        unsafe { crustacean_key_file_keep(key.into()) };
+    }
+}
+
+#[exported]
+pub unsafe extern "C-unwind" fn crustacean_container_read_key(
+    path: Items<u8>,
+    completion: RawCompletion,
+) -> u64 {
+    let path = String::from_utf8_lossy(&unsafe { path.to_bytes() }).into_owned();
+    completion.run(read_key(FlowSafe(FlowHost { id: [0; 2] }), path))
 }
 
 #[derive(Clone, Copy)]

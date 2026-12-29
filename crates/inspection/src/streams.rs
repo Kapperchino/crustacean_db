@@ -83,7 +83,7 @@ pub async fn shared_streams(
     rows: usize,
 ) -> Result<(), Fault> {
     database.discard_unbound(Dialect::Native);
-    let transaction = database.begin(Dialect::Native);
+    let transaction = database.begin_untraced(Dialect::Native);
     let deadline = deadline(&notebook, PATIENCE);
     let reads = RefCell::new(Vec::new());
     let privileges = [

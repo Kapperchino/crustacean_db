@@ -1,5 +1,3 @@
-use std::fmt::{Display, Formatter};
-
 use bytes::Bytes;
 use crustacean_backup::database::Row;
 use crustacean_core::{
@@ -33,13 +31,13 @@ pub struct Selector {
     pub offset: i32,
 }
 
-impl Display for Selector {
-    fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
-        let key = self.key.escape_ascii();
-        match self.offset {
-            1.. => write!(formatter, "{}+firstGreaterOrEqual({key})", self.offset - 1),
-            ..1 => write!(formatter, "{}+lastLessThan({key})", self.offset),
-        }
+impl Selector {
+    fn description(&self) -> Bytes {
+        let relation = match self.offset {
+            1.. => format!("{}+firstGreaterOrEqual(", self.offset - 1),
+            ..1 => format!("{}+lastLessThan(", self.offset),
+        };
+        [relation.as_bytes(), &self.key, b")"].concat().into()
     }
 }
 
@@ -94,8 +92,8 @@ impl Plan {
                 host.report(
                     Event::info(c"SpecialKeyCrossModuleRead")
                         .by(Reporter::Nobody)
-                        .detail(c"Begin", begin.to_string())
-                        .detail(c"End", end.to_string())
+                        .detail(c"Begin", begin.description())
+                        .detail(c"End", end.description())
                         .detail(c"BoundaryBegin", first)
                         .detail(c"BoundaryEnd", last),
                 );

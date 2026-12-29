@@ -1,0 +1,15 @@
+[package]
+name = "crustacean-transport"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+bytes.workspace = true
+crustacean-core.workspace = true
+crustacean-runtime.workspace = true
+crustacean-wire.workspace = true
+futures.workspace = true
+xxhash-rust = { version = "0.8", features = ["xxh3"] }
+
+[dev-dependencies]
+crustacean-bench.workspace = true

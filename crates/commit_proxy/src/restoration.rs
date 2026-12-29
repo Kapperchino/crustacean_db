@@ -79,7 +79,7 @@ async fn next_rows<P: StateDesk>(proxy: &P, begin: &[u8]) -> Result<Vec<Row>, Fa
     Ok(proxy.rows_from(begin))
 }
 
-fn shards_first(rows: Vec<Row>) -> Vec<Row> {
+pub fn shards_first(rows: Vec<Row>) -> Vec<Row> {
     let (shards, others): (Vec<_>, _) = rows
         .into_iter()
         .partition(|row| row.key.starts_with(SHARDS.prefix()));

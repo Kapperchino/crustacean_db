@@ -84,7 +84,7 @@ pub trait GranuleDesk: Records {
 
 pub async fn watch_granules(desk: impl GranuleDesk) -> Result<(), Fault> {
     let vigil = Vigil {
-        key: Bytes::from_static(GRANULES_ENABLED),
+        keys: vec![Bytes::from_static(GRANULES_ENABLED)],
         privileges: PRIVILEGES,
         renewal: Renewal::ResetBeforeAttempt,
     };
@@ -117,7 +117,7 @@ pub fn restore_command() -> Bytes {
 pub async fn watch_restores(desk: impl GranuleDesk) -> Result<(), Fault> {
     let key = restore_command();
     let vigil = Vigil {
-        key: key.clone(),
+        keys: vec![key.clone()],
         privileges: PRIVILEGES,
         renewal: Renewal::ResetBeforeAttempt,
     };

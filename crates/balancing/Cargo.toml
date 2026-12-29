@@ -1,0 +1,14 @@
+[package]
+name = "crustacean-balancing"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+crustacean-core.workspace = true
+crustacean-runtime.workspace = true
+crustacean-transport.workspace = true
+futures.workspace = true
+
+[dev-dependencies]
+crustacean-bench.workspace = true
+crustacean-wire.workspace = true

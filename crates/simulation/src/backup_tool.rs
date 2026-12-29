@@ -44,6 +44,7 @@ use crate::{
     host::FlowHost,
     memory::Items,
     replica::FlowMirror,
+    stores::traffic,
     task_bucket::RawBucket,
 };
 
@@ -131,7 +132,6 @@ unsafe extern "C-unwind" {
     fn crustacean_tool_vitals() -> RawVitals;
     fn crustacean_tool_version() -> *mut c_void;
     fn crustacean_tool_locality(database: *mut RawDatabase) -> *mut c_void;
-    fn crustacean_tool_requests() -> Requests;
 }
 
 #[derive(Clone, Copy)]
@@ -328,7 +328,7 @@ impl Office for FlowOffice {
     }
 
     fn requests(&self) -> Requests {
-        unsafe { crustacean_tool_requests() }
+        traffic()
     }
 }
 

@@ -1,6 +1,7 @@
 pub mod automatic;
 pub mod change;
 pub mod compatibility;
+pub mod database_configuration;
 pub mod exclusion;
 pub mod feed;
 pub mod idempotency;
@@ -11,6 +12,7 @@ mod number;
 pub mod office;
 pub mod quorum;
 pub mod ranges;
+pub mod region_document;
 pub mod replication;
 pub mod staff;
 pub mod steward;

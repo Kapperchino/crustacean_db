@@ -1,4 +1,5 @@
 #include "CrustaceanClusterRecovery.h"
+#include "CrustaceanMinistry.h"
 #include "CrustaceanEpoch.h"
 #include "CrustaceanFounding.h"
 #include "CrustaceanGeneration.h"
@@ -11,16 +12,20 @@
 #include "flow/ProtocolVersion.h"
 #include "flow/genericactors.actor.h"
 
-Future<Void> triggerUpdates(Reference<ClusterRecoveryData> const&, Reference<ILogSystem> const&);
-Future<Void> discardCommit(IKeyValueStore* const&, LogSystemDiskQueueAdapter* const&);
-Future<Void> changeCoordinators(Reference<ClusterRecoveryData> const&);
-Future<Void> configurationMonitor(Reference<ClusterRecoveryData> const&, Database const&);
-Future<Void> recruitBackupWorkers(Reference<ClusterRecoveryData> const&, Database const&);
-Future<Void> waitCommitProxyFailure(std::vector<CommitProxyInterface> const&);
-Future<Void> waitGrvProxyFailure(std::vector<GrvProxyInterface> const&);
-Future<Void> waitResolverFailure(std::vector<ResolverInterface> const&);
-
 namespace {
+
+template <class Interface>
+Future<Void> loss(const std::vector<Interface>& members, const Error& error) {
+	ASSERT(members.size() >= 1);
+	std::vector<Future<Void>> failures;
+	for (const auto& member : members) {
+		failures.push_back(waitFailureClient(member.waitFailure,
+		                                     SERVER_KNOBS->TLOG_TIMEOUT,
+		                                     -SERVER_KNOBS->TLOG_TIMEOUT / SERVER_KNOBS->SECONDS_BEFORE_NO_FAILURE_DELAY,
+		                                     true));
+	}
+	return tagError<Void>(quorum(failures, 1), error);
+}
 
 struct Realm {
 	explicit Realm(Reference<ClusterRecoveryData> recovery) : recovery(recovery) {
@@ -173,12 +178,26 @@ struct Realm {
 		commitment = recovery->commitProxies[0].commit.tryGetReply(request);
 		auto& actors = recovery->addActor;
 		actors.send(recovery->logSystem->onError());
-		actors.send(waitResolverFailure(recovery->resolvers));
-		actors.send(waitCommitProxyFailure(recovery->commitProxies));
-		actors.send(waitGrvProxyFailure(recovery->grvProxies));
+		actors.send(loss(recovery->resolvers, resolver_failed()));
+		actors.send(loss(recovery->commitProxies, commit_proxy_failed()));
+		actors.send(loss(recovery->grvProxies, grv_proxy_failed()));
 		actors.send(reportErrors(
 		    crustaceanKeepRegistered(recovery, recovery->logSystem), "UpdateRegistration", recovery->dbgid));
 		recovery->registrationTrigger.trigger();
+	}
+
+	CrustaceanOperation* rehearse() {
+		message = recovery->txnStateLogAdapter->getCommitMessage();
+		rehearsal = recovery->txnStateStore->commit();
+		return toOperation(success(message));
+	}
+
+	bool acknowledge() {
+		message.get().acknowledge.send(Void());
+		const bool over = rehearsal.isReady();
+		message = Future<LogSystemDiskQueueAdapter::CommitMessage>();
+		rehearsal = Future<Void>();
+		return over;
 	}
 
 	CrustaceanOperation* confirmation() const {
@@ -209,11 +228,11 @@ struct Realm {
 	}
 
 	void openServices() const {
-		recovery->addActor.send(changeCoordinators(recovery));
+		recovery->addActor.send(crustaceanRelocateCoordinators(recovery));
 		const Database database = openDBOnServer(recovery->dbInfo, TaskPriority::DefaultEndpoint, LockAware::True);
-		recovery->addActor.send(configurationMonitor(recovery, database));
+		recovery->addActor.send(crustaceanWatchConfiguration(recovery, database));
 		if (recovery->configuration.backupWorkerEnabled) {
-			recovery->addActor.send(recruitBackupWorkers(recovery, database));
+			recovery->addActor.send(crustaceanRecruitBackupWorkers(recovery, database));
 		} else {
 			recovery->logSystem->setOldestBackupEpoch(recovery->cstate.myDBState.recoveryCount);
 		}
@@ -230,6 +249,8 @@ struct Realm {
 	Future<Void> registration;
 	bool rolledBack = false;
 	Future<ErrorOr<CommitID>> commitment;
+	Future<LogSystemDiskQueueAdapter::CommitMessage> message;
+	Future<Void> rehearsal;
 };
 
 } // namespace
@@ -250,7 +271,7 @@ Future<Void> crustaceanRecover(Reference<ClusterRecoveryData> recovery) {
 		[](void* context) {
 		    return crustaceanAttempt([&] {
 			    Realm& realm = Realm::of(context);
-			    realm.logChanges = triggerUpdates(realm.recovery, realm.oldLogSystems->get());
+			    realm.logChanges = crustaceanRelayDisturbances(realm.recovery, realm.oldLogSystems->get());
 		    });
 		},
 		[](void* context) { return crustaceanAttempt([&] { Realm::of(context).startMinimumDuration(); }); },
@@ -260,10 +281,9 @@ Future<Void> crustaceanRecover(Reference<ClusterRecoveryData> recovery) {
 		[](void* context) { return toOperation(Realm::of(context).epochEnd); },
 		[](void* context) { return crustaceanAsk([&] { return Realm::of(context).settle(); }); },
 		[](void* context) { return crustaceanAttempt([&] { Realm::of(context).commit(); }); },
-		[](void* context) {
-		    const auto& data = *Realm::of(context).recovery;
-		    return toOperation(discardCommit(data.txnStateStore, data.txnStateLogAdapter));
-		},
+		[](void* context) { return crustaceanBegin([&] { return Realm::of(context).rehearse(); }); },
+		[](void* context) -> int32_t { return Realm::of(context).rehearsal.isReady(); },
+		[](void* context) -> int32_t { return Realm::of(context).acknowledge(); },
 		[](void* context) { return crustaceanBegin([&] { return Realm::of(context).confirmation(); }); },
 		[](void* context) { return crustaceanAttempt([&] { Realm::of(context).trackLogs(); }); },
 		[](void* context) { return toOperation(Realm::of(context).recovery->cstateUpdated.getFuture()); },

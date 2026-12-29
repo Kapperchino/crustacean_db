@@ -143,7 +143,7 @@ impl<'a, O: Office> Registry<'a, O> {
         };
         let started = Event::new(Severity::Debug, c"AuditUtilPersistedNewAuditStateStart");
         self.office.report(started.about(Id::NONE));
-        let transaction = self.office.database().begin(Dialect::Native);
+        let transaction = self.office.database().begin_untraced(Dialect::Native);
         let enrolled = persist(&transaction, async |transaction| {
             let failed = |fault| {
                 let failed = event(Severity::Debug, c"AuditUtilPersistedNewAuditStateError");

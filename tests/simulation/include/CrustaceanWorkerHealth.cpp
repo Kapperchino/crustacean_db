@@ -1,3 +1,4 @@
+#include "CrustaceanFailure.h"
 #include "CrustaceanWorkerHealth.h"
 #include "CrustaceanAttempt.h"
 #include "CrustaceanWorkerAddress.h"
@@ -95,7 +96,7 @@ std::vector<CrustaceanWorkerPeer> measuredPeers() {
 std::vector<CrustaceanAddress> closedPeers() {
 	std::vector<CrustaceanAddress> closed;
 	if (SERVER_KNOBS->WORKER_HEALTH_REPORT_RECENT_DESTROYED_PEER) {
-		for (const auto& address : FlowTransport::transport().healthMonitor()->getRecentClosedPeers()) {
+		for (const auto& address : CrustaceanFailureMonitor::current().recentlyParted()) {
 			closed.push_back(toCrustacean(address));
 		}
 	}

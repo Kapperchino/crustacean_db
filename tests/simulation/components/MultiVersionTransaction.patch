@@ -1,6 +1,6 @@
 --- x/fdbclient/MultiVersionTransaction.actor.cpp
 +++ x/fdbclient/MultiVersionTransaction.actor.cpp
-@@ -52,6 +52,13 @@
+@@ -52,6 +52,14 @@
  #include <fcntl.h>
  #endif // __unixish__
  
@@ -9,12 +9,13 @@
 +#include "CrustaceanLayers.h"
 +#include "CrustaceanLibraries.h"
 +#include "CrustaceanMultiVersion.h"
++#include "CrustaceanSwitching.h"
 +#include "CrustaceanWishes.h"
 +#endif
  #include "flow/actorcompiler.h" // This must be the last #include.
  
  #ifdef FDBCLIENT_NATIVEAPI_ACTOR_H
-@@ -932,6 +939,7 @@
+@@ -932,6 +940,7 @@
  
  // DLApi
  
@@ -22,7 +23,7 @@
  // Loads the specified function from a dynamic library
  //
  // fp - The function pointer where the loaded function will be stored
-@@ -948,12 +956,18 @@
+@@ -948,11 +957,17 @@
  		throw api_function_missing();
  	}
  }
@@ -33,15 +34,14 @@
  
  // Loads client API functions (definitions are in FdbCApi struct)
 +#ifdef CRUSTACEAN
- void DLApi::init() {
++void DLApi::init() {
 +	crustaceanLoadFunctions(api.getPtr(), fdbCPath, unlinkOnLoad, headerVersion);
 +}
 +#else
-+void DLApi::init() {
+ void DLApi::init() {
  	if (isLibraryLoaded(fdbCPath.c_str())) {
  		throw external_client_already_loaded();
- 	}
-@@ -1233,6 +1247,7 @@
+@@ -1233,6 +1248,7 @@
  	loadClientFunction(&api->clusterDestroy, lib, fdbCPath, "fdb_cluster_destroy", headerVersion < 610);
  	loadClientFunction(&api->futureGetCluster, lib, fdbCPath, "fdb_future_get_cluster", headerVersion < 610);
  }
@@ -49,7 +49,7 @@
  
  void DLApi::selectApiVersion(int apiVersion) {
  	// External clients must support at least this version
-@@ -1789,6 +1804,9 @@
+@@ -1789,6 +1805,9 @@
  }
  
  int64_t extractIntOption(Optional<StringRef> value, int64_t minValue, int64_t maxValue) {
@@ -59,7 +59,7 @@
  	validateOptionValuePresent(value);
  	if (value.get().size() != 8) {
  		throw invalid_option_value();
-@@ -1800,6 +1818,7 @@
+@@ -1800,6 +1819,7 @@
  	}
  
  	return passed;
@@ -67,7 +67,7 @@
  }
  
  } // namespace
-@@ -2083,6 +2102,7 @@
+@@ -2083,6 +2103,7 @@
  			}
  		});
  
@@ -75,7 +75,7 @@
  		// For clients older than 6.2 we create and maintain our database connection
  		api->runOnExternalClients(threadIdx, [this, &connectionRecord](Reference<ClientInfo> client) {
  			if (!client->protocolVersion.hasCloseUnusedConnection()) {
-@@ -2098,6 +2118,7 @@
+@@ -2098,6 +2119,7 @@
  				}
  			}
  		});
@@ -83,7 +83,7 @@
  
  		Reference<DatabaseState> dbStateRef = dbState;
  		onMainThreadVoid([dbStateRef]() { dbStateRef->protocolVersionMonitor = dbStateRef->monitorProtocolVersion(); });
-@@ -2326,6 +2347,7 @@
+@@ -2326,6 +2348,7 @@
  		MultiVersionApi::api->updateSupportedVersions();
  	}
  
@@ -91,7 +91,7 @@
  	if (!client->protocolVersion.hasInexpensiveMultiVersionClient() && !client->failed) {
  		TraceEvent("AddingLegacyVersionMonitor")
  		    .detail("LibPath", client->libPath)
-@@ -2333,18 +2355,43 @@
+@@ -2333,18 +2356,43 @@
  
  		legacyVersionMonitors.emplace_back(new LegacyVersionMonitor(client));
  	}
@@ -135,7 +135,7 @@
  		if (self->initializationState == InitializationState::CLOSED) {
  			return ErrorOr<Void>(Void());
  		}
-@@ -2371,12 +2418,22 @@
+@@ -2371,21 +2419,87 @@
  			clusterVersion = cv.get();
  			onMainThreadVoid([self, clusterVersion]() { self->protocolVersionChanged(clusterVersion); });
  		}
@@ -146,19 +146,76 @@
  
  // Called when a change to the protocol version of the cluster has been detected.
  // Must be called from the main thread
-+static bool switchesClient(Optional<ProtocolVersion> current, ProtocolVersion next) {
 +#ifdef CRUSTACEAN
-+	return crustacean_protocol_switches(
-+	    current.present(), current.orDefault(ProtocolVersion()).versionWithFlags(), next.versionWithFlags());
+ void MultiVersionDatabase::DatabaseState::protocolVersionChanged(ProtocolVersion protocolVersion) {
++	const auto known = clients.find(protocolVersion.normalizedVersion());
++	const Reference<ClientInfo> client = known == clients.end() ? Reference<ClientInfo>() : known->second;
++	const CrustaceanProtocolChange change =
++	    crustacean_protocol_change({ int32_t(initializationState.load()),
++	                                 dbProtocolVersion.present(),
++	                                 dbProtocolVersion.orDefault(ProtocolVersion()).versionWithFlags(),
++	                                 protocolVersion.versionWithFlags(),
++	                                 client.isValid(),
++	                                 client.isValid() && client->external,
++	                                 MultiVersionApi::api->getApiVersion().hasInlineUpdateDatabase() });
++	switch (change) {
++	case CrustaceanProtocolChange::Ignore:
++		return;
++	case CrustaceanProtocolChange::Refresh:
++		dbProtocolVersion = protocolVersion;
++		ASSERT(protocolVersionMonitor.isValid());
++		protocolVersionMonitor.cancel();
++		protocolVersionMonitor = monitorProtocolVersion();
++		return;
++	case CrustaceanProtocolChange::Disconnect:
++	case CrustaceanProtocolChange::Connect:
++	case CrustaceanProtocolChange::ConnectWhenReady:
++		break;
++	}
++	TraceEvent("ProtocolVersionChanged")
++	    .detail("NewProtocolVersion", protocolVersion)
++	    .detail("OldProtocolVersion", dbProtocolVersion);
++	if (dbProtocolVersion.present() && MultiVersionApi::api->getApiVersion().hasClusterSharedStateMap()) {
++		MultiVersionApi::api->clearClusterSharedStateMapEntry(clusterId, dbProtocolVersion.get());
++	}
++	dbProtocolVersion = protocolVersion;
++	if (change == CrustaceanProtocolChange::Disconnect) {
++		initializationState = InitializationState::INCOMPATIBLE;
++		updateDatabase(Reference<IDatabase>(), Reference<ClientInfo>());
++		return;
++	}
++	TraceEvent("CreatingDatabaseOnClient")
++	    .detail("LibraryPath", client->libPath)
++	    .detail("Failed", client->failed)
++	    .detail("External", client->external);
++	Reference<IDatabase> newDb;
++	try {
++		newDb = connectionRecord.createDatabase(client->api);
++	} catch (Error& e) {
++		ASSERT(false);
++	}
++	if (change == CrustaceanProtocolChange::Connect) {
++		updateDatabase(newDb, client);
++		return;
++	}
++	Reference<DatabaseState> self = Reference<DatabaseState>::addRef(this);
++	dbReady =
++	    mapThreadFuture<Void, Void>(newDb.castTo<DLDatabase>()->onReady(), [self, newDb, client](ErrorOr<Void> ready) {
++		    const Reference<IDatabase> opened = ready.isError() ? Reference<IDatabase>() : newDb;
++		    const Reference<ClientInfo> opener = ready.isError() ? Reference<ClientInfo>() : client;
++		    onMainThreadVoid([self, opened, opener]() { self->updateDatabase(opened, opener); });
++		    return ready;
++	    });
++}
 +#else
++static bool switchesClient(Optional<ProtocolVersion> current, ProtocolVersion next) {
 +	return !current.present() || next.normalizedVersion() != current.get().normalizedVersion();
-+#endif
 +}
 +
- void MultiVersionDatabase::DatabaseState::protocolVersionChanged(ProtocolVersion protocolVersion) {
++void MultiVersionDatabase::DatabaseState::protocolVersionChanged(ProtocolVersion protocolVersion) {
  	if (initializationState == InitializationState::CLOSED) {
  		return;
-@@ -2384,8 +2441,7 @@
+ 	}
  
  	// If the protocol version changed but is still compatible, update our local version but keep the
  	// same connection
@@ -168,7 +225,15 @@
  		dbProtocolVersion = protocolVersion;
  
  		ASSERT(protocolVersionMonitor.isValid());
-@@ -2528,6 +2584,7 @@
+@@ -2447,6 +2561,7 @@
+ 		updateDatabase(newDb, client);
+ 	}
+ }
++#endif
+ 
+ // Replaces the active database connection with a new one. Must be called from the main thread.
+ void MultiVersionDatabase::DatabaseState::updateDatabase(Reference<IDatabase> newDb, Reference<ClientInfo> client) {
+@@ -2528,6 +2643,7 @@
  	protocolVersionMonitor = monitorProtocolVersion();
  }
  
@@ -176,7 +241,7 @@
  // Starts version monitors for old client versions that don't support connect packet monitoring (<= 5.0).
  // Must be called from the main thread
  void MultiVersionDatabase::DatabaseState::startLegacyVersionMonitors() {
-@@ -2542,6 +2599,7 @@
+@@ -2542,6 +2658,7 @@
  		}
  	}
  }
@@ -184,7 +249,7 @@
  
  // Cleans up state for the legacy version monitors to break reference cycles
  void MultiVersionDatabase::DatabaseState::close() {
-@@ -2551,16 +2609,19 @@
+@@ -2551,16 +2668,19 @@
  		if (self->protocolVersionMonitor.isValid()) {
  			self->protocolVersionMonitor.cancel();
  		}
@@ -204,7 +269,7 @@
  const char* initializationStateToString(MultiVersionDatabase::InitializationState initState) {
  	switch (initState) {
  	case MultiVersionDatabase::InitializationState::INITIALIZING:
-@@ -2578,6 +2639,7 @@
+@@ -2578,6 +2698,7 @@
  		return "invalid_state";
  	}
  }
@@ -212,7 +277,7 @@
  
  } // namespace
  
-@@ -2608,6 +2670,7 @@
+@@ -2608,6 +2729,7 @@
  //
  Standalone<StringRef> MultiVersionDatabase::DatabaseState::getClientStatus(
      ErrorOr<Standalone<StringRef>> dbContextStatus) {
@@ -220,7 +285,7 @@
  	json_spirit::mObject statusObj;
  	statusObj["InitializationState"] = initializationStateToString(initializationState);
  	if (initializationState == InitializationState::INITIALIZATION_FAILED) {
-@@ -2642,9 +2705,35 @@
+@@ -2642,9 +2764,35 @@
  		}
  	}
  	statusObj["Healthy"] = initializationState == InitializationState::CREATED && dbContextHealthy;
@@ -256,7 +321,7 @@
  // Starts the connection monitor by creating a database object at an old version.
  // Must be called from the main thread
  void MultiVersionDatabase::LegacyVersionMonitor::startConnectionMonitor(
-@@ -2705,6 +2794,7 @@
+@@ -2705,6 +2853,7 @@
  		versionMonitor.cancel();
  	}
  }
@@ -264,7 +329,7 @@
  
  // MultiVersionApi
  void MultiVersionApi::runOnExternalClientsAllThreads(std::function<void(Reference<ClientInfo>)> func,
-@@ -2864,6 +2954,15 @@
+@@ -2864,6 +3013,15 @@
  		}
  	}
  }
@@ -280,7 +345,7 @@
  #if defined(__unixish__)
  std::vector<std::pair<std::string, bool>> MultiVersionApi::copyExternalLibraryPerThread(std::string path) {
  	ASSERT_GE(threadCount, 1);
-@@ -2943,6 +3042,7 @@
+@@ -2943,6 +3101,7 @@
  	return paths;
  }
  #endif // if defined (__unixish__)
@@ -288,7 +353,7 @@
  
  void MultiVersionApi::disableLocalClient() {
  	MutexHolder holder(lock);
-@@ -2990,6 +3090,80 @@
+@@ -2990,6 +3149,80 @@
  		throw invalid_option();
  	}
  
@@ -369,7 +434,7 @@
  	if (option == FDBNetworkOptions::DISABLE_MULTI_VERSION_CLIENT_API) {
  		validateOption(value, false, true);
  		disableMultiVersionClientApi();
-@@ -3063,6 +3237,7 @@
+@@ -3063,6 +3296,7 @@
  	} else {
  		forwardOption = true;
  	}
@@ -377,7 +442,7 @@
  
  	if (forwardOption) {
  		MutexHolder holder(lock);
-@@ -3098,6 +3273,19 @@
+@@ -3098,6 +3332,19 @@
  
  			networkStartSetup = true;
  
@@ -397,7 +462,7 @@
  			if (externalClientDescriptions.empty() && localClientDisabled) {
  				TraceEvent(SevWarn, "CannotSetupNetwork")
  				    .detail("Reason", "Local client is disabled and no external clients configured");
-@@ -3109,12 +3297,17 @@
+@@ -3109,12 +3356,17 @@
  				bypassMultiClientApi = true; // SOMEDAY: we won't be able to set this option once it becomes possible to
  				                             // add clients after setupNetwork is called
  			}
@@ -415,7 +480,7 @@
  				localClient->api->setNetworkOption(FDBNetworkOptions::EXTERNAL_CLIENT_TRANSPORT_ID,
  				                                   std::to_string(transportId));
  			}
-@@ -3233,6 +3426,9 @@
+@@ -3233,6 +3485,9 @@
  	if (!bypassMultiClientApi) {
  		runOnExternalClientsAllThreads([&handles](Reference<ClientInfo> client) {
  			ASSERT(client->external);
@@ -425,7 +490,7 @@
  			std::string threadName = format("fdb-%s-%d", client->releaseVersion.c_str(), client->threadIndex);
  			if (threadName.size() > 15) {
  				threadName = format("fdb-%s", client->releaseVersion.c_str());
-@@ -3240,6 +3436,7 @@
+@@ -3240,6 +3495,7 @@
  					threadName = "fdb-external";
  				}
  			}
@@ -433,7 +498,107 @@
  			handles.push_back(g_network->startThread(&runNetworkThread, client.getPtr(), 0, threadName.c_str()));
  		});
  	}
-@@ -3440,6 +3637,9 @@
+@@ -3357,6 +3613,91 @@
+ }
+ 
+ // Must be called from the main thread
++#ifdef CRUSTACEAN
++class SharedStateDesk final : public CrustaceanSharedStateDesk {
++public:
++	SharedStateDesk(MultiVersionApi* api,
++	                ClusterConnectionRecord connectionRecord,
++	                ProtocolVersion protocol,
++	                Reference<IDatabase> db,
++	                std::shared_ptr<std::string> clusterId)
++	  : api(api), protocol(protocol), db(db), clusterId(clusterId) {
++		*clusterId = connectionRecord.toString();
++	}
++
++	CrustaceanClusterNaming naming() override {
++		return CLIENT_KNOBS->CLIENT_ENABLE_USING_CLUSTER_ID_KEY && protocol.hasClusterIdSpecialKey()
++		           ? CrustaceanClusterNaming::ByCluster
++		           : CrustaceanClusterNaming::ByConnection;
++	}
++
++	Future<Void> readName() override {
++		if (!tr) {
++			tr = db->createTransaction();
++		}
++		found = tr->get("\xff\xff/cluster_id"_sr);
++		return map(safeThreadFutureToFuture(found), [this](const Optional<Value>& id) {
++			ASSERT(id.present());
++			*clusterId = id.get().toString();
++			ASSERT(UID::fromString(*clusterId).isValid());
++			return Void();
++		});
++	}
++
++	Future<Void> recover(const Error& error) override { return safeThreadFutureToFuture(tr->onError(error)); }
++
++	CrustaceanHeldState held() override {
++		const auto known = api->clusterSharedStateMap.find(*clusterId);
++		if (known == api->clusterSharedStateMap.end()) {
++			return CrustaceanHeldState::Nothing;
++		}
++		return known->second.protocolVersion == protocol ? CrustaceanHeldState::OwnVersion
++		                                                 : CrustaceanHeldState::OtherVersion;
++	}
++
++	void create() override {
++		TraceEvent("CreatingClusterSharedState")
++		    .detail("ClusterId", *clusterId)
++		    .detail("ProtocolVersion", protocol);
++		api->clusterSharedStateMap[*clusterId] = { db->createSharedState(), protocol };
++	}
++
++	void refuse() override {
++		TraceEvent(SevError, "ClusterStateProtocolVersionMismatch")
++		    .detail("ClusterId", *clusterId)
++		    .detail("ProtocolVersionExpected", protocol)
++		    .detail("ProtocolVersionFound", api->clusterSharedStateMap[*clusterId].protocolVersion);
++	}
++
++	Future<Void> join() override {
++		TraceEvent("SettingClusterSharedState").detail("ClusterId", *clusterId).detail("ProtocolVersion", protocol);
++		entry = api->clusterSharedStateMap[*clusterId].sharedStateFuture;
++		return map(safeThreadFutureToFuture(entry), [this](DatabaseSharedState* const& sharedState) {
++			db->setSharedState(sharedState);
++			return Void();
++		});
++	}
++
++private:
++	MultiVersionApi* api;
++	ProtocolVersion protocol;
++	Reference<IDatabase> db;
++	std::shared_ptr<std::string> clusterId;
++	Reference<ITransaction> tr;
++	ThreadFuture<Optional<Value>> found;
++	ThreadFuture<DatabaseSharedState*> entry;
++};
++
++static Future<std::string> updateClusterSharedStateMapImpl(MultiVersionApi* self,
++                                                           const ClusterConnectionRecord& connectionRecord,
++                                                           ProtocolVersion dbProtocolVersion,
++                                                           const Reference<IDatabase>& db) {
++	auto clusterId = std::make_shared<std::string>();
++	return map(
++	    crustaceanShareState(new SharedStateDesk(self, connectionRecord, dbProtocolVersion, db, clusterId)),
++	    [clusterId](const Void&) { return *clusterId; });
++}
++#else
+ ACTOR Future<std::string> updateClusterSharedStateMapImpl(MultiVersionApi* self,
+                                                           ClusterConnectionRecord connectionRecord,
+                                                           ProtocolVersion dbProtocolVersion,
+@@ -3408,6 +3749,7 @@
+ 
+ 	return clusterId;
+ }
++#endif
+ 
+ // Must be called from the main thread
+ Future<std::string> MultiVersionApi::updateClusterSharedStateMap(ClusterConnectionRecord const& connectionRecord,
+@@ -3440,6 +3782,9 @@
  }
  
  std::vector<std::string> parseOptionValues(std::string valueStr) {
@@ -443,7 +608,7 @@
  	std::string specialCharacters = "\\";
  	specialCharacters += ENV_VAR_PATH_SEPARATOR;
  
-@@ -3476,6 +3676,7 @@
+@@ -3476,6 +3821,7 @@
  	}
  
  	return values;
@@ -451,7 +616,7 @@
  }
  
  // This function sets all environment variable options which have not been set previously by a call to this
-@@ -3497,11 +3698,19 @@
+@@ -3497,11 +3843,19 @@
  						int64_t intParamVal;
  						if (curParamType == FDBOptionInfo::ParamType::Int) {
  							try {
@@ -471,7 +636,7 @@
  							} catch (std::exception e) {
  								TraceEvent(SevError, "EnvironmentVariableParseIntegerFailed")
  								    .detail("Option", option.second.name)
-@@ -3545,7 +3754,21 @@
+@@ -3545,7 +3899,21 @@
  MultiVersionApi* MultiVersionApi::api = new MultiVersionApi();
  
  // ClientInfo
@@ -493,7 +658,7 @@
  	std::string version = api->getClientVersion();
  	if (version == "unknown") {
  		protocolVersion = ProtocolVersion(0);
-@@ -3564,8 +3787,14 @@
+@@ -3564,8 +3932,14 @@
  
  	releaseVersion = clientVersion.clientVersion.toString();
  }
@@ -508,7 +673,7 @@
  	if (protocolVersion > other->protocolVersion) {
  		return true;
  	}
-@@ -3575,13 +3804,20 @@
+@@ -3575,13 +3949,20 @@
  	}
  
  	return !protocolVersion.isCompatible(other->protocolVersion);
@@ -516,11 +681,11 @@
  }
  
 +#ifdef CRUSTACEAN
-+std::string ClientInfo::getTraceFileIdentifier(const std::string& baseIdentifier) {
+ std::string ClientInfo::getTraceFileIdentifier(const std::string& baseIdentifier) {
 +	return crustaceanTraceIdentifier(releaseVersion, baseIdentifier, threadIndex);
 +}
 +#else
- std::string ClientInfo::getTraceFileIdentifier(const std::string& baseIdentifier) {
++std::string ClientInfo::getTraceFileIdentifier(const std::string& baseIdentifier) {
  	std::string versionStr = releaseVersion;
  	std::replace(versionStr.begin(), versionStr.end(), '.', '_');
  	return format("%s_v%st%d", baseIdentifier.c_str(), versionStr.c_str(), threadIndex);
@@ -529,7 +694,7 @@
  
  // UNIT TESTS
  TEST_CASE("/fdbclient/multiversionclient/EnvironmentVariableParsing") {
-@@ -3868,6 +4104,71 @@
+@@ -3868,6 +4249,71 @@
  	}
  };
  

@@ -10,18 +10,41 @@
  #include "flow/actorcompiler.h" // has to be last include
  
  const Key DatabaseBackupAgent::keyAddPrefix = "add_prefix"_sr;
-@@ -3261,9 +3264,23 @@
+@@ -73,6 +76,7 @@
+ 	taskBucket->src = src;
+ }
+ 
++#ifndef CRUSTACEAN
+ // Any new per-DR properties should go here.
+ class DRConfig {
+ public:
+@@ -93,9 +97,11 @@
+ 	UID uid;
+ 	Subspace configSpace;
+ };
++#endif
+ 
+ namespace dbBackup {
+ 
++#ifndef CRUSTACEAN
+ bool copyDefaultParameters(Reference<Task> source, Reference<Task> dest) {
+ 	if (source) {
+ 		copyParameter(source, dest, BackupAgentBase::keyFolderId);
+@@ -2332,8 +2338,10 @@
+ };
+ StringRef StartFullBackupTaskFunc::name = "dr_start_full_backup"_sr;
+ REGISTER_TASKFUNC(StartFullBackupTaskFunc);
++#endif
+ } // namespace dbBackup
+ 
++#ifndef CRUSTACEAN
+ std::set<std::string> getDRAgentsIds(StatusObjectReader statusObj, const char* context) {
+ 	std::set<std::string> drBackupAgents;
+ 	try {
+@@ -3261,9 +3269,15 @@
  		return (logUid.present()) ? BinaryReader::fromStringRef<UID>(logUid.get(), Unversioned()) : UID();
  	}
  };
-+
-+#ifdef CRUSTACEAN
-+ACTOR Future<Void> crustaceanCompareSites(Database source, Database copy, Key tag) {
-+	state StatusObject sourceStatus = wait(StatusClient::statusFetcher(source));
-+	StatusObject copyStatus = wait(StatusClient::statusFetcher(copy));
-+	checkAtomicSwitchOverConfig(sourceStatus, copyStatus, tag);
-+	return Void();
-+}
 +#endif
  
  Future<Void> DatabaseBackupAgent::unlockBackup(Reference<ReadYourWritesTransaction> tr, Key tagName) {
@@ -34,7 +57,7 @@
  }
  
  Future<Void> DatabaseBackupAgent::atomicSwitchover(Database dest,
-@@ -3272,8 +3289,23 @@
+@@ -3272,8 +3286,23 @@
                                                     Key addPrefix,
                                                     Key removePrefix,
                                                     ForceAction forceAction) {
@@ -58,7 +81,7 @@
  }
  
  Future<Void> DatabaseBackupAgent::submitBackup(Reference<ReadYourWritesTransaction> tr,
-@@ -3284,12 +3316,30 @@
+@@ -3284,12 +3313,30 @@
                                                 Key removePrefix,
                                                 LockDB lockDatabase,
                                                 PreBackupAction backupAction) {
@@ -89,14 +112,14 @@
  }
  
  Future<Void> DatabaseBackupAgent::abortBackup(Database cx,
-@@ -3298,37 +3348,87 @@
+@@ -3298,39 +3345,90 @@
                                                AbortOldBackup abortOldBackup,
                                                DstOnly dstOnly,
                                                WaitForDestUID waitForDestUID) {
 +#ifdef CRUSTACEAN
++	ASSERT(!abortOldBackup);
 +	CrustaceanReplicaAbort abort{ toCrustacean(tagName),
 +		                          int32_t(bool(partial)),
-+		                          int32_t(bool(abortOldBackup)),
 +		                          int32_t(bool(dstOnly)),
 +		                          int32_t(bool(waitForDestUID)) };
 +	return crustaceanTaskActor<Void>(crustacean_replica_abort, describeReplica(this), cx.getPtr(), abort);
@@ -176,4 +199,12 @@
 +#endif
  }
  
++#ifndef CRUSTACEAN
  Future<int64_t> DatabaseBackupAgent::getRangeBytesWritten(Reference<ReadYourWritesTransaction> tr,
+                                                           UID logUid,
+                                                           Snapshot snapshot) {
+@@ -3342,3 +3440,4 @@
+                                                         Snapshot snapshot) {
+ 	return DRConfig(logUid).logBytesWritten().getD(tr, snapshot);
+ }
++#endif

@@ -68,7 +68,7 @@ pub async fn execute<M: Mirror>(
     database.discard_unbound(Dialect::Native);
     check_version(&shop, &database, &task, TRADE).await?;
     let records = ReplicaRecords::of_task(&task);
-    let applying = database.begin(Dialect::Native);
+    let applying = database.begin_untraced(Dialect::Native);
     let application = persevere(&applying, &[Privilege::LockAware], async |transaction| {
         let begin = version_at(transaction, &records.under(APPLIED_BEGIN)).await?;
         let end = version_at(transaction, &records.under(APPLIED_END)).await?;

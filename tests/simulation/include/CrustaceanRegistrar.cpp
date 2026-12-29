@@ -1,14 +1,6 @@
 #include "CrustaceanRegistrar.h"
+#include "CrustaceanMinistry.h"
 #include "flow/genericactors.actor.h"
-
-Future<Void> updateLogsValue(Reference<ClusterRecoveryData> const&, Database const&);
-Future<Void> sendMasterRegistration(ClusterRecoveryData*,
-                                    LogSystemConfig const&,
-                                    std::vector<CommitProxyInterface>,
-                                    std::vector<GrvProxyInterface>,
-                                    std::vector<ResolverInterface>,
-                                    DBRecoveryCount,
-                                    std::vector<UID>);
 
 namespace {
 
@@ -38,14 +30,23 @@ struct Registry {
 	CrustaceanOperation* enroll(Proxies proxies) const {
 		const bool permanent = proxies == Proxies::Permanent;
 		auto& state = recovery->cstate;
-		return toOperation(sendMasterRegistration(
-		    recovery.getPtr(),
-		    logSystem->getLogSystemConfig(),
-		    permanent ? recovery->commitProxies : recovery->provisionalCommitProxies,
-		    permanent ? recovery->grvProxies : recovery->provisionalGrvProxies,
-		    recovery->resolvers,
-		    state.myDBState.recoveryCount,
-		    permanent ? std::vector<UID>() : state.prevDBState.getPriorCommittedLogServers()));
+		RegisterMasterRequest request;
+		request.id = recovery->masterInterface.id();
+		request.mi = recovery->masterInterface.locality;
+		request.logSystemConfig = logSystem->getLogSystemConfig();
+		request.commitProxies = permanent ? recovery->commitProxies : recovery->provisionalCommitProxies;
+		request.grvProxies = permanent ? recovery->grvProxies : recovery->provisionalGrvProxies;
+		request.resolvers = recovery->resolvers;
+		request.recoveryCount = state.myDBState.recoveryCount;
+		if (recovery->hasConfiguration) {
+			request.configuration = recovery->configuration;
+		}
+		request.registrationCount = ++recovery->registrationCount;
+		request.priorCommittedLogServers =
+		    permanent ? std::vector<UID>() : state.prevDBState.getPriorCommittedLogServers();
+		request.recoveryState = recovery->recoveryState;
+		request.recoveryStalled = recovery->recruitmentStalled->get();
+		return toOperation(brokenPromiseToNever(recovery->clusterController.registerMaster.getReply(request)));
 	}
 
 	Reference<ClusterRecoveryData> recovery;
@@ -68,7 +69,7 @@ Future<Void> crustaceanKeepRegistered(Reference<ClusterRecoveryData> recovery, R
 		[](void* context) { return Registry::of(context).standing(); },
 		[](void* context) {
 		    Registry& registry = Registry::of(context);
-		    registry.logsKey = updateLogsValue(registry.recovery, registry.database);
+		    registry.logsKey = crustaceanPublishLogs(registry.recovery, registry.database);
 		},
 		[](void* context, int32_t proxies) {
 		    return crustaceanBegin([&] { return Registry::of(context).enroll(Proxies(proxies)); });

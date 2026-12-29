@@ -93,10 +93,6 @@ uint64_t crustacean_milestone_reach(CrustaceanMilestones,
                                     CrustaceanKey,
                                     CrustaceanBackupTransaction*,
                                     CrustaceanCompletion);
-uint64_t crustacean_milestone_perform_all(CrustaceanMilestones,
-                                          CrustaceanKey,
-                                          CrustaceanBackupTransaction*,
-                                          CrustaceanCompletion);
 uint64_t crustacean_milestone_react(CrustaceanMilestones,
                                     CrustaceanKey,
                                     CrustaceanBackupTransaction*,
@@ -113,16 +109,11 @@ uint64_t crustacean_milestone_react_by_adding_validated(CrustaceanMilestones,
                                                         Task*,
                                                         CrustaceanKey validationKey,
                                                         CrustaceanCompletion);
-uint64_t crustacean_milestone_unblock(CrustaceanMilestones, CrustaceanBackupTransaction*, Task*, CrustaceanCompletion);
 uint64_t crustacean_milestone_join(CrustaceanMilestones,
                                    CrustaceanKey,
                                    CrustaceanBackupTransaction*,
                                    CrustaceanReignItems<CrustaceanKey> others,
                                    CrustaceanCompletion);
-uint64_t crustacean_milestone_joined(CrustaceanMilestones,
-                                     CrustaceanKey,
-                                     CrustaceanBackupTransaction*,
-                                     CrustaceanCompletion);
 }
 
 using CrustaceanTaskTransaction = Reference<ReadYourWritesTransaction>;

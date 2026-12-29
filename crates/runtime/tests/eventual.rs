@@ -212,3 +212,108 @@ fn a_finished_whole_releases_its_parts() {
     assert!(whole.is_settled());
     assert_eq!(Rc::strong_count(&value), 1);
 }
+
+fn counted(settlers: &[Settler<()>], needed: usize) -> Eventual<()> {
+    Eventual::quorum(settlers.iter().map(Settler::eventual).collect(), needed)
+}
+
+#[test]
+fn a_quorum_settles_with_the_needed_successes_and_lets_the_rest_run() {
+    let settlers: Vec<Settler<()>> = (0..3).map(|_| Settler::default()).collect();
+    let quorum = counted(&settlers, 2);
+    settlers[2].settle(Ok(()));
+    assert!(!quorum.is_settled());
+    settlers[0].settle(Ok(()));
+    assert_eq!(quorum.outcome(), Some(&Ok(())));
+    settlers[1].settle(Err(Fault::ABANDONED));
+    assert_eq!(quorum.outcome(), Some(&Ok(())));
+}
+
+#[test]
+fn the_first_failure_ends_a_quorum_that_needs_only_one() {
+    let settlers: Vec<Settler<()>> = (0..3).map(|_| Settler::default()).collect();
+    let quorum = counted(&settlers, 1);
+    settlers[1].settle(Err(Fault::ABANDONED));
+    assert_eq!(quorum.outcome(), Some(&Err(Fault::ABANDONED)));
+}
+
+#[test]
+fn an_empty_need_is_met_at_once() {
+    assert_eq!(counted(&[], 0).outcome(), Some(&Ok(())));
+    assert_eq!(counted(&[Settler::default()], 0).outcome(), Some(&Ok(())));
+}
+
+#[test]
+fn a_settled_quorum_keeps_its_work_until_it_is_dropped() {
+    let journal = Journal::default();
+    let endless = |entry| {
+        let farewell = Farewell {
+            journal: journal.clone(),
+            entry,
+        };
+        Eventual::launch(async move {
+            let _farewell = farewell;
+            Settler::<()>::default().eventual().await
+        })
+    };
+    let quorum = Eventual::quorum(vec![endless(1), Eventual::ready(()), endless(3)], 1);
+    assert!(quorum.is_settled());
+    assert!(journal.borrow().is_empty());
+    drop(quorum);
+    assert_eq!(*journal.borrow(), [1, 3]);
+}
+
+#[test]
+fn either_side_settles_a_choice_like_upstream() {
+    let failed = || Eventual::settled(Err(Fault::ABANDONED));
+    let open = || Settler::default().eventual();
+    let outcome = |choice: Eventual<()>| choice.outcome().copied();
+    assert_eq!(
+        outcome(Eventual::ready(()).or(failed())),
+        Some(Err(Fault::ABANDONED))
+    );
+    assert_eq!(
+        outcome(failed().or(Eventual::ready(()))),
+        Some(Err(Fault::ABANDONED))
+    );
+    assert_eq!(outcome(Eventual::ready(()).or(open())), Some(Ok(())));
+    assert_eq!(outcome(open().or(Eventual::ready(()))), Some(Ok(())));
+    assert_eq!(outcome(open().or(open())), None);
+}
+
+#[test]
+fn a_conclusion_does_not_tell_success_from_failure() {
+    let settler = Settler::<u32>::default();
+    let concluded = settler.eventual().concluded();
+    assert!(!concluded.is_settled());
+    settler.settle(Err(Fault::ABANDONED));
+    assert_eq!(concluded.outcome(), Some(&Ok(())));
+}
+
+#[test]
+fn work_left_over_by_a_quorum_ends_before_whoever_waited_goes_on() {
+    let journal = Journal::default();
+    let settler = Settler::default();
+    let farewell = Farewell {
+        journal: journal.clone(),
+        entry: 1,
+    };
+    let left_over = Eventual::launch(async move {
+        let _farewell = farewell;
+        Settler::<()>::default().eventual().await
+    });
+    let parts = vec![settler.eventual(), left_over];
+    let waiting = async move { Eventual::quorum(parts, 1).await };
+    let waited = Eventual::launch(waiting);
+    let next = {
+        let journal = journal.clone();
+        Eventual::launch(async move {
+            waited.await?;
+            journal.borrow_mut().push(2);
+            Ok(())
+        })
+    };
+    settler.settle(Ok(()));
+    assert_eq!(next.outcome(), Some(&Ok(())));
+    assert_eq!(*journal.borrow(), [1, 2]);
+}

@@ -390,3 +390,21 @@ pub enum Interval {
     Usual,
     Seconds(i64),
 }
+
+pub async fn abort_claim(
+    transaction: &impl Transaction,
+    agency: &'static [u8],
+    tag: &Bytes,
+) -> Result<(), Fault> {
+    let claimed = claim_of(agency, tag).get(transaction).await?;
+    match claimed {
+        None => Ok(()),
+        Some(claim) => claim_of(agency, tag).set(
+            transaction,
+            &Claim {
+                standing: Standing::Aborted,
+                ..claim
+            },
+        ),
+    }
+}

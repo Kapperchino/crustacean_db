@@ -38,6 +38,7 @@ use crate::{
             REMOVED_PREFIX, ReplicaRecords, STATE_TAG, STATUS, STOPS_WHEN_DONE, agent_space,
             set_status, version_at, version_in, version_value,
         },
+        sites::Sites,
         start::{Preparation, Start},
     },
     task_bucket::workshop::TransactionOf,
@@ -107,12 +108,6 @@ pub enum Patience {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Generation {
-    Legacy,
-    Current,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Partners {
     Both,
     CopyOnly,
@@ -128,7 +123,6 @@ pub enum Destination {
 pub struct Abort {
     pub tag: Bytes,
     pub patience: Patience,
-    pub generation: Generation,
     pub partners: Partners,
     pub destination: Destination,
 }
@@ -360,10 +354,10 @@ async fn submit_job<M: Mirror>(
         unsigned(Severity::Info, c"DBA_Submit")
             .detail(c"LogUid", job)
             .detail(c"Lock", i64::from(submission.locking == Locking::Lock))
-            .detail(c"LogUID", Printable(&records.log).to_string())
-            .detail(c"Tag", Printable(&submission.tag).to_string())
-            .detail(c"Key", Printable(&records.state(FOLDER)).to_string())
-            .detail(c"MapPrefix", Printable(&map).to_string()),
+            .detail(c"LogUID", &records.log)
+            .detail(c"Tag", &submission.tag)
+            .detail(c"Key", &records.state(FOLDER))
+            .detail(c"MapPrefix", &map),
     );
     Ok(())
 }
@@ -447,7 +441,7 @@ pub async fn unlock_replica(
 ) -> Result<(), Fault> {
     let job = job_of(transaction, tag, Isolation::Serializable).await?;
     unlock(transaction, job).await?;
-    host.report(unsigned(Severity::Info, c"DBA_Unlock").detail(c"Tag", Printable(tag).to_string()));
+    host.report(unsigned(Severity::Info, c"DBA_Unlock").detail(c"Tag", tag));
     Ok(())
 }
 
@@ -529,7 +523,7 @@ pub async fn abort_replica<M: Mirror>(
             let limit = Limit::starting_now(shop.host(), abort.patience);
             source = shop.depot.source().begin(Dialect::ReadsItsWrites);
             persevere(&source, &ACCESS, async |transaction| {
-                clean_source(shop, transaction, abort.generation, &aborted, &limit).await
+                clean_source(shop, transaction, &aborted, &limit).await
             })
             .await?
         }
@@ -642,7 +636,6 @@ fn require_version_after(transaction: &impl Transaction, version: Version) -> Re
 async fn clean_source<M: Mirror>(
     shop: &Shop<M>,
     transaction: &TransactionOf<M>,
-    generation: Generation,
     aborted: &Aborted,
     limit: &Limit,
 ) -> Result<Cleanup, Fault> {
@@ -654,11 +647,9 @@ async fn clean_source<M: Mirror>(
             let latest = latest.as_deref().map(version_in).transpose()?;
             let own = version_in(&aborted.folder)?;
             let is_replaced = latest.is_some_and(|latest| latest > own);
-            match (is_replaced, generation) {
-                (true, _) | (false, Generation::Legacy) => Ok(Cleanup::Finished),
-                (false, Generation::Current) => {
-                    erase_source(shop, transaction, aborted, limit).await
-                }
+            match is_replaced {
+                true => Ok(Cleanup::Finished),
+                false => erase_source(shop, transaction, aborted, limit).await,
             }
         }
     }
@@ -737,7 +728,17 @@ pub async fn switch_over<M: Mirror>(
     }
     match switchover.scrutiny {
         Scrutiny::Trust => {}
-        Scrutiny::CompareSites => shop.depot.compare_sites(&copy, tag).await?,
+        Scrutiny::CompareSites => {
+            let source = shop.depot.status(&source).await?;
+            let copy = shop.depot.status(&copy).await?;
+            Sites {
+                host,
+                source: &source,
+                copy: &copy,
+                tag,
+            }
+            .compare()?;
+        }
     }
     let created = shop.depot.unique_id();
     let previous = find_job(&source, tag).await?;
@@ -745,7 +746,7 @@ pub async fn switch_over<M: Mirror>(
         true => previous,
         false => created,
     };
-    let locking = source.begin(Dialect::Native);
+    let locking = source.begin_untraced(Dialect::Native);
     let locked_at = persevere(&locking, &[], async |transaction| {
         lock(transaction, job).await?;
         transaction.set(&tag_key(tag), &job.bytes())?;
@@ -754,7 +755,7 @@ pub async fn switch_over<M: Mirror>(
     })
     .await?;
     host.report(unsigned(Severity::Info, c"DBA_SwitchoverLocked").detail(c"Version", locked_at.0));
-    let following = copy.begin(Dialect::ReadsItsWrites);
+    let following = copy.begin_untraced(Dialect::ReadsItsWrites);
     let mut look = Look::Again;
     while look == Look::Again {
         look = persevere(&following, &ACCESS, async |transaction| {
@@ -770,7 +771,7 @@ pub async fn switch_over<M: Mirror>(
     forgive(discontinued, &[DUPLICATE, UNNEEDED])?;
     wait_for_replica(&copy, tag, Awaited::Stopped).await?;
     note(c"DBA_SwitchoverStopped");
-    let raising = copy.begin(Dialect::ReadsItsWrites);
+    let raising = copy.begin_untraced(Dialect::ReadsItsWrites);
     let mut look = Look::Again;
     while look == Look::Again {
         look = persevere(&raising, &ACCESS, async |transaction| {
@@ -824,7 +825,7 @@ async fn follow(
     host.report(
         unsigned(Severity::Info, c"DBA_SwitchoverBackupUID")
             .detail(c"Uid", shown)
-            .detail(c"Key", Printable(&records.state(FOLDER)).to_string()),
+            .detail(c"Key", &records.state(FOLDER)),
     );
     folder.ok_or(DUPLICATE)?;
     let applied_key = records.under(APPLIED_BEGIN);

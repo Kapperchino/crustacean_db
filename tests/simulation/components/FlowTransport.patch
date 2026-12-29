@@ -1,0 +1,41 @@
+--- x/fdbrpc/FlowTransport.actor.cpp
++++ x/fdbrpc/FlowTransport.actor.cpp
+@@ -57,8 +57,12 @@
+ #include "flow/IConnection.h"
+ #define XXH_INLINE_ALL
+ #include "flow/xxhash.h"
++#ifdef CRUSTACEAN
++#include "CrustaceanTransport.h"
++#endif
+ #include "flow/actorcompiler.h" // This must be the last #include.
+ 
++#ifndef CRUSTACEAN
+ void removeCachedDNS(const std::string& host, const std::string& service) {
+ 	INetworkConnections::net()->removeCachedDNS(host, service);
+ }
+@@ -1706,6 +1710,8 @@
+ 	        address == localAddresses.getAddressList().secondaryAddress.get());
+ }
+ 
++#endif
++
+ void TransportData::applyPublicKeySet(StringRef jwkSetString) {
+ 	auto jwks = JsonWebKeySet::parse(jwkSetString, {});
+ 	if (!jwks.present())
+@@ -1727,6 +1733,7 @@
+ 	}
+ }
+ 
++#ifndef CRUSTACEAN
+ ACTOR static Future<Void> multiVersionCleanupWorker(TransportData* self) {
+ 	loop {
+ 		wait(delay(FLOW_KNOBS->CONNECTION_CLEANUP_DELAY));
+@@ -2163,6 +2170,8 @@
+ 	self->publicKeys.clear();
+ }
+ 
++#endif
++
+ void FlowTransport::loadPublicKeyFile(const std::string& filePath) {
+ 	if (!fileExists(filePath)) {
+ 		throw file_not_found();

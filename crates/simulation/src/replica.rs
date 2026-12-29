@@ -1,4 +1,4 @@
-use std::{ffi::c_void, ptr::NonNull, rc::Rc};
+use std::{cell::Cell, ffi::c_void, ptr::NonNull, rc::Rc, thread::LocalKey};
 
 use bytes::Bytes;
 use crustacean_backup::{
@@ -11,14 +11,16 @@ use crustacean_backup::{
     uid::Uid,
 };
 use crustacean_core::key::KeyRange;
+use crustacean_encryption::json::{Json, Spelling};
 use crustacean_runtime::{fault::Fault, host::Operation};
+use futures::FutureExt;
 
 use crate::{
     database::{FlowDatabase, FlowTransaction, RawDatabase, RawTransaction},
     file_backup::{database_of, dated, explained, lossy, read_limit, standard_ranges},
-    flow::{Outcome, RawOperation, finished},
+    flow::{Outcome, RawOperation, fetched},
     host::FlowHost,
-    memory::{Items, flagged},
+    memory::flagged,
     task_bucket::{FlowCraft, FlowTask, FlowWorkshop, RawWorkshop},
 };
 
@@ -33,16 +35,11 @@ unsafe extern "C-unwind" {
     fn crustacean_replica_agent_drop(agent: *mut RawAgent);
     fn crustacean_replica_name(outcome: Outcome) -> *mut c_void;
     fn crustacean_replica_widen(transaction: *mut RawTransaction);
-    fn crustacean_replica_note_error(
-        transaction: *mut RawTransaction,
-        key: Items<u8>,
-        message: Items<u8>,
-    ) -> Outcome;
-    fn crustacean_replica_compare_sites(
-        source: *mut RawDatabase,
-        copy: *mut RawDatabase,
-        tag: Items<u8>,
-    ) -> *mut RawOperation;
+    fn crustacean_replica_status(database: *mut RawDatabase) -> *mut RawOperation;
+}
+
+thread_local! {
+    static LAST_ERROR: Cell<f64> = const { Cell::new(0.0) };
 }
 
 pub struct FlowAgent(*mut RawAgent);
@@ -171,19 +168,16 @@ impl Mirror for FlowMirror {
         unsafe { crustacean_replica_widen(transaction.raw()) };
     }
 
-    fn note_error(
-        &self,
-        transaction: &FlowTransaction,
-        key: &Bytes,
-        message: &str,
-    ) -> Result<(), Fault> {
-        let (key, message) = (key.as_ref().into(), message.as_bytes().into());
-        unsafe { crustacean_replica_note_error(transaction.raw(), key, message) }.finished()
+    fn last_error(&self) -> &'static LocalKey<Cell<f64>> {
+        &LAST_ERROR
     }
 
-    fn compare_sites(&self, copy: &FlowDatabase, tag: &Bytes) -> Operation<()> {
-        let source = self.source();
-        let tag = tag.as_ref().into();
-        finished(unsafe { crustacean_replica_compare_sites(source.raw(), copy.raw(), tag) })
+    fn status(&self, database: &FlowDatabase) -> Operation<Json> {
+        fetched(unsafe { crustacean_replica_status(database.raw()) })
+            .map(|status| {
+                Json::read(&status?, Spelling::Bytes)
+                    .map_err(|_| Fault::violated("a status document is written as JSON"))
+            })
+            .boxed_local()
     }
 }

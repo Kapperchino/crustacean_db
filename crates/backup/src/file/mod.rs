@@ -1,5 +1,6 @@
 pub mod agency;
 pub mod back_range;
+pub mod blob_mishap;
 pub mod chunks;
 pub mod cleaning;
 pub mod craft;
@@ -8,9 +9,7 @@ pub mod depot;
 pub mod describing;
 pub mod dispatch_logs;
 pub mod encrypted;
-pub mod erase_logs;
 pub mod finished;
-pub mod legacy;
 pub mod log_range;
 pub mod logs;
 pub mod manifest;

@@ -18,6 +18,9 @@ impl ProtocolVersion {
     const OBJECT_SERIALIZER: u64 = 0x1000_0000_0000_0000;
     const FLAGS: u64 = 0xF000_0000_0000_0000;
     const COMPATIBLE: u64 = 0xFFFF_FFFF_FFFF_0000;
+    const IPV6: u64 = 0x0FDB_00B0_6103_0000;
+    const STABLE_INTERFACES: u64 = 0x0FDB_00B0_7001_0000;
+    const INEXPENSIVE_CLIENTS: u64 = 0x0FDB_00A5_5100_0000;
 
     pub fn version(self) -> u64 {
         self.0 & !Self::FLAGS
@@ -25,6 +28,26 @@ impl ProtocolVersion {
 
     pub fn for_objects(self) -> Self {
         Self(self.0 | Self::OBJECT_SERIALIZER)
+    }
+
+    pub fn is_for_objects(self) -> bool {
+        self.0 & Self::OBJECT_SERIALIZER != 0
+    }
+
+    pub fn is_compatible_with(self, other: Self) -> bool {
+        self.version() & Self::COMPATIBLE == other.version() & Self::COMPATIBLE
+    }
+
+    pub fn has_ipv6(self) -> bool {
+        self.version() >= Self::IPV6
+    }
+
+    pub fn has_stable_interfaces(self) -> bool {
+        self.version() >= Self::STABLE_INTERFACES
+    }
+
+    pub fn has_inexpensive_clients(self) -> bool {
+        self.version() >= Self::INEXPENSIVE_CLIENTS
     }
 
     pub fn compatibility(self) -> Compatibility {

@@ -422,7 +422,7 @@ impl<M: Mover> Clerk<M> {
                     .detail(c"CurrentDataMoveMetaData", record.borrow().to_string()),
             ),
         };
-        let transaction = mover.database().begin(Dialect::Native);
+        let transaction = mover.database().begin_untraced(Dialect::Native);
         self.latest = Some(transaction.clone());
         let outcome = narrated(&mover, failure, self.attempt(&transaction)).await;
         match outcome {

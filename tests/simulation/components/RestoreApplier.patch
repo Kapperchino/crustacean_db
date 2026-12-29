@@ -1,98 +1,16 @@
 --- x/fdbserver/RestoreApplier.actor.cpp
 +++ x/fdbserver/RestoreApplier.actor.cpp
-@@ -34,9 +34,58 @@
- #include "fdbserver/RestoreApplier.actor.h"
- 
- #include "flow/network.h"
-+#ifdef CRUSTACEAN
-+#include "CrustaceanRestoreApplier.h"
-+#endif
+@@ -37,6 +37,8 @@
  
  #include "flow/actorcompiler.h" // This must be the last #include.
  
-+#ifdef CRUSTACEAN
-+using ApplierRole = CrustaceanApplier;
-+
-+static Reference<ApplierRole> makeApplierRole(UID id, int nodeIndex, const Database& cx) {
-+	return makeReference<ApplierRole>(id, cx);
-+}
-+static Future<Void> updateProcessMetrics(Reference<ApplierRole> self) {
-+	return self->perform(CrustaceanChore::RefreshUsage);
-+}
-+static Future<Void> traceProcessMetrics(Reference<ApplierRole> self, std::string role) {
-+	return self->perform(CrustaceanChore::ReportUsage);
-+}
-+static Future<Void> traceRoleVersionBatchProgress(Reference<ApplierRole> self, std::string role) {
-+	return self->perform(CrustaceanChore::ReportProgress);
-+}
-+static Future<Void> handleHeartbeat(const RestoreSimpleRequest& req, Reference<ApplierRole> self) {
-+	return self->answerHeartbeat(req);
-+}
-+static Future<Void> handleInitVersionBatchRequest(const RestoreVersionBatchRequest& req, Reference<ApplierRole> self) {
-+	return self->initialize(req);
-+}
-+static Future<Void> handleSendMutationVectorRequest(const RestoreSendVersionedMutationsRequest& req,
-+                                                    Reference<ApplierRole> self) {
-+	return self->receive(req);
-+}
-+static Future<Void> handleApplyToDBRequest(const RestoreVersionBatchRequest& req,
-+                                           Reference<ApplierRole> self,
-+                                           const Database& cx) {
-+	return self->write(req);
-+}
-+static void handleUpdateRateRequest(const RestoreUpdateRateRequest& req, Reference<ApplierRole> self) {
-+	self->adjustRate(req);
-+}
-+static void handleFinishRestoreRequest(const RestoreFinishRequest& req, Reference<ApplierRole> self) {
-+	self->finish(req);
-+}
-+#else
-+using ApplierRole = RestoreApplierData;
-+
-+static Reference<ApplierRole> makeApplierRole(UID id, int nodeIndex, const Database& cx) {
-+	return makeReference<ApplierRole>(id, nodeIndex);
-+}
-+static Future<Void> handleHeartbeat(const RestoreSimpleRequest& req, Reference<ApplierRole> self) {
-+	return handleHeartbeat(req, self->id());
-+}
++#ifndef CRUSTACEAN
 +
  ACTOR static Future<Void> handleSendMutationVectorRequest(RestoreSendVersionedMutationsRequest req,
                                                            Reference<RestoreApplierData> self);
  ACTOR static Future<Void> handleApplyToDBRequest(RestoreVersionBatchRequest req,
-@@ -44,8 +93,10 @@
-                                                  Database cx);
- void handleUpdateRateRequest(RestoreUpdateRateRequest req, Reference<RestoreApplierData> self);
- 
-+#endif
-+
- ACTOR Future<Void> restoreApplierCore(RestoreApplierInterface applierInterf, int nodeIndex, Database cx) {
--	state Reference<RestoreApplierData> self = makeReference<RestoreApplierData>(applierInterf.id(), nodeIndex);
-+	state Reference<ApplierRole> self = makeApplierRole(applierInterf.id(), nodeIndex, cx);
- 	state ActorCollection actors(false);
- 	state Future<Void> exitRole = Never();
- 
-@@ -60,7 +111,7 @@
- 			choose {
- 				when(RestoreSimpleRequest req = waitNext(applierInterf.heartbeat.getFuture())) {
- 					requestTypeStr = "heartbeat";
--					actors.add(handleHeartbeat(req, applierInterf.id()));
-+					actors.add(handleHeartbeat(req, self));
- 				}
- 				when(RestoreSendVersionedMutationsRequest req =
- 				         waitNext(applierInterf.sendMutationVector.getFuture())) {
-@@ -109,6 +160,7 @@
- 	return Void();
- }
- 
-+#ifndef CRUSTACEAN
- // The actor may be invoked multiple times and executed async.
- // No race condition as long as we do not wait or yield when operate the shared
- // data. Multiple such actors can run on different fileIDs.
-@@ -792,6 +844,7 @@
- 
- 	return Void();
+@@ -823,3 +825,4 @@
+ 	}
+ 	return Value();
  }
 +#endif
- 
- // Copy from WriteDuringRead.actor.cpp with small modifications
- // Not all AtomicOps are handled in this function: SetVersionstampedKey, SetVersionstampedValue, and CompareAndClear

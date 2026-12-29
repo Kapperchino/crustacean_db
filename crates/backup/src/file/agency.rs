@@ -7,9 +7,8 @@ use crate::{
     database::{Attempt, Database, Dialect, Privilege, Transaction, persevere},
     file::{
         depot::{ACCESS, Depot, Shop},
-        legacy::abort_claim,
         logs::Erasure,
-        records::{BACKUP_AGENT, BackupRecords, claim_of},
+        records::{BACKUP_AGENT, BackupRecords, abort_claim, claim_of},
         status::BackupState,
     },
     task_bucket::workshop::TransactionOf,

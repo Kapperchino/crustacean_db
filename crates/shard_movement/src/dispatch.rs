@@ -19,7 +19,7 @@ use crustacean_runtime::{
 use futures::FutureExt;
 
 use crate::{
-    census::{Census, Overflow},
+    census::Overflow,
     identity::Id,
     jobs::{Job, Shifts},
     queue::{RelocationQueue, Setback},
@@ -413,11 +413,10 @@ async fn count_periodically<W: World>(queue: Rc<RelocationQueue<W>>) -> Result<(
         world
             .pause(tuning.counting_interval, Priority::DEFAULT_DELAY)
             .await?;
-        let census: Census = queue.census.take();
-        census
-            .report(tuning.counted_servers.ceil() as usize, overflow)
-            .into_iter()
-            .for_each(|event| world.report(event));
+        let counted = tuning.counted_servers.ceil() as usize;
+        let events = queue.census.borrow().report(counted, overflow);
+        events.into_iter().for_each(|event| world.report(event));
+        queue.census.borrow_mut().clear();
     }
 }
 

@@ -412,7 +412,7 @@ impl<M: Mover> Courier<M> {
         let mover = self.mover.clone();
         let failed = self.event(Severity::Warning, c"TryFinishMoveShardsError");
         let failure = move |fault| Some(failed.clone().because(fault));
-        let transaction = mover.database().begin(Dialect::Native);
+        let transaction = mover.database().begin_untraced(Dialect::Native);
         self.latest = Some(transaction.clone());
         let outcome = narrated(&mover, failure, self.attempt(&transaction)).await;
         match outcome {

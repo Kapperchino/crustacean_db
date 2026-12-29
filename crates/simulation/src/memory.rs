@@ -206,6 +206,10 @@ pub struct Collector<R> {
 }
 
 impl<R> Collector<R> {
+    pub fn new(collected: *mut c_void, collect: extern "C-unwind" fn(*mut c_void, R)) -> Self {
+        Self { collected, collect }
+    }
+
     pub fn extend(&self, items: impl IntoIterator<Item = R>) {
         items
             .into_iter()

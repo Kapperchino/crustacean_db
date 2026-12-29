@@ -115,9 +115,9 @@ async fn begin(
         }
         (false, false) => {
             let event = Event::new(Severity::Debug, c"SKSMaintenanceSet").by(Reporter::Nobody);
-            session.clerk().mention(event, |event| {
-                event.detail(c"ZoneId", String::from_utf8_lossy(&wish.zone).into_owned())
-            });
+            session
+                .clerk()
+                .mention(event, |event| event.detail(c"ZoneId", &wish.zone[..]));
             let now = transaction.read_version().await?;
             let per_second = session.clerk().limits().versions_per_second;
             Maintenance {

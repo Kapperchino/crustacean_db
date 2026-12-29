@@ -269,10 +269,10 @@ async fn stop_time_keeper(transaction: &impl Transaction) -> Result<(), Fault> {
 
 pub async fn disable_time_keeper(database: impl Database) -> Result<(), Fault> {
     database.discard_unbound(Dialect::Native);
-    let mut transaction = database.begin(Dialect::Native);
+    let mut transaction = database.begin_untraced(Dialect::Native);
     while let Err(fault) = stop_time_keeper(&transaction).await {
         transaction.recover(fault).await?;
-        transaction = database.begin(Dialect::Native);
+        transaction = database.begin_untraced(Dialect::Native);
     }
     Ok(())
 }

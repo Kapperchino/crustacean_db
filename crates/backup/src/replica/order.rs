@@ -4,9 +4,9 @@ use crustacean_runtime::{event::Severity, fault::Fault, host::Host};
 
 use crate::{
     actor::Actor,
-    database::transact,
+    database::{Transaction, transact},
     file::{
-        depot::{Completion, HELD_BACK, Shop, Trade},
+        depot::{ACCESS, Completion, HELD_BACK, Shop, Trade},
         schema::{Parameter, Setting},
     },
     replica::{
@@ -15,6 +15,7 @@ use crate::{
     },
     task_bucket::{
         milestone::Milestone,
+        retired::UNSUPPORTED,
         task::{self, Description, KIND, Priority, Task, VALID_KEY, VERSION, bind},
         workshop::TransactionOf,
     },
@@ -23,7 +24,6 @@ use crate::{
 
 pub const WRITTEN: Parameter<i64> = Parameter::named("bytesWritten");
 const INHERITED: [&str; 5] = [FOLDER, LOG, DESTINATION, ADDED, REMOVED];
-const UNSUPPORTED: Fault = Fault::genuine(crustacean_core::error::ErrorCode(2381));
 
 pub struct Order {
     pub trade: Trade,
@@ -155,7 +155,20 @@ pub async fn note_error<M: Mirror>(
 ) -> Result<(), Fault> {
     let key = ReplicaRecords::of_task(task).error();
     transact(database, async |transaction| {
-        shop.depot.note_error(transaction, &key, message)
+        ACCESS
+            .iter()
+            .try_for_each(|privilege| transaction.claim(*privilege))?;
+        let now = shop.host().now();
+        let is_due = now - shop.depot.last_error().get() > shop.depot.knobs().error_seconds;
+        if is_due {
+            shop.host().report(
+                unsigned(Severity::Info, c"BA_LogError")
+                    .detail(c"Key", &key)
+                    .detail(c"Message", message.to_string()),
+            );
+            shop.depot.last_error().set(now);
+        }
+        transaction.set(&key, message.as_bytes())
     })
     .await
 }

@@ -1,0 +1,18 @@
+--- x/fdbclient/AsyncFileS3BlobStore.actor.cpp
++++ x/fdbclient/AsyncFileS3BlobStore.actor.cpp
+@@ -24,6 +24,7 @@
+ #include "flow/IConnection.h"
+ #include "flow/actorcompiler.h" // has to be last include
+ 
++#ifndef CRUSTACEAN
+ Future<int64_t> AsyncFileS3BlobStoreRead::size() const {
+ 	if (!m_size.isValid())
+ 		m_size = m_bstore->objectSize(m_bucket, m_object);
+@@ -33,6 +34,7 @@
+ Future<int> AsyncFileS3BlobStoreRead::read(void* data, int length, int64_t offset) {
+ 	return m_bstore->readObject(m_bucket, m_object, data, length, offset);
+ }
++#endif
+ 
+ ACTOR Future<Void> sendStuff(int id, Reference<IRateControl> t, int bytes) {
+ 	printf("Starting fake sender %d which will send send %d bytes.\n", id, bytes);

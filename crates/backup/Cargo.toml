@@ -11,5 +11,6 @@ crustacean-encryption.workspace = true
 crustacean-options.workspace = true
 crustacean-runtime.workspace = true
 crustacean-status.workspace = true
+crustacean-web.workspace = true
 futures.workspace = true
 libc = "0.2"

@@ -1,53 +1,28 @@
 #pragma once
-#include "CrustaceanRestore.h"
-#include "fdbclient/Knobs.h"
+#include "CrustaceanRestoreController.h"
+#include "CrustaceanRestoreLoader.h"
 
-struct CrustaceanCandidate {
-	CrustaceanBackupUid id;
-	DatabaseContext* database;
-	CrustaceanKey interface;
-	int64_t rowLimit;
+struct CrustaceanWorkerKnobs {
+	int64_t failureSeconds = SERVER_KNOBS->FASTRESTORE_FAILURE_TIMEOUT;
+	int64_t heartbeatSeconds = SERVER_KNOBS->FASTRESTORE_HEARTBEAT_INTERVAL;
+	double sampledPercent = SERVER_KNOBS->FASTRESTORE_SAMPLING_PERCENT;
+	int64_t loaders = SERVER_KNOBS->FASTRESTORE_NUM_LOADERS;
+	int64_t appliers = SERVER_KNOBS->FASTRESTORE_NUM_APPLIERS;
+	double transactionBytes = SERVER_KNOBS->FASTRESTORE_TXN_BATCH_MAX_BYTES;
+	double batchBytes = SERVER_KNOBS->FASTRESTORE_VERSIONBATCH_MAX_BYTES;
+	double electionSeconds = SERVER_KNOBS->FASTRESTORE_MONITOR_LEADER_DELAY;
+	CrustaceanRequestKnobs requests;
 };
 
-extern "C" {
-uint64_t crustacean_candidate_wait_for_orders(CrustaceanCandidate, CrustaceanCompletion);
-uint64_t crustacean_candidate_stand(CrustaceanCandidate,
-                                    double delaySeconds,
-                                    RestoreWorkerInterface* leader,
-                                    CrustaceanCompletion);
-uint64_t crustacean_candidate_gather(CrustaceanCandidate, int64_t minimum, CrustaceanRoster*, CrustaceanCompletion);
-uint64_t crustacean_candidate_retire(CrustaceanCandidate, CrustaceanCompletion);
-}
+struct CrustaceanBarracks : NonCopyable {
+	explicit CrustaceanBarracks(const Database& database) : database(database) { mine.initEndpoints(); }
 
-class CrustaceanEnlistment : NonCopyable {
-public:
-	CrustaceanEnlistment(const Database& database, UID id, const Value& interface = Value())
-	  : interface(interface), candidate{ toCrustacean(id),
-		                                 toCrustacean(database),
-		                                 toCrustacean(this->interface),
-		                                 CLIENT_KNOBS->TOO_MANY } {}
-	CrustaceanEnlistment(const Database& database, const RestoreWorkerInterface& worker)
-	  : CrustaceanEnlistment(database, worker.id(), restoreWorkerInterfaceValue(worker)) {}
-
-	Future<Void> waitForOrders() const {
-		return CrustaceanActor<Void>::run(
-		    [&](auto completion) { return crustacean_candidate_wait_for_orders(candidate, completion); });
-	}
-	Future<int> stand(double delaySeconds, RestoreWorkerInterface* leader) const {
-		return CrustaceanActor<int>::run([&](auto completion) {
-			return crustacean_candidate_stand(candidate, delaySeconds, leader, completion);
-		});
-	}
-	Future<Void> gather(int64_t minimum, CrustaceanRoster* roster) const {
-		return CrustaceanActor<Void>::run(
-		    [&](auto completion) { return crustacean_candidate_gather(candidate, minimum, roster, completion); });
-	}
-	Future<Void> retire() const {
-		return CrustaceanActor<Void>::run(
-		    [&](auto completion) { return crustacean_candidate_retire(candidate, completion); });
-	}
-
-private:
-	const Value interface;
-	const CrustaceanCandidate candidate;
+	const Database database;
+	RestoreWorkerInterface leader, mine;
+	CrustaceanRoster workers;
+	Optional<RestoreControllerInterface> controller;
+	Optional<RestoreLoaderInterface> loader;
+	Optional<RestoreApplierInterface> applier;
 };
+
+Future<Void> crustaceanRestoreWorker(const Database& database);

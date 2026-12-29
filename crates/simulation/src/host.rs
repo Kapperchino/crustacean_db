@@ -1,6 +1,6 @@
 use std::{
     any::Any,
-    cell::UnsafeCell,
+    cell::{Cell, UnsafeCell},
     ffi::{CStr, c_char, c_void},
     ops::Range,
     ptr::NonNull,
@@ -94,7 +94,7 @@ fn level(severity: Severity) -> i32 {
 const UNLIMITED: i32 = -1;
 
 #[repr(C)]
-struct RawEvent {
+pub struct RawEvent {
     kind: *const c_char,
     id: [u64; 2],
     severity: i32,
@@ -153,7 +153,7 @@ unsafe extern "C-unwind" {
     fn crustacean_skewed(first: i64, end: i64) -> i64;
     fn crustacean_simulated() -> i32;
     fn crustacean_scrutinizes() -> i32;
-    fn crustacean_report(event: *const RawEvent);
+    fn crustacean_report(event: *const RawEvent) -> i32;
     fn crustacean_notices(severity: i32) -> i32;
     fn crustacean_note_open(
         kind: *const c_char,
@@ -166,13 +166,21 @@ unsafe extern "C-unwind" {
 }
 
 #[repr(C)]
-struct RawNote {
+pub struct RawNote {
     opaque: [u8; 0],
 }
 
 pub struct FlowNote(*mut RawNote);
 
 impl FlowNote {
+    pub fn begun(note: *mut RawNote) -> Self {
+        Self(note)
+    }
+
+    pub fn raw(&self) -> *mut RawNote {
+        self.0
+    }
+
     pub fn write(&mut self, detail: Detail) {
         unsafe { crustacean_note_add(self.0, &RawDetail::from(&detail)) };
     }
@@ -350,6 +358,47 @@ fn paused(operation: *mut RawOperation) -> Option<Operation<()>> {
     }
 }
 
+impl FlowHost {
+    pub fn send(&self, event: Event, send: impl FnOnce(&RawEvent)) {
+        let (longest, longest_detail) = match event.length {
+            Length::Usual => (0, 0),
+            Length::UpTo(length) => (length, 0),
+            Length::DetailsUpTo(length) => (0, length),
+            Length::LongDetails => (0, UNLIMITED),
+            Length::Unlimited => (UNLIMITED, UNLIMITED),
+        };
+        let details: Vec<RawDetail> = event.details.iter().map(RawDetail::from).collect();
+        let raw = RawEvent {
+            kind: event.name.as_deref().unwrap_or(event.kind).as_ptr(),
+            id: match event.reporter {
+                Reporter::Host => self.id,
+                Reporter::Nobody => [0; 2],
+                Reporter::Entity(id) => id,
+            },
+            severity: level(event.severity),
+            quiet_seconds: match event.repetition {
+                Repetition::Every => 0.0,
+                Repetition::TwicePerSecond => 0.5,
+                Repetition::OncePerSecond => 1.0,
+                Repetition::OncePerTwoSeconds => 2.0,
+                Repetition::OncePerFiveSeconds => 5.0,
+                Repetition::OncePerTenSeconds => 10.0,
+                Repetition::OncePerThirtySeconds => 30.0,
+                Repetition::OncePerMinute => 60.0,
+                Repetition::OncePer(duration) => duration.as_secs_f64(),
+            },
+            fault: event.fault.map_or(Outcome::NONE, Outcome::from),
+            preceding: event.preceding,
+            details: details.as_ptr(),
+            count: details.len(),
+            longest,
+            longest_detail,
+            topic: Items::from(event.topic.as_deref().unwrap_or_default().as_bytes()),
+        };
+        send(&raw);
+    }
+}
+
 impl Host for FlowHost {
     fn setting(&self) -> Setting {
         match unsafe { crustacean_simulated() } {
@@ -429,42 +478,17 @@ impl Host for FlowHost {
     }
 
     fn report(&self, event: Event) {
-        let (longest, longest_detail) = match event.length {
-            Length::Usual => (0, 0),
-            Length::UpTo(length) => (length, 0),
-            Length::DetailsUpTo(length) => (0, length),
-            Length::LongDetails => (0, UNLIMITED),
-            Length::Unlimited => (UNLIMITED, UNLIMITED),
-        };
-        let details: Vec<RawDetail> = event.details.iter().map(RawDetail::from).collect();
-        let raw = RawEvent {
-            kind: event.name.as_deref().unwrap_or(event.kind).as_ptr(),
-            id: match event.reporter {
-                Reporter::Host => self.id,
-                Reporter::Nobody => [0; 2],
-                Reporter::Entity(id) => id,
-            },
-            severity: level(event.severity),
-            quiet_seconds: match event.repetition {
-                Repetition::Every => 0.0,
-                Repetition::TwicePerSecond => 0.5,
-                Repetition::OncePerSecond => 1.0,
-                Repetition::OncePerTwoSeconds => 2.0,
-                Repetition::OncePerFiveSeconds => 5.0,
-                Repetition::OncePerTenSeconds => 10.0,
-                Repetition::OncePerThirtySeconds => 30.0,
-                Repetition::OncePerMinute => 60.0,
-                Repetition::OncePer(duration) => duration.as_secs_f64(),
-            },
-            fault: event.fault.map_or(Outcome::NONE, Outcome::from),
-            preceding: event.preceding,
-            details: details.as_ptr(),
-            count: details.len(),
-            longest,
-            longest_detail,
-            topic: Items::from(event.topic.as_deref().unwrap_or_default().as_bytes()),
-        };
-        unsafe { crustacean_report(&raw) };
+        self.report_with(event, Vec::new);
+    }
+
+    fn report_with(&self, event: Event, further: impl FnOnce() -> Vec<Event>) {
+        let is_written = Cell::new(0);
+        self.send(event, |event| {
+            is_written.set(unsafe { crustacean_report(event) });
+        });
+        if is_written.get() != 0 {
+            further().into_iter().for_each(|event| self.report(event));
+        }
     }
 
     fn notices(&self, severity: Severity) -> bool {

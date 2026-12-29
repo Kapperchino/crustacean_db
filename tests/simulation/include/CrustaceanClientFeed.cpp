@@ -26,13 +26,6 @@ bool CrustaceanFeedCheck::wants(const MutationsAndVersionRef& batch) {
 	return crustacean_feed_check_wants(checking.get(), batchOf(batch));
 }
 
-Version CrustaceanFeedMerge::nextRound(std::vector<int>& streams) {
-	streams.clear();
-	return crustacean_feed_merge_round(merge.get(), { &streams, [](void* streams, size_t stream) {
-		                                                 static_cast<std::vector<int>*>(streams)->push_back(stream);
-	                                                 } });
-}
-
 CrustaceanFeedCached crustaceanFeedCached(const Reference<ChangeFeedCacheData>& data) {
 	return data ? CrustaceanFeedCached{ 1, data->active, data->version, data->latest, data->popped }
 	            : CrustaceanFeedCached{ 0, 0, invalidVersion, invalidVersion, invalidVersion };

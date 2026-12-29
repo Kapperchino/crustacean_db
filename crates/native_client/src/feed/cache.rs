@@ -24,6 +24,7 @@ pub enum Opening {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(i32)]
 pub enum Recording {
     Create,
     Continue,

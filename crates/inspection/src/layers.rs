@@ -128,7 +128,7 @@ pub async fn layers<L: Librarian>(
 ) -> Result<L::Report, Fault> {
     let started = librarian.now();
     database.discard_unbound(Dialect::ReadsItsWrites);
-    let transaction = database.begin(Dialect::ReadsItsWrites);
+    let transaction = database.begin_untraced(Dialect::ReadsItsWrites);
     let library = Library {
         librarian: &librarian,
         documents: RefCell::default(),

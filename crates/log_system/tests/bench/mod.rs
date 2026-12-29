@@ -1,4 +1,11 @@
-use std::{cell::RefCell, collections::VecDeque, ops::Range, rc::Rc};
+#![allow(dead_code)]
+
+use std::{
+    cell::{Cell, RefCell},
+    collections::VecDeque,
+    ops::Range,
+    rc::Rc,
+};
 
 use crustacean_runtime::{
     event::Event,
@@ -13,6 +20,7 @@ use futures::{FutureExt, future::LocalBoxFuture};
 pub struct Bench {
     pauses: Rc<RefCell<VecDeque<Promise<()>>>>,
     pub events: Rc<RefCell<Vec<Event>>>,
+    pub clock: Rc<Cell<f64>>,
 }
 
 impl Bench {
@@ -20,6 +28,12 @@ impl Bench {
         let due = self.pauses.take();
         due.iter().for_each(|pause| pause.settle(Ok(())));
         due.len()
+    }
+
+    pub fn kinds(&self) -> Vec<String> {
+        let events = self.events.borrow();
+        let kinds = events.iter().map(|event| event.kind.to_string_lossy());
+        kinds.map(Into::into).collect()
     }
 }
 
@@ -33,7 +47,7 @@ impl Host for Bench {
     }
 
     fn now(&self) -> f64 {
-        0.0
+        self.clock.get()
     }
 
     fn priority(&self) -> Priority {

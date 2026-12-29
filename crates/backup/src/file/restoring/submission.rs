@@ -11,7 +11,7 @@ use crate::{
     config::Ranges,
     database::{Rows, Transaction},
     file::{
-        depot::{ACCESS, Completion, Depot, Shop},
+        depot::{ACCESS, Archive, Completion, Depot, Shop},
         records::{Claim, RESTORE_AGENT, Standing, claim_of},
         restoring::{
             moving::Moving,
@@ -111,7 +111,7 @@ async fn begin_restore<D: Depot>(
             standing: Standing::Active,
         },
     )?;
-    let described = shop.depot.describe(&submission.place)?;
+    let described = shop.depot.open(&submission.place)?.description();
     records.0.tag().set(transaction, &submission.tag)?;
     transaction.set(&records.container(), &described)?;
     submission.record(transaction, &records)?;

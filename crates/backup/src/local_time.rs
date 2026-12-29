@@ -8,6 +8,7 @@ use libc::{c_int, tm};
 
 const DATE: &CStr = c"%Y/%m/%d.%H:%M:%S";
 const DATE_WITH_ZONE: &CStr = c"%Y/%m/%d.%H:%M:%S%z";
+const STAMP: &CStr = c"%Y-%m-%d-%H-%M-%S";
 const DATE_LENGTH: usize = 19;
 const ZONE_LENGTH: usize = 5;
 const LONGEST: usize = 128;
@@ -78,5 +79,17 @@ impl LocalTime {
 impl fmt::Display for LocalTime {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(&self.formatted(DATE_WITH_ZONE).ok_or(fmt::Error)?)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Timestamp(pub f64);
+
+impl fmt::Display for Timestamp {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let seconds = LocalTime(self.0 as i64);
+        let microseconds = (1e6 * (self.0 - seconds.0 as f64)) as i32;
+        let stamp = seconds.formatted(STAMP).ok_or(fmt::Error)?;
+        write!(formatter, "{stamp}.{microseconds:06}")
     }
 }

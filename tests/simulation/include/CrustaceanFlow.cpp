@@ -54,20 +54,6 @@ struct CrustaceanDetail {
 	double real;
 };
 
-struct CrustaceanEvent {
-	const char* kind;
-	uint64_t id[2];
-	int32_t severity;
-	double quietSeconds;
-	CrustaceanOutcome fault;
-	size_t preceding;
-	const CrustaceanDetail* details;
-	size_t count;
-	int32_t longest;
-	int32_t longestDetail;
-	CrustaceanKey topic;
-};
-
 static void addDetail(BaseTraceEvent& trace, const CrustaceanDetail& detail) {
 	switch (detail.kind) {
 	case CrustaceanValue::Number:
@@ -212,8 +198,13 @@ int32_t crustacean_simulated() {
 	return g_network->isSimulated();
 }
 
-void crustacean_report(const CrustaceanEvent* event) {
+int32_t crustacean_report(const CrustaceanEvent* event) {
 	TraceEvent trace(Severity(event->severity), event->kind, UID(event->id[0], event->id[1]));
+	crustacean_describe(&trace, event);
+	return trace.isEnabled();
+}
+void crustacean_describe(TraceEvent* described, const CrustaceanEvent* event) {
+	TraceEvent& trace = *described;
 	if (event->longest) {
 		trace.setMaxEventLength(event->longest);
 	}

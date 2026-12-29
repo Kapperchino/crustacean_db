@@ -19,7 +19,7 @@ use crate::{
         },
     },
     task_bucket::{task::Task, workshop::TransactionOf},
-    trace::{Printable, unsigned},
+    trace::unsigned,
 };
 
 pub const TRADE: Trade = Trade {
@@ -40,7 +40,7 @@ pub async fn execute<M: Mirror>(
     database.discard_unbound(Dialect::Native);
     check_version(&shop, &database, &task, TRADE).await?;
     let records = ReplicaRecords::of_task(&task);
-    let transaction = shop.depot.source().begin(Dialect::Native);
+    let transaction = shop.depot.source().begin_untraced(Dialect::Native);
     let status = records.source_state(STATUS);
     persevere(&transaction, &[Privilege::LockAware], async |transaction| {
         transaction.guard_reads(&KeyRange::single(status.clone()))?;
@@ -74,7 +74,7 @@ pub async fn finish<M: Mirror>(
         unsigned(Severity::Info, c"DBA_Complete")
             .detail(c"RestoreVersion", restorable.0)
             .detail(c"Differential", i64::from(stops.is_some()))
-            .detail(c"LogUID", Printable(&records.log).to_string()),
+            .detail(c"LogUID", &records.log),
     );
     let conclusion = order_conclusion(&task, unsignalled());
     match stops {

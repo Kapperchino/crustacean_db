@@ -119,7 +119,7 @@ pub async fn watch_classes(roll: impl Roll) -> Result<(), Fault> {
     let _upgraded = upgrade(&roll).await?;
     let known = RefCell::new(None);
     let vigil = Vigil {
-        key: Bytes::from_static(CHANGES),
+        keys: vec![Bytes::from_static(CHANGES)],
         privileges: PRIVILEGES,
         renewal: Renewal::Replacement,
     };

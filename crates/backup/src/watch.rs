@@ -80,7 +80,10 @@ async fn observation<C: Cluster>(
     let mut glimpse = Glimpse::Outdated;
     while let Glimpse::Outdated = glimpse {
         glimpse = persevere(
-            &state.cluster.database().begin(Dialect::ReadsItsWrites),
+            &state
+                .cluster
+                .database()
+                .begin_untraced(Dialect::ReadsItsWrites),
             &[Privilege::SystemKeys, Privilege::LockAware],
             async |transaction| look(&state, transaction, &changed, until).await,
         )

@@ -10,7 +10,7 @@ use bench::Bench;
 use crustacean_cluster_controller::{
     incumbents::Stage,
     office::Reply,
-    recovery::{Heritage, Predecessor, Realm, Recovery},
+    recovery::{Heritage, Predecessor, Realm, Recovery, Rehearsal},
     refusal::Refusal,
 };
 use crustacean_runtime::{
@@ -31,6 +31,8 @@ enum Deed {
     Announce,
     Settle,
     Commit,
+    Rehearse,
+    Acknowledge,
     TrackLogs,
     Durable,
     Serve,
@@ -50,6 +52,7 @@ struct Kingdom {
     events: Rc<RefCell<VecDeque<Event>>>,
     current: Rc<Cell<Option<Event>>>,
     answer: Reply,
+    rehearsal: Rehearsal,
     deeds: Rc<RefCell<Vec<Deed>>>,
 }
 
@@ -63,6 +66,7 @@ impl Kingdom {
             )),
             current: Rc::default(),
             answer,
+            rehearsal: Rehearsal::Underway,
             deeds: Rc::default(),
         }
     }
@@ -168,8 +172,18 @@ impl Realm for Kingdom {
         Ok(())
     }
 
-    fn discard(&self) -> Operation<()> {
+    fn rehearse(&self) -> Operation<()> {
+        self.note(Deed::Rehearse);
         done()
+    }
+
+    fn rehearsal(&self) -> Rehearsal {
+        self.rehearsal
+    }
+
+    fn acknowledge(&self) -> Rehearsal {
+        self.note(Deed::Acknowledge);
+        Rehearsal::Over
     }
 
     fn confirmation(&self) -> Operation<Reply> {
@@ -207,6 +221,8 @@ fn each_stage_follows_the_work_that_justifies_it() {
         Deed::Settle,
         Deed::Enter(Stage::RecoveryTransaction),
         Deed::Commit,
+        Deed::Rehearse,
+        Deed::Acknowledge,
         Deed::Enter(Stage::WritingState),
         Deed::TrackLogs,
         Deed::Durable,
@@ -241,4 +257,15 @@ fn recruitment_must_outlive_neither_the_epoch_end_nor_a_refused_commit() {
     let refused = Kingdom::facing(&[(Predecessor::Known, Event::Rebuilt)], Reply::Declined);
     assert_eq!(refused.recover(), Some(Err(Refusal::RecoveryFailed.into())));
     assert!(!refused.deeds().contains(&Deed::TrackLogs));
+}
+
+#[test]
+fn a_commit_that_ends_before_its_acknowledgement_fails_the_recovery() {
+    let events = [(Predecessor::Known, Event::Rebuilt)];
+    let hasty = Kingdom {
+        rehearsal: Rehearsal::Over,
+        ..Kingdom::facing(&events, Reply::Accepted)
+    };
+    assert_eq!(hasty.recover(), Some(Err(Refusal::Contradiction.into())));
+    assert!(!hasty.deeds().contains(&Deed::Acknowledge));
 }

@@ -21,10 +21,11 @@ use futures::future::{select, try_join_all};
 
 use super::{
     asset::Asset,
-    parsing::{Dated, File, Loading, Parsed, Parser, Sample},
+    duty::{Complaint, Duty, Mailbox, Shift, serve},
+    parsing::{Container, Dated, File, Loading, Parsed, Parser, Sample},
     queue::Queue,
     ranges::RangeVersions,
-    role::{Novelty, Reply, Role, RoleKnobs, Stage, Tenure, Title},
+    role::{Novelty, Reply, Role, RoleKnobs, Stage, Tenure, Title, answer_heartbeat},
     routes::Routes,
 };
 use crate::{actor::Actor, change::Kind, trace::unsigned, uid::Uid};
@@ -70,6 +71,7 @@ pub struct Consignment {
 pub trait Shipping: Loading {
     type Origin: 'static;
 
+    fn open(&self, container: &Container) -> Result<(), Fault>;
     fn send_samples(&self, batch: i32, samples: &[Sample]) -> Operation<()>;
     fn ship(&self, origin: &Self::Origin, consignment: Consignment) -> Operation<()>;
 }
@@ -273,6 +275,67 @@ struct Shared<L: Shipping> {
 
 pub struct Loader<L: Shipping>(Rc<Shared<L>>);
 
+pub enum LoaderLetter<O> {
+    Heartbeat(Reply<Novelty>),
+    Configure(Vec<(KeyRange, Version)>, Reply<Novelty>),
+    Load(Result<LoadRequest<O>, Fault>),
+    Send(SendRequest),
+    Initialize(i32, Reply<Novelty>),
+    FinishBatch(i32, Reply<Novelty>),
+    Finish(Tenure, Reply<Novelty>),
+}
+
+impl<L: Shipping> Duty for Loader<L> {
+    type Letter = LoaderLetter<L::Origin>;
+
+    fn topic(letter: &Self::Letter) -> &'static str {
+        match letter {
+            LoaderLetter::Heartbeat(_) => "heartbeat",
+            LoaderLetter::Configure(..) => "updateRestoreSysInfo",
+            LoaderLetter::Load(_) => "loadFile",
+            LoaderLetter::Send(_) => "sendMutations",
+            LoaderLetter::Initialize(..) => "initVersionBatch",
+            LoaderLetter::FinishBatch(..) => "finishVersionBatch",
+            LoaderLetter::Finish(..) => "finishRestore",
+        }
+    }
+
+    fn handle(&self, letter: Self::Letter, crew: &Crew) -> Result<Shift, Fault> {
+        let mut shift = Shift::Working;
+        match letter {
+            LoaderLetter::Heartbeat(reply) => crew.add(self.clone().answer_heartbeat(reply)),
+            LoaderLetter::Configure(versions, reply) => self.configure(&versions, reply),
+            LoaderLetter::Load(request) => {
+                let request = request?;
+                self.surroundings().open(&request.file.container)?;
+                self.request_load(request);
+            }
+            LoaderLetter::Send(request) => self.request_send(request),
+            LoaderLetter::Initialize(batch, reply) => {
+                crew.add(self.clone().initialize(batch, reply));
+            }
+            LoaderLetter::FinishBatch(batch, reply) => {
+                crew.add(self.clone().finish_batch(batch, reply));
+            }
+            LoaderLetter::Finish(tenure, reply) => {
+                self.finish(tenure, reply);
+                shift = tenure.into();
+            }
+        }
+        Ok(shift)
+    }
+
+    fn depart(&self) {
+        self.host()
+            .report(Event::info(c"FastRestoreLoaderCoreExitRole"));
+    }
+
+    fn complain(&self, complaint: Complaint) {
+        let event = Event::new(complaint.severity(), c"FastRestoreLoaderError");
+        self.host().report(complaint.attach(event));
+    }
+}
+
 impl<L: Shipping> Clone for Loader<L> {
     fn clone(&self) -> Self {
         Self(self.0.clone())
@@ -302,16 +365,19 @@ impl<L: Shipping> Loader<L> {
         &self.0.role.surroundings
     }
 
-    pub async fn refresh_usage(self) -> Result<(), Fault> {
-        self.0.role.clone().refresh_usage().await
+    pub async fn serve(
+        self,
+        mail: impl Mailbox<Letter = LoaderLetter<L::Origin>>,
+    ) -> Result<(), Fault> {
+        let crew = Crew::default();
+        crew.add(self.0.role.clone().refresh_usage());
+        crew.add(self.0.role.clone().report_usage());
+        crew.add(self.clone().dispatch());
+        serve(self, mail, crew).await
     }
 
-    pub async fn report_usage(self) -> Result<(), Fault> {
-        self.0.role.clone().report_usage().await
-    }
-
-    pub async fn answer_heartbeat(self, reply: Reply<Novelty>) -> Result<(), Fault> {
-        Role::<L, Batch<L>>::answer_heartbeat(self.surroundings().clone(), reply).await
+    async fn answer_heartbeat(self, reply: Reply<Novelty>) -> Result<(), Fault> {
+        answer_heartbeat(self.host(), reply).await
     }
 
     pub async fn initialize(self, batch: i32, reply: Reply<Novelty>) -> Result<(), Fault> {

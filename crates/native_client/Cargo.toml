@@ -4,7 +4,9 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+crc32c = "0.6"
 bytes.workspace = true
+crustacean-backup.workspace = true
 crustacean-core.workspace = true
 crustacean-ratekeeper.workspace = true
 crustacean-runtime.workspace = true
@@ -13,3 +15,5 @@ libc = "0.2"
 
 [dev-dependencies]
 crustacean-bench.workspace = true
+crustacean-tenancy.workspace = true
+crustacean-wire.workspace = true

@@ -4,7 +4,6 @@ use std::time::{Duration, Instant};
 use bytes::Bytes;
 use crustacean_core::{error::ErrorCode, key::KeyRange, number::General, version::Version};
 use crustacean_runtime::{event::Severity, fault::Fault, host::Host, permits::Permits};
-use futures::future::try_join_all;
 
 use crate::{
     actor::Actor,
@@ -31,26 +30,16 @@ pub const TRADE: Trade = Trade {
     name: "dr_copy_log_range",
     version: 1,
 };
-pub const LEGACY_TRADE: Trade = Trade {
-    name: "db_copy_log_range",
-    version: 1,
-};
 const CONTINUES_AT: &str = "nextBeginVersion";
 const FAILED: ErrorCode = ErrorCode(2300);
-const LEGACY_BLOCKS: i64 = 2;
 
 pub struct LogSpan {
     pub begin: Version,
     pub end: Version,
 }
 
-pub fn order_logs(
-    parent: &impl Task,
-    trade: Trade,
-    span: LogSpan,
-    completion: Completion,
-) -> Order {
-    Order::within(parent, trade, completion)
+pub fn order_logs(parent: &impl Task, span: LogSpan, completion: Completion) -> Order {
+    Order::within(parent, TRADE, completion)
         .urgent()
         .at(BEGIN_VERSION, span.begin)
         .at(END_VERSION, span.end)
@@ -146,7 +135,6 @@ impl<M: Mirror> Stream<M> {
 enum Term {
     Running { since: Instant, limit: Duration },
     Expired { last: Version },
-    Unlimited,
 }
 
 struct Cut {
@@ -168,7 +156,7 @@ impl Term {
                     .collect::<Result<Vec<_>, _>>()?;
                 let excess = match self {
                     Self::Expired { last } => versions.iter().position(|version| *version > last),
-                    Self::Running { .. } | Self::Unlimited => None,
+                    Self::Running { .. } => None,
                 };
                 if let Some(excess) = excess {
                     group.truncate(excess);
@@ -182,7 +170,7 @@ impl Term {
 
     fn renewed(self, last_key: Option<&Bytes>) -> Result<Self, Fault> {
         match self {
-            Self::Expired { .. } | Self::Unlimited => Ok(self),
+            Self::Expired { .. } => Ok(self),
             Self::Running { since, limit } => match (since.elapsed() >= limit, last_key) {
                 (true, Some(key)) => Ok(Self::Expired {
                     last: log_version(key)?,
@@ -217,17 +205,6 @@ impl<M: Mirror> LogCopy<M> {
         }
     }
 
-    fn keeping(shop: Shop<M>, database: M::Database, task: M::Task) -> Self {
-        Self {
-            skipped_bytes: LOG_PREFIX.len(),
-            added: Bytes::from_static(COPIED_LOGS),
-            records: ReplicaRecords::of_task(&task),
-            shop,
-            database,
-            task,
-        }
-    }
-
     async fn dump(self, stream: Stream<M>, term: Term) -> Result<Option<Version>, Fault> {
         self.database.discard_unbound(Dialect::Native);
         let mut held = None;
@@ -253,7 +230,7 @@ impl<M: Mirror> LogCopy<M> {
         let mut next = None;
         while next.is_none() && !stream.is_empty() {
             let cut = term.cut(stream.gather(limit).await?)?;
-            let transaction = held.insert(self.database.begin(Dialect::Native));
+            let transaction = held.insert(self.database.begin_untraced(Dialect::Native));
             persevere(transaction, &[], async |transaction| {
                 self.write(transaction, &cut.rows).await
             })
@@ -347,39 +324,6 @@ pub async fn execute<M: Mirror>(
     Ok(())
 }
 
-pub async fn execute_legacy<M: Mirror>(
-    shop: Shop<M>,
-    database: M::Database,
-    task: M::Task,
-) -> Result<(), Fault> {
-    let knobs = *shop.depot.knobs();
-    let permits = Permits::new(shop.host().clone(), knobs.lock_bytes);
-    check_version(&shop, &database, &task, LEGACY_TRADE).await?;
-    let span = LogSpan {
-        begin: version_of(&task, BEGIN_VERSION)?,
-        end: version_of(&task, END_VERSION)?,
-    };
-    let blocks = LEGACY_BLOCKS + knobs.extra_blocks;
-    let until = first_blocks(&span, knobs.block_versions, blocks);
-    let records = ReplicaRecords::of_task(&task);
-    let ranges = Blocks {
-        versions: knobs.block_versions,
-        versions_per_hash: knobs.hashed_versions,
-    }
-    .ranges(&log_prefix(&records.log), &(span.begin..until))?;
-    let mut sources = Vec::new();
-    let mut dumps = Vec::new();
-    for range in ranges {
-        let source = Source::open(&shop, permits.clone(), range);
-        let copy = LogCopy::keeping(shop.clone(), database.clone(), task.clone());
-        dumps.push(Actor::launch(copy.dump(source.stream(), Term::Unlimited)));
-        sources.push(source);
-    }
-    try_join_all(dumps).await?;
-    continue_from(&task, until, span.end);
-    Ok(())
-}
-
 fn continue_from(task: &impl Task, reached: Version, end: Version) {
     if reached < end {
         task.set(CONTINUES_AT.as_bytes(), &version_value(reached));
@@ -390,7 +334,6 @@ pub async fn finish<M: Mirror>(
     shop: Shop<M>,
     transaction: TransactionOf<M>,
     task: M::Task,
-    trade: Trade,
 ) -> Result<(), Fault> {
     let end = version_of(&task, END_VERSION)?;
     let done = shop.done(&task);
@@ -404,7 +347,7 @@ pub async fn finish<M: Mirror>(
                 begin: version_of(&task, CONTINUES_AT)?,
                 end,
             };
-            let order = order_logs(&task, trade, span, signal(&done));
+            let order = order_logs(&task, span, signal(&done));
             let ordered = order.send(&shop, &transaction);
             shop.finish(&transaction, &task)?;
             ordered.await.map(|_| ())

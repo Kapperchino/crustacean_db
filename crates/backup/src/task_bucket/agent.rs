@@ -16,6 +16,7 @@ use crate::{
     database::{Attempt, Database, Dialect, Transaction, persevere, transact},
     task_bucket::{
         bucket::{Bucket, Parameters, Standing, Stock, Validity},
+        chore,
         task::{Description, KIND, PRIORITY, Priority, Task, VALID_KEY},
         workshop::{Craft, Tally, TransactionOf, Workshop},
     },
@@ -23,7 +24,7 @@ use crate::{
 };
 
 const IDLE: Description<'static> = Description {
-    kind: b"idle",
+    kind: chore::IDLE,
     version: 1,
     done: b"",
     priority: Priority::LOWEST,

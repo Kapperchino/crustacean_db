@@ -1,9 +1,13 @@
-use std::{cell::Cell, future::Future, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    future::Future,
+    rc::Rc,
+};
 
 use crustacean_runtime::{
     eventual::Eventual,
     promise::Promise,
-    tasks::{TaskId, checkpoint},
+    tasks::{TaskId, checkpoint, outlast},
 };
 
 fn progress_after(interruption: fn(TaskId)) -> u32 {
@@ -65,4 +69,35 @@ fn a_cancelled_task_goes_no_further_even_if_its_wait_is_over() {
     let ready = || Eventual::settled(Ok(())).into_future();
     assert_eq!(progress_through(TaskId::cancel, ready()), 1);
     assert_eq!(progress_through(|_| {}, ready()), 2);
+}
+
+struct Told(&'static str, Rc<RefCell<Vec<&'static str>>>);
+
+impl Drop for Told {
+    fn drop(&mut self) {
+        self.1.borrow_mut().push(self.0);
+    }
+}
+
+#[test]
+fn remains_are_dropped_after_the_conclusion_of_their_turn() {
+    let told: Rc<RefCell<Vec<&'static str>>> = Rc::default();
+    let tell = |name: &'static str| Told(name, told.clone());
+    let (outer, inner, concluded, nested) =
+        (tell("outer"), tell("inner"), told.clone(), told.clone());
+    TaskId::spawn(
+        async move {
+            outlast(outer);
+            TaskId::spawn(
+                async move {
+                    outlast(inner);
+                    Ok(())
+                },
+                move |_| nested.borrow_mut().push("nested"),
+            );
+            Ok(())
+        },
+        move |_| concluded.borrow_mut().push("concluded"),
+    );
+    assert_eq!(*told.borrow(), ["nested", "inner", "concluded", "outer"]);
 }

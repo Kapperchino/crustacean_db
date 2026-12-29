@@ -482,7 +482,7 @@ impl<O: Office> Drop for Witness<'_, O> {
 fn begin_by_route<D: Database>(database: &D, dialect: Dialect) -> D::Transaction {
     database.discard_unbound(Dialect::ReadsItsWrites);
     database.discard_unbound(Dialect::Native);
-    database.begin(dialect)
+    database.begin_untraced(dialect)
 }
 
 pub async fn exclude_everywhere(
@@ -722,7 +722,7 @@ pub async fn await_exclusion(
     database.discard_unbound(Dialect::ReadsItsWrites);
     let mut serving = None;
     while serving.is_none() {
-        let transaction = database.begin(Dialect::ReadsItsWrites);
+        let transaction = database.begin_untraced(Dialect::ReadsItsWrites);
         let followed = follow_up(&office, &transaction, &exclusions, patience);
         serving = match Attempt::on(&transaction).settle(followed).await {
             Ok(serving) => serving,

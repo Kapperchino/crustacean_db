@@ -37,3 +37,67 @@
  }
  
  const Key BackupAgentBase::keyFolderId = "config_folderid"_sr;
+@@ -135,6 +146,7 @@
+ const Key BackupAgentBase::keySourceStates = "source_states"_sr;
+ const Key BackupAgentBase::keySourceTagName = "source_tagname"_sr;
+ 
++#ifndef CRUSTACEAN
+ bool copyParameter(Reference<Task> source, Reference<Task> dest, Key key) {
+ 	if (source) {
+ 		dest->params[key] = source->params[key];
+@@ -222,6 +234,7 @@
+ 	Key k2 = k1.withPrefix(backupUid);
+ 	return k2.withPrefix(applyLogKeys.begin);
+ }
++#endif
+ 
+ Key getLogKey(Version version, Key backupUid) {
+ 	int64_t vblock = (version - 1) / CLIENT_KNOBS->LOG_RANGE_BLOCK_SIZE;
+@@ -237,6 +250,7 @@
+ 	return bigEndian64(*(int64_t*)(key.begin() + backupLogPrefixBytes + sizeof(UID) + sizeof(uint8_t)));
+ }
+ 
++#ifndef CRUSTACEAN
+ bool validTenantAccess(std::map<int64_t, TenantName>* tenantMap,
+                        MutationRef m,
+                        bool provisionalProxy,
+@@ -264,6 +278,7 @@
+ 	}
+ 	return true;
+ }
++#endif
+ 
+ // Given a key from one of the ranges returned by get_log_ranges,
+ // returns(version, part) where version is the database version number of
+@@ -275,6 +290,7 @@
+ 	    bigEndian32(*(int32_t*)(key.begin() + backupLogPrefixBytes + sizeof(UID) + sizeof(uint8_t) + sizeof(int64_t))));
+ }
+ 
++#ifndef CRUSTACEAN
+ void _addResult(bool* tenantMapChanging,
+                 VectorRef<MutationRef>* result,
+                 int* mutationSize,
+@@ -1240,6 +1256,7 @@
+ 		}
+ 	}
+ }
++#endif
+ 
+ // Convert the status text to an enumerated value
+ BackupAgentBase::EnumState BackupAgentBase::getState(std::string const& stateText) {
+@@ -1312,6 +1329,7 @@
+ 	return stateText;
+ }
+ 
++#ifndef CRUSTACEAN
+ const char* BackupAgentBase::getStateName(EnumState enState) {
+ 	switch (enState) {
+ 	case EnumState::STATE_ERRORED:
+@@ -1359,6 +1377,7 @@
+ 	std::string time(buffer);
+ 	return StringRef(time + format(".%06d", (int)(1e6 * (t - curTime))));
+ }
++#endif
+ 
+ std::string const BackupAgentBase::defaultTagName = "default";
+ 

@@ -160,7 +160,9 @@ impl Palace for Castle {
         self.note(Deed::Abandon);
     }
 
-    fn clean_up(&self) -> Operation<()> {
+    fn clear_actors(&self) {}
+
+    fn settle_actors(&self) -> Operation<()> {
         self.note(Deed::CleanUp);
         ready(Ok(())).boxed_local()
     }

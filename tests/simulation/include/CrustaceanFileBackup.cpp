@@ -1,6 +1,8 @@
 #include "CrustaceanFileBackup.h"
 #include "fdbclient/BackupAgent.actor.h"
+#include "fdbclient/BlobCipher.h"
 #include "fdbclient/DatabaseContext.h"
+#include "fdbclient/GetEncryptCipherKeys.h"
 #include "fdbclient/ManagementAPI.actor.h"
 #include "fdbclient/RestoreInterface.h"
 #include "fdbrpc/simulator.h"
@@ -8,6 +10,61 @@
 #include "flow/actorcompiler.h"
 
 extern Optional<std::string> fileBackupAgentProxy;
+
+struct CrustaceanCipherPair {
+	Reference<BlobCipherKey> text;
+	Reference<BlobCipherKey> header;
+};
+struct CrustaceanFileVault {
+	Database cx;
+};
+struct CrustaceanSealOptions {
+	constexpr static FileIdentifier file_identifier = 3152016;
+
+	bool configurableEncryptionEnabled = false;
+
+	template <class Ar>
+	void serialize(Ar& ar) {
+		serializer(ar, configurableEncryptionEnabled);
+	}
+};
+using CrustaceanSealHeader = std::variant<BlobCipherEncryptHeaderRef, BlobCipherEncryptHeader>;
+
+static uint64_t encode(const TextAndHeaderCipherKeys& keys) {
+	return reinterpret_cast<uint64_t>(new CrustaceanCipherPair{ keys.cipherTextKey, keys.cipherHeaderKey });
+}
+
+static CrustaceanSealHeader toSealHeader(CrustaceanKey options, StringRef header) {
+	bool configurable = ObjectReader::fromStringRef<CrustaceanSealOptions>(toRef(options), IncludeVersion())
+	                        .configurableEncryptionEnabled;
+	return configurable ? CrustaceanSealHeader(BlobCipherEncryptHeaderRef::fromStringRef(header))
+	                    : CrustaceanSealHeader(BlobCipherEncryptHeader::fromStringRef(header));
+}
+
+static StringRef opened(const CrustaceanCipherPair& keys,
+                        const BlobCipherEncryptHeaderRef& header,
+                        StringRef payload,
+                        Arena& arena) {
+	EncryptHeaderCipherDetails details = header.getCipherDetails();
+	details.textCipherDetails.validateCipherDetailsWithCipherKey(keys.text);
+	if (details.headerCipherDetails.present()) {
+		details.headerCipherDetails.get().validateCipherDetailsWithCipherKey(keys.header);
+	}
+	return DecryptBlobCipherAes256Ctr(keys.text, keys.header, header.getIV(), BlobCipherMetrics::RESTORE)
+	    .decrypt(payload.begin(), payload.size(), header, arena);
+}
+static StringRef opened(const CrustaceanCipherPair& keys,
+                        BlobCipherEncryptHeader header,
+                        StringRef payload,
+                        Arena& arena) {
+	header.cipherTextDetails.validateCipherDetailsWithCipherKey(keys.text);
+	if (header.cipherHeaderDetails.isValid()) {
+		header.cipherHeaderDetails.validateCipherDetailsWithCipherKey(keys.header);
+	}
+	return DecryptBlobCipherAes256Ctr(keys.text, keys.header, header.iv, BlobCipherMetrics::RESTORE)
+	    .decrypt(payload.begin(), payload.size(), header, arena)
+	    ->toStringRef();
+}
 
 static uint64_t encode(const BackupFileReference& file) {
 	return reinterpret_cast<uint64_t>(new BackupFileReference(file));
@@ -25,14 +82,6 @@ static uint64_t encode(const BackupDescription& account) {
 }
 static Optional<std::string> toOptionalText(CrustaceanReignItems<CrustaceanKey> texts) {
 	return texts.count ? Optional<std::string>(toRef(texts.first[0]).toString()) : Optional<std::string>();
-}
-
-void simulateBlobFailure();
-
-static void requireWhole(int read, int64_t bytes) {
-	if (read != bytes) {
-		throw restore_bad_read();
-	}
 }
 
 static Database toDatabase(DatabaseContext* database) {
@@ -150,6 +199,18 @@ void crustacean_file_archive_place(const BackupContainerReference* container,
 		texts(toCrustacean(StringRef((*container)->getProxy().get())));
 	}
 }
+Standalone<StringRef>* crustacean_file_archive_description(const BackupContainerReference* container) {
+	return new Standalone<StringRef>(TupleCodec<BackupContainerReference>::pack(*container));
+}
+CrustaceanOperation* crustacean_file_archive_create(const BackupContainerReference* container) {
+	return toOperation(guarded([&] { return (*container)->create(); }));
+}
+void crustacean_file_standard_ranges(CrustaceanCollector<CrustaceanSpan> ranges) {
+	ranges({ toCrustacean(normalKeys.begin), toCrustacean(normalKeys.end) });
+	for (const KeyRangeRef& range : getSystemBackupRanges()) {
+		ranges({ toCrustacean(range.begin), toCrustacean(range.end) });
+	}
+}
 CrustaceanOutcome crustacean_file_archive_open_place(CrustaceanBackupPlace place) {
 	return attempted([&] {
 		return new BackupContainerReference(IBackupContainer::openContainer(
@@ -196,23 +257,18 @@ CrustaceanOutcome crustacean_file_archive_through_proxy(const BackupContainerRef
 Standalone<StringRef>* crustacean_file_source_name(IAsyncFile* file) {
 	return new Standalone<StringRef>(StringRef(file->getFilename()));
 }
-CrustaceanOperation* crustacean_file_read_ranges(IAsyncFile* file, int64_t offset, int64_t bytes) {
-	return toOperation(guarded([&] {
-		Standalone<StringRef> block = makeString(bytes);
-		return map(uncancellable(holdWhile(block, file->read(mutateString(block), bytes, offset))), [=](int read) {
-			requireWhole(read, bytes);
-			simulateBlobFailure();
-			return block;
-		});
-	}));
+CrustaceanOperation* crustacean_file_source_size(IAsyncFile* file) {
+	return toOperation(guarded([&] { return file->size(); }));
 }
-CrustaceanOperation* crustacean_file_read_logs(IAsyncFile* file, int64_t offset, int64_t bytes) {
+CrustaceanOperation* crustacean_file_source_read(IAsyncFile* file,
+                                                 int64_t offset,
+                                                 int64_t bytes,
+                                                 int32_t uninterrupted) {
 	return toOperation(guarded([&] {
 		Standalone<StringRef> block = makeString(bytes);
-		return map(holdWhile(block, file->read(mutateString(block), bytes, offset)), [=](int read) {
-			requireWhole(read, bytes);
-			return block;
-		});
+		Future<int> reading = holdWhile(block, file->read(mutateString(block), bytes, offset));
+		return map(uninterrupted ? uncancellable(reading) : reading,
+		           [=](int read) { return Standalone<StringRef>(block.substr(0, read), block.arena()); });
 	}));
 }
 CrustaceanOperation* crustacean_file_tenants_know(const CrustaceanTenants* tenants, int64_t tenant) {
@@ -275,5 +331,119 @@ CrustaceanOperation* crustacean_file_archive_conclude(const BackupContainerRefer
 		return (*container)->writeKeyspaceSnapshotFile(
 		    files, ranges, manifest.bytes, IncludeKeyRangeMap(manifest.includesKeyMap != 0));
 	}));
+}
+}
+
+extern "C" {
+CrustaceanFileVault* crustacean_file_vault_open(DatabaseContext* database) {
+	return new CrustaceanFileVault{ Database(Reference<DatabaseContext>::addRef(database)) };
+}
+void crustacean_file_vault_drop(CrustaceanFileVault* vault) {
+	delete vault;
+}
+CrustaceanOperation* crustacean_file_vault_latest(const CrustaceanFileVault* vault, int64_t domain) {
+	return toOperation(guarded([&] {
+		Reference<AsyncVar<ClientDBInfo> const> info = vault->cx->clientInfo;
+		return GetEncryptCipherKeys<ClientDBInfo>::getLatestEncryptCipherKeysForDomain(
+		    info, domain, BlobCipherMetrics::BACKUP);
+	}));
+}
+CrustaceanOperation* crustacean_file_vault_find(const CrustaceanFileVault* vault,
+                                                CrustaceanKey options,
+                                                CrustaceanKey header) {
+	return toOperation(guarded([&] {
+		Standalone<StringRef> frame(toRef(header));
+		Reference<AsyncVar<ClientDBInfo> const> info = vault->cx->clientInfo;
+		return std::visit(
+		    [&](const auto& sealed) {
+			    return holdWhile(frame,
+			                     GetEncryptCipherKeys<ClientDBInfo>::getEncryptCipherKeys(
+			                         info, sealed, BlobCipherMetrics::RESTORE));
+		    },
+		    toSealHeader(options, frame));
+	}));
+}
+Standalone<StringRef>* crustacean_file_vault_options() {
+	CrustaceanSealOptions options;
+	options.configurableEncryptionEnabled = CLIENT_KNOBS->ENABLE_CONFIGURABLE_ENCRYPTION;
+	return new Standalone<StringRef>(
+	    ObjectWriter::toValue(options, IncludeVersion(ProtocolVersion::withEncryptedSnapshotBackupFile())));
+}
+uint32_t crustacean_file_vault_header_bytes() {
+	EncryptAuthTokenMode mode = getEncryptAuthTokenMode(EncryptAuthTokenMode::ENCRYPT_HEADER_AUTH_TOKEN_MODE_SINGLE);
+	EncryptAuthTokenAlgo algorithm = getAuthTokenAlgoFromMode(mode);
+	return CLIENT_KNOBS->ENABLE_CONFIGURABLE_ENCRYPTION
+	           ? BlobCipherEncryptHeaderRef::getHeaderSize(CLIENT_KNOBS->ENCRYPT_HEADER_FLAGS_VERSION,
+	                                                       getEncryptCurrentAlgoHeaderVersion(mode, algorithm),
+	                                                       ENCRYPT_CIPHER_MODE_AES_256_CTR,
+	                                                       mode,
+	                                                       algorithm)
+	           : BlobCipherEncryptHeader::headerSize;
+}
+void crustacean_file_vault_vector(uint8_t* vector) {
+	deterministicRandom()->randomBytes(vector, AES_256_IV_LENGTH);
+}
+CrustaceanOutcome crustacean_file_vault_seal(BlobCipherKey* text,
+                                             BlobCipherKey* header,
+                                             CrustaceanKey vector,
+                                             CrustaceanKey payload) {
+	return attempted([&] {
+		Arena arena;
+		StringRef plain = toRef(payload);
+		EncryptBlobCipherAes265Ctr encryptor(
+		    Reference<BlobCipherKey>::addRef(text),
+		    Reference<BlobCipherKey>::addRef(header),
+		    toRef(vector).begin(),
+		    AES_256_IV_LENGTH,
+		    getEncryptAuthTokenMode(EncryptAuthTokenMode::ENCRYPT_HEADER_AUTH_TOKEN_MODE_SINGLE),
+		    BlobCipherMetrics::BACKUP);
+		if (CLIENT_KNOBS->ENABLE_CONFIGURABLE_ENCRYPTION) {
+			BlobCipherEncryptHeaderRef sealed;
+			StringRef secret = encryptor.encrypt(plain.begin(), plain.size(), &sealed, arena);
+			return new Standalone<StringRef>(secret.withPrefix(BlobCipherEncryptHeaderRef::toStringRef(sealed)));
+		} else {
+			BlobCipherEncryptHeader sealed;
+			StringRef secret = encryptor.encrypt(plain.begin(), plain.size(), &sealed, arena)->toStringRef();
+			return new Standalone<StringRef>(secret.withPrefix(BlobCipherEncryptHeader::toStringRef(sealed, arena)));
+		}
+	});
+}
+CrustaceanOutcome crustacean_file_vault_domain(CrustaceanKey options, CrustaceanKey header) {
+	return attempted([&] {
+		CrustaceanSealHeader sealed = toSealHeader(options, toRef(header));
+		return std::holds_alternative<BlobCipherEncryptHeaderRef>(sealed)
+		           ? std::get<BlobCipherEncryptHeaderRef>(sealed).getCipherDetails().textCipherDetails.encryptDomainId
+		           : std::get<BlobCipherEncryptHeader>(sealed).cipherTextDetails.encryptDomainId;
+	});
+}
+CrustaceanOutcome crustacean_file_vault_unseal(const CrustaceanCipherPair* keys,
+                                               CrustaceanKey options,
+                                               CrustaceanKey header,
+                                               CrustaceanKey payload) {
+	return attempted([&] {
+		Arena arena;
+		StringRef contents =
+		    std::visit([&](const auto& sealed) { return opened(*keys, sealed, toRef(payload), arena); },
+		               toSealHeader(options, toRef(header)));
+		return new Standalone<StringRef>(contents, arena);
+	});
+}
+BlobCipherKey* crustacean_file_cipher_pair_text(const CrustaceanCipherPair* pair) {
+	return Reference<BlobCipherKey>(pair->text).extractPtr();
+}
+BlobCipherKey* crustacean_file_cipher_pair_header(const CrustaceanCipherPair* pair) {
+	return Reference<BlobCipherKey>(pair->header).extractPtr();
+}
+void crustacean_file_cipher_pair_drop(CrustaceanCipherPair* pair) {
+	delete pair;
+}
+void crustacean_file_cipher_key_drop(BlobCipherKey* key) {
+	key->delref();
+}
+int32_t crustacean_file_cipher_key_stale(BlobCipherKey* key) {
+	return key->isExpired() || key->needsRefresh();
+}
+int64_t crustacean_file_cipher_key_domain(const BlobCipherKey* key) {
+	return key->getDomainId();
 }
 }

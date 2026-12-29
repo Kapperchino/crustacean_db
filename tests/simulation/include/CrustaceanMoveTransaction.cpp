@@ -1,5 +1,6 @@
 #include "CrustaceanMoveTransaction.h"
 #include "CrustaceanShards.h"
+#include "CrustaceanSpans.h"
 #include "fdbclient/DatabaseContext.h"
 #include "flow/actorcompiler.h"
 
@@ -110,6 +111,9 @@ void crustacean_blank_spend(int32_t server) {
 }
 void crustacean_move_transaction_end(CrustaceanMoveTransaction* transaction) {
 	delete transaction;
+}
+void crustacean_move_transaction_end_span(CrustaceanMoveTransaction* transaction) {
+	crustaceanEndSpan(*transaction->native());
 }
 void crustacean_move_transaction_claim(CrustaceanMoveTransaction* transaction, int32_t privilege) {
 	transaction->setOption(FDBTransactionOptions::Option(privilege));

@@ -1,98 +1,16 @@
 --- x/fdbserver/Resolver.actor.cpp
 +++ x/fdbserver/Resolver.actor.cpp
-@@ -42,9 +42,15 @@
- #include "flow/ActorCollection.h"
- #include "flow/Error.h"
- #include "flow/Histogram.h"
-+#ifdef CRUSTACEAN
-+#include "CrustaceanResolver.h"
-+#endif
+@@ -45,6 +45,8 @@
  
  #include "flow/actorcompiler.h" // This must be the last #include.
  
-+#ifdef CRUSTACEAN
-+using Resolver = CrustaceanResolver;
-+#else
++#ifndef CRUSTACEAN
++
  namespace {
  struct ProxyRequestsInfo {
  	std::map<Version, ResolveTransactionBatchReply> outstandingBatches;
-@@ -544,6 +550,7 @@
- 
- 	return Void();
- }
-+#endif
- 
- namespace {
- 
-@@ -711,10 +718,63 @@
- 
- } // anonymous namespace
- 
-+#ifdef CRUSTACEAN
- ACTOR Future<Void> resolverCore(ResolverInterface resolver,
-                                 InitializeResolverRequest initReq,
-                                 Reference<AsyncVar<ServerDBInfo> const> db) {
- 	state Reference<Resolver> self(
-+	    new Resolver(resolver.id(), initReq.commitProxyCount, initReq.resolverCount, initReq.encryptMode, db));
-+	state ActorCollection actors(false);
-+	state PromiseStream<Future<Void>> addActor;
-+	actors.add(waitFailureServer(resolver.waitFailure.getFuture()));
-+	actors.add(traceRole(Role::RESOLVER, resolver.id()));
-+
-+	TraceEvent("ResolverInit", resolver.id())
-+	    .detail("RecoveryCount", initReq.recoveryCount)
-+	    .detail("EncryptMode", initReq.encryptMode.toString());
-+
-+	while (!(initReq.masterLifetime.isEqual(db->get().masterLifetime) &&
-+	         db->get().recoveryState >= RecoveryState::RECOVERY_TRANSACTION)) {
-+		wait(db->onChange());
-+	}
-+
-+	self->logSystem = ILogSystem::fromServerDBInfo(resolver.id(), db->get(), false, addActor);
-+	self->localTLogCount = db->get().logSystemConfig.numLogs();
-+	state Future<Void> onError =
-+	    transformError(actorCollection(addActor.getFuture()), broken_promise(), resolver_failed());
-+	state TransactionStateResolveContext transactionStateResolveContext;
-+	if (SERVER_KNOBS->PROXY_USE_RESOLVER_PRIVATE_MUTATIONS) {
-+		self->logAdapter = new LogSystemDiskQueueAdapter(self->logSystem, Reference<AsyncVar<PeekTxsInfo>>(), 1, false);
-+		self->txnStateStore = keyValueStoreLogSystem(
-+		    self->logAdapter, db, resolver.id(), 2e9, true, true, true, self->encryptMode.isEncryptionEnabled());
-+
-+		wait(success(self->txnStateStore->readValue(StringRef())));
-+
-+		transactionStateResolveContext = TransactionStateResolveContext(self, &addActor);
-+
-+		if (SERVER_KNOBS->ENABLE_VERSION_VECTOR_TLOG_UNICAST) {
-+			self->chainLogs(db->get().logSystemConfig.numLogs());
-+		}
-+	}
-+
-+	actors.add(self->serve(resolver));
-+	loop choose {
-+		when(wait(actors.getResult())) {}
-+		when(wait(onError)) {}
-+		when(TxnStateRequest request = waitNext(resolver.txnState.getFuture())) {
-+			if (SERVER_KNOBS->PROXY_USE_RESOLVER_PRIVATE_MUTATIONS) {
-+				addActor.send(processTransactionStateRequestPart(self, &transactionStateResolveContext, request, db));
-+			} else {
-+				ASSERT(false);
-+			}
-+		}
-+	}
-+}
-+#else
-+ACTOR Future<Void> resolverCore(ResolverInterface resolver,
-+                                InitializeResolverRequest initReq,
-+                                Reference<AsyncVar<ServerDBInfo> const> db) {
-+	state Reference<Resolver> self(
- 	    new Resolver(resolver.id(), initReq.commitProxyCount, initReq.resolverCount, initReq.encryptMode));
- 	state ActorCollection actors(false);
- 	state Future<Void> doPollMetrics = self->resolverCount > 1 ? Void() : Future<Void>(Never());
-@@ -789,6 +849,7 @@
- 		}
+@@ -820,3 +822,4 @@
+ 		throw;
  	}
  }
 +#endif
- 
- ACTOR Future<Void> checkRemoved(Reference<AsyncVar<ServerDBInfo> const> db,
-                                 uint64_t recoveryCount,

@@ -31,7 +31,7 @@ use crate::{
         },
         office::Office,
     },
-    trace::{Printable, unsigned},
+    trace::unsigned,
     uid::Uid,
 };
 
@@ -418,7 +418,12 @@ impl<'a, O: Office> Inspector<'a, O> {
                 self.report(
                     self.named(format!("KVPair_{version}"))
                         .detail(c"Version", version)
-                        .detail(c"KV", format!("{}:{}", Printable(key), value.len())),
+                        .detail(
+                            c"KV",
+                            Bytes::from(
+                                [key.as_ref(), format!(":{}", value.len()).as_bytes()].concat(),
+                            ),
+                        ),
                 );
                 self.say(&format!(
                     "{version} key: {}  value: {}\n",

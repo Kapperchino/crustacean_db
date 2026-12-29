@@ -6,9 +6,8 @@ use crate::{
     file::depot::Shop,
     replica::{
         closing, copy_logs, copy_range, erase_logs, log_rounds, mirror::Mirror, restorable, start,
-        upgrade,
     },
-    task_bucket::workshop::TransactionOf,
+    task_bucket::{retired::refuse, workshop::TransactionOf},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -17,13 +16,10 @@ pub enum ReplicaCraft {
     ConcludeRanges,
     EraseLogs,
     CopyLogs,
-    CopyLogsLegacy,
     FirstRound,
     LaterRound,
     Conclude,
-    SkipLegacy,
-    AbortLegacy,
-    UpgradeRounds,
+    Retired,
     BecomeRestorable,
     Start,
 }
@@ -31,20 +27,21 @@ pub enum ReplicaCraft {
 impl ReplicaCraft {
     pub fn named(kind: &[u8]) -> Option<Self> {
         match std::str::from_utf8(kind).ok()? {
-            "db_erase_log_range" | "dr_skip_legacy_task" => Some(Self::SkipLegacy),
-            "db_backup_range"
+            "db_erase_log_range"
+            | "dr_skip_legacy_task"
+            | "db_copy_log_range"
+            | "db_copy_diff_logs"
+            | "dr_abort_legacy_backup"
+            | "db_backup_range"
             | "db_finish_full_backup"
             | "db_copy_logs"
             | "db_finished_full_backup"
             | "db_backup_restorable"
-            | "db_start_full_backup" => Some(Self::AbortLegacy),
-            name if name == upgrade::ABORT_TRADE.name => Some(Self::AbortLegacy),
-            name if name == upgrade::UPGRADE_TRADE.name => Some(Self::UpgradeRounds),
+            | "db_start_full_backup" => Some(Self::Retired),
             name if name == copy_range::TRADE.name => Some(Self::CopyRange),
             name if name == closing::RANGES_TRADE.name => Some(Self::ConcludeRanges),
             name if name == erase_logs::TRADE.name => Some(Self::EraseLogs),
             name if name == copy_logs::TRADE.name => Some(Self::CopyLogs),
-            name if name == copy_logs::LEGACY_TRADE.name => Some(Self::CopyLogsLegacy),
             name if name == log_rounds::FIRST_TRADE.name => Some(Self::FirstRound),
             name if name == log_rounds::LATER_TRADE.name => Some(Self::LaterRound),
             name if name == closing::TRADE.name => Some(Self::Conclude),
@@ -64,13 +61,11 @@ impl ReplicaCraft {
             Self::CopyRange => begun(copy_range::execute(shop, database, task)),
             Self::EraseLogs => begun(erase_logs::execute(shop, database, task)),
             Self::CopyLogs => begun(copy_logs::execute(shop, database, task)),
-            Self::CopyLogsLegacy => begun(copy_logs::execute_legacy(shop, database, task)),
             Self::Conclude => begun(closing::execute(shop, database, task)),
-            Self::AbortLegacy => begun(upgrade::execute_abort(shop, database, task)),
-            Self::UpgradeRounds => begun(upgrade::execute_upgrade(shop, database, task)),
+            Self::Retired => begun(refuse(shop.host().clone(), task)),
             Self::BecomeRestorable => begun(restorable::execute(shop, database, task)),
             Self::Start => begun(start::execute(shop, database, task)),
-            Self::ConcludeRanges | Self::FirstRound | Self::LaterRound | Self::SkipLegacy => {
+            Self::ConcludeRanges | Self::FirstRound | Self::LaterRound => {
                 Promised::settled(Ok(())).boxed_local()
             }
         }
@@ -86,19 +81,11 @@ impl ReplicaCraft {
             Self::CopyRange => begun(copy_range::finish(shop, transaction, task)),
             Self::ConcludeRanges => begun(closing::finish_ranges(shop, transaction, task)),
             Self::EraseLogs => begun(erase_logs::finish(shop, transaction, task)),
-            Self::CopyLogs => begun(copy_logs::finish(shop, transaction, task, copy_logs::TRADE)),
-            Self::CopyLogsLegacy => begun(copy_logs::finish(
-                shop,
-                transaction,
-                task,
-                copy_logs::LEGACY_TRADE,
-            )),
+            Self::CopyLogs => begun(copy_logs::finish(shop, transaction, task)),
             Self::FirstRound => begun(log_rounds::finish_first(shop, transaction, task)),
             Self::LaterRound => begun(log_rounds::finish_later(shop, transaction, task)),
             Self::Conclude => begun(closing::finish(shop, transaction, task)),
-            Self::SkipLegacy => begun(upgrade::finish_skipped(shop, transaction, task)),
-            Self::AbortLegacy => begun(upgrade::finish_abort(shop, transaction, task)),
-            Self::UpgradeRounds => begun(upgrade::finish_upgrade(shop, transaction, task)),
+            Self::Retired => begun(refuse(shop.host().clone(), task)),
             Self::BecomeRestorable => begun(restorable::finish(shop, transaction, task)),
             Self::Start => begun(start::finish(shop, transaction, task)),
         }

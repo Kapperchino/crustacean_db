@@ -99,7 +99,7 @@ impl<H: Host, D: Database> Candidate<H, D> {
         };
         self.host.report(event("StartLeaderElection"));
         let round = Cell::new(0_i64);
-        let transaction = self.database.begin(Dialect::ReadsItsWrites);
+        let transaction = self.database.begin_untraced(Dialect::ReadsItsWrites);
         let leader = persevere(&transaction, &[], async |transaction| {
             round.set(round.get() + 1);
             let elected = self.vote(transaction, round.get(), &recognize).await;

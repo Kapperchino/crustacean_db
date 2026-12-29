@@ -1,238 +1,56 @@
 --- x/fdbserver/RestoreLoader.actor.cpp
 +++ x/fdbserver/RestoreLoader.actor.cpp
-@@ -32,9 +32,83 @@
- #include "fdbserver/RestoreRoleCommon.actor.h"
- #include "fdbserver/MutationTracking.h"
- #include "fdbserver/StorageMetrics.actor.h"
-+#ifdef CRUSTACEAN
-+#include "CrustaceanRestoreLoader.h"
-+#endif
+@@ -35,6 +35,8 @@
  
  #include "flow/actorcompiler.h" // This must be the last #include.
-+
-+#ifdef CRUSTACEAN
-+using LoaderRole = CrustaceanLoader;
-+
-+ACTOR Future<Standalone<StringRef>> readRestoreBlock(Reference<IBackupContainer> container, RestoreBlock block) {
-+	state Reference<IAsyncFile> file = wait(container->readFile(block.file));
-+	state std::string path = file->getFilename();
-+	state Standalone<StringRef> chunk = makeString(block.length + path.size());
-+	int length = wait(file->read(mutateString(chunk), block.length, block.offset));
-+	if (length != block.length)
-+		throw restore_bad_read();
-+	simulateBlobFailure();
-+	std::copy(path.begin(), path.end(), mutateString(chunk) + block.length);
-+	return chunk;
-+}
-+
-+ACTOR Future<RangeResult> readRestoreRows(Reference<IBackupContainer> container, RestoreBlock block, Database cx) {
-+	Reference<IAsyncFile> file = wait(container->readFile(block.file));
-+	Standalone<VectorRef<KeyValueRef>> rows =
-+	    wait(fileBackup::decodeRangeFileBlock(file, block.offset, block.length, cx));
-+	return RangeResult(RangeResultRef(rows, false), rows.arena());
-+}
-+
-+ACTOR static Future<MutationRef> _decryptMutation(MutationRef mutation, Database cx, Arena* arena);
-+
-+ACTOR Future<Standalone<StringRef>> unsealMutation(Standalone<StringRef> header,
-+                                                   Standalone<StringRef> sealed,
-+                                                   Database cx) {
-+	state Arena arena;
-+	MutationRef unsealed = wait(_decryptMutation(MutationRef(MutationRef::Encrypted, header, sealed), cx, &arena));
-+	return BinaryWriter::toValue(unsealed, AssumeVersion(g_network->protocolVersion()));
-+}
-+
-+static Reference<LoaderRole> makeLoaderRole(UID id, int nodeIndex, RestoreControllerInterface ci, const Database& cx) {
-+	return makeReference<LoaderRole>(id, cx, ci);
-+}
-+static Future<Void> updateProcessMetrics(Reference<LoaderRole> self) {
-+	return self->perform(CrustaceanLoaderChore::RefreshUsage);
-+}
-+static Future<Void> traceProcessMetrics(Reference<LoaderRole> self, std::string role) {
-+	return self->perform(CrustaceanLoaderChore::ReportUsage);
-+}
-+static Future<Void> handleHeartbeat(const RestoreSimpleRequest& req, Reference<LoaderRole> self) {
-+	return self->answerHeartbeat(req);
-+}
-+static Future<Void> handleInitVersionBatchRequest(const RestoreVersionBatchRequest& req, Reference<LoaderRole> self) {
-+	return self->initialize(req);
-+}
-+static Future<Void> handleFinishVersionBatchRequest(const RestoreVersionBatchRequest& req,
-+                                                    Reference<LoaderRole> self) {
-+	return self->finishBatch(req);
-+}
-+static void handleRestoreSysInfoRequest(const RestoreSysInfoRequest& req, Reference<LoaderRole> self) {
-+	self->configure(req);
-+}
-+static void handleFinishRestoreRequest(const RestoreFinishRequest& req, Reference<LoaderRole> self) {
-+	self->finish(req);
-+}
-+static void queueLoadFileRequest(const RestoreLoadFileRequest& req, Reference<LoaderRole> self) {
-+	self->load(req);
-+}
-+static void queueSendMutationsRequest(const RestoreSendMutationsToAppliersRequest& req, Reference<LoaderRole> self) {
-+	self->send(req);
-+}
-+static Future<Void> startDispatching(Reference<LoaderRole> self, const Database& cx) {
-+	return self->perform(CrustaceanLoaderChore::Dispatch);
-+}
-+#else
-+using LoaderRole = RestoreLoaderData;
-+#endif
  
 +#ifndef CRUSTACEAN
++
  // SerializedMutationListMap: Buffered mutation lists from data blocks in log files
  // Key is the signature/version of the mutation list; Value.first is the mutation list which may come from multiple
  // data blocks of log file; Value.second is the largest part number of the mutation list, which is used to sanity check
-@@ -237,22 +311,49 @@
- 		}
- 	}
+@@ -822,6 +824,8 @@
+ 	req.reply.send(RestoreCommonReply(self->id(), isDuplicated));
  	return Void();
-+}
-+
-+static Reference<LoaderRole> makeLoaderRole(UID id, int nodeIndex, RestoreControllerInterface ci, const Database& cx) {
-+	return makeReference<LoaderRole>(id, nodeIndex, ci);
-+}
-+static Future<Void> handleHeartbeat(const RestoreSimpleRequest& req, Reference<LoaderRole> self) {
-+	return handleHeartbeat(req, self->id());
-+}
-+static void queueLoadFileRequest(const RestoreLoadFileRequest& req, Reference<LoaderRole> self) {
-+	bool hasQueuedRequests = !self->loadingQueue.empty() || !self->sendingQueue.empty();
-+	self->initBackupContainer(req.param.url, req.param.proxy);
-+	self->loadingQueue.push(req);
-+	if (!hasQueuedRequests) {
-+		self->hasPendingRequests->set(true);
-+	}
-+}
-+static void queueSendMutationsRequest(const RestoreSendMutationsToAppliersRequest& req, Reference<LoaderRole> self) {
-+	bool hasQueuedRequests = !self->loadingQueue.empty() || !self->sendingQueue.empty();
-+	self->sendingQueue.push(req);
-+	if (!hasQueuedRequests) {
-+		self->hasPendingRequests->set(true);
-+	}
-+}
-+static Future<Void> startDispatching(Reference<LoaderRole> self, const Database& cx) {
-+	Future<Void> error = actorCollection(self->addActor.getFuture());
-+	self->addActor.send(dispatchRequests(self, cx));
-+	return error;
- }
-+#endif
- 
- ACTOR Future<Void> restoreLoaderCore(RestoreLoaderInterface loaderInterf,
-                                      int nodeIndex,
-                                      Database cx,
-                                      RestoreControllerInterface ci) {
--	state Reference<RestoreLoaderData> self = makeReference<RestoreLoaderData>(loaderInterf.id(), nodeIndex, ci);
--	state Future<Void> error = actorCollection(self->addActor.getFuture());
-+	state Reference<LoaderRole> self = makeLoaderRole(loaderInterf.id(), nodeIndex, ci, cx);
-+	state Future<Void> error;
- 	state ActorCollection actors(false); // actors whose errors can be ignored
- 	state Future<Void> exitRole = Never();
--	state bool hasQueuedRequests = false;
- 
- 	actors.add(updateProcessMetrics(self));
- 	actors.add(traceProcessMetrics(self, "RestoreLoader"));
- 
--	self->addActor.send(dispatchRequests(self, cx));
-+	error = startDispatching(self, cx);
- 
- 	loop {
- 		state std::string requestTypeStr = "[Init]";
-@@ -261,7 +362,7 @@
- 			choose {
- 				when(RestoreSimpleRequest req = waitNext(loaderInterf.heartbeat.getFuture())) {
- 					requestTypeStr = "heartbeat";
--					actors.add(handleHeartbeat(req, loaderInterf.id()));
-+					actors.add(handleHeartbeat(req, self));
- 				}
- 				when(RestoreSysInfoRequest req = waitNext(loaderInterf.updateRestoreSysInfo.getFuture())) {
- 					requestTypeStr = "updateRestoreSysInfo";
-@@ -269,20 +370,11 @@
- 				}
- 				when(RestoreLoadFileRequest req = waitNext(loaderInterf.loadFile.getFuture())) {
- 					requestTypeStr = "loadFile";
--					hasQueuedRequests = !self->loadingQueue.empty() || !self->sendingQueue.empty();
--					self->initBackupContainer(req.param.url, req.param.proxy);
--					self->loadingQueue.push(req);
--					if (!hasQueuedRequests) {
--						self->hasPendingRequests->set(true);
--					}
-+					queueLoadFileRequest(req, self);
- 				}
- 				when(RestoreSendMutationsToAppliersRequest req = waitNext(loaderInterf.sendMutations.getFuture())) {
- 					requestTypeStr = "sendMutations";
--					hasQueuedRequests = !self->loadingQueue.empty() || !self->sendingQueue.empty();
--					self->sendingQueue.push(req);
--					if (!hasQueuedRequests) {
--						self->hasPendingRequests->set(true);
--					}
-+					queueSendMutationsRequest(req, self);
- 				}
- 				when(RestoreVersionBatchRequest req = waitNext(loaderInterf.initVersionBatch.getFuture())) {
- 					requestTypeStr = "initVersionBatch";
-@@ -321,6 +413,7 @@
- 	return Void();
- }
- 
-+#ifndef CRUSTACEAN
- static inline bool _logMutationTooOld(KeyRangeMap<Version>* pRangeVersions, KeyRangeRef keyRange, Version v) {
- 	ASSERT(pRangeVersions != nullptr);
- 	auto ranges = pRangeVersions->intersectingRanges(keyRange);
-@@ -370,6 +463,8 @@
- 
- 	req.reply.send(RestoreCommonReply(self->id()));
  }
 +
 +#endif
  
- ACTOR static Future<MutationRef> _decryptMutation(MutationRef mutation, Database cx, Arena* arena) {
- 	ASSERT(mutation.isEncrypted());
-@@ -382,6 +477,7 @@
- 	return mutation.decrypt(getCipherKeysResult, *arena, BlobCipherMetrics::BACKUP);
- }
- 
-+#ifndef CRUSTACEAN
- // Parse a data block in a partitioned mutation log file and store mutations
- // into "kvOpsIter" and samples into "samplesIter".
- ACTOR static Future<Void> _parsePartitionedLogFileOnLoader(
-@@ -823,6 +919,7 @@
- 	return Void();
- }
- 
-+#endif
  void buildApplierRangeMap(KeyRangeMap<UID>* krMap, std::map<Key, UID>* pRangeToApplier) {
  	std::map<Key, UID>::iterator beginKey = pRangeToApplier->begin();
- 	std::map<Key, UID>::iterator endKey = std::next(beginKey, 1);
-@@ -835,6 +932,7 @@
+@@ -835,6 +839,8 @@
  		krMap->insert(KeyRangeRef(beginKey->first, allKeys.end), beginKey->second);
  	}
  }
++
 +#ifndef CRUSTACEAN
  
  // Assume: kvOps data are from the same RestoreAsset.
  // Input: pkvOps: versioned kv mutation for the asset in the version batch (batchIndex)
-@@ -1033,6 +1131,7 @@
- 	return Void();
- }
- 
-+#endif
- // Splits a clear range mutation for Appliers and puts results of split mutations and
- // Applier IDs into "mvector" and "nodeIDs" on return.
- void splitMutation(const KeyRangeMap<UID>& krMap,
-@@ -1054,6 +1153,7 @@
- 		nodeIDs.push_back(nodeIDs_arena, i->cvalue());
- 	}
- }
-+#ifndef CRUSTACEAN
- 
- // key_input format:
- // [logRangeMutation.first][hash_value_of_commit_version:1B][bigEndian64(commitVersion)][bigEndian32(part)]
-@@ -1478,6 +1578,8 @@
+@@ -1033,6 +1039,8 @@
  	return Void();
  }
  
 +#endif
 +
+ // Splits a clear range mutation for Appliers and puts results of split mutations and
+ // Applier IDs into "mvector" and "nodeIDs" on return.
+ void splitMutation(const KeyRangeMap<UID>& krMap,
+@@ -1054,6 +1062,8 @@
+ 		nodeIDs.push_back(nodeIDs_arena, i->cvalue());
+ 	}
+ }
++
++#ifndef CRUSTACEAN
+ 
+ // key_input format:
+ // [logRangeMutation.first][hash_value_of_commit_version:1B][bigEndian64(commitVersion)][bigEndian32(part)]
+@@ -1477,6 +1487,8 @@
+ 	req.reply.send(RestoreCommonReply(self->id(), false));
+ 	return Void();
+ }
++
++#endif
+ 
  namespace {
  
- void oldSplitMutation(std::map<Key, UID>* pRangeToApplier,

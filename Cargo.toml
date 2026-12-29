@@ -9,6 +9,7 @@ postcard = { version = "1", features = ["use-std"] }
 serde = { version = "1", features = ["derive"] }
 crustacean-commit-proxy = { path = "crates/commit_proxy" }
 crustacean-backup = { path = "crates/backup" }
+crustacean-balancing = { path = "crates/balancing" }
 crustacean-bench = { path = "crates/bench" }
 crustacean-blob = { path = "crates/blob" }
 crustacean-cipher = { path = "crates/cipher" }
@@ -47,7 +48,9 @@ crustacean-storage = { path = "crates/storage" }
 crustacean-special-keys = { path = "crates/special_keys" }
 crustacean-storage-server = { path = "crates/storage_server" }
 crustacean-telemetry = { path = "crates/telemetry" }
+crustacean-transport = { path = "crates/transport" }
 crustacean-tenancy = { path = "crates/tenancy" }
+crustacean-web = { path = "crates/web" }
 crustacean-wire = { path = "crates/wire" }
 crustacean-worker = { path = "crates/worker" }
 futures = "0.3"

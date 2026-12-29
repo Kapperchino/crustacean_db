@@ -259,8 +259,21 @@ dependencies = [
  "crustacean-options",
  "crustacean-runtime",
  "crustacean-status",
+ "crustacean-web",
  "futures",
  "libc",
+]
+
+[[package]]
+name = "crustacean-balancing"
+version = "0.1.0"
+dependencies = [
+ "crustacean-bench",
+ "crustacean-core",
+ "crustacean-runtime",
+ "crustacean-transport",
+ "crustacean-wire",
+ "futures",
 ]
 
 [[package]]
@@ -381,6 +394,7 @@ name = "crustacean-coordination"
 version = "0.1.0"
 dependencies = [
  "bytes",
+ "crustacean-bench",
  "crustacean-core",
  "crustacean-runtime",
  "futures",
@@ -543,10 +557,14 @@ name = "crustacean-native-client"
 version = "0.1.0"
 dependencies = [
  "bytes",
+ "crc32c",
+ "crustacean-backup",
  "crustacean-bench",
  "crustacean-core",
  "crustacean-ratekeeper",
  "crustacean-runtime",
+ "crustacean-tenancy",
+ "crustacean-wire",
  "futures",
  "libc",
 ]
@@ -606,6 +624,7 @@ version = "0.1.0"
 dependencies = [
  "bytes",
  "crustacean-bench",
+ "crustacean-commit-proxy",
  "crustacean-core",
  "crustacean-runtime",
  "futures",
@@ -683,6 +702,7 @@ version = "0.1.0"
 dependencies = [
  "bytes",
  "crustacean-backup",
+ "crustacean-balancing",
  "crustacean-blob",
  "crustacean-cipher",
  "crustacean-cluster-controller",
@@ -718,6 +738,8 @@ dependencies = [
  "crustacean-storage-server",
  "crustacean-telemetry",
  "crustacean-tenancy",
+ "crustacean-transport",
+ "crustacean-web",
  "crustacean-wire",
  "crustacean-worker",
  "futures",
@@ -797,6 +819,37 @@ dependencies = [
  "crustacean-runtime",
  "crustacean-wire",
  "futures",
+]
+
+[[package]]
+name = "crustacean-transport"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "crustacean-bench",
+ "crustacean-core",
+ "crustacean-runtime",
+ "crustacean-wire",
+ "futures",
+ "xxhash-rust",
+]
+
+[[package]]
+name = "crustacean-web"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "bytes",
+ "crustacean-bench",
+ "crustacean-core",
+ "crustacean-encryption",
+ "crustacean-runtime",
+ "futures",
+ "hmac",
+ "md-5",
+ "quick-xml",
+ "sha1",
+ "sha2",
 ]
 
 [[package]]
@@ -1118,6 +1171,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "md-5"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "69b6441f590336821bb897fb28fc622898ccceb1d6cea3fde5ea86b090c4de98"
+dependencies = [
+ "cfg-if",
+ "digest",
+]
+
+[[package]]
 name = "memchr"
 version = "2.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1172,6 +1235,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
 dependencies = [
  "unicode-ident",
+]
+
+[[package]]
+name = "quick-xml"
+version = "0.42.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "41b1177fdf999d2321d3fb46ff47159d9c1fb9ad66a4879f8c50a0b504615e9b"
+dependencies = [
+ "memchr",
 ]
 
 [[package]]
@@ -1264,6 +1336,17 @@ dependencies = [
  "serde",
  "serde_core",
  "zmij",
+]
+
+[[package]]
+name = "sha1"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aacc4cc499359472b4abe1bf11d0b12e688af9a805fa5e3016f9a386dc2d0214"
+dependencies = [
+ "cfg-if",
+ "cpufeatures",
+ "digest",
 ]
 
 [[package]]

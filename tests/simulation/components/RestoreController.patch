@@ -1,74 +1,15 @@
 --- x/fdbserver/RestoreController.actor.cpp
 +++ x/fdbserver/RestoreController.actor.cpp
-@@ -34,9 +34,67 @@
- #include "fdbserver/RestoreApplier.actor.h"
- #include "fdbserver/RestoreLoader.actor.h"
- 
-+#ifdef CRUSTACEAN
-+#include "CrustaceanRestoreController.h"
-+#endif
-+
+@@ -37,6 +37,8 @@
  #include "flow/Platform.h"
  #include "flow/actorcompiler.h" // This must be the last #include.
  
-+#ifdef CRUSTACEAN
-+ACTOR Future<Reference<CrustaceanInventory>> listRestoredFiles(Reference<IBackupContainer> container,
-+                                                               Database cx,
-+                                                               RestoreRequest request) {
-+	state BackupDescription desc = wait(container->describeBackup());
-+	wait(desc.resolveVersionTimes(cx));
-+	state Version target = request.targetVersion == invalidVersion && desc.maxRestorableVersion.present()
-+	                           ? desc.maxRestorableVersion.get()
-+	                           : request.targetVersion;
-+	TraceEvent("FastRestoreControllerPhaseCollectBackupFilesStart")
-+	    .detail("TargetVersion", target)
-+	    .detail("BackupDesc", desc.toString())
-+	    .detail("UseRangeFile", SERVER_KNOBS->FASTRESTORE_USE_RANGE_FILE)
-+	    .detail("UseLogFile", SERVER_KNOBS->FASTRESTORE_USE_LOG_FILE);
-+	if (g_network->isSimulated()) {
-+		std::cout << "Restore to version: " << target << "\nBackupDesc: \n" << desc.toString() << "\n\n";
-+	}
-+	state VectorRef<KeyRangeRef> restoreRanges;
-+	restoreRanges.add(request.range);
-+	Optional<RestorableFileSet> restorable = wait(container->getRestoreSet(target, restoreRanges));
-+	if (!restorable.present()) {
-+		TraceEvent(SevWarn, "FastRestoreControllerPhaseCollectBackupFiles").detail("NotRestorable", target);
-+		throw restore_missing_data();
-+	}
-+	return makeReference<CrustaceanInventory>(target, desc.toString(), restorable.get());
-+}
-+
-+ACTOR Future<Void> sampleBackups(Reference<CrustaceanController> self, RestoreControllerInterface ci) {
-+	try {
-+		loop {
-+			RestoreSamplesRequest req = waitNext(ci.samples.getFuture());
-+			TraceEvent(SevDebug, "FastRestoreControllerSampleBackups")
-+			    .detail("SampleID", req.id)
-+			    .detail("BatchIndex", req.batchIndex)
-+			    .detail("Samples", req.samples.size());
-+			self->sample(req);
-+			req.reply.send(RestoreCommonReply(req.id));
-+		}
-+	} catch (Error& e) {
-+		TraceEvent(SevWarn, "FastRestoreControllerSampleBackupsError", self->id()).error(e);
-+	}
-+	return Void();
-+}
-+
-+ACTOR Future<Void> startRestoreController(Reference<RestoreWorkerData> controllerWorker, Database cx) {
-+	state RestoreControllerInterface ci = controllerWorker->controllerInterf.get();
-+	state Reference<CrustaceanController> self =
-+	    makeReference<CrustaceanController>(cx, ci, controllerWorker->workerInterfaces);
-+	state Future<Void> sampling = sampleBackups(self, ci);
-+	wait(self->serve());
-+	return Void();
-+}
-+#else
++#ifndef CRUSTACEAN
 +
  // TODO: Support [[maybe_unused]] attribute for actors
  // ACTOR static Future<Void> clearDB(Database cx);
  ACTOR static Future<Version> collectBackupFiles(Reference<IBackupContainer> bc,
-@@ -1221,3 +1279,4 @@
+@@ -1221,3 +1223,4 @@
  		}
  	}
  }

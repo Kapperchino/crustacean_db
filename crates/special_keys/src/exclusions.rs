@@ -126,10 +126,7 @@ fn mention(session: &impl Session, kind: Kind, draft: &Draft) {
             event
                 .detail(c"Valid", i64::from(draft.change.is_some()))
                 .detail(c"Set", i64::from(draft.row().is_some()))
-                .detail(
-                    c"Key",
-                    String::from_utf8_lossy(draft.range.begin()).into_owned(),
-                )
+                .detail(c"Key", &draft.range.begin()[..])
         });
 }
 

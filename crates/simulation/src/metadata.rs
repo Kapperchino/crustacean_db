@@ -9,6 +9,7 @@ use crustacean_commit_proxy::{
     outbox::{Assignment, Audience, Notice, Outbox},
     shards::{Holders, Placement},
     uid::Uid,
+    world::Row,
 };
 use crustacean_core::{
     error::ErrorCode, interval::Interval, key::KeyRange, tag::Tag, version::Version,
@@ -209,6 +210,33 @@ impl Outbox for FlowOutbox {
 }
 
 struct ForeignPlacement(*mut RawPlacement);
+
+pub unsafe fn restore_on_resolver(
+    store: *const Store,
+    id: [u64; 2],
+    placement: *mut RawPlacement,
+    rows: &[Row],
+) -> Result<(), Fault> {
+    let mutations: Vec<_> = rows
+        .iter()
+        .map(|row| RawMutation::set(&row.key, &row.value))
+        .collect();
+    let world = unsafe { FlowWorld::applying(store, id, &Items::from(mutations.as_slice())) };
+    let changes = rows.iter().map(|row| Change::Set {
+        key: &row.key,
+        value: &row.value,
+    });
+    let mut placement = ForeignPlacement(placement);
+    Application::new(
+        &world,
+        Occasion::Recovery,
+        Viewer::Resolver(&mut placement),
+        None,
+    )
+    .apply(changes)
+    .map(drop)
+    .map_err(Fault::genuine)
+}
 
 impl Placement for ForeignPlacement {
     fn assign(&mut self, begin: &[u8], holders: Holders) -> Result<(), ErrorCode> {

@@ -1,4 +1,4 @@
-pub mod actor;
+pub use crustacean_runtime::actor;
 pub mod applying;
 pub mod assignment;
 pub mod change;
@@ -7,6 +7,7 @@ pub mod config;
 pub mod container;
 pub mod coverage;
 pub mod database;
+pub use crustacean_runtime::deadline;
 pub mod enrollment;
 pub mod file;
 pub mod job;

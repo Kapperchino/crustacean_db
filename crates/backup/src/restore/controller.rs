@@ -19,11 +19,12 @@ use futures::future::{select, try_join, try_join_all};
 
 use super::{
     asset::{Asset, Rebasing},
+    duty::Mailbox,
     loader::Cargo,
     parsing::{Container, File, Source},
     plan::{Backup, BackupFile, Contents, Plan, VersionBatch},
     ranges::RangeVersions,
-    role::{Novelty, Role, RoleKnobs, Stage, Surroundings, Title},
+    role::{Novelty, Reply, Role, RoleKnobs, Stage, Surroundings, Title},
     routes::Routes,
     samples::{Sample, Samples},
 };
@@ -103,6 +104,7 @@ pub struct Appointment {
 }
 
 #[derive(Clone, Copy, Debug)]
+#[repr(C)]
 pub struct Recruit {
     pub title: Title,
     pub id: Uid,
@@ -259,6 +261,13 @@ pub struct Controller<F: Fleet> {
     roster: RefCell<Roster>,
 }
 
+pub struct SampleLetter {
+    pub batch: i32,
+    pub message: Uid,
+    pub samples: Vec<Sample>,
+    pub reply: Reply<()>,
+}
+
 impl<F: Fleet> Controller<F> {
     pub fn new(fleet: F, id: Uid, knobs: Knobs) -> Self {
         Self {
@@ -301,6 +310,35 @@ impl<F: Fleet> Controller<F> {
             .ok_or_else(|| Fault::violated("a sampled batch is open"))?;
         let mut recorded = ledger.samples.borrow_mut();
         Ok(recorded.record(message, samples))
+    }
+
+    pub async fn hear_samples(
+        self: Rc<Self>,
+        mail: impl Mailbox<Letter = SampleLetter>,
+    ) -> Result<(), Fault> {
+        let mut heard = Ok(());
+        while heard.is_ok() {
+            heard = self.hear_sample(&mail).await;
+        }
+        heard.or_else(|fault| {
+            let kind = c"FastRestoreControllerSampleBackupsError";
+            blame(self.host(), Event::new(Severity::Warning, kind), fault);
+            Ok(())
+        })
+    }
+
+    async fn hear_sample(&self, mail: &impl Mailbox<Letter = SampleLetter>) -> Result<(), Fault> {
+        let letter = mail.next().await?;
+        let event = unsigned(Severity::Debug, c"FastRestoreControllerSampleBackups");
+        self.host().mention(event, |event| {
+            event
+                .detail(c"SampleID", letter.message)
+                .detail(c"BatchIndex", i64::from(letter.batch))
+                .detail(c"Samples", letter.samples.len())
+        });
+        self.sample(letter.batch, letter.message, letter.samples)?;
+        (letter.reply)(());
+        Ok(())
     }
 
     pub async fn serve(self: Rc<Self>) -> Result<(), Fault> {

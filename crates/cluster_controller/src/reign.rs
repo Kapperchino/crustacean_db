@@ -89,7 +89,8 @@ pub trait Palace {
     fn note_loss(&self);
     fn note_failure(&self, fault: Fault);
     fn abandon(&self);
-    fn clean_up(&self) -> Operation<()>;
+    fn settle_actors(&self) -> Operation<()>;
+    fn clear_actors(&self);
     fn rest(&self) -> Operation<()>;
     fn dismiss_requests(&self);
 }
@@ -124,7 +125,7 @@ impl<P: Palace> Drop for Regency<'_, P> {
         if self.phase == Phase::Underway {
             self.palace.note_failure(Fault::CANCELLED);
             self.palace.abandon();
-            drop(self.palace.clean_up());
+            drop(self.palace.settle_actors());
         }
     }
 }
@@ -178,9 +179,15 @@ impl<P: Palace> Dynasty<P> {
 
     async fn succeed(&self) -> Result<(), Fault> {
         self.palace.abandon();
-        self.palace.clean_up().await?;
+        self.clean_up().await?;
         self.palace.rest().await?;
         self.palace.note_loss();
+        Ok(())
+    }
+
+    async fn clean_up(&self) -> Result<(), Fault> {
+        self.palace.settle_actors().await?;
+        self.palace.clear_actors();
         Ok(())
     }
 
@@ -225,7 +232,7 @@ impl<P: Palace> Dynasty<P> {
             self.pause(0.0).await?;
         }
         self.palace.abandon();
-        self.palace.clean_up().await?;
+        self.clean_up().await?;
         self.palace.dismiss_requests();
         match self.judge(fault) {
             Verdict::Restart => {

@@ -1,5 +1,4 @@
-use std::collections::BTreeMap;
-
+use crustacean_core::chained::ChainedMap;
 use crustacean_runtime::event::{Event, Severity};
 
 use crate::{identity::Id, urgency::Cause};
@@ -20,14 +19,20 @@ pub enum Overflow {
     Summarized,
 }
 
-#[derive(Debug, Default)]
-pub struct Census(BTreeMap<Id, Counts>);
+#[derive(Default)]
+pub struct Census(ChainedMap<Id, Counts>);
 
 impl Census {
     pub fn count(&mut self, servers: &[Id], cause: Cause, part: Part) {
         servers.iter().for_each(|server| {
-            self.0.entry(*server).or_default()[cause as usize][part as usize] += 1;
+            let mut counts = self.0.get(server).copied().unwrap_or_default();
+            counts[cause as usize][part as usize] += 1;
+            self.0.insert(*server, counts);
         });
+    }
+
+    pub fn clear(&mut self) {
+        self.0.clear();
     }
 
     pub fn of(&self, server: Id, cause: Cause, part: Part) -> u32 {

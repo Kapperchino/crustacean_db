@@ -53,6 +53,10 @@ pub trait Host: Clone + 'static {
     fn between(&self, range: Range<i64>) -> i64;
     fn skewed(&self, range: Range<i64>) -> i64;
     fn report(&self, event: Event);
+    fn report_with(&self, event: Event, further: impl FnOnce() -> Vec<Event>) {
+        self.report(event);
+        further().into_iter().for_each(|event| self.report(event));
+    }
     fn notices(&self, _severity: Severity) -> bool {
         true
     }
@@ -80,6 +84,10 @@ impl<T: Hosted> Host for T {
 
     fn now(&self) -> f64 {
         self.host().now()
+    }
+
+    fn timer(&self) -> f64 {
+        self.host().timer()
     }
 
     fn priority(&self) -> Priority {
@@ -110,6 +118,10 @@ impl<T: Hosted> Host for T {
         self.host().breathe()
     }
 
+    fn is_pressed(&self, priority: Priority) -> bool {
+        self.host().is_pressed(priority)
+    }
+
     fn misbehaves(&self, site: Site, odds: Odds) -> bool {
         self.host().misbehaves(site, odds)
     }
@@ -132,6 +144,10 @@ impl<T: Hosted> Host for T {
 
     fn report(&self, event: Event) {
         self.host().report(event);
+    }
+
+    fn report_with(&self, event: Event, further: impl FnOnce() -> Vec<Event>) {
+        self.host().report_with(event, further);
     }
 
     fn notices(&self, severity: Severity) -> bool {

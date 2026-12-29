@@ -1,0 +1,168 @@
+--- x/fdbclient/StorageServerInterface.cpp
++++ x/fdbclient/StorageServerInterface.cpp
+@@ -22,15 +22,50 @@
+ #include "fdbclient/StorageServerInterface.h"
+ #include "fdbclient/BlobWorkerInterface.h"
+ #include "crc32/crc32c.h" // for crc32c_append, to checksum values in tss trace events
++#ifdef CRUSTACEAN
++#include "CrustaceanTwinReport.h"
+ 
++namespace {
++
++template <class Write>
++std::string written(const Write& write) {
++	std::string text;
++	write(CrustaceanCollector<CrustaceanKey>{ &text, [](void* text, CrustaceanKey part) {
++		                                         *static_cast<std::string*>(text) = toRef(part).toString();
++	                                         } });
++	return text;
++}
++
++std::string described(const KeySelectorRef& selector) {
++	return written([&](auto text) { crustacean_twin_describe_selector(CrustaceanTwinSelector(selector), text); });
++}
++
++std::vector<CrustaceanTwinRow> rowsOf(const VectorRef<KeyValueRef>& rows) {
++	std::vector<CrustaceanTwinRow> given;
++	given.reserve(rows.size());
++	for (const auto& row : rows) {
++		given.push_back({ toCrustacean(row.key), toCrustacean(row.value) });
++	}
++	return given;
++}
++
++} // namespace
++#endif
++
+ // Includes template specializations for all tss operations on storage server types.
+ // New StorageServerInterface reply types must be added here or it won't compile.
+ 
+ // if size + hex of checksum is shorter than value, record that instead of actual value. break-even point is 12
+ // characters
++#ifdef CRUSTACEAN
+ std::string traceChecksumValue(const ValueRef& s) {
++	return written([&](auto text) { crustacean_twin_show_value(toCrustacean(s), text); });
++}
++#else
++std::string traceChecksumValue(const ValueRef& s) {
+ 	return s.size() > 12 ? format("(%d)%08x", s.size(), crc32c_append(0, s.begin(), s.size())) : s.toString();
+ }
++#endif
+ 
+ // point reads
+ template <>
+@@ -56,8 +91,15 @@
+ }
+ 
+ // key selector reads
++#ifdef CRUSTACEAN
+ template <>
+ bool TSS_doCompare(const GetKeyReply& src, const GetKeyReply& tss) {
++	return crustacean_twin_compare_selectors(CrustaceanTwinSelector(src.sel), CrustaceanTwinSelector(tss.sel)) ==
++	       CrustaceanTwinVerdict::Alike;
++}
++#else
++template <>
++bool TSS_doCompare(const GetKeyReply& src, const GetKeyReply& tss) {
+ 	// This process is a bit complicated. Since the tss and ss can return different results if neighboring shards to
+ 	// req.sel.key are currently being moved, We validate that the results are the same IF the returned key selectors
+ 	// are final. Otherwise, we only mark the request as a mismatch if the difference between the two returned key
+@@ -96,12 +138,23 @@
+ 	}
+ 	return matches;
+ }
++#endif
+ 
+ template <>
+ const char* TSS_mismatchTraceName(const GetKeyRequest& req) {
+ 	return "TSSMismatchGetKey";
+ }
+ 
++#ifdef CRUSTACEAN
++template <>
++void TSS_traceMismatch(TraceEvent& event, const GetKeyRequest& req, const GetKeyReply& src, const GetKeyReply& tss) {
++	event.detail("KeySelector", described(req.sel))
++	    .detail("Tenant", req.tenantInfo.tenantId)
++	    .detail("Version", req.version)
++	    .detail("SSReply", described(src.sel))
++	    .detail("TSSReply", described(tss.sel));
++}
++#else
+ template <>
+ void TSS_traceMismatch(TraceEvent& event, const GetKeyRequest& req, const GetKeyReply& src, const GetKeyReply& tss) {
+ 	event
+@@ -114,6 +167,7 @@
+ 	    .detail("TSSReply",
+ 	            format("%s%s:%d", tss.sel.orEqual ? "=" : "", tss.sel.getKey().printable().c_str(), tss.sel.offset));
+ }
++#endif
+ 
+ // range reads
+ template <>
+@@ -139,8 +193,13 @@
+                                   bool tssMore) {
+ 	std::string ssSummaryString = format("(%d)%s", ssSize, ssMore ? "+" : "");
+ 	std::string tssSummaryString = format("(%d)%s", tssSize, tssMore ? "+" : "");
++#ifdef CRUSTACEAN
++	event.detail("Begin", described(begin)).detail("End", described(end));
++	event
++#else
+ 	event.detail("Begin", format("%s%s:%d", begin.orEqual ? "=" : "", begin.getKey().printable().c_str(), begin.offset))
+ 	    .detail("End", format("%s%s:%d", end.orEqual ? "=" : "", end.getKey().printable().c_str(), end.offset))
++#endif
+ 	    .detail("Tenant", tenantId)
+ 	    .detail("Version", version)
+ 	    .detail("Limit", limit)
+@@ -149,6 +208,7 @@
+ 	    .detail("TSSReplySummary", tssSummaryString);
+ }
+ 
++#ifndef CRUSTACEAN
+ // convert a StringRef to Hex string
+ static std::string hexStringRef(const StringRef& s) {
+ 	std::string result;
+@@ -158,7 +218,36 @@
+ 	}
+ 	return result;
+ }
++#endif
+ 
++#ifdef CRUSTACEAN
++static void traceKeyValuesDiff(TraceEvent& event,
++                               const KeySelectorRef& begin,
++                               const KeySelectorRef& end,
++                               int64_t tenantId,
++                               Version version,
++                               int limit,
++                               int limitBytes,
++                               const VectorRef<KeyValueRef>& ssKV,
++                               bool ssMore,
++                               const VectorRef<KeyValueRef>& tssKV,
++                               bool tssMore) {
++	traceKeyValuesSummary(
++	    event, begin, end, tenantId, version, limit, limitBytes, ssKV.size(), ssMore, tssKV.size(), tssMore);
++	const auto storage = rowsOf(ssKV), test = rowsOf(tssKV);
++	crustacean_twin_first_difference(
++	    { storage.data(), storage.size() }, { test.data(), test.size() }, { &event, [](void* event, CrustaceanTwinDetail detail) {
++		                                                                       auto& told = *static_cast<TraceEvent*>(event);
++		                                                                       const std::string name = toRef(detail.name).toString();
++		                                                                       if (detail.spelling == CrustaceanTwinSpelling::Escaped) {
++			                                                                       told.detail(std::string(name), toRef(detail.text));
++		                                                                       } else {
++			                                                                       told.detail(std::string(name), toRef(detail.text).toString());
++		                                                                       }
++	                                                                       } });
++	event.setMaxFieldLength(-1);
++}
++#else
+ static void traceKeyValuesDiff(TraceEvent& event,
+                                const KeySelectorRef& begin,
+                                const KeySelectorRef& end,
+@@ -196,6 +285,7 @@
+ 	}
+ 	ASSERT(mismatchFound);
+ }
++#endif
+ 
+ template <>
+ void TSS_traceMismatch(TraceEvent& event,

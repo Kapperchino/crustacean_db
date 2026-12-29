@@ -78,6 +78,9 @@ pub trait Meters: Hosted + 'static {
     fn address(&self) -> Option<Bytes>;
     fn opened(&self) -> Operation<()>;
     fn begin(&self, dialect: Dialect) -> <Self::Page as Page>::Transaction;
+    fn begin_untraced(&self, dialect: Dialect) -> <Self::Page as Page>::Transaction {
+        self.begin(dialect)
+    }
     fn discard_unbound(&self, dialect: Dialect);
     fn blank(&self) -> Self::Page;
     fn meters(&self) -> Vec<Self::Meter>;
@@ -197,7 +200,7 @@ impl<M: Meters> Logbook<M> {
             let stage = self.flush(&page);
             self.finish(&page).await?;
             let next = self.next_page(stage);
-            let writer = self.meters.begin(Dialect::Native);
+            let writer = self.meters.begin_untraced(Dialect::Native);
             persevere(&writer, &[Privilege::SystemKeys], async |writer| {
                 page.entries()
                     .iter()
@@ -236,7 +239,7 @@ impl<M: Meters> Logbook<M> {
     }
 
     async fn finish(&self, page: &M::Page) -> Result<(), Fault> {
-        let reader = self.meters.begin(Dialect::ReadsItsWrites);
+        let reader = self.meters.begin_untraced(Dialect::ReadsItsWrites);
         let mut unfinished: Vec<usize> = (0..page.unfinished()).collect();
         while !unfinished.is_empty() {
             let resumed: Vec<_> = unfinished
@@ -286,7 +289,7 @@ impl<M: Meters> Logbook<M> {
             };
             let changed = topics.iter().map(|topic| self.layout.changed(*topic));
             let keys: Vec<Bytes> = fields.into_iter().chain(address).chain(changed).collect();
-            let writer = self.meters.begin(Dialect::Native);
+            let writer = self.meters.begin_untraced(Dialect::Native);
             persevere(&writer, &[Privilege::SystemKeys], async |writer| {
                 let time = compressed(self.meters.now() as i64);
                 keys.iter().try_for_each(|key| writer.set(key, &time))?;

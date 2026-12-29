@@ -8,7 +8,7 @@ use crate::{
     database::Transaction,
     file::depot::{Completion, Shop, Trade},
     replica::{
-        copy_logs::{self, LogSpan, order_logs},
+        copy_logs::{LogSpan, order_logs},
         erase_logs::order_erasure,
         mirror::{Mirror, avoid_spinning, read_source_version},
         order::{Order, check_version, signal},
@@ -18,7 +18,7 @@ use crate::{
         },
     },
     task_bucket::{milestone::Milestone, task::Task, workshop::TransactionOf},
-    trace::{Printable, unsigned},
+    trace::unsigned,
 };
 
 pub const FIRST_TRADE: Trade = Trade {
@@ -103,8 +103,7 @@ impl<M: Mirror> Rounds<M> {
             .after(copied.clone())
             .send(&self.shop, &self.transaction);
         let copies = self.spans(end).into_iter().map(|span| {
-            order_logs(&self.task, copy_logs::TRADE, span, joining())
-                .send(&self.shop, &self.transaction)
+            order_logs(&self.task, span, joining()).send(&self.shop, &self.transaction)
         });
         let mut orders: Vec<Actor<Bytes>> = std::iter::once(following).chain(copies).collect();
         orders.extend((previous > Version(0)).then(|| {
@@ -156,7 +155,7 @@ impl<M: Mirror> Rounds<M> {
                             .detail(c"ApplyVersion", applying.0)
                             .detail(c"EndVersion", end.0)
                             .detail(c"StopVersionData", stop.0)
-                            .detail(c"LogUID", Printable(&self.records.log).to_string()),
+                            .detail(c"LogUID", &self.records.log),
                     );
                 }
                 match (stop == NEVER || stop >= applying, applied < applying) {
@@ -200,7 +199,7 @@ impl<M: Mirror> Rounds<M> {
                         unsigned(Severity::Info, c"DBA_CopyDiffLogs")
                             .detail(c"BeginVersion", begin.0)
                             .detail(c"EndVersion", end.0)
-                            .detail(c"LogUID", Printable(&self.records.log).to_string()),
+                            .detail(c"LogUID", &self.records.log),
                     );
                 }
                 self.transaction

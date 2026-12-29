@@ -3,7 +3,7 @@
 #include "fdbclient/BackupAgent.actor.h"
 
 struct CrustaceanReplicaKnobs {
-	double rangeSeconds, copySeconds, spinSeconds;
+	double rangeSeconds, copySeconds, spinSeconds, errorSeconds;
 	int64_t lockBytes, shardTasks, batchBytes, crowdedRanges, overcrowdedRanges, blockVersions, hashedVersions,
 	    copiedBlockVersions, copiedBlocks, extraBlocks, prefetchedBlocks, readAheadBytes, copyTasks, delayVersions,
 	    versionsPerSecond, rowLimit;
@@ -17,7 +17,7 @@ struct CrustaceanReplicaSubmission {
 };
 struct CrustaceanReplicaAbort {
 	CrustaceanKey tag;
-	int32_t isPartial, isLegacy, isCopyOnly, needsDestination;
+	int32_t isPartial, isCopyOnly, needsDestination;
 };
 struct CrustaceanReplicaSwitchover {
 	CrustaceanKey tag;

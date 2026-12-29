@@ -13,6 +13,7 @@ pub mod number;
 pub mod protocol;
 pub mod range_map;
 pub mod selector;
+pub mod smoother;
 pub mod store;
 pub mod system;
 pub mod tag;

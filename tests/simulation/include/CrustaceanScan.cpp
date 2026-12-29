@@ -5,6 +5,7 @@
 #include "fdbclient/DataDistributionConfig.actor.h"
 #include "fdbclient/DatabaseContext.h"
 #include "fdbclient/ReadYourWrites.h"
+#include "CrustaceanSpans.h"
 #include "fdbclient/RunTransaction.actor.h"
 #include "fdbclient/SystemData.h"
 #include "fdbrpc/SimulatorProcessInfo.h"
@@ -416,6 +417,7 @@ CrustaceanCipherId crustacean_scan_server_token(const StorageServerInterface* se
 
 Transaction* crustacean_scan_errand_create(const CrustaceanScanCluster* cluster) {
 	auto transaction = new Transaction(cluster->db);
+	crustaceanEndSpan(*transaction);
 	transaction->setOption(FDBTransactionOptions::LOCK_AWARE);
 	return transaction;
 }

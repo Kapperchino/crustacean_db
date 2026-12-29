@@ -1,11 +1,9 @@
 #include "CrustaceanReplica.h"
 #include "fdbclient/DatabaseContext.h"
+#include "fdbclient/StatusClient.h"
 #include "fdbrpc/simulator.h"
 #include "flow/genericactors.actor.h"
 #include "flow/actorcompiler.h"
-
-void logErrorWorker(Reference<ReadYourWritesTransaction> tr, Key keyErrors, std::string message);
-Future<Void> crustaceanCompareSites(Database const& source, Database const& copy, Key const& tag);
 
 extern "C" CrustaceanTaskBucket crustacean_task_workshop_bucket(CrustaceanTaskWorkshop* workshop);
 
@@ -32,6 +30,7 @@ CrustaceanReplicaKnobs crustacean_replica_knobs() {
 	return { CLIENT_KNOBS->BACKUP_RANGE_TIMEOUT,
 		     CLIENT_KNOBS->COPY_LOG_TASK_DURATION_NANOS,
 		     FLOW_KNOBS->PREVENT_FAST_SPIN_DELAY,
+		     CLIENT_KNOBS->BACKUP_ERROR_DELAY,
 		     CLIENT_KNOBS->BACKUP_LOCK_BYTES,
 		     CLIENT_KNOBS->BACKUP_SHARD_TASK_LIMIT,
 		     CLIENT_KNOBS->BACKUP_LOG_WRITE_BATCH_MAX_SIZE,
@@ -69,15 +68,11 @@ void crustacean_replica_agent_drop(DatabaseBackupAgent* agent) {
 Standalone<StringRef>* crustacean_replica_name(CrustaceanOutcome outcome) {
 	return new Standalone<StringRef>(StringRef(std::string(toError(outcome).name())));
 }
-CrustaceanOutcome crustacean_replica_note_error(CrustaceanBackupTransaction* transaction,
-                                                CrustaceanKey key,
-                                                CrustaceanKey message) {
-	return attempted([&] { logErrorWorker(toReadYourWrites(transaction), toRef(key), toRef(message).toString()); });
-}
-CrustaceanOperation* crustacean_replica_compare_sites(DatabaseContext* source,
-                                                      DatabaseContext* copy,
-                                                      CrustaceanKey tag) {
-	return toOperation(
-	    guarded([&] { return crustaceanCompareSites(toDatabase(source), toDatabase(copy), toRef(tag)); }));
+CrustaceanOperation* crustacean_replica_status(DatabaseContext* database) {
+	return toOperation(guarded([&] {
+		return map(StatusClient::statusFetcher(toDatabase(database)), [](const StatusObject& status) {
+			return Standalone<StringRef>(StringRef(json_spirit::write_string(json_spirit::mValue(status))));
+		});
+	}));
 }
 }

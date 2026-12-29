@@ -1,16 +1,46 @@
 --- x/fdbclient/BackupContainerFileSystem.actor.cpp
 +++ x/fdbclient/BackupContainerFileSystem.actor.cpp
-@@ -28,6 +28,9 @@
+@@ -28,6 +28,10 @@
  #include "fdbclient/BackupContainerLocalDirectory.h"
  #include "fdbclient/BackupContainerS3BlobStore.h"
  #include "fdbclient/JsonBuilder.h"
 +#ifdef CRUSTACEAN
 +#include "CrustaceanContainer.h"
++#include "CrustaceanStores.h"
 +#endif
  #include "flow/StreamCipher.h"
  #include "flow/UnitTest.h"
  
-@@ -294,6 +297,9 @@
+@@ -38,6 +42,7 @@
+ 
+ class BackupContainerFileSystemImpl {
+ public:
++#ifndef CRUSTACEAN
+ 	// TODO:  Do this more efficiently, as the range file list for a snapshot could potentially be hundreds of
+ 	// megabytes.
+ 	ACTOR static Future<std::pair<std::vector<RangeFile>, std::map<std::string, KeyRange>>> readKeyspaceSnapshot(
+@@ -123,6 +128,7 @@
+ 
+ 		return std::make_pair(results, fileKeyRanges);
+ 	}
++#endif
+ 
+ 	// Backup log types
+ 	static constexpr Version NON_PARTITIONED_MUTATION_LOG = 0;
+@@ -144,6 +150,7 @@
+ 		return path.substr(pos + 1);
+ 	}
+ 
++#ifndef CRUSTACEAN
+ 	static bool pathToRangeFile(RangeFile& out, const std::string& path, int64_t size) {
+ 		std::string name = fileNameOnly(path);
+ 		RangeFile f;
+@@ -290,10 +297,14 @@
+ 		}
+ 		return lastBegin != invalidVersion && lastEnd > end;
+ 	}
++#endif
+ 
  	// Returns the end version such that [begin, end] is continuous.
  	// "logs" should be already sorted.
  	static Version getPartitionedLogsContinuousEndVersion(const std::vector<LogFile>& logs, Version begin) {
@@ -20,15 +50,23 @@
  		Version end = 0;
  
  		std::map<int, std::vector<int>> tagIndices; // tagId -> indices in files
-@@ -347,6 +353,7 @@
+@@ -347,8 +358,10 @@
  		}
  
  		return end;
 +#endif
  	}
  
++#ifndef CRUSTACEAN
  	// Analyze partitioned logs and set contiguousLogEnd for "desc" if larger
-@@ -831,6 +838,9 @@
+ 	// than the "scanBegin" version.
+ 	static void updatePartitionedLogsContinuousEnd(BackupDescription* desc,
+@@ -827,10 +840,14 @@
+ 
+ 		return Void();
+ 	}
++#endif
+ 
  	// Returns true if logs are continuous in the range [begin, end].
  	// "files" should be pre-sorted according to version order.
  	static bool isPartitionedLogsContinuous(const std::vector<LogFile>& files, Version begin, Version end) {
@@ -38,15 +76,41 @@
  		std::map<int, std::vector<int>> tagIndices; // tagId -> indices in files
  		for (int i = 0; i < files.size(); i++) {
  			ASSERT(files[i].tagId >= 0 && files[i].tagId < files[i].totalTags);
-@@ -861,6 +871,7 @@
+@@ -861,8 +878,10 @@
  			}
  		}
  		return true;
 +#endif
  	}
  
++#ifndef CRUSTACEAN
  	// Returns log files that are not duplicated, or subset of another log.
-@@ -1170,12 +1181,18 @@
+ 	// If a log file's progress is not saved, a new log file will be generated
+ 	// with the same begin version. So we can have a file that contains a subset
+@@ -1128,6 +1147,7 @@
+ 		wait(objectFile->finish());
+ 		return Void();
+ 	}
++#endif
+ 
+ 	ACTOR static Future<Void> createTestEncryptionKeyFile(std::string filename) {
+ 		state Reference<IAsyncFile> keyFile = wait(IAsyncFileSystem::filesystem()->open(
+@@ -1141,6 +1161,7 @@
+ 		return Void();
+ 	}
+ 
++#ifndef CRUSTACEAN
+ 	ACTOR static Future<Void> readEncryptionKey(std::string encryptionKeyFileName) {
+ 		state Reference<IAsyncFile> keyFile;
+ 		state StreamCipherKey const* cipherKey = StreamCipherKey::getGlobalCipherKey();
+@@ -1164,18 +1185,25 @@
+ 		ASSERT_EQ(bytesRead, cipherKey->size());
+ 		return Void();
+ 	}
++#endif
+ 
+ }; // class BackupContainerFileSystemImpl
+ 
  Future<Reference<IBackupFile>> BackupContainerFileSystem::writeLogFile(Version beginVersion,
                                                                         Version endVersion,
                                                                         int blockSize) {
@@ -65,7 +129,7 @@
  }
  
  Future<Reference<IBackupFile>> BackupContainerFileSystem::writeTaggedLogFile(Version beginVersion,
-@@ -1183,6 +1200,11 @@
+@@ -1183,6 +1211,11 @@
                                                                               int blockSize,
                                                                               uint16_t tagId,
                                                                               int totalTags) {
@@ -77,7 +141,7 @@
  	return writeFile(BackupContainerFileSystemImpl::logVersionFolderString(beginVersion, true) +
  	                 format("log,%lld,%lld,%s,%d-of-%d,%d",
  	                        beginVersion,
-@@ -1191,12 +1213,19 @@
+@@ -1191,12 +1224,19 @@
  	                        tagId,
  	                        totalTags,
  	                        blockSize));
@@ -97,15 +161,22 @@
  	std::string fileName = format(
  	    "range,%" PRId64 ",%s,%d", fileVersion, deterministicRandom()->randomUniqueID().toString().c_str(), blockSize);
  
-@@ -1207,6 +1236,7 @@
+@@ -1207,22 +1247,43 @@
  
  	return writeFile(BackupContainerFileSystemImpl::snapshotFolderString(snapshotBeginVersion) +
  	                 format("/%d/", snapshotFileCount / (BUGGIFY ? 1 : 5000)) + fileName);
 +#endif
  }
  
++#ifndef CRUSTACEAN
  Future<std::pair<std::vector<RangeFile>, std::map<std::string, KeyRange>>>
-@@ -1219,8 +1249,25 @@
+ BackupContainerFileSystem::readKeyspaceSnapshot(KeyspaceSnapshotFile snapshot) {
+ 	return BackupContainerFileSystemImpl::readKeyspaceSnapshot(Reference<BackupContainerFileSystem>::addRef(this),
+ 	                                                           snapshot);
+ }
++#endif
+ 
+ Future<Void> BackupContainerFileSystem::writeKeyspaceSnapshotFile(const std::vector<std::string>& fileNames,
                                                                    const std::vector<std::pair<Key, Key>>& beginEndKeys,
                                                                    int64_t totalBytes,
                                                                    IncludeKeyRangeMap includeKeyRangeMap) {
@@ -130,9 +201,15 @@
 +#endif
  };
  
++#ifndef CRUSTACEAN
  Future<std::vector<LogFile>> BackupContainerFileSystem::listLogFiles(Version beginVersion,
-@@ -1333,20 +1380,40 @@
+                                                                      Version targetVersion,
+                                                                      bool partitioned) {
+@@ -1331,24 +1392,46 @@
+ 		return results;
+ 	});
  }
++#endif
  
  Future<BackupFileList> BackupContainerFileSystem::dumpFileList(Version begin, Version end) {
 +#ifdef CRUSTACEAN
@@ -171,13 +248,19 @@
 +#endif
  }
  
++#ifndef CRUSTACEAN
  ACTOR static Future<KeyRange> getSnapshotFileKeyRange_impl(Reference<BackupContainerFileSystem> bc,
-@@ -1438,16 +1505,40 @@
+                                                            RangeFile file,
+                                                            Database cx) {
+@@ -1436,20 +1519,46 @@
+ 		throw;
+ 	}
  }
++#endif
  
  Future<KeyRange> BackupContainerFileSystem::getSnapshotFileKeyRange(const RangeFile& file, Database cx) {
 +#ifdef CRUSTACEAN
-+	ASSERT(g_network->isSimulated());
+ 	ASSERT(g_network->isSimulated());
 +	return map(crustaceanTaskActor<Value>(crustacean_container_span,
 +	                                      this,
 +	                                      toCrustacean(StringRef(file.fileName)),
@@ -185,7 +268,7 @@
 +	                                      cx.getPtr()),
 +	           [](const Value& encoded) { return toKeyRange(encoded); });
 +#else
- 	ASSERT(g_network->isSimulated());
++	ASSERT(g_network->isSimulated());
  	return getSnapshotFileKeyRange_impl(Reference<BackupContainerFileSystem>::addRef(this), file, cx);
 +#endif
  }
@@ -212,8 +295,19 @@
 +#endif
  }
  
++#ifndef CRUSTACEAN
  Future<Optional<Version>> BackupContainerFileSystem::VersionProperty::get() {
-@@ -1484,8 +1575,15 @@
+ 	return readVersionProperty(bc, path);
+ }
+@@ -1475,6 +1584,7 @@
+ BackupContainerFileSystem::VersionProperty BackupContainerFileSystem::logType() {
+ 	return { Reference<BackupContainerFileSystem>::addRef(this), "mutation_log_type" };
+ }
++#endif
+ bool BackupContainerFileSystem::usesEncryption() const {
+ 	return encryptionSetupFuture.isValid();
+ }
+@@ -1484,13 +1594,25 @@
  
  Future<Void> BackupContainerFileSystem::writeEntireFileFallback(const std::string& fileName,
                                                                  const std::string& fileContents) {
@@ -229,3 +323,55 @@
  }
  
  void BackupContainerFileSystem::setEncryptionKey(Optional<std::string> const& encryptionKeyFileName) {
+ 	if (encryptionKeyFileName.present()) {
++#ifdef CRUSTACEAN
++		encryptionSetupFuture = crustaceanTaskActor<Void>(crustacean_container_read_key,
++		                                                  toCrustacean(StringRef(encryptionKeyFileName.get())));
++#else
+ 		encryptionSetupFuture = BackupContainerFileSystemImpl::readEncryptionKey(encryptionKeyFileName.get());
++#endif
+ 	}
+ }
+ Future<Void> BackupContainerFileSystem::createTestEncryptionKeyFile(std::string const& filename) {
+@@ -1500,6 +1622,7 @@
+ // Get a BackupContainerFileSystem based on a container URL string
+ // TODO: refactor to not duplicate IBackupContainer::openContainer. It's the exact same
+ // code but returning a different template type because you can't cast between them
++#ifdef CRUSTACEAN
+ Reference<BackupContainerFileSystem> BackupContainerFileSystem::openContainerFS(
+     const std::string& url,
+     const Optional<std::string>& proxy,
+@@ -1508,6 +1631,25 @@
+ 	static std::map<std::string, Reference<BackupContainerFileSystem>> m_cache;
+ 
+ 	Reference<BackupContainerFileSystem>& r = m_cache[url];
++	if (!r) {
++		r = crustaceanOpenPlace(url,
++		                        proxy,
++		                        encryptionKeyFileName,
++		                        isBackup ? CrustaceanVaultPurpose::Backup : CrustaceanVaultPurpose::Data);
++		r->encryptionKeyFileName = encryptionKeyFileName;
++		r->URL = url;
++	}
++	return r;
++}
++#else
++Reference<BackupContainerFileSystem> BackupContainerFileSystem::openContainerFS(
++    const std::string& url,
++    const Optional<std::string>& proxy,
++    const Optional<std::string>& encryptionKeyFileName,
++    bool isBackup) {
++	static std::map<std::string, Reference<BackupContainerFileSystem>> m_cache;
++
++	Reference<BackupContainerFileSystem>& r = m_cache[url];
+ 	if (r)
+ 		return r;
+ 
+@@ -1607,6 +1749,7 @@
+ 		throw;
+ 	}
+ }
++#endif
+ 
+ namespace backup_test {
+ 

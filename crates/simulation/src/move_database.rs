@@ -61,6 +61,7 @@ unsafe extern "C-unwind" {
     fn crustacean_move_transaction_direct(transaction: *mut RawTransaction) -> *mut RawTransaction;
     fn crustacean_blank_spend(blank: Blank);
     fn crustacean_move_transaction_end(transaction: *mut RawTransaction);
+    fn crustacean_move_transaction_end_span(transaction: *mut RawTransaction);
     fn crustacean_move_transaction_claim(transaction: *mut RawTransaction, privilege: Privilege);
     fn crustacean_move_transaction_hurry(transaction: *mut RawTransaction, priority: i32);
     fn crustacean_move_transaction_trace(transaction: *mut RawTransaction, id: Id);
@@ -137,6 +138,10 @@ impl Database for FlowDatabase {
         })
     }
 
+    fn begin_untraced(&self, dialect: Dialect) -> FlowTransaction {
+        self.begin(dialect).untraced()
+    }
+
     fn spend(&self, blank: Blank) {
         unsafe { crustacean_blank_spend(blank) };
     }
@@ -163,6 +168,11 @@ impl FlowTransaction {
 
     pub fn raw(&self) -> *mut RawTransaction {
         self.0.raw
+    }
+
+    fn untraced(self) -> Self {
+        unsafe { crustacean_move_transaction_end_span(self.raw()) };
+        self
     }
 }
 

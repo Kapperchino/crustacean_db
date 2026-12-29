@@ -1,6 +1,6 @@
 --- x/fdbserver/TagPartitionedLogSystem.actor.cpp
 +++ x/fdbserver/TagPartitionedLogSystem.actor.cpp
-@@ -20,6 +20,11 @@
+@@ -20,9 +20,15 @@
  
  #include "fdbserver/TagPartitionedLogSystem.actor.h"
  #include <boost/dynamic_bitset.hpp>
@@ -12,7 +12,19 @@
  
  #include "flow/actorcompiler.h" // This must be the last #include.
  
-@@ -185,9 +190,11 @@
++#ifndef CRUSTACEAN
+ ACTOR Future<Version> minVersionWhenReady(Future<Void> f, std::vector<Future<TLogCommitReply>> replies) {
+ 	wait(f);
+ 	Version minVersion = std::numeric_limits<Version>::max();
+@@ -33,6 +39,7 @@
+ 	}
+ 	return minVersion;
+ }
++#endif
+ 
+ LogSet::LogSet(const TLogSet& tLogSet)
+   : tLogWriteAntiQuorum(tLogSet.tLogWriteAntiQuorum), tLogReplicationFactor(tLogSet.tLogReplicationFactor),
+@@ -185,11 +192,14 @@
  void TagPartitionedLogSystem::addPseudoLocality(int8_t locality) {
  	ASSERT(locality < 0);
  	pseudoLocalities.insert(locality);
@@ -23,8 +35,19 @@
 +#endif
  }
  
++#ifndef CRUSTACEAN
  Tag TagPartitionedLogSystem::getPseudoPopTag(Tag tag, ProcessClass::ClassType type) const {
-@@ -219,6 +226,9 @@
+ 	switch (type) {
+ 	case ProcessClass::LogRouterClass:
+@@ -211,6 +221,7 @@
+ 	}
+ 	return tag;
+ }
++#endif
+ 
+ bool TagPartitionedLogSystem::hasPseudoLocality(int8_t locality) const {
+ 	return pseudoLocalities.count(locality) > 0;
+@@ -219,6 +230,9 @@
  Version TagPartitionedLogSystem::popPseudoLocalityTag(Tag tag, Version upTo) {
  	ASSERT(isPseudoLocality(tag.locality) && hasPseudoLocality(tag.locality));
  
@@ -34,7 +57,7 @@
  	Version& localityVersion = pseudoLocalityPopVersion[tag];
  	localityVersion = std::max(localityVersion, upTo);
  	Version minVersion = localityVersion;
-@@ -230,6 +240,7 @@
+@@ -230,6 +244,7 @@
  	}
  	// TraceEvent("TLogPopPseudoTag", dbgid).detail("Tag", tag.toString()).detail("Version", upTo).detail("PopVersion", minVersion);
  	return minVersion;
@@ -42,11 +65,36 @@
  }
  
  Future<Void> TagPartitionedLogSystem::recoverAndEndEpoch(Reference<AsyncVar<Reference<ILogSystem>>> const& outLogSystem,
-@@ -636,8 +647,56 @@
+@@ -308,6 +323,7 @@
+ 	return logSystem;
+ }
+ 
++#ifndef CRUSTACEAN
+ void TagPartitionedLogSystem::purgeOldRecoveredGenerations() {
+ 	Version oldestGenerationRecoverAtVersion = std::min(recoveredVersion->get(), remoteRecoveredVersion->get());
+ 	TraceEvent("ToCoreStateOldestGenerationRecoverAtVersion")
+@@ -346,6 +362,7 @@
+ 		}
+ 	}
+ }
++#endif
+ 
+ void TagPartitionedLogSystem::toCoreState(DBCoreState& newState) const {
+ 	if (recoveryComplete.isValid() && recoveryComplete.isError())
+@@ -424,6 +441,7 @@
+ 	return onError_internal(this);
+ }
+ 
++#ifndef CRUSTACEAN
+ ACTOR Future<Void> TagPartitionedLogSystem::onError_internal(TagPartitionedLogSystem const* self) {
+ 	// Never returns normally, but throws an error if the subsystem stops working
+ 	loop {
+@@ -636,8 +654,57 @@
  	}
  
  	return minVersionWhenReady(waitForAll(quorumResults), allReplies);
 +}
++#endif
 +
 +#ifdef CRUSTACEAN
 +Reference<ILogSystem::IPeekCursor> TagPartitionedLogSystem::peek(UID dbgid,
@@ -80,15 +128,15 @@
 +                                                                    Version localEnd,
 +                                                                    bool canDiscardPopped) {
 +	return CrustaceanPeek(*this, dbgid).transactionState(begin, peekLocality, localEnd, canDiscardPopped);
-+}
-+
+ }
+ 
 +Reference<ILogSystem::IPeekCursor> TagPartitionedLogSystem::peekSingle(UID dbgid,
 +                                                                       Version begin,
 +                                                                       Tag tag,
 +                                                                       std::vector<std::pair<Version, Tag>> history) {
 +	return CrustaceanPeek(*this, dbgid).retagged(tag, begin, history);
- }
- 
++}
++
 +Reference<ILogSystem::IPeekCursor> TagPartitionedLogSystem::peekLogRouter(UID dbgid,
 +                                                                          Version begin,
 +                                                                          Tag tag,
@@ -99,7 +147,7 @@
  Reference<ILogSystem::IPeekCursor> TagPartitionedLogSystem::peekAll(UID dbgid,
                                                                      Version begin,
                                                                      Version end,
-@@ -1384,6 +1443,7 @@
+@@ -1384,6 +1451,7 @@
  	return makeReference<ILogSystem::ServerPeekCursor>(
  	    Reference<AsyncVar<OptionalInterface<TLogInterface>>>(), tag, begin, getPeekEnd(), false, false);
  }
@@ -107,7 +155,7 @@
  
  Version TagPartitionedLogSystem::getKnownCommittedVersion() {
  	Version result = invalidVersion;
-@@ -1407,6 +1467,7 @@
+@@ -1407,6 +1475,7 @@
  	return waitForAny(result);
  }
  
@@ -115,7 +163,7 @@
  void TagPartitionedLogSystem::popLogRouter(Version upTo,
                                             Tag tag,
                                             Version durableKnownCommittedVersion,
-@@ -1469,6 +1530,7 @@
+@@ -1469,6 +1538,7 @@
  		nextGenerationStartVersion = generationStartVersion;
  	}
  }
@@ -123,7 +171,7 @@
  
  void TagPartitionedLogSystem::popTxs(Version upTo, int8_t popLocality) {
  	if (getTLogVersion() < TLogVersion::V4) {
-@@ -1480,6 +1542,11 @@
+@@ -1480,6 +1550,11 @@
  	}
  }
  
@@ -135,15 +183,71 @@
  void TagPartitionedLogSystem::pop(Version upTo, Tag tag, Version durableKnownCommittedVersion, int8_t popLocality) {
  	if (upTo <= 0)
  		return;
-@@ -1545,6 +1612,7 @@
+@@ -1545,7 +1620,9 @@
  		}
  	}
  }
 +#endif
  
++#ifndef CRUSTACEAN
  ACTOR Future<Version> TagPartitionedLogSystem::getPoppedFromTLog(
      Reference<AsyncVar<OptionalInterface<TLogInterface>>> log,
-@@ -1935,6 +2003,15 @@
+     Tag tag) {
+@@ -1609,11 +1686,13 @@
+ 	}
+ 	return maxPopped;
+ }
++#endif
+ 
+ Future<Version> TagPartitionedLogSystem::getTxsPoppedVersion() {
+ 	return getPoppedTxs(this);
+ }
+ 
++#ifndef CRUSTACEAN
+ ACTOR Future<Void> TagPartitionedLogSystem::confirmEpochLive_internal(Reference<LogSet> logSet, Optional<UID> debugID) {
+ 	state std::vector<Future<Void>> alive;
+ 	int numPresent = 0;
+@@ -1659,6 +1738,7 @@
+ 		wait(waitForAny(changes));
+ 	}
+ }
++#endif
+ 
+ Future<Void> TagPartitionedLogSystem::confirmEpochLive(Optional<UID> debugID) {
+ 	std::vector<Future<Void>> quorumResults;
+@@ -1840,6 +1920,7 @@
+ 	return epochInfos;
+ }
+ 
++#ifndef CRUSTACEAN
+ inline Reference<LogSet> TagPartitionedLogSystem::getEpochLogSet(LogEpoch epoch) const {
+ 	for (const auto& old : oldLogData) {
+ 		if (epoch == old.epoch)
+@@ -1907,6 +1988,7 @@
+ 	    .detail("OldestBackupEpoch", oldestBackupEpoch);
+ 	return removed;
+ }
++#endif
+ 
+ LogEpoch TagPartitionedLogSystem::getOldestBackupEpoch() const {
+ 	return oldestBackupEpoch;
+@@ -1917,6 +1999,7 @@
+ 	backupWorkerChanged.trigger();
+ }
+ 
++#ifndef CRUSTACEAN
+ ACTOR Future<Void> TagPartitionedLogSystem::monitorLog(Reference<AsyncVar<OptionalInterface<TLogInterface>>> logServer,
+                                                        Reference<AsyncVar<bool>> failed) {
+ 	state Future<Void> waitFailure;
+@@ -1928,6 +2011,7 @@
+ 		wait(logServer->onChange());
+ 	}
+ }
++#endif
+ 
+ Optional<std::tuple<Version, Version, std::vector<TLogLockResult>>> TagPartitionedLogSystem::getDurableVersion(
+     UID dbgid,
+@@ -1935,6 +2019,15 @@
      std::vector<Reference<AsyncVar<bool>>> failed,
      Optional<Version> lastEnd) {
  
@@ -159,904 +263,32 @@
  	Reference<LogSet> logSet = lockInfo.logSet;
  	// To ensure consistent recovery, the number of servers NOT in the write quorum plus the number of servers NOT
  	// in the read quorum have to be strictly less than the replication factor.  Otherwise there could be a replica
-@@ -2026,6 +2103,7 @@
+@@ -2026,8 +2119,10 @@
  	    .detail("Present", results.size())
  	    .detail("ServerState", sServerState);
  	return Optional<std::tuple<Version, Version, std::vector<TLogLockResult>>>();
 +#endif
  }
  
++#ifndef CRUSTACEAN
  ACTOR Future<Void> TagPartitionedLogSystem::getDurableVersionChanged(LogLockInfo lockInfo,
-@@ -2103,6 +2181,9 @@
- 	std::vector<std::vector<uint16_t>> tLogLocIds;
- 	uint16_t maxTLogLocId; // maximum possible id, not maximum of id's of available log servers
- 	getTLogLocIds(logServers, logGroupResults, tLogLocIds, maxTLogLocId);
-+#ifdef CRUSTACEAN
-+	return crustaceanRecoverable(logGroupResults, tLogLocIds, minDVEnd, minKCVEnd, maxTLogLocId);
-+#else
- 	uint16_t bsSize = maxTLogLocId + 1; // bitset size, used below
- 
- 	// NOTE: We think the unicast recovery version is always greater than or equal to
-@@ -2183,119 +2264,252 @@
- 	}
- 	ASSERT_WE_THINK(minLogGroup >= minDVEnd && minLogGroup != std::numeric_limits<Version>::max());
- 	return minLogGroup;
-+#endif
- }
- 
--ACTOR Future<Void> TagPartitionedLogSystem::epochEnd(Reference<AsyncVar<Reference<ILogSystem>>> outLogSystem,
--                                                     UID dbgid,
--                                                     DBCoreState prevState,
--                                                     FutureStream<TLogRejoinRequest> rejoinRequests,
--                                                     LocalityData locality,
--                                                     bool* forceRecovery) {
--	// Stops a co-quorum of tlogs so that no further versions can be committed until the DBCoreState coordination
--	// state is changed Creates a new logSystem representing the (now frozen) epoch No other important side effects.
--	// The writeQuorum in the master info is from the previous configuration
-+#ifdef CRUSTACEAN
-+using DurableEnd = CrustaceanLocked;
-+#else
-+struct DurableEnd {
-+	Version end, knownCommitted;
-+};
-+#endif
- 
--	if (!prevState.tLogs.size()) {
--		// This is a brand new database
--		auto logSystem = makeReference<TagPartitionedLogSystem>(dbgid, locality, 0);
--		logSystem->logSystemType = prevState.logSystemType;
--		logSystem->recoverAt = 0;
--		logSystem->knownCommittedVersion = 0;
--		logSystem->stopped = true;
--		outLogSystem->set(logSystem);
--		wait(Future<Void>(Never()));
--		throw internal_error();
-+struct EarlierEnd {
-+	bool found;
-+	Version minEnd, minKCVEnd;
-+};
-+
-+#ifdef CRUSTACEAN
-+static void surviveForcedRecovery(UID dbgid,
-+                                  DBCoreState& prevState,
-+                                  LocalityData const& locality,
-+                                  bool* forceRecovery) {
-+	auto survivor = crustaceanTakeover(dbgid, prevState, locality);
-+	*forceRecovery = survivor.present();
-+	prevState = survivor.orDefault(prevState);
-+}
-+
-+static LogLockInfo lockLogSet(UID dbgid, Reference<LogSet> logs, Reference<IdToInterf> lockResultsInterf) {
-+	LogLockInfo lockResult;
-+	lockResult.logSet = logs;
-+	for (auto const& server : logs->logServers) {
-+		lockResult.replies.push_back(TagPartitionedLogSystem::lockTLog(dbgid, server, lockResultsInterf));
- 	}
-+	return lockResult;
-+}
- 
--	if (*forceRecovery) {
--		DBCoreState modifiedState = prevState;
-+static void lockLogs(UID dbgid,
-+                     std::vector<Reference<LogSet>> const& logServers,
-+                     std::vector<OldLogData> const& oldLogData,
-+                     Reference<IdToInterf> lockResultsInterf,
-+                     std::vector<LogLockInfo>& lockResults) {
-+	for (auto const& logs : logServers) {
-+		lockResults.push_back(lockLogSet(dbgid, logs, lockResultsInterf));
-+		lockResults.back().isCurrent = true;
-+	}
-+	for (auto const& extra : CrustaceanLock::extra(logServers, oldLogData)) {
-+		auto const& old = oldLogData[extra.generation - 1];
-+		TraceEvent("EpochEndLockExtra").detail("Locality", old.tLogs[extra.set]->locality);
-+		lockResults.push_back(lockLogSet(dbgid, old.tLogs[extra.set], lockResultsInterf));
-+		lockResults.back().epochEnd = old.epochEnd;
-+	}
-+}
- 
--		int8_t primaryLocality = -1;
--		for (auto& coreSet : modifiedState.tLogs) {
--			if (coreSet.isLocal && coreSet.locality >= 0 && coreSet.tLogLocalities[0].dcId() != locality.dcId()) {
--				primaryLocality = coreSet.locality;
-+static EarlierEnd reviseEnd(std::vector<DurableEnd> const& durable,
-+                            Optional<Version> const& lastEnd,
-+                            Version& knownCommittedVersion) {
-+	const auto revision = crustacean_ending_revise(
-+	    lastEnd.orDefault(invalidVersion), knownCommittedVersion, durable.data(), durable.size());
-+	knownCommittedVersion = revision.knownCommitted;
-+	return { revision.recoverAt != invalidVersion, revision.recoverAt, revision.knownCommittedEverywhere };
-+}
-+#else
-+static void surviveForcedRecovery(UID dbgid,
-+                                  DBCoreState& prevState,
-+                                  LocalityData const& locality,
-+                                  bool* forceRecovery) {
-+	DBCoreState modifiedState = prevState;
-+
-+	int8_t primaryLocality = -1;
-+	for (auto& coreSet : modifiedState.tLogs) {
-+		if (coreSet.isLocal && coreSet.locality >= 0 && coreSet.tLogLocalities[0].dcId() != locality.dcId()) {
-+			primaryLocality = coreSet.locality;
-+			break;
-+		}
-+	}
-+
-+	bool foundRemote = false;
-+	int8_t remoteLocality = -1;
-+	int modifiedLogSets = 0;
-+	int removedLogSets = 0;
-+	if (primaryLocality >= 0) {
-+		auto copiedLogs = modifiedState.tLogs;
-+		for (auto& coreSet : copiedLogs) {
-+			if (coreSet.locality != primaryLocality && coreSet.locality >= 0) {
-+				foundRemote = true;
-+				remoteLocality = coreSet.locality;
-+				modifiedState.tLogs.clear();
-+				modifiedState.tLogs.push_back(coreSet);
-+				modifiedState.tLogs[0].isLocal = true;
-+				modifiedState.logRouterTags = 0;
-+				modifiedLogSets++;
- 				break;
- 			}
- 		}
- 
--		bool foundRemote = false;
--		int8_t remoteLocality = -1;
--		int modifiedLogSets = 0;
--		int removedLogSets = 0;
--		if (primaryLocality >= 0) {
--			auto copiedLogs = modifiedState.tLogs;
--			for (auto& coreSet : copiedLogs) {
--				if (coreSet.locality != primaryLocality && coreSet.locality >= 0) {
-+		while (!foundRemote && modifiedState.oldTLogData.size()) {
-+			for (auto& coreSet : modifiedState.oldTLogData[0].tLogs) {
-+				if (coreSet.locality != primaryLocality && coreSet.locality >= tagLocalitySpecial) {
- 					foundRemote = true;
- 					remoteLocality = coreSet.locality;
- 					modifiedState.tLogs.clear();
- 					modifiedState.tLogs.push_back(coreSet);
- 					modifiedState.tLogs[0].isLocal = true;
- 					modifiedState.logRouterTags = 0;
-+					modifiedState.txsTags = modifiedState.oldTLogData[0].txsTags;
- 					modifiedLogSets++;
- 					break;
--				}
--			}
--
--			while (!foundRemote && modifiedState.oldTLogData.size()) {
--				for (auto& coreSet : modifiedState.oldTLogData[0].tLogs) {
--					if (coreSet.locality != primaryLocality && coreSet.locality >= tagLocalitySpecial) {
--						foundRemote = true;
--						remoteLocality = coreSet.locality;
--						modifiedState.tLogs.clear();
--						modifiedState.tLogs.push_back(coreSet);
--						modifiedState.tLogs[0].isLocal = true;
--						modifiedState.logRouterTags = 0;
--						modifiedState.txsTags = modifiedState.oldTLogData[0].txsTags;
--						modifiedLogSets++;
--						break;
--					}
- 				}
--				modifiedState.oldTLogData.erase(modifiedState.oldTLogData.begin());
--				removedLogSets++;
- 			}
-+			modifiedState.oldTLogData.erase(modifiedState.oldTLogData.begin());
-+			removedLogSets++;
-+		}
- 
--			if (foundRemote) {
--				for (int i = 0; i < modifiedState.oldTLogData.size(); i++) {
--					bool found = false;
--					auto copiedLogs = modifiedState.oldTLogData[i].tLogs;
--					for (auto& coreSet : copiedLogs) {
--						if (coreSet.locality == remoteLocality || coreSet.locality == tagLocalitySpecial) {
--							found = true;
--							if (!coreSet.isLocal || copiedLogs.size() > 1) {
--								modifiedState.oldTLogData[i].tLogs.clear();
--								modifiedState.oldTLogData[i].tLogs.push_back(coreSet);
--								modifiedState.oldTLogData[i].tLogs[0].isLocal = true;
--								modifiedState.oldTLogData[i].logRouterTags = 0;
--								modifiedState.oldTLogData[i].epochBegin =
--								    modifiedState.oldTLogData[i].tLogs[0].startVersion;
--								modifiedState.oldTLogData[i].epochEnd =
--								    (i == 0 ? modifiedState.tLogs[0].startVersion
--								            : modifiedState.oldTLogData[i - 1].tLogs[0].startVersion);
--								modifiedLogSets++;
--							}
--							break;
-+		if (foundRemote) {
-+			for (int i = 0; i < modifiedState.oldTLogData.size(); i++) {
-+				bool found = false;
-+				auto copiedLogs = modifiedState.oldTLogData[i].tLogs;
-+				for (auto& coreSet : copiedLogs) {
-+					if (coreSet.locality == remoteLocality || coreSet.locality == tagLocalitySpecial) {
-+						found = true;
-+						if (!coreSet.isLocal || copiedLogs.size() > 1) {
-+							modifiedState.oldTLogData[i].tLogs.clear();
-+							modifiedState.oldTLogData[i].tLogs.push_back(coreSet);
-+							modifiedState.oldTLogData[i].tLogs[0].isLocal = true;
-+							modifiedState.oldTLogData[i].logRouterTags = 0;
-+							modifiedState.oldTLogData[i].epochBegin =
-+							    modifiedState.oldTLogData[i].tLogs[0].startVersion;
-+							modifiedState.oldTLogData[i].epochEnd =
-+							    (i == 0 ? modifiedState.tLogs[0].startVersion
-+							            : modifiedState.oldTLogData[i - 1].tLogs[0].startVersion);
-+							modifiedLogSets++;
- 						}
-+						break;
- 					}
--					if (!found) {
--						modifiedState.oldTLogData.erase(modifiedState.oldTLogData.begin() + i);
--						removedLogSets++;
--						i--;
--					}
- 				}
--				prevState = modifiedState;
--			} else {
--				*forceRecovery = false;
-+				if (!found) {
-+					modifiedState.oldTLogData.erase(modifiedState.oldTLogData.begin() + i);
-+					removedLogSets++;
-+					i--;
-+				}
- 			}
-+			prevState = modifiedState;
- 		} else {
- 			*forceRecovery = false;
- 		}
--		TraceEvent(SevWarnAlways, "ForcedRecovery", dbgid)
--		    .detail("PrimaryLocality", primaryLocality)
--		    .detail("RemoteLocality", remoteLocality)
--		    .detail("FoundRemote", foundRemote)
--		    .detail("Modified", modifiedLogSets)
--		    .detail("Removed", removedLogSets);
-+	} else {
-+		*forceRecovery = false;
-+	}
-+	TraceEvent(SevWarnAlways, "ForcedRecovery", dbgid)
-+	    .detail("PrimaryLocality", primaryLocality)
-+	    .detail("RemoteLocality", remoteLocality)
-+	    .detail("FoundRemote", foundRemote)
-+	    .detail("Modified", modifiedLogSets)
-+	    .detail("Removed", removedLogSets);
-+}
-+
-+static void lockLogs(UID dbgid,
-+                     std::vector<Reference<LogSet>> const& logServers,
-+                     std::vector<OldLogData> const& oldLogData,
-+                     Reference<IdToInterf> lockResultsInterf,
-+                     std::vector<LogLockInfo>& lockResults) {
-+	lockResults.resize(logServers.size());
-+	std::set<int8_t> lockedLocalities;
-+	bool foundSpecial = false;
-+	for (int i = 0; i < logServers.size(); i++) {
-+		if (logServers[i]->locality == tagLocalitySpecial || logServers[i]->locality == tagLocalityUpgraded) {
-+			foundSpecial = true;
-+		}
-+		lockedLocalities.insert(logServers[i]->locality);
-+		lockResults[i].isCurrent = true;
-+		lockResults[i].logSet = logServers[i];
-+		for (int t = 0; t < logServers[i]->logServers.size(); t++) {
-+			lockResults[i].replies.push_back(
-+			    TagPartitionedLogSystem::lockTLog(dbgid, logServers[i]->logServers[t], lockResultsInterf));
-+		}
-+	}
-+
-+	for (auto& old : oldLogData) {
-+		if (foundSpecial) {
-+			break;
-+		}
-+		for (auto& log : old.tLogs) {
-+			if (log->locality == tagLocalitySpecial || log->locality == tagLocalityUpgraded) {
-+				foundSpecial = true;
-+				break;
-+			}
-+			if (!lockedLocalities.count(log->locality)) {
-+				TraceEvent("EpochEndLockExtra").detail("Locality", log->locality);
-+				CODE_PROBE(true, "locking old generations for version information");
-+				lockedLocalities.insert(log->locality);
-+				LogLockInfo lockResult;
-+				lockResult.epochEnd = old.epochEnd;
-+				lockResult.logSet = log;
-+				for (int t = 0; t < log->logServers.size(); t++) {
-+					lockResult.replies.push_back(
-+					    TagPartitionedLogSystem::lockTLog(dbgid, log->logServers[t], lockResultsInterf));
-+				}
-+				lockResults.push_back(lockResult);
-+			}
-+		}
-+	}
-+}
-+
-+static EarlierEnd reviseEnd(std::vector<DurableEnd> const& durable,
-+                            Optional<Version> const& lastEnd,
-+                            Version& knownCommittedVersion) {
-+	Version minEnd = std::numeric_limits<Version>::max();
-+	Version minKCVEnd = std::numeric_limits<Version>::max();
-+	Version maxEnd = 0;
-+	for (auto const& versions : durable) {
-+		knownCommittedVersion = std::max(knownCommittedVersion, versions.knownCommitted);
-+		maxEnd = std::max(maxEnd, versions.end);
-+		minEnd = std::min(minEnd, versions.end);
-+		minKCVEnd = std::min(minKCVEnd, versions.knownCommitted);
-+	}
-+	const bool found = maxEnd > 0 && (!lastEnd.present() || maxEnd < lastEnd.get());
-+	if (found && knownCommittedVersion > minEnd) {
-+		knownCommittedVersion = minEnd;
-+	}
-+	return { found, minEnd, minKCVEnd };
-+}
-+#endif
-+
-+ACTOR Future<Void> TagPartitionedLogSystem::epochEnd(Reference<AsyncVar<Reference<ILogSystem>>> outLogSystem,
-+                                                     UID dbgid,
-+                                                     DBCoreState prevState,
-+                                                     FutureStream<TLogRejoinRequest> rejoinRequests,
-+                                                     LocalityData locality,
-+                                                     bool* forceRecovery) {
-+	// Stops a co-quorum of tlogs so that no further versions can be committed until the DBCoreState coordination
-+	// state is changed Creates a new logSystem representing the (now frozen) epoch No other important side effects.
-+	// The writeQuorum in the master info is from the previous configuration
-+
-+	if (!prevState.tLogs.size()) {
-+		// This is a brand new database
-+		auto logSystem = makeReference<TagPartitionedLogSystem>(dbgid, locality, 0);
-+		logSystem->logSystemType = prevState.logSystemType;
-+		logSystem->recoverAt = 0;
-+		logSystem->knownCommittedVersion = 0;
-+		logSystem->stopped = true;
-+		outLogSystem->set(logSystem);
-+		wait(Future<Void>(Never()));
-+		throw internal_error();
-+	}
-+
-+	if (*forceRecovery) {
-+		surviveForcedRecovery(dbgid, prevState, locality, forceRecovery);
- 		for (int i = 0; i < prevState.tLogs.size(); i++) {
- 			TraceEvent("ForcedRecoveryTLogs", dbgid)
- 			    .detail("I", i)
-@@ -2351,46 +2565,7 @@
- 	}
- 	state Future<Void> rejoins = TagPartitionedLogSystem::trackRejoins(dbgid, allLogServers, rejoinRequests);
- 
--	lockResults.resize(logServers.size());
--	std::set<int8_t> lockedLocalities;
--	bool foundSpecial = false;
--	for (int i = 0; i < logServers.size(); i++) {
--		if (logServers[i]->locality == tagLocalitySpecial || logServers[i]->locality == tagLocalityUpgraded) {
--			foundSpecial = true;
--		}
--		lockedLocalities.insert(logServers[i]->locality);
--		lockResults[i].isCurrent = true;
--		lockResults[i].logSet = logServers[i];
--		for (int t = 0; t < logServers[i]->logServers.size(); t++) {
--			lockResults[i].replies.push_back(
--			    TagPartitionedLogSystem::lockTLog(dbgid, logServers[i]->logServers[t], lockResultsInterf));
--		}
--	}
--
--	for (auto& old : oldLogData) {
--		if (foundSpecial) {
--			break;
--		}
--		for (auto& log : old.tLogs) {
--			if (log->locality == tagLocalitySpecial || log->locality == tagLocalityUpgraded) {
--				foundSpecial = true;
--				break;
--			}
--			if (!lockedLocalities.count(log->locality)) {
--				TraceEvent("EpochEndLockExtra").detail("Locality", log->locality);
--				CODE_PROBE(true, "locking old generations for version information");
--				lockedLocalities.insert(log->locality);
--				LogLockInfo lockResult;
--				lockResult.epochEnd = old.epochEnd;
--				lockResult.logSet = log;
--				for (int t = 0; t < log->logServers.size(); t++) {
--					lockResult.replies.push_back(
--					    TagPartitionedLogSystem::lockTLog(dbgid, log->logServers[t], lockResultsInterf));
--				}
--				lockResults.push_back(lockResult);
--			}
--		}
--	}
-+	lockLogs(dbgid, logServers, oldLogData, lockResultsInterf, lockResults);
- 	if (*forceRecovery) {
- 		state std::vector<LogLockInfo> allLockResults;
- 		ASSERT(lockResults.size() == 1);
-@@ -2445,9 +2620,7 @@
- 	state Optional<Version> lastEnd;
- 	state Version knownCommittedVersion = 0;
- 	loop {
--		Version minEnd = std::numeric_limits<Version>::max();
--		Version minKCVEnd = std::numeric_limits<Version>::max();
--		Version maxEnd = 0;
-+		std::vector<DurableEnd> durable;
- 		state std::vector<Future<Void>> changes;
- 		state std::vector<std::tuple<int, std::vector<TLogLockResult>>> logGroupResults;
- 		for (int log = 0; log < logServers.size(); log++) {
-@@ -2457,22 +2630,20 @@
- 			auto versions =
- 			    TagPartitionedLogSystem::getDurableVersion(dbgid, lockResults[log], logFailed[log], lastEnd);
- 			if (versions.present()) {
--				knownCommittedVersion = std::max(knownCommittedVersion, std::get<0>(versions.get()));
-+				durable.push_back({ std::get<1>(versions.get()), std::get<0>(versions.get()) });
- 				logGroupResults.emplace_back(logServers[log]->tLogReplicationFactor, std::get<2>(versions.get()));
--				maxEnd = std::max(maxEnd, std::get<1>(versions.get()));
--				minEnd = std::min(minEnd, std::get<1>(versions.get()));
--				minKCVEnd = std::min(minKCVEnd, std::get<0>(versions.get()));
- 			}
- 			changes.push_back(TagPartitionedLogSystem::getDurableVersionChanged(lockResults[log], logFailed[log]));
- 		}
--		if (maxEnd > 0 && (!lastEnd.present() || maxEnd < lastEnd.get())) {
-+		const EarlierEnd earlier = reviseEnd(durable, lastEnd, knownCommittedVersion);
-+		if (earlier.found) {
- 			CODE_PROBE(lastEnd.present(), "Restarting recovery at an earlier point");
- 
- 			state Reference<TagPartitionedLogSystem> logSystem =
- 			    makeReference<TagPartitionedLogSystem>(dbgid, locality, prevState.recoveryCount);
- 
--			logSystem->recoverAt = minEnd;
--			lastEnd = minEnd;
-+			logSystem->recoverAt = earlier.minEnd;
-+			lastEnd = earlier.minEnd;
- 			logSystem->tLogs = logServers;
- 			logSystem->logRouterTags = prevState.logRouterTags;
- 			logSystem->txsTags = prevState.txsTags;
-@@ -2480,19 +2651,16 @@
- 			logSystem->logSystemType = prevState.logSystemType;
- 			logSystem->rejoins = rejoins;
- 			logSystem->lockResults = lockResults;
--			if (knownCommittedVersion > minEnd) {
--				knownCommittedVersion = minEnd;
--			}
- 			logSystem->knownCommittedVersion = knownCommittedVersion;
- 			TraceEvent(SevDebug, "FinalRecoveryVersionInfo")
- 			    .detail("KCV", knownCommittedVersion)
--			    .detail("MinEnd", minEnd);
-+			    .detail("MinEnd", earlier.minEnd);
- 			logSystem->remoteLogsWrittenToCoreState = true;
- 			logSystem->stopped = true;
- 			logSystem->pseudoLocalities = prevState.pseudoLocalities;
- 
- 			if (SERVER_KNOBS->ENABLE_VERSION_VECTOR_TLOG_UNICAST) {
--				logSystem->recoverAt = getRecoverVersionUnicast(logServers, logGroupResults, minEnd, minKCVEnd);
-+				logSystem->recoverAt = getRecoverVersionUnicast(logServers, logGroupResults, earlier.minEnd, earlier.minKCVEnd);
- 				TraceEvent("RecoveryVersionInfo").detail("RecoverAt", logSystem->recoverAt);
- 				// When a new log system is created, inform the surviving tLogs of the RV.
- 				// SOMEDAY: Assert surviving tLogs use the RV from the latest log system.
-@@ -2517,6 +2685,29 @@
- 	}
- }
- 
-+#ifdef CRUSTACEAN
-+static std::vector<Reference<LogSet>>& logsOf(TagPartitionedLogSystem* self, CrustaceanStage const& stage) {
-+	return stage.generation ? self->oldLogData[stage.generation - 1].tLogs : self->tLogs;
-+}
-+
-+static void prepareForRouters(std::vector<Reference<LogSet>>& logs, CrustaceanStage const& stage, int8_t locality) {
-+	bool found = false;
-+	for (auto& set : logs) {
-+		found = found || set->locality == locality;
-+		set->logRouters.clear();
-+	}
-+	if (!found) {
-+		TraceEvent("RecruitingOldLogRoutersAddingLocality")
-+		    .detail("Locality", locality)
-+		    .detail("LastStart", stage.start);
-+		auto added = makeReference<LogSet>();
-+		added->locality = locality;
-+		added->startVersion = stage.start;
-+		added->isLocal = stage.generation > 0;
-+		logs.push_back(added);
-+	}
-+}
-+
- ACTOR Future<Void> TagPartitionedLogSystem::recruitOldLogRouters(TagPartitionedLogSystem* self,
-                                                                  std::vector<WorkerInterface> workers,
-                                                                  LogEpoch recoveryCount,
-@@ -2525,6 +2716,78 @@
-                                                                  std::vector<LocalityData> tLogLocalities,
-                                                                  Reference<IReplicationPolicy> tLogPolicy,
-                                                                  bool forRemote) {
-+	state const CrustaceanRecruiter recruiter = forRemote ? CrustaceanRecruiter::Remote : CrustaceanRecruiter::Primary;
-+	state std::vector<std::vector<Future<TLogInterface>>> recruited;
-+	state std::vector<Future<TLogInterface>> allReplies;
-+
-+	if (!forRemote && self->logRouterTags == 0) {
-+		ASSERT_WE_THINK(false);
-+		self->logSystemConfigChanged.trigger();
-+		return Void();
-+	}
-+
-+	for (auto const& stage : CrustaceanStage::all(*self, startVersion, recruiter)) {
-+		const int routerTags = stage.generation ? self->oldLogData[stage.generation - 1].logRouterTags : self->logRouterTags;
-+		prepareForRouters(logsOf(self, stage), stage, locality);
-+		for (auto const& set : logsOf(self, stage)) {
-+			if (set->locality == locality) {
-+				recruited.emplace_back();
-+				for (int i = 0; i < routerTags; i++) {
-+					InitializeLogRouterRequest req;
-+					req.recoveryCount = recoveryCount;
-+					req.routerTag = Tag(tagLocalityLogRouter, i);
-+					req.startVersion = stage.start;
-+					req.tLogLocalities = tLogLocalities;
-+					req.tLogPolicy = tLogPolicy;
-+					req.locality = locality;
-+					recruited.back().push_back(transformErrors(
-+					    throwErrorOr(workers[allReplies.size() % workers.size()].logRouter.getReplyUnlessFailedFor(
-+					        req, SERVER_KNOBS->TLOG_TIMEOUT, SERVER_KNOBS->MASTER_FAILURE_SLOPE_DURING_RECOVERY)),
-+					    cluster_recovery_failed()));
-+					allReplies.push_back(recruited.back().back());
-+				}
-+			}
-+		}
-+	}
-+
-+	wait(waitForAll(allReplies));
-+
-+	int next = 0;
-+	std::vector<Future<Void>> failed;
-+	for (auto const& stage : CrustaceanStage::all(*self, startVersion, recruiter)) {
-+		for (auto const& set : logsOf(self, stage)) {
-+			if (set->locality == locality) {
-+				for (auto const& router : recruited[next++]) {
-+					set->logRouters.push_back(makeReference<AsyncVar<OptionalInterface<TLogInterface>>>(
-+					    OptionalInterface<TLogInterface>(router.get())));
-+					if (!forRemote) {
-+						failed.push_back(waitFailureClient(router.get().waitFailure,
-+						                                   SERVER_KNOBS->TLOG_TIMEOUT,
-+						                                   -SERVER_KNOBS->TLOG_TIMEOUT /
-+						                                       SERVER_KNOBS->SECONDS_BEFORE_NO_FAILURE_DELAY,
-+						                                   true));
-+					}
-+				}
-+			}
-+		}
-+	}
-+
-+	if (!forRemote) {
-+		self->logSystemConfigChanged.trigger();
-+		wait(failed.size() ? tagError<Void>(quorum(failed, 1), tlog_failed()) : Future<Void>(Never()));
-+		throw internal_error();
-+	}
-+	return Void();
-+}
-+#else
-+ACTOR Future<Void> TagPartitionedLogSystem::recruitOldLogRouters(TagPartitionedLogSystem* self,
-+                                                                 std::vector<WorkerInterface> workers,
-+                                                                 LogEpoch recoveryCount,
-+                                                                 int8_t locality,
-+                                                                 Version startVersion,
-+                                                                 std::vector<LocalityData> tLogLocalities,
-+                                                                 Reference<IReplicationPolicy> tLogPolicy,
-+                                                                 bool forRemote) {
- 	state std::vector<std::vector<Future<TLogInterface>>> logRouterInitializationReplies;
- 	state std::vector<Future<TLogInterface>> allReplies;
- 	int nextRouter = 0;
-@@ -2690,6 +2953,7 @@
- 	}
+                                                                      std::vector<Reference<AsyncVar<bool>>> failed) {
+ 	// Wait for anything relevant to change
+@@ -2046,7 +2141,9 @@
+ 	wait(waitForAny(changes));
  	return Void();
  }
 +#endif
  
- Version TagPartitionedLogSystem::getMaxLocalStartVersion(const std::vector<Reference<LogSet>>& tLogs) {
- 	Version maxStart = 0;
-@@ -2711,6 +2975,172 @@
- 	return localTags;
++#ifndef CRUSTACEAN
+ void getTLogLocIds(std::vector<Reference<LogSet>>& tLogs,
+                    std::vector<std::tuple<int, std::vector<TLogLockResult>>>& logGroupResults,
+                    std::vector<std::vector<uint16_t>>& tLogLocIds,
+@@ -3431,3 +3528,4 @@
+ 		recoveredVersion->set(currentRecoveredVersion);
+ 	}
  }
- 
-+#ifdef CRUSTACEAN
-+static std::vector<Tag> bequeathToRemote(TagPartitionedLogSystem* self,
-+                                         Reference<TagPartitionedLogSystem> oldLogSystem,
-+                                         Reference<LogSet> logSet,
-+                                         int8_t remoteLocality,
-+                                         std::vector<Tag> const& allTags,
-+                                         std::vector<InitializeTLogRequest>& remoteTLogReqs) {
-+	const CrustaceanSuccession succession(*oldLogSystem, *self, allTags, remoteLocality);
-+	succession.bequeath(CrustaceanHeir::Remote, *logSet, remoteTLogReqs);
-+	return succession.stored(CrustaceanHeir::Remote);
-+}
-+
-+static std::vector<Tag> bequeathToPrimary(Reference<TagPartitionedLogSystem> logSystem,
-+                                          Reference<TagPartitionedLogSystem> oldLogSystem,
-+                                          int8_t primaryLocality,
-+                                          std::vector<Tag> const& allTags,
-+                                          bool needsOldTxs,
-+                                          int maxTxsTags,
-+                                          std::vector<InitializeTLogRequest>& reqs) {
-+	const CrustaceanSuccession succession(*oldLogSystem, *logSystem, allTags, primaryLocality);
-+	succession.bequeath(CrustaceanHeir::Primary, *logSystem->tLogs[0], reqs);
-+	return succession.stored(CrustaceanHeir::Primary);
-+}
-+
-+static std::vector<Tag> bequeathToSatellite(Reference<TagPartitionedLogSystem> logSystem,
-+                                            Reference<TagPartitionedLogSystem> oldLogSystem,
-+                                            bool needsOldTxs,
-+                                            int maxTxsTags,
-+                                            std::vector<InitializeTLogRequest>& sreqs) {
-+	const CrustaceanSuccession succession(*oldLogSystem, *logSystem, {}, tagLocalitySatellite);
-+	succession.bequeath(CrustaceanHeir::Satellite, *logSystem->tLogs[1], sreqs);
-+	return succession.stored(CrustaceanHeir::Satellite);
-+}
-+#else
-+static std::vector<Tag> bequeathToRemote(TagPartitionedLogSystem* self,
-+                                         Reference<TagPartitionedLogSystem> oldLogSystem,
-+                                         Reference<LogSet> logSet,
-+                                         int8_t remoteLocality,
-+                                         std::vector<Tag> const& allTags,
-+                                         std::vector<InitializeTLogRequest>& remoteTLogReqs) {
-+	std::vector<Tag> localTags = TagPartitionedLogSystem::getLocalTags(remoteLocality, allTags);
-+	bool nonShardedTxs = self->getTLogVersion() < TLogVersion::V4;
-+	if (oldLogSystem->logRouterTags == 0) {
-+		std::vector<int> locations;
-+		for (Tag tag : localTags) {
-+			locations.clear();
-+			logSet->getPushLocations(VectorRef<Tag>(&tag, 1), locations, 0);
-+			for (int loc : locations)
-+				remoteTLogReqs[loc].recoverTags.push_back(tag);
-+		}
-+
-+		if (oldLogSystem->tLogs.size()) {
-+			int maxTxsTags = oldLogSystem->txsTags;
-+			bool needsOldTxs = oldLogSystem->tLogs[0]->tLogVersion < TLogVersion::V4;
-+			for (auto& it : oldLogSystem->oldLogData) {
-+				maxTxsTags = std::max<int>(maxTxsTags, it.txsTags);
-+				needsOldTxs = needsOldTxs || it.tLogs[0]->tLogVersion < TLogVersion::V4;
-+			}
-+			for (int i = needsOldTxs ? -1 : 0; i < maxTxsTags; i++) {
-+				Tag tag = i == -1 ? txsTag : Tag(tagLocalityTxs, i);
-+				Tag pushTag = (i == -1 || nonShardedTxs) ? txsTag : Tag(tagLocalityTxs, i % self->txsTags);
-+				locations.clear();
-+				logSet->getPushLocations(VectorRef<Tag>(&pushTag, 1), locations, 0);
-+				for (int loc : locations)
-+					remoteTLogReqs[loc].recoverTags.push_back(tag);
-+			}
-+		}
-+	}
-+
-+	if (oldLogSystem->tLogs.size()) {
-+		if (nonShardedTxs) {
-+			localTags.push_back(txsTag);
-+		} else {
-+			for (int i = 0; i < self->txsTags; i++) {
-+				localTags.push_back(Tag(tagLocalityTxs, i));
-+			}
-+		}
-+	}
-+	return localTags;
-+}
-+
-+static std::vector<Tag> bequeathToPrimary(Reference<TagPartitionedLogSystem> logSystem,
-+                                          Reference<TagPartitionedLogSystem> oldLogSystem,
-+                                          int8_t primaryLocality,
-+                                          std::vector<Tag> const& allTags,
-+                                          bool needsOldTxs,
-+                                          int maxTxsTags,
-+                                          std::vector<InitializeTLogRequest>& reqs) {
-+	std::vector<Tag> localTags = TagPartitionedLogSystem::getLocalTags(primaryLocality, allTags);
-+	std::vector<int> locations;
-+	for (Tag tag : localTags) {
-+		locations.clear();
-+		logSystem->tLogs[0]->getPushLocations(VectorRef<Tag>(&tag, 1), locations, 0);
-+		for (int loc : locations)
-+			reqs[loc].recoverTags.push_back(tag);
-+	}
-+	for (int i = 0; i < oldLogSystem->logRouterTags; i++) {
-+		Tag tag = Tag(tagLocalityLogRouter, i);
-+		reqs[logSystem->tLogs[0]->bestLocationFor(tag)].recoverTags.push_back(tag);
-+	}
-+	bool nonShardedTxs = logSystem->getTLogVersion() < TLogVersion::V4;
-+	if (oldLogSystem->tLogs.size()) {
-+		for (int i = needsOldTxs ? -1 : 0; i < maxTxsTags; i++) {
-+			Tag tag = i == -1 ? txsTag : Tag(tagLocalityTxs, i);
-+			Tag pushTag = (i == -1 || nonShardedTxs) ? txsTag : Tag(tagLocalityTxs, i % logSystem->txsTags);
-+			locations.clear();
-+			logSystem->tLogs[0]->getPushLocations(VectorRef<Tag>(&pushTag, 1), locations, 0);
-+			for (int loc : locations)
-+				reqs[loc].recoverTags.push_back(tag);
-+		}
-+		if (nonShardedTxs) {
-+			localTags.push_back(txsTag);
-+		} else {
-+			for (int i = 0; i < logSystem->txsTags; i++) {
-+				localTags.push_back(Tag(tagLocalityTxs, i));
-+			}
-+		}
-+	}
-+	return localTags;
-+}
-+
-+static std::vector<Tag> bequeathToSatellite(Reference<TagPartitionedLogSystem> logSystem,
-+                                            Reference<TagPartitionedLogSystem> oldLogSystem,
-+                                            bool needsOldTxs,
-+                                            int maxTxsTags,
-+                                            std::vector<InitializeTLogRequest>& sreqs) {
-+	const bool nonShardedTxs = logSystem->getTLogVersion() < TLogVersion::V4;
-+	std::vector<int> locations;
-+	std::vector<Tag> satelliteTags;
-+
-+	if (logSystem->logRouterTags) {
-+		for (int i = 0; i < oldLogSystem->logRouterTags; i++) {
-+			Tag tag = Tag(tagLocalityLogRouter, i);
-+			// Satellite logs will index a mutation with tagLocalityLogRouter with an id greater than
-+			// the number of log routers as having an id mod the number of log routers.  We thus need
-+			// to make sure that if we're going from more log routers in the previous generation to
-+			// less log routers in the newer one, that we map the log router tags onto satellites that
-+			// are the preferred location for id%logRouterTags.
-+			Tag pushLocation = Tag(tagLocalityLogRouter, i % logSystem->logRouterTags);
-+			locations.clear();
-+			logSystem->tLogs[1]->getPushLocations(VectorRef<Tag>(&pushLocation, 1), locations, 0);
-+			for (int loc : locations)
-+				sreqs[loc].recoverTags.push_back(tag);
-+		}
-+	}
-+	if (oldLogSystem->tLogs.size()) {
-+		for (int i = needsOldTxs ? -1 : 0; i < maxTxsTags; i++) {
-+			Tag tag = i == -1 ? txsTag : Tag(tagLocalityTxs, i);
-+			Tag pushTag = (i == -1 || nonShardedTxs) ? txsTag : Tag(tagLocalityTxs, i % logSystem->txsTags);
-+			locations.clear();
-+			logSystem->tLogs[1]->getPushLocations(VectorRef<Tag>(&pushTag, 1), locations, 0);
-+			for (int loc : locations)
-+				sreqs[loc].recoverTags.push_back(tag);
-+		}
-+		if (nonShardedTxs) {
-+			satelliteTags.push_back(txsTag);
-+		} else {
-+			for (int i = 0; i < logSystem->txsTags; i++) {
-+				satelliteTags.push_back(Tag(tagLocalityTxs, i));
-+			}
-+		}
-+	}
-+	return satelliteTags;
-+}
 +#endif
-+
- ACTOR Future<Void> TagPartitionedLogSystem::newRemoteEpoch(TagPartitionedLogSystem* self,
-                                                            Reference<TagPartitionedLogSystem> oldLogSystem,
-                                                            Future<RecruitRemoteFromConfigurationReply> fRemoteWorkers,
-@@ -2794,7 +3224,6 @@
- 		    cluster_recovery_failed()));
- 	}
- 
--	std::vector<Tag> localTags = TagPartitionedLogSystem::getLocalTags(remoteLocality, allTags);
- 	LogSystemConfig oldLogSystemConfig = oldLogSystem->getLogSystemConfig();
- 
- 	logSet->tLogLocalities.resize(remoteWorkers.remoteTLogs.size());
-@@ -2807,43 +3236,8 @@
- 	std::vector<InitializeTLogRequest> remoteTLogReqs(remoteWorkers.remoteTLogs.size());
- 	state std::vector<Reference<AsyncVar<OptionalInterface<TLogInterface>>>> allRemoteTLogServers;
- 
--	bool nonShardedTxs = self->getTLogVersion() < TLogVersion::V4;
--	if (oldLogSystem->logRouterTags == 0) {
--		std::vector<int> locations;
--		for (Tag tag : localTags) {
--			locations.clear();
--			logSet->getPushLocations(VectorRef<Tag>(&tag, 1), locations, 0);
--			for (int loc : locations)
--				remoteTLogReqs[loc].recoverTags.push_back(tag);
--		}
--
--		if (oldLogSystem->tLogs.size()) {
--			int maxTxsTags = oldLogSystem->txsTags;
--			bool needsOldTxs = oldLogSystem->tLogs[0]->tLogVersion < TLogVersion::V4;
--			for (auto& it : oldLogSystem->oldLogData) {
--				maxTxsTags = std::max<int>(maxTxsTags, it.txsTags);
--				needsOldTxs = needsOldTxs || it.tLogs[0]->tLogVersion < TLogVersion::V4;
--			}
--			for (int i = needsOldTxs ? -1 : 0; i < maxTxsTags; i++) {
--				Tag tag = i == -1 ? txsTag : Tag(tagLocalityTxs, i);
--				Tag pushTag = (i == -1 || nonShardedTxs) ? txsTag : Tag(tagLocalityTxs, i % self->txsTags);
--				locations.clear();
--				logSet->getPushLocations(VectorRef<Tag>(&pushTag, 1), locations, 0);
--				for (int loc : locations)
--					remoteTLogReqs[loc].recoverTags.push_back(tag);
--			}
--		}
--	}
--
--	if (oldLogSystem->tLogs.size()) {
--		if (nonShardedTxs) {
--			localTags.push_back(txsTag);
--		} else {
--			for (int i = 0; i < self->txsTags; i++) {
--				localTags.push_back(Tag(tagLocalityTxs, i));
--			}
--		}
--	}
-+	std::vector<Tag> localTags =
-+	    bequeathToRemote(self, oldLogSystem, logSet, remoteLocality, allTags, remoteTLogReqs);
- 
- 	for (int i = 0; i < remoteWorkers.remoteTLogs.size(); i++) {
- 		InitializeTLogRequest& req = remoteTLogReqs[i];
-@@ -3083,7 +3477,6 @@
- 		oldLogSystem->logSystemConfigChanged.trigger();
- 	}
- 
--	std::vector<Tag> localTags = TagPartitionedLogSystem::getLocalTags(primaryLocality, allTags);
- 	state LogSystemConfig oldLogSystemConfig = oldLogSystem->getLogSystemConfig();
- 
- 	state std::vector<Future<TLogInterface>> initializationReplies;
-@@ -3094,35 +3487,8 @@
- 	    recr.tLogs.size()); // Dummy interfaces, so that logSystem->getPushLocations() below uses the correct size
- 	logSystem->tLogs[0]->updateLocalitySet(localities);
- 
--	std::vector<int> locations;
--	for (Tag tag : localTags) {
--		locations.clear();
--		logSystem->tLogs[0]->getPushLocations(VectorRef<Tag>(&tag, 1), locations, 0);
--		for (int loc : locations)
--			reqs[loc].recoverTags.push_back(tag);
--	}
--	for (int i = 0; i < oldLogSystem->logRouterTags; i++) {
--		Tag tag = Tag(tagLocalityLogRouter, i);
--		reqs[logSystem->tLogs[0]->bestLocationFor(tag)].recoverTags.push_back(tag);
--	}
--	bool nonShardedTxs = logSystem->getTLogVersion() < TLogVersion::V4;
--	if (oldLogSystem->tLogs.size()) {
--		for (int i = needsOldTxs ? -1 : 0; i < maxTxsTags; i++) {
--			Tag tag = i == -1 ? txsTag : Tag(tagLocalityTxs, i);
--			Tag pushTag = (i == -1 || nonShardedTxs) ? txsTag : Tag(tagLocalityTxs, i % logSystem->txsTags);
--			locations.clear();
--			logSystem->tLogs[0]->getPushLocations(VectorRef<Tag>(&pushTag, 1), locations, 0);
--			for (int loc : locations)
--				reqs[loc].recoverTags.push_back(tag);
--		}
--		if (nonShardedTxs) {
--			localTags.push_back(txsTag);
--		} else {
--			for (int i = 0; i < logSystem->txsTags; i++) {
--				localTags.push_back(Tag(tagLocalityTxs, i));
--			}
--		}
--	}
-+	std::vector<Tag> localTags = bequeathToPrimary(
-+	    logSystem, oldLogSystem, primaryLocality, allTags, needsOldTxs, maxTxsTags, reqs);
- 
- 	// Should be sorted by decending orders of versions.
- 	state std::vector<Version> oldGenerationRecoverAtVersions;
-@@ -3173,40 +3539,8 @@
- 	if (region.satelliteTLogReplicationFactor > 0 && configuration.usableRegions > 1) {
- 		state std::vector<Future<TLogInterface>> satelliteInitializationReplies;
- 		std::vector<InitializeTLogRequest> sreqs(recr.satelliteTLogs.size());
--		std::vector<Tag> satelliteTags;
--
--		if (logSystem->logRouterTags) {
--			for (int i = 0; i < oldLogSystem->logRouterTags; i++) {
--				Tag tag = Tag(tagLocalityLogRouter, i);
--				// Satellite logs will index a mutation with tagLocalityLogRouter with an id greater than
--				// the number of log routers as having an id mod the number of log routers.  We thus need
--				// to make sure that if we're going from more log routers in the previous generation to
--				// less log routers in the newer one, that we map the log router tags onto satellites that
--				// are the preferred location for id%logRouterTags.
--				Tag pushLocation = Tag(tagLocalityLogRouter, i % logSystem->logRouterTags);
--				locations.clear();
--				logSystem->tLogs[1]->getPushLocations(VectorRef<Tag>(&pushLocation, 1), locations, 0);
--				for (int loc : locations)
--					sreqs[loc].recoverTags.push_back(tag);
--			}
--		}
--		if (oldLogSystem->tLogs.size()) {
--			for (int i = needsOldTxs ? -1 : 0; i < maxTxsTags; i++) {
--				Tag tag = i == -1 ? txsTag : Tag(tagLocalityTxs, i);
--				Tag pushTag = (i == -1 || nonShardedTxs) ? txsTag : Tag(tagLocalityTxs, i % logSystem->txsTags);
--				locations.clear();
--				logSystem->tLogs[1]->getPushLocations(VectorRef<Tag>(&pushTag, 1), locations, 0);
--				for (int loc : locations)
--					sreqs[loc].recoverTags.push_back(tag);
--			}
--			if (nonShardedTxs) {
--				satelliteTags.push_back(txsTag);
--			} else {
--				for (int i = 0; i < logSystem->txsTags; i++) {
--					satelliteTags.push_back(Tag(tagLocalityTxs, i));
--				}
--			}
--		}
-+		std::vector<Tag> satelliteTags =
-+		    bequeathToSatellite(logSystem, oldLogSystem, needsOldTxs, maxTxsTags, sreqs);
- 
- 		for (int i = 0; i < recr.satelliteTLogs.size(); i++) {
- 			InitializeTLogRequest& req = sreqs[i];
 --- x/fdbserver/include/fdbserver/TagPartitionedLogSystem.actor.h
 +++ x/fdbserver/include/fdbserver/TagPartitionedLogSystem.actor.h
 @@ -37,6 +37,9 @@

@@ -401,7 +401,7 @@ fn assessed(asked: *mut RawOperation) -> Operation<Safety> {
         .boxed_local()
 }
 
-fn unless_null(asked: *mut RawOperation) -> Option<*mut RawOperation> {
+pub fn unless_null(asked: *mut RawOperation) -> Option<*mut RawOperation> {
     Some(asked).filter(|asked| !asked.is_null())
 }
 
@@ -951,7 +951,7 @@ impl BatchDesk for FlowProxy {
     }
 }
 
-const STATE_END: Bytes = Bytes::from_static(b"\xff\xff");
+pub const STATE_END: Bytes = Bytes::from_static(b"\xff\xff");
 
 impl StatePart for FlowQuestion {
     fn sequence(&self) -> i64 {

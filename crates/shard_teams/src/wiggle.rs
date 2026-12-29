@@ -655,7 +655,7 @@ pub async fn follow_speed(gardener: impl Gardener) -> Result<(), Fault> {
     database.discard_unbound(Dialect::ReadsItsWrites);
     gardener.open();
     let speed = Cell::new(0);
-    let mut transaction = database.begin(Dialect::ReadsItsWrites);
+    let mut transaction = database.begin_untraced(Dialect::ReadsItsWrites);
     loop {
         persevere(
             &transaction,
@@ -663,6 +663,6 @@ pub async fn follow_speed(gardener: impl Gardener) -> Result<(), Fault> {
             async |transaction| obey(&gardener, transaction, &speed).await,
         )
         .await?;
-        transaction = database.begin(Dialect::ReadsItsWrites);
+        transaction = database.begin_untraced(Dialect::ReadsItsWrites);
     }
 }

@@ -7,8 +7,8 @@ use crate::{
     file::{agency::Agency, depot::Shop, restoring::moving::Moving},
     replica::{
         agency::{
-            Abort, Course, Destination, Generation, Locking, Partners, Patience, ReplicaSubmission,
-            Scrutiny, Switchover, abort_replica, submit_replica, switch_over, unlock_replica,
+            Abort, Course, Destination, Locking, Partners, Patience, ReplicaSubmission, Scrutiny,
+            Switchover, abort_replica, submit_replica, switch_over, unlock_replica,
         },
         mirror::Mirror,
         start::Preparation,
@@ -110,7 +110,6 @@ impl<M: Mirror, C: Console> ReplicaDesk<'_, M, C> {
         let abort = Abort {
             tag: self.tag(),
             patience,
-            generation: Generation::Current,
             partners,
             destination: Destination::Optional,
         };

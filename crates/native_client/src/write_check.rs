@@ -1,5 +1,12 @@
 use std::collections::BTreeMap;
 
+use crustacean_runtime::{
+    fault::Fault,
+    host::{Host, Operation},
+    priority::Priority,
+    witness::witnessed,
+};
+
 use crate::commit::Operands;
 
 const SET: u8 = 0;
@@ -92,6 +99,51 @@ pub fn expected<'a>(mutations: impl IntoIterator<Item = Operands<'a>>) -> Vec<Ex
             })
         })
         .collect()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(i32)]
+pub enum Judgment {
+    Wrong,
+    Right,
+}
+
+pub trait WriteCheck: Host {
+    fn committed(&self) -> Operation<()>;
+    fn tell(&self, outcome: Result<(), Fault>);
+    fn expect(&self) -> Result<usize, Fault>;
+    fn read(&self, position: usize) -> Operation<()>;
+    fn judge(&self, position: usize) -> Judgment;
+    fn praise(&self);
+    fn lament(&self, fault: Fault);
+}
+
+async fn compare_all(check: &impl WriteCheck) -> Result<(), Fault> {
+    let mut positions = 0..check.expect()?;
+    let mut judgment = Judgment::Right;
+    while judgment == Judgment::Right
+        && let Some(position) = positions.next()
+    {
+        check.read(position).await?;
+        judgment = check.judge(position);
+    }
+    if judgment == Judgment::Right {
+        check.praise();
+    }
+    Ok(())
+}
+
+pub async fn check_writes(check: impl WriteCheck) -> Result<(), Fault> {
+    let outcome = check.committed().await;
+    check.tell(outcome);
+    match outcome {
+        Err(_) => Ok(()),
+        Ok(()) => {
+            let rest = check.uniform();
+            check.pause(rest, Priority::DEFAULT_DELAY).await?;
+            witnessed(|fault| check.lament(fault), compare_all(&check)).await
+        }
+    }
 }
 
 #[cfg(test)]

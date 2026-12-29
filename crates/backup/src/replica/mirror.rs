@@ -1,5 +1,7 @@
-use bytes::Bytes;
+use std::{cell::Cell, thread::LocalKey};
+
 use crustacean_core::key::KeyRange;
+use crustacean_encryption::json::Json;
 use crustacean_runtime::{
     fault::Fault,
     host::{Host, Operation},
@@ -18,6 +20,7 @@ pub struct ReplicaKnobs {
     pub range_seconds: f64,
     pub copy_seconds: f64,
     pub spin_seconds: f64,
+    pub error_seconds: f64,
     pub lock_bytes: i64,
     pub shard_tasks: i64,
     pub batch_bytes: i64,
@@ -53,13 +56,8 @@ pub trait Mirror: Keeper {
     fn meet_agent(&self) -> Self::Agent;
     fn name(&self, fault: Fault) -> String;
     fn widen(&self, transaction: &TransactionOf<Self>);
-    fn note_error(
-        &self,
-        transaction: &TransactionOf<Self>,
-        key: &Bytes,
-        message: &str,
-    ) -> Result<(), Fault>;
-    fn compare_sites(&self, copy: &Self::Database, tag: &Bytes) -> Operation<()>;
+    fn last_error(&self) -> &'static LocalKey<Cell<f64>>;
+    fn status(&self, database: &Self::Database) -> Operation<Json>;
 }
 
 pub fn read_source_version<M: Mirror>(

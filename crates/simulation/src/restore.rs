@@ -1,22 +1,33 @@
-use std::{ffi::c_void, mem::ManuallyDrop};
+use std::{
+    ffi::c_void,
+    mem::ManuallyDrop,
+    pin::Pin,
+    task::{Context, Poll},
+};
 
 use crustacean_backup::{
+    actor::Actor,
     restore::{
         asset::{Asset, Rebasing},
+        batch_requests::{Circular, RequestKnobs, Requests},
         role::{Counters, Novelty, Reply, Surroundings, Title, Usage},
     },
     uid::Uid,
 };
 use crustacean_core::version::Version;
-use crustacean_runtime::fault::Fault;
+use crustacean_runtime::{fault::Fault, host::Operation};
+use futures::FutureExt;
 
 use crate::{
     database::FlowDatabase,
+    file_backup::lossy,
+    flow::{FlowFuture, RawOperation},
     host::FlowHost,
     memory::{Items, Span},
 };
 
 type RawCounters = c_void;
+pub type RawBatch = c_void;
 
 unsafe extern "C-unwind" {
     fn crustacean_restore_counters_new(title: Title, id: Uid, batch: i32) -> *mut RawCounters;
@@ -25,6 +36,103 @@ unsafe extern "C-unwind" {
     fn crustacean_process_usage(usage: *mut Usage) -> i32;
     fn crustacean_process_memory() -> i64;
     fn crustacean_unique_id() -> Uid;
+    fn crustacean_restore_request_knobs() -> RequestKnobs;
+    fn crustacean_errands_count(batch: *const RawBatch) -> usize;
+    fn crustacean_errands_recipient(batch: *const RawBatch, index: usize) -> Uid;
+    fn crustacean_errands_describe(batch: *const RawBatch, index: usize) -> *mut c_void;
+    fn crustacean_errands_send(batch: *mut RawBatch, index: usize) -> *mut RawOperation;
+    fn crustacean_errands_renew(batch: *mut RawBatch);
+    fn crustacean_errands_drop(batch: *mut RawBatch);
+}
+
+pub struct FlowBatch<T> {
+    batch: *mut RawBatch,
+    decode: fn(u64) -> T,
+}
+
+impl<T> Drop for FlowBatch<T> {
+    fn drop(&mut self) {
+        unsafe { crustacean_errands_drop(self.batch) };
+    }
+}
+
+impl<T> FlowBatch<T> {
+    pub fn received(batch: *mut RawBatch, decode: fn(u64) -> T) -> Self {
+        Self { batch, decode }
+    }
+}
+
+impl<T: Clone + 'static> FlowBatch<T> {
+    fn circular(self, host: &FlowHost) -> Circular<'_, FlowHost, Self> {
+        Circular {
+            host,
+            knobs: unsafe { crustacean_restore_request_knobs() },
+            requests: self,
+        }
+    }
+
+    pub fn answers(self, host: &FlowHost) -> Operation<Vec<T>> {
+        let host = host.clone();
+        Actor::launch(async move { self.circular(&host).answers().await }).boxed_local()
+    }
+
+    pub fn deliver(self, host: &FlowHost) -> Operation<()> {
+        let host = host.clone();
+        Actor::launch(async move { self.circular(&host).deliver().await }).boxed_local()
+    }
+}
+
+struct Answering<T> {
+    reply: FlowFuture,
+    decode: fn(u64) -> T,
+}
+
+impl<T> Future for Answering<T> {
+    type Output = Result<T, Fault>;
+
+    fn poll(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Self::Output> {
+        let answered = Pin::new(&mut self.reply).poll(context);
+        answered.map_ok(self.decode)
+    }
+}
+
+impl<T: Clone + 'static> Requests for FlowBatch<T> {
+    type Answer = T;
+
+    fn count(&self) -> usize {
+        unsafe { crustacean_errands_count(self.batch) }
+    }
+
+    fn recipient(&self, index: usize) -> Uid {
+        unsafe { crustacean_errands_recipient(self.batch, index) }
+    }
+
+    fn describe(&self, index: usize) -> String {
+        lossy(unsafe { crustacean_errands_describe(self.batch, index) })
+    }
+
+    fn send(&self, index: usize) -> Operation<T> {
+        Answering {
+            reply: unsafe { FlowFuture::new(crustacean_errands_send(self.batch, index)) },
+            decode: self.decode,
+        }
+        .boxed_local()
+    }
+
+    fn renew(&self) {
+        unsafe { crustacean_errands_renew(self.batch) };
+    }
+
+    fn unique_id(&self) -> Uid {
+        unsafe { crustacean_unique_id() }
+    }
+}
+
+pub fn novelty(repeated: u64) -> Novelty {
+    match repeated {
+        0 => Novelty::New,
+        _ => Novelty::Repeated,
+    }
 }
 
 #[repr(C)]
@@ -41,6 +149,10 @@ impl Drop for RawReply {
 }
 
 impl RawReply {
+    pub fn without_details(self) -> Reply<()> {
+        Box::new(move |()| self.answer(0.0))
+    }
+
     fn answer(self, value: f64) {
         let reply = ManuallyDrop::new(self);
         unsafe { (reply.answer)(reply.context, value) };

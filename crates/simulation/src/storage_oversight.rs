@@ -5,7 +5,7 @@ use crustacean_exported::exported;
 use crustacean_runtime::host::Operation;
 use crustacean_storage_server::{
     oversight::{
-        FetchRecords, FetchTuning, Fetches, Holding, Holdings, Mapping, ShardedEngine,
+        FetchRecords, FetchTuning, Holding, Holdings, Mapping, Running, ShardedEngine,
         compare_with_engine, report_fetches,
     },
     shard_inquiry::{ShardInquiry, Standing, inquire},
@@ -35,10 +35,18 @@ pub struct RawEngine {
 }
 
 #[repr(C)]
-struct RawFetches {
-    running: i32,
-    longest: f64,
+struct RawFetch {
+    since: f64,
     range: Span,
+}
+
+impl From<RawFetch> for Running {
+    fn from(raw: RawFetch) -> Self {
+        Self {
+            since: raw.since,
+            range: unsafe { raw.range.to_range() },
+        }
+    }
 }
 
 #[repr(C)]
@@ -66,8 +74,8 @@ unsafe extern "C-unwind" {
     fn crustacean_shard_inquiry_expire(source: *mut RawInquiry);
     fn crustacean_fetch_records_drop(source: *mut RawRecords);
     fn crustacean_fetch_records_tuning(source: *mut RawRecords) -> FetchTuning;
-    fn crustacean_fetch_records_running(source: *mut RawRecords) -> i32;
-    fn crustacean_fetch_records_fetches(source: *mut RawRecords) -> RawFetches;
+    fn crustacean_fetch_records_running(source: *mut RawRecords, found: Collector<RawFetch>);
+    fn crustacean_fetch_records_lose_track(source: *mut RawRecords);
     fn crustacean_sharded_engine_interval(source: *mut RawEngine) -> f64;
     fn crustacean_sharded_engine_is_changing(source: *mut RawEngine) -> i32;
     fn crustacean_sharded_engine_assigned(source: *mut RawEngine, found: Collector<RawHolding>);
@@ -143,15 +151,11 @@ impl FetchRecords for FlowRecords {
     fn tuning(&self) -> FetchTuning {
         unsafe { crustacean_fetch_records_tuning(self.raw()) }
     }
-    fn fetches(&self) -> Option<Fetches> {
-        (unsafe { crustacean_fetch_records_running(self.raw()) } > 0).then(|| {
-            let found = unsafe { crustacean_fetch_records_fetches(self.raw()) };
-            Fetches {
-                running: found.running,
-                longest: found.longest,
-                range: unsafe { found.range.to_range() },
-            }
-        })
+    fn running(&self) -> Vec<Running> {
+        collected(|found| unsafe { crustacean_fetch_records_running(self.raw(), found) })
+    }
+    fn lose_track(&self) {
+        unsafe { crustacean_fetch_records_lose_track(self.raw()) };
     }
 }
 

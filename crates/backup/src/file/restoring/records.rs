@@ -16,8 +16,7 @@ use crate::{
     database::{Isolation, Privilege, Rows, Selection, Transaction},
     file::{
         depot::{ACCESS, Depot, Shop},
-        legacy::abort_claim,
-        records::{JOB, RESTORE_AGENT, Records, claim_of},
+        records::{JOB, RESTORE_AGENT, Records, abort_claim, claim_of},
         schema::{Collection, Extent, Property, Stored, Tally},
     },
     keys::INVALID,

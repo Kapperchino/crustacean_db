@@ -130,7 +130,7 @@ async fn change<S: Session>(session: &S, proposal: Proposal<ConnectionOf<S>>) ->
         let name = name.clone().unwrap_or_default();
         event
             .detail(c"NewConnectionString", &connection.text())
-            .detail(c"Description", String::from_utf8_lossy(&name).into_owned())
+            .detail(c"Description", &name[..])
             .detail(
                 c"ConfigDBDisabled",
                 i64::from(session.draft(&setting(CONFIGURATION)).is_some()),

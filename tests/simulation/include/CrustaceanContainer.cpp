@@ -4,6 +4,7 @@
 #include "fdbclient/BackupAgent.actor.h"
 #include "fdbclient/ClientKnobs.h"
 #include "fdbclient/DatabaseContext.h"
+#include "flow/StreamCipher.h"
 #include <algorithm>
 #include <numeric>
 
@@ -231,11 +232,7 @@ CrustaceanOperation* crustacean_shelf_list(BackupContainerFileSystem* container,
 	 }));
 }
 CrustaceanOperation* crustacean_shelf_open(BackupContainerFileSystem* container, CrustaceanKey path) {
-	return toOperation(guarded([&] { 
-		return map(container->readFile(textOf(path)), [](const Reference<IAsyncFile>& file) {
-			return reinterpret_cast<int64_t>(new CrustaceanReading{ file });
-		});
-	}));
+	return toOperation(guarded([&] { return container->readFile(textOf(path)); }));
 }
 CrustaceanOperation* crustacean_shelf_create(BackupContainerFileSystem* container, CrustaceanKey path) {
 	return toOperation(guarded([&] {
@@ -259,31 +256,6 @@ void crustacean_shelf_order(CrustaceanReignItems<CrustaceanContainerRank> ranks,
 		return std::lexicographical_compare(std::begin(a), std::end(a), std::begin(b), std::end(b));
 	});
 }
-CrustaceanOperation* crustacean_reading_size(CrustaceanReading* reading) {
-	return toOperation(guarded([&] { return reading->file->size(); }));
-}
-Standalone<StringRef>* crustacean_reading_name(CrustaceanReading* reading) {
-	return new Standalone<StringRef>(StringRef(reading->file->getFilename()));
-}
-CrustaceanOperation* crustacean_reading_read(CrustaceanReading* reading, int64_t offset, int64_t bytes) {
-	return toOperation(guarded([&] {
-		Standalone<StringRef> contents = makeString(bytes);
-		return map(holdWhile(contents, uncancellable(holdWhile(contents, reading->file->read(mutateString(contents), bytes, offset)))),
-		           [=](int read) { return Standalone<StringRef>(contents.substr(0, read), contents.arena()); });
-	}));
-}
-CrustaceanOperation* crustacean_reading_rows(CrustaceanReading* reading,
-                                             int64_t offset,
-                                             int64_t bytes,
-                                             DatabaseContext* database) {
-	return toOperation(guarded([&] {
-		Database cx(Reference<DatabaseContext>::addRef(database));
-		return map(fileBackup::decodeRangeFileBlock(reading->file, offset, bytes, cx),
-		           [](const Standalone<VectorRef<KeyValueRef>>& rows) {
-			           return RangeResult(RangeResultRef(rows, false), rows.arena());
-		           });
-	}));
-}
 void crustacean_container_drop(BackupContainerReference* container) {
 	delete container;
 }
@@ -302,8 +274,14 @@ CrustaceanOperation* crustacean_backup_file_append(const BackupFileReference* fi
 CrustaceanOperation* crustacean_backup_file_finish(const BackupFileReference* file) {
 	return toOperation(guarded([&] { return (*file)->finish(); }));
 }
-void crustacean_reading_drop(CrustaceanReading* reading) {
-	delete reading;
+CrustaceanOperation* crustacean_key_file_open(CrustaceanKey path) {
+	return toOperation(guarded([&] { return IAsyncFileSystem::filesystem()->open(textOf(path), 0x0, 0400); }));
+}
+size_t crustacean_key_file_bytes() {
+	return StreamCipherKey::getGlobalCipherKey()->size();
+}
+void crustacean_key_file_keep(CrustaceanKey key) {
+	std::copy_n(key.first, key.count, StreamCipherKey::getGlobalCipherKey()->data());
 }
 void crustacean_expiry_enter(IBackupContainer::ExpireProgress* progress,
                              CrustaceanKey step,

@@ -22,7 +22,8 @@ struct CrustaceanPalace {
 	void (*noteLoss)(void* context);
 	void (*noteFailure)(void* context, int32_t code);
 	void (*abandon)(void* context);
-	CrustaceanOperation* (*cleanUp)(void* context);
+	CrustaceanOperation* (*settleActors)(void* context);
+	void (*clearActors)(void* context);
 	CrustaceanOperation* (*rest)(void* context);
 	void (*dismissRequests)(void* context);
 	void (*release)(void* context);

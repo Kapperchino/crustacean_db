@@ -6,6 +6,8 @@ use std::{
     str::FromStr,
 };
 
+use crate::chained::Scatter;
+
 pub const PRIVATE: u16 = 1;
 pub const ENCRYPTED: u16 = 2;
 const ENCRYPTED_ENDING: &str = ":tls";
@@ -40,7 +42,18 @@ pub struct Address {
     pub origin: Origin,
 }
 
+pub const UNKNOWN: Address = Address {
+    flags: PRIVATE,
+    ip: Ip::Four(0),
+    port: 0,
+    origin: Origin::Literal,
+};
+
 impl Address {
+    pub fn is_public(&self) -> bool {
+        self.flags & PRIVATE == 0
+    }
+
     pub fn is_encrypted(&self) -> bool {
         self.flags & ENCRYPTED != 0
     }
@@ -65,6 +78,19 @@ impl PartialEq for Address {
 }
 
 impl Eq for Address {}
+
+impl Scatter for Address {
+    fn scatter(&self) -> u64 {
+        let host = match self.ip {
+            Ip::Four(bits) => u64::from(bits),
+            Ip::Six(octets) => octets[10..]
+                .chunks_exact(2)
+                .map(|pair| u64::from(u16::from_le_bytes([pair[0], pair[1]])))
+                .fold(0, |host, part| host << 16 | part),
+        };
+        (host << 16) + u64::from(self.port)
+    }
+}
 
 impl Display for Address {
     fn fmt(&self, formatter: &mut Formatter) -> Result {

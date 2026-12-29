@@ -6,9 +6,12 @@ use crustacean_runtime::{
     host::{Host, Odds, Operation, Site},
     priority::Priority,
 };
-use futures::future::{Either, select};
+use futures::{
+    FutureExt, TryFutureExt,
+    future::{Either, select},
+};
 
-use crate::journey::Shard;
+use crate::{journey::Shard, race::choose};
 
 const MISPLACED: Site = Site {
     component: "NativeAPI.actor.cpp",
@@ -325,11 +328,12 @@ async fn read_granule(
     harvest: &mut Harvest,
     keys: &Shard,
 ) -> Result<Fullness, Fault> {
-    let answer = reader.ask(keys);
-    let chunks = match select(answer, reader.worker_failed()).await {
-        Either::Left((chunks, _)) => chunks,
-        Either::Right((failed, _)) => failed.and(Err(Fault::genuine(ErrorCode::CONNECTION_FAILED))),
-    }?;
+    let lost = Err(Fault::genuine(ErrorCode::CONNECTION_FAILED));
+    let worker_lost = || {
+        let failed = reader.worker_failed();
+        failed.and_then(async move |()| lost).boxed_local()
+    };
+    let chunks = choose(reader.ask(keys), worker_lost).await?;
     (!chunks.is_empty())
         .then_some(())
         .ok_or_else(|| Fault::violated("a granule has a chunk"))?;

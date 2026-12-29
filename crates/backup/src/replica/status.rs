@@ -120,7 +120,7 @@ async fn describe<M: Mirror>(
         .iter()
         .try_for_each(|privilege| transaction.claim(*privilege))?;
     transaction.read_version().await?;
-    let source = held.insert(shop.depot.source().begin(Dialect::Native));
+    let source = held.insert(shop.depot.source().begin_untraced(Dialect::Native));
     source.claim(Privilege::LockAware)?;
     let source_version = source.read_version();
     text.clear();

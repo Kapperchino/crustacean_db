@@ -7,7 +7,10 @@ use std::{
     task::{Context, Poll, Waker},
 };
 
+use futures::FutureExt;
+
 use crate::{
+    alternatives::Alternatives,
     fault::Fault,
     tasks::{TaskId, unless_doomed},
 };
@@ -34,22 +37,34 @@ struct Listening {
 }
 
 struct Tally {
-    remaining: Cell<usize>,
-    total: Weak<Shared<()>>,
+    needed: Cell<usize>,
+    pending: Cell<usize>,
+    total: Weak<Handle<()>>,
 }
 
 impl Tally {
     fn count(&self, fault: Option<Fault>) {
-        self.remaining.set(self.remaining.get() - 1);
-        let total = self.total.upgrade();
-        match (fault, total, self.remaining.get()) {
-            (Some(fault), Some(total), _) => total.settle(Err(fault)),
-            (None, Some(total), 0) => {
-                drop(total.source.take());
-                total.settle(Ok(()));
-            }
-            (_, None, _) | (None, Some(_), _) => {}
+        self.pending.set(self.pending.get() - 1);
+        let succeeded = usize::from(fault.is_none());
+        self.needed.set(self.needed.get().saturating_sub(succeeded));
+        let outcome = match (fault, self.needed.get()) {
+            (Some(fault), _) => Some(Err(fault)),
+            (None, 0) => Some(Ok(())),
+            (None, _) => None,
+        };
+        let total = self.release_when_done();
+        total
+            .zip(outcome)
+            .into_iter()
+            .for_each(|(total, outcome)| total.settle(outcome));
+    }
+
+    fn release_when_done(&self) -> Option<Rc<Shared<()>>> {
+        let total = self.total.upgrade()?;
+        if self.pending.get() == 0 {
+            drop(total.source.take());
         }
+        Some(total.shared.clone())
     }
 }
 
@@ -94,7 +109,6 @@ struct Shared<T> {
     outcome: OnceCell<Outcome<T>>,
     listeners: RefCell<Vec<Listening>>,
     tickets: Cell<u64>,
-    source: RefCell<Source>,
 }
 
 impl<T> Default for Shared<T> {
@@ -103,7 +117,6 @@ impl<T> Default for Shared<T> {
             outcome: OnceCell::new(),
             listeners: RefCell::default(),
             tickets: Cell::default(),
-            source: RefCell::default(),
         }
     }
 }
@@ -149,20 +162,34 @@ impl<T> Shared<T> {
     }
 }
 
-struct Registration<T> {
+struct Handle<T> {
     shared: Rc<Shared<T>>,
+    source: RefCell<Source>,
+}
+
+impl<T> Handle<T> {
+    fn over(shared: Rc<Shared<T>>) -> Rc<Self> {
+        Rc::new(Self {
+            shared,
+            source: RefCell::default(),
+        })
+    }
+}
+
+struct Registration<T> {
+    handle: Rc<Handle<T>>,
     ticket: u64,
 }
 
 impl<T> Drop for Registration<T> {
     fn drop(&mut self) {
-        self.shared.forget(self.ticket);
+        self.handle.shared.forget(self.ticket);
     }
 }
 
 pub struct Settler<T>(Rc<Shared<T>>);
 
-pub struct Eventual<T>(Rc<Shared<T>>);
+pub struct Eventual<T>(Rc<Handle<T>>);
 
 pub struct Listen<T> {
     eventual: Eventual<T>,
@@ -189,7 +216,7 @@ impl<T> Default for Settler<T> {
 
 impl<T> Settler<T> {
     pub fn eventual(&self) -> Eventual<T> {
-        Eventual(self.0.clone())
+        Eventual(Handle::over(self.0.clone()))
     }
 
     pub fn settle(&self, outcome: Outcome<T>) {
@@ -198,6 +225,10 @@ impl<T> Settler<T> {
 
     pub fn is_settled(&self) -> bool {
         self.0.outcome.get().is_some()
+    }
+
+    pub fn is_awaited(&self) -> bool {
+        Rc::strong_count(&self.0) > 1
     }
 }
 
@@ -213,17 +244,17 @@ impl<T> Eventual<T> {
     }
 
     pub fn is_settled(&self) -> bool {
-        self.0.outcome.get().is_some()
+        self.outcome().is_some()
     }
 
     pub fn outcome(&self) -> Option<&Outcome<T>> {
-        self.0.outcome.get()
+        self.0.shared.outcome.get()
     }
 
     pub fn cancel(&self) {
-        let shared = self.0.clone();
+        let shared = self.0.shared.clone();
         if shared.outcome.get().is_none()
-            && let Halt::Performed = shared.source.take().halt()
+            && let Halt::Performed = self.0.source.take().halt()
         {
             shared.settle(Err(Fault::CANCELLED));
         }
@@ -239,25 +270,31 @@ impl<T: 'static> Eventual<T> {
         work: impl Future<Output = Outcome<T>> + 'static,
         report: impl FnOnce(&Outcome<T>) + 'static,
     ) -> Self {
-        let shared = Rc::new(Shared::default());
-        let task = Self::spawn(&shared, work, report);
-        shared.source.replace(Source::Labour(Labour(task)));
-        Self(shared)
+        let handle = Handle::over(Rc::default());
+        let task = Self::spawn(&handle.shared, work, report);
+        handle.source.replace(Source::Labour(Labour(task)));
+        Self(handle)
     }
 
     pub fn launch_regardless(work: impl Future<Output = Outcome<T>> + 'static) -> Self {
-        let shared = Rc::new(Shared::default());
-        Self::spawn(&shared, work, |_| {});
-        Self(shared)
+        let handle = Handle::over(Rc::default());
+        Self::spawn(&handle.shared, work, |_| {});
+        Self(handle)
     }
 
     pub fn all(parts: Vec<Self>) -> Eventual<()> {
-        let total = Rc::new(Shared::default());
-        if parts.is_empty() {
-            total.settle(Ok(()));
+        let needed = parts.len();
+        Self::quorum(parts, needed)
+    }
+
+    pub fn quorum(parts: Vec<Self>, needed: usize) -> Eventual<()> {
+        let total = Handle::over(Rc::default());
+        if needed == 0 {
+            total.shared.settle(Ok(()));
         }
         let tally = Rc::new(Tally {
-            remaining: Cell::new(parts.len()),
+            needed: Cell::new(needed),
+            pending: Cell::new(parts.len()),
             total: Rc::downgrade(&total),
         });
         let registrations: Vec<Registration<T>> = parts
@@ -286,18 +323,36 @@ impl<T: 'static> Eventual<T> {
     fn report_to(self, tally: &Rc<Tally>) -> Option<Registration<T>> {
         match self.is_settled() {
             true => {
-                tally.count(self.0.fault());
+                tally.count(self.0.shared.fault());
                 None
             }
             false => Some(Registration {
-                ticket: self.0.listen(Listener::Tally(tally.clone())),
-                shared: self.0,
+                ticket: self.0.shared.listen(Listener::Tally(tally.clone())),
+                handle: self.0,
             }),
         }
     }
 }
 
+impl<T: Clone + 'static> Eventual<T> {
+    pub fn concluded(&self) -> Eventual<()> {
+        let awaited = self.clone();
+        Eventual::launch(async move { awaited.await.map_or(Ok(()), |_| Ok(())) })
+    }
+}
+
 impl Eventual<()> {
+    pub fn or(self, other: Self) -> Self {
+        match (self.outcome(), other.is_settled()) {
+            (Some(Ok(())), true) => other,
+            (Some(_), _) => self,
+            (None, _) => {
+                let [earlier, later] = [self, other].map(|side| side.into_future().boxed_local());
+                Self::launch(Alternatives::of(earlier, later))
+            }
+        }
+    }
+
     pub fn and(self, other: Self) -> Self {
         match (self.outcome(), other.outcome()) {
             (Some(Err(fault)), _) => Self::settled(Err(*fault)),
@@ -330,9 +385,11 @@ impl<T: Clone> Future for Listen<T> {
             (Some(outcome), _) => unless_doomed(|| Poll::Ready(outcome)),
             (None, Some(_)) => Poll::Pending,
             (None, None) => {
-                let shared = self.eventual.0.clone();
-                let ticket = shared.listen(Listener::Task(context.waker().clone()));
-                self.registration = Some(Registration { shared, ticket });
+                let handle = self.eventual.0.clone();
+                let ticket = handle
+                    .shared
+                    .listen(Listener::Task(context.waker().clone()));
+                self.registration = Some(Registration { handle, ticket });
                 Poll::Pending
             }
         }

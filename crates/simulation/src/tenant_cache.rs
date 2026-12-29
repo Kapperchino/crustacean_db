@@ -92,6 +92,10 @@ impl Precinct for FlowPrecinct {
         })
     }
 
+    fn begin_untraced(&self, dialect: Dialect) -> FlowTransaction {
+        self.begin(dialect).untraced()
+    }
+
     fn discard_unbound(&self, dialect: Dialect) {
         database::discard_unbound(dialect);
     }
@@ -100,6 +104,7 @@ impl Precinct for FlowPrecinct {
         FlowTransaction::received(unsafe {
             crustacean_tenant_cache_host_begin_in(self.raw(), tenant)
         })
+        .untraced()
     }
 
     fn welcome(&self, prefix: &Bytes) {

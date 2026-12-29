@@ -1,17 +1,29 @@
 --- x/fdbclient/BackupContainer.actor.cpp
 +++ x/fdbclient/BackupContainer.actor.cpp
-@@ -51,6 +51,9 @@
+@@ -51,6 +51,10 @@
  #include <algorithm>
  #include <cinttypes>
  #include <time.h>
 +#ifdef CRUSTACEAN
 +#include "CrustaceanContainer.h"
++#include "CrustaceanStores.h"
 +#endif
  #include "flow/actorcompiler.h" // has to be last include
  
  namespace IBackupFile_impl {
-@@ -106,6 +109,17 @@
+@@ -68,6 +72,7 @@
+ 	return IBackupFile_impl::appendStringRefWithLen(Reference<IBackupFile>::addRef(this), s);
  }
+ 
++#ifndef CRUSTACEAN
+ std::string IBackupContainer::ExpireProgress::toString() const {
+ 	std::string s = step + "...";
+ 	if (total > 0) {
+@@ -104,8 +109,20 @@
+ 
+ 	return waitForAll(futures);
+ }
++#endif
  
  Future<Void> BackupDescription::resolveVersionTimes(Database cx) {
 +#ifdef CRUSTACEAN
@@ -28,7 +40,7 @@
  	// Populate map with versions needed
  	versionTimeMap.clear();
  
-@@ -126,9 +140,16 @@
+@@ -126,9 +143,16 @@
  
  	return runRYWTransaction(cx,
  	                         [=](Reference<ReadYourWritesTransaction> tr) { return fetchTimes(tr, &versionTimeMap); });
@@ -45,7 +57,7 @@
  	std::string info;
  
  	info.append(format("URL: %s\n", url.c_str()));
-@@ -183,9 +204,16 @@
+@@ -183,9 +207,16 @@
  		info.append("ExtendedDetail: ").append(extendedDetail);
  
  	return info;
@@ -62,7 +74,7 @@
  	JsonBuilderObject doc;
  
  	doc.setKey("SchemaVersion", "1.0.0");
-@@ -242,6 +270,7 @@
+@@ -242,6 +273,7 @@
  		doc.setKey("ExtendedDetail", extendedDetail);
  
  	return doc.getJson();
@@ -70,12 +82,41 @@
  }
  
  std::string IBackupContainer::lastOpenError;
-@@ -422,6 +451,25 @@
- 	return listContainers_impl(baseURL, proxy);
+@@ -257,6 +289,26 @@
  }
  
+ // Get an IBackupContainer based on a container URL string
 +#ifdef CRUSTACEAN
-+ACTOR Future<Version> timeKeeperVersionFromDatetime(std::string datetime, Database db) {
++Reference<IBackupContainer> IBackupContainer::openContainer(const std::string& url,
++                                                            const Optional<std::string>& proxy,
++                                                            const Optional<std::string>& encryptionKeyFileName) {
++	static std::map<std::string, Reference<IBackupContainer>> m_cache;
++
++	Reference<IBackupContainer>& r = m_cache[url];
++	if (!r) {
++		r = crustaceanOpenPlace(url, proxy, encryptionKeyFileName, CrustaceanVaultPurpose::Backup);
++		r->encryptionKeyFileName = encryptionKeyFileName;
++		r->URL = url;
++	}
++	return r;
++}
++
++Future<std::vector<std::string>> IBackupContainer::listContainers(const std::string& baseURL,
++                                                                  const Optional<std::string>& proxy) {
++	return crustaceanListPlaces(baseURL, proxy);
++}
++#else
+ Reference<IBackupContainer> IBackupContainer::openContainer(const std::string& url,
+                                                             const Optional<std::string>& proxy,
+                                                             const Optional<std::string>& encryptionKeyFileName) {
+@@ -421,8 +473,28 @@
+                                                                   const Optional<std::string>& proxy) {
+ 	return listContainers_impl(baseURL, proxy);
+ }
++#endif
+ 
++#ifdef CRUSTACEAN
+ ACTOR Future<Version> timeKeeperVersionFromDatetime(std::string datetime, Database db) {
 +	state int64_t time = BackupAgentBase::parseTime(datetime);
 +	if (time < 0) {
 +		fprintf(
@@ -93,14 +134,31 @@
 +	return BinaryReader::fromStringRef<Version>(version.get(), Unversioned());
 +}
 +#else
- ACTOR Future<Version> timeKeeperVersionFromDatetime(std::string datetime, Database db) {
++ACTOR Future<Version> timeKeeperVersionFromDatetime(std::string datetime, Database db) {
  	state KeyBackedMap<int64_t, Version> versionMap(timeKeeperPrefixRange.begin);
  	state Reference<ReadYourWritesTransaction> tr = makeReference<ReadYourWritesTransaction>(db);
-@@ -459,6 +507,7 @@
+ 
+@@ -459,7 +531,18 @@
  		}
  	}
  }
 +#endif
  
++#ifdef CRUSTACEAN
++Future<Optional<int64_t>> timeKeeperEpochsFromVersion(Version const& v, Reference<ReadYourWritesTransaction> const& tr) {
++	return map(crustaceanTaskActor<Value>(
++	               crustacean_moment_epochs, v, toBackupTransaction(tr), int64_t(CLIENT_KNOBS->CORE_VERSIONSPERSECOND)),
++	           [](const Value& epochs) {
++		           return epochs.empty() ? Optional<int64_t>()
++		                                 : Optional<int64_t>(BinaryReader::fromStringRef<int64_t>(epochs, Unversioned()));
++	           });
++}
++#else
  ACTOR Future<Optional<int64_t>> timeKeeperEpochsFromVersion(Version v, Reference<ReadYourWritesTransaction> tr) {
  	state KeyBackedMap<int64_t, Version> versionMap(timeKeeperPrefixRange.begin);
+ 
+@@ -512,3 +595,4 @@
+ 
+ 	return found.first + (v - found.second) / CLIENT_KNOBS->CORE_VERSIONSPERSECOND;
+ }
++#endif

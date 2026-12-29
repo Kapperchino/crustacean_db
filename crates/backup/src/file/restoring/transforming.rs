@@ -16,7 +16,7 @@ use crate::{
         },
         shards::LAST,
     },
-    trace::{Printable, Stretch, blame, unsigned},
+    trace::{blame, unsigned},
 };
 
 const ROWS_AT_ONCE: usize = 100;
@@ -53,8 +53,8 @@ async fn undo<D: Depot>(
             let restored = moved(range, moving)?;
             shop.host().report(
                 unsigned(Severity::Info, c"FastRestoreTransformRestoredDatabase")
-                    .detail(c"From", Stretch(&restored).to_string())
-                    .detail(c"To", Stretch(range).to_string()),
+                    .detail(c"From", &restored)
+                    .detail(c"To", range),
             );
             Ok(restored)
         })
@@ -76,8 +76,8 @@ async fn transform<D: Depot>(
     let transaction = database.begin(Dialect::ReadsItsWrites);
     let prefixed = |event: crustacean_runtime::event::Event| {
         event
-            .detail(c"AddPrefix", Printable(&moving.added).to_string())
-            .detail(c"RemovePrefix", Printable(&moving.removed).to_string())
+            .detail(c"AddPrefix", &moving.added)
+            .detail(c"RemovePrefix", &moving.removed)
     };
     let kind = c"FastRestoreWorkloadTransformDatabaseContents";
     shop.host().report(prefixed(unsigned(Severity::Info, kind)));
@@ -88,8 +88,8 @@ async fn transform<D: Depot>(
             true => {
                 shop.host().report(
                     unsigned(Severity::Error, c"TransformDatabaseContents")
-                        .detail(c"Key", Printable(&row.key).to_string())
-                        .detail(c"RemovePrefix", Printable(&moving.removed).to_string()),
+                        .detail(c"Key", &row.key)
+                        .detail(c"RemovePrefix", &moving.removed),
                 );
                 None
             }
@@ -117,8 +117,8 @@ async fn transform<D: Depot>(
         shop.host().report(
             unsigned(Severity::Error, c"ExpectEmptyData")
                 .detail(c"Index", index)
-                .detail(c"Key", Printable(&row.key).to_string())
-                .detail(c"Value", Printable(&row.value).to_string()),
+                .detail(c"Key", &row.key)
+                .detail(c"Value", &row.value),
         );
     });
     write_all(shop, database, &transaction, &new).await?;
@@ -132,8 +132,8 @@ async fn transform<D: Depot>(
             shop.host().report(
                 unsigned(Severity::Error, c"SanityCheckData")
                     .detail(c"Index", index)
-                    .detail(c"Key", Printable(&row.key).to_string())
-                    .detail(c"Value", Printable(&row.value).to_string())
+                    .detail(c"Key", &row.key)
+                    .detail(c"Value", &row.value)
                     .detail(c"InsideBackupRange", 0_i64)
                     .detail(c"InsideRestoreRange", i64::from(inside(restored, &row.key))),
             );
@@ -166,7 +166,7 @@ async fn read_restored<D: Depot>(
                 let kind = c"FastRestoreWorkloadTransformDatabaseContentsGetAllKeys";
                 let failure = unsigned(Severity::Info, kind)
                     .detail(c"Index", index)
-                    .detail(c"RestoreRange", Stretch(range).to_string());
+                    .detail(c"RestoreRange", range);
                 blame(shop.host(), failure, fault);
             }
             found.extend(rows?.complete()?);
@@ -227,7 +227,7 @@ async fn write<D: Depot>(
     let first = rows.first().map(|row| row.key.clone()).unwrap_or_default();
     let end = next.unwrap_or(Bytes::from_static(LAST));
     let written = KeyRange::new(first, end).map_err(Fault::genuine)?;
-    let transaction = database.begin(Dialect::ReadsItsWrites);
+    let transaction = database.begin_untraced(Dialect::ReadsItsWrites);
     let read = async || {
         READING
             .iter()

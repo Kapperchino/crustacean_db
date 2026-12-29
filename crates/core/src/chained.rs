@@ -68,6 +68,13 @@ impl<K: Scatter, V> ChainedMap<K, V> {
         self.len() == 0
     }
 
+    pub fn clear(&mut self) {
+        self.nodes.truncate(1);
+        self.nodes[FRONT].next = None;
+        self.vacant.clear();
+        self.before.fill(None);
+    }
+
     pub fn contains(&self, key: &K) -> bool {
         self.find(key).is_some()
     }

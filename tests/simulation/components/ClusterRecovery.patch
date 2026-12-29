@@ -1,48 +1,19 @@
 --- x/fdbserver/ClusterRecovery.actor.cpp
 +++ x/fdbserver/ClusterRecovery.actor.cpp
-@@ -27,6 +27,9 @@
- #include "fdbserver/Knobs.h"
- #include "fdbserver/MasterInterface.h"
- #include "fdbserver/WaitFailure.h"
-+#ifdef CRUSTACEAN
-+#include "CrustaceanGeneration.h"
-+#endif
- #include "flow/ProtocolVersion.h"
+@@ -31,6 +31,8 @@
  
  #include "flow/actorcompiler.h" // This must be the last #include.
-@@ -535,6 +538,14 @@
- 	}
- }
  
-+static Future<Void> writeFinalGeneration(ReusableCoordinatedState& cstate, DBCoreState const& newState) {
-+#ifdef CRUSTACEAN
-+	return crustaceanWriteGeneration(cstate, newState, CrustaceanFinality::Final);
-+#else
-+	return cstate.write(newState, true);
-+#endif
-+}
++#ifndef CRUSTACEAN
 +
- ACTOR Future<Void> changeCoordinators(Reference<ClusterRecoveryData> self) {
- 	loop {
- 		ChangeCoordinatorsRequest req = waitNext(self->clusterController.changeCoordinators.getFuture());
-@@ -568,7 +579,7 @@
- 		}
- 
- 		if (!self->cstate.fullyRecovered.isSet()) {
--			wait(self->cstate.write(self->cstate.myDBState, true));
-+			wait(writeFinalGeneration(self->cstate, self->cstate.myDBState));
- 		}
- 
- 		try {
-@@ -654,7 +665,7 @@
- 	}
+ namespace {
+ EncryptionAtRestMode getEncryptionAtRest(DatabaseConfiguration config) {
+ 	TraceEvent(SevDebug, "CREncryptionAtRestMode").detail("Mode", config.encryptionAtRestMode.toString());
+@@ -1884,3 +1886,4 @@
+ 	ASSERT(iter != recoveryEventNameMap.end());
+ 	return iter->second;
  }
- 
--ACTOR static Future<Void> recruitBackupWorkers(Reference<ClusterRecoveryData> self, Database cx) {
-+ACTOR Future<Void> recruitBackupWorkers(Reference<ClusterRecoveryData> self, Database cx) {
- 	ASSERT(self->backupWorkers.size() > 0);
- 
- 	// Avoid race between a backup worker's save progress and the reads below.
++#endif
 --- x/fdbserver/include/fdbserver/ClusterRecovery.actor.h
 +++ x/fdbserver/include/fdbserver/ClusterRecovery.actor.h
 @@ -100,6 +100,8 @@

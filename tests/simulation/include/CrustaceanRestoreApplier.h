@@ -28,82 +28,31 @@ struct CrustaceanApplierKnobs {
 	int32_t skipsDatabase = SERVER_KNOBS->FASTRESTORE_NOT_WRITE_DB;
 };
 
-struct CrustaceanRawApplier;
+enum class CrustaceanApplierTopic : int32_t { Heartbeat, Ship, Write, Rate, Initialize, Finish };
 
-extern "C" {
-CrustaceanRawApplier* crustacean_applier_new(CrustaceanBackupUid, DatabaseContext*, CrustaceanApplierKnobs);
-void crustacean_applier_drop(CrustaceanRawApplier*);
-uint64_t crustacean_applier_perform(CrustaceanRawApplier*, CrustaceanChore, CrustaceanCompletion);
-uint64_t crustacean_applier_heartbeat(CrustaceanRawApplier*, CrustaceanReply, CrustaceanCompletion);
-uint64_t crustacean_applier_initialize(CrustaceanRawApplier*, int32_t batch, CrustaceanReply, CrustaceanCompletion);
-uint64_t crustacean_applier_receive(CrustaceanRawApplier*, CrustaceanShipment, CrustaceanReply, CrustaceanCompletion);
-uint64_t crustacean_applier_write(CrustaceanRawApplier*, int32_t batch, CrustaceanReply, CrustaceanCompletion);
-CrustaceanOutcome crustacean_applier_adjust_rate(CrustaceanRawApplier*,
-                                                 int32_t batch,
-                                                 double megabytes,
-                                                 CrustaceanReply);
-void crustacean_applier_finish(CrustaceanRawApplier*, int32_t terminates, CrustaceanReply);
-}
+struct CrustaceanApplierPage {
+	CrustaceanApplierTopic topic;
+	int32_t batch, terminates;
+	double megabytes;
+	CrustaceanReply reply;
+	CrustaceanShipment shipment;
+};
 
-class CrustaceanApplier : public ReferenceCounted<CrustaceanApplier>, NonCopyable {
+class CrustaceanApplierLetter : NonCopyable {
 public:
-	CrustaceanApplier(UID id, const Database& database)
-	  : identity(id), applier(crustacean_applier_new(toCrustacean(id), toCrustacean(database), {})) {}
-	~CrustaceanApplier() { crustacean_applier_drop(applier); }
+	using Request = std::variant<RestoreSimpleRequest,
+	                             RestoreSendVersionedMutationsRequest,
+	                             RestoreVersionBatchRequest,
+	                             RestoreUpdateRateRequest,
+	                             RestoreFinishRequest>;
 
-	UID id() const { return identity; }
+	CrustaceanApplierLetter(size_t place, Request request)
+	  : topic(CrustaceanApplierTopic(place)), request(std::move(request)) {}
 
-	Future<Void> perform(CrustaceanChore chore) {
-		return run([=](auto completion) { return crustacean_applier_perform(applier, chore, completion); });
-	}
-	Future<Void> answerHeartbeat(const RestoreSimpleRequest& req) {
-		return run([&](auto completion) {
-			return crustacean_applier_heartbeat(applier, toCommonReply(req.reply, identity), completion);
-		});
-	}
-	Future<Void> initialize(const RestoreVersionBatchRequest& req) {
-		return run([&](auto completion) {
-			return crustacean_applier_initialize(
-			    applier, req.batchIndex, toCommonReply(req.reply, identity), completion);
-		});
-	}
-	Future<Void> write(const RestoreVersionBatchRequest& req) {
-		return run([&](auto completion) {
-			return crustacean_applier_write(applier, req.batchIndex, toCommonReply(req.reply, identity), completion);
-		});
-	}
-	Future<Void> receive(const RestoreSendVersionedMutationsRequest& req) {
-		std::vector<CrustaceanDelivered> changes;
-		changes.reserve(req.versionedMutations.size());
-		for (const VersionedMutation& versioned : req.versionedMutations) {
-			changes.push_back({ { versioned.version.version,
-			                      versioned.version.sub,
-			                      versioned.mutation.type,
-			                      toCrustacean(versioned.mutation.param1),
-			                      toCrustacean(versioned.mutation.param2) },
-			                    versioned.mutation.totalSize() });
-		}
-		CrustaceanShipment shipment{
-			toCrustacean(req.asset), req.msgIndex, changes.data(), changes.size(), req.batchIndex, req.isRangeFile
-		};
-		return run([&](auto completion) {
-			return crustacean_applier_receive(applier, shipment, toCommonReply(req.reply, identity), completion);
-		});
-	}
-	void adjustRate(const RestoreUpdateRateRequest& req) {
-		auto convert = [id = identity](double remaining) { return RestoreUpdateRateReply(id, remaining); };
-		demand(crustacean_applier_adjust_rate(applier, req.batchIndex, req.writeMB, toReply(req.reply, convert)));
-	}
-	void finish(const RestoreFinishRequest& req) {
-		crustacean_applier_finish(applier, req.terminate, toCommonReply(req.reply, identity));
-	}
+	CrustaceanApplierPage open(UID applier);
 
 private:
-	template <class Start>
-	static Future<Void> run(Start start) {
-		return CrustaceanActor<Void>::run(start);
-	}
-
-	const UID identity;
-	CrustaceanRawApplier* const applier;
+	const CrustaceanApplierTopic topic;
+	const Request request;
+	std::vector<CrustaceanDelivered> changes;
 };

@@ -156,8 +156,4 @@ Standalone<StringRef>* crustacean_tool_locality(DatabaseContext* database) {
 	return told(
 	    json_spirit::write_string(json_spirit::mValue(database->clientLocality.toJSON<json_spirit::mObject>())));
 }
-CrustaceanToolRequests crustacean_tool_requests() {
-	const S3BlobStoreEndpoint::Stats& stats = S3BlobStoreEndpoint::s_stats;
-	return { stats.requests_failed, stats.requests_successful, stats.bytes_sent };
-}
 }

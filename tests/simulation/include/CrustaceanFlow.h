@@ -153,6 +153,21 @@ CrustaceanOperation* awaited(Future<T> future) {
 	return new CrustaceanAwaited<T>(future);
 }
 
+struct CrustaceanEvent {
+	const char* kind;
+	uint64_t id[2];
+	int32_t severity;
+	double quietSeconds;
+	CrustaceanOutcome fault;
+	size_t preceding;
+	const struct CrustaceanDetail* details;
+	size_t count;
+	int32_t longest;
+	int32_t longestDetail;
+	CrustaceanKey topic;
+};
+extern "C" void crustacean_describe(TraceEvent*, const CrustaceanEvent*);
+
 template <class T>
 CrustaceanOperation* toOperation(Future<T> future) {
 	return awaited(future);

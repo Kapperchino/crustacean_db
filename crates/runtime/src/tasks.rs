@@ -1,4 +1,5 @@
 use std::{
+    any::Any,
     cell::{Cell, RefCell},
     collections::HashMap,
     sync::Arc,
@@ -41,6 +42,13 @@ struct Tasks {
 thread_local! {
     static TASKS: &'static RefCell<Tasks> = Box::leak(Box::default());
     static CURRENT: Cell<Option<TaskId>> = const { Cell::new(None) };
+    static REMAINS: Cell<Vec<Box<dyn Any>>> = const { Cell::new(Vec::new()) };
+}
+
+pub fn outlast(remains: impl Any) {
+    let mut kept = REMAINS.take();
+    kept.push(Box::new(remains));
+    REMAINS.set(kept);
 }
 
 pub fn is_doomed() -> bool {
@@ -161,8 +169,10 @@ impl TaskId {
 
     fn poll(self, job: &mut Job) -> Verdict {
         let outer = CURRENT.replace(Some(self));
+        let earlier = REMAINS.take();
         let polled = job.work.as_mut().poll(&mut Context::from_waker(&job.waker));
         CURRENT.set(outer);
+        drop(REMAINS.replace(earlier));
         TASKS.with(|tasks| {
             let mut tasks = tasks.borrow_mut();
             let phase = tasks

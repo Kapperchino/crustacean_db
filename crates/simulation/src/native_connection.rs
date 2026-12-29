@@ -10,7 +10,7 @@ use crustacean_native_client::{
     connection::{ClusterKey, Connection},
     multi_version::{
         BuiltIn, Initialization, Library, Origin, Protocol, Route as NetworkRoute, Shortcut,
-        Transition, Verdict, option_values, transport_id,
+        Verdict, option_values, transport_id,
     },
 };
 
@@ -117,12 +117,6 @@ pub extern "C-unwind" fn crustacean_library_replaces(
     held: &RawLibrary,
 ) -> i32 {
     i32::from(Library::from(candidate).replaces(&held.into()))
-}
-
-#[exported]
-pub extern "C-unwind" fn crustacean_protocol_switches(known: i32, current: u64, next: u64) -> i32 {
-    let current = (known != 0).then_some(Protocol(current));
-    i32::from(Transition::between(current, Protocol(next)) == Transition::Switch)
 }
 
 #[exported]

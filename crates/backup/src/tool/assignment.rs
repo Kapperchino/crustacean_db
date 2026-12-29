@@ -12,7 +12,7 @@ use crate::{
     file::{
         agency::{Agency, Awaited},
         cleaning::{Cleaning, Intent},
-        depot::{Depot, Depth},
+        depot::{Archive, Depot, Depth},
         describing::{Errors, describe_restores},
         restoring::{
             abort::abort_restore_for_good,
@@ -451,7 +451,7 @@ impl<O: Office> Assignment<O> {
             Some(place) => {
                 let shelf = self.opening_as(Program::Backup.name()).open(&place)?;
                 self.create(&shelf, &place).await?;
-                let described = self.office.files().depot.describe(&place)?;
+                let described = self.office.files().depot.open(&place)?.description();
                 Some(Packed::try_from(&described)?)
             }
         };

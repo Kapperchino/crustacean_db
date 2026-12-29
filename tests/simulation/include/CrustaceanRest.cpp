@@ -10,7 +10,6 @@
 
 struct CrustaceanRestPort {
 	KmsConnectorInterface clients;
-	RESTClient client;
 };
 
 struct CrustaceanRestPolicy {
@@ -55,10 +54,6 @@ void relay(void* take, T item) {
 }
 
 } // namespace
-
-uint64_t encode(const Reference<HTTP::IncomingResponse>& response) {
-	return reinterpret_cast<uint64_t>(Reference<HTTP::IncomingResponse>(response).extractPtr());
-}
 
 extern "C" {
 
@@ -128,19 +123,6 @@ CrustaceanOperation* crustacean_rest_port_read(IAsyncFile* raw, int64_t bytes) {
 	return awaited(map(guarded([&] { return file->read(mutateString(contents), bytes, 0); }), [file, contents](int length) {
 		return Standalone<StringRef>(contents.substr(0, length), contents.arena());
 	}));
-}
-CrustaceanOperation* crustacean_rest_port_post(CrustaceanRestPort* port, CrustaceanKey url, CrustaceanKey body) {
-	HTTP::Headers headers;
-	headers["Content-type"] = "application/json";
-	headers["Accept"] = "application/json";
-	return awaited(
-	    guarded([&] { return port->client.doPost(toRef(url).toString(), toRef(body).toString(), headers); }));
-}
-CrustaceanRestResponse crustacean_rest_response_view(const HTTP::IncomingResponse* response) {
-	return toResponse(*response);
-}
-void crustacean_rest_response_drop(HTTP::IncomingResponse* response) {
-	response->delref();
 }
 }
 

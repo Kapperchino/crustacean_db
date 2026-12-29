@@ -1,10 +1,12 @@
 pub mod ask;
+pub mod bureau;
 pub mod campaign;
 pub mod chamber;
 pub mod codec;
 pub mod coordinators;
 pub mod crowd;
 pub mod election;
+pub mod folders;
 pub mod forwarding;
 pub mod generation;
 pub mod identity;

@@ -19,7 +19,11 @@ pub trait RangeSource {
 
     fn host(&self) -> &Self::Host;
     fn open(&self) -> Operation<Self::File>;
-    fn rows(&self, file: &Self::File, extent: Range<i64>) -> Operation<Vec<Row>>;
+    fn rows(
+        &self,
+        file: &Self::File,
+        extent: Range<i64>,
+    ) -> impl Future<Output = Result<Vec<Row>, Fault>>;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

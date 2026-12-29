@@ -5,6 +5,7 @@ use std::{cell::RefCell, rc::Rc};
 use bench::{
     Bench, Dice,
     history::{Rows, at, key, replayed, rolled, shuffled, value},
+    post::Postbox,
     store::Store,
 };
 use bytes::Bytes;
@@ -13,9 +14,11 @@ use crustacean_backup::{
     change::{Change, Kind},
     messages::Moment,
     restore::{
-        applier::{Applier, Chore, Contents, Delivered, Knobs, Persistence, Shipment},
+        applier::{
+            Applier, ApplierLetter, Contents, Delivered, Knobs, Persistence, Rate, Shipment,
+        },
         asset::{Asset, Rebasing},
-        role::{Counters, Novelty, Reply, RoleKnobs, Surroundings, Usage},
+        role::{Counters, Novelty, Reply, RoleKnobs, Surroundings, Tenure, Usage},
     },
     uid::Uid,
 };
@@ -201,14 +204,8 @@ fn every_change_is_applied_once_and_in_order() {
         };
         let knobs = knobs(&dice);
         let applier = Applier::new(machine, Uid([1, 2]), knobs);
-        let chores: Vec<Actor<()>> = [
-            Chore::RefreshUsage,
-            Chore::ReportUsage,
-            Chore::ReportProgress,
-        ]
-        .into_iter()
-        .map(|chore| Actor::launch(applier.clone().perform(chore)))
-        .collect();
+        let postbox = Postbox::default();
+        let serving = Actor::launch(applier.clone().serve(postbox.clone()));
         let batches = 1 + dice.below(4) as i32;
         let histories: Vec<Vec<(Moment, Change)>> = (1..=batches)
             .map(|batch| {
@@ -235,7 +232,10 @@ fn every_change_is_applied_once_and_in_order() {
         });
         assert_eq!(store.rows(), expected, "seed {seed}");
         assert!(bench.errors().is_empty());
-        assert!(chores.iter().all(|chore| chore.outcome().is_none()));
+        assert!(serving.outcome().is_none());
+        postbox.post(ApplierLetter::Finish(Tenure::Ends, Box::new(|_| {})));
+        assert_eq!(bench.finish(&serving), Ok(()), "seed {seed}");
+        assert_eq!(bench.events(c"RestoreApplierCoreExitRole").len(), 1);
     });
 }
 
@@ -338,8 +338,16 @@ fn a_refused_write_fails_the_restore() {
 #[test]
 fn a_rate_for_an_unopened_batch_is_refused() {
     let Trial { bench, applier, .. } = trial(1, Persistence::Stored);
-    let refused = applier.adjust_rate(1, 1.0, Box::new(|_| panic!("no rate is known")));
-    assert_eq!(refused, Err(Fault::INTERNAL));
+    let postbox = Postbox::default();
+    postbox.post(ApplierLetter::Rate(Rate {
+        batch: 1,
+        megabytes: 1.0,
+        reply: Box::new(|_| panic!("no rate is known")),
+    }));
+    let serving = Actor::launch(applier.serve(postbox));
+    assert_eq!(bench.finish(&serving), Ok(()));
+    let failures = bench.events(c"FastRestoreApplierError");
+    assert_eq!((failures.len(), bench.errors().len()), (1, 1));
     let requests = bench.events(c"FastRestoreApplierUpdateRateRequest");
     assert_eq!(requests.len(), 1);
 }

@@ -56,6 +56,9 @@ pub trait Database: Clone + 'static {
     type Transaction: Transaction;
 
     fn begin(&self, dialect: Dialect) -> Self::Transaction;
+    fn begin_untraced(&self, dialect: Dialect) -> Self::Transaction {
+        self.begin(dialect)
+    }
     fn spend(&self, blank: Blank);
 }
 

@@ -43,7 +43,8 @@ pub struct RawPalace {
     note_loss: Act,
     note_failure: extern "C-unwind" fn(*mut c_void, i32),
     abandon: Act,
-    clean_up: Begin,
+    settle_actors: Begin,
+    clear_actors: Act,
     rest: Begin,
     dismiss_requests: Act,
     release: Act,
@@ -131,8 +132,12 @@ impl Palace for FlowPalace {
         (self.raw.abandon)(self.raw.context);
     }
 
-    fn clean_up(&self) -> Operation<()> {
-        self.begin(self.raw.clean_up)
+    fn settle_actors(&self) -> Operation<()> {
+        self.begin(self.raw.settle_actors)
+    }
+
+    fn clear_actors(&self) {
+        (self.raw.clear_actors)(self.raw.context);
     }
 
     fn rest(&self) -> Operation<()> {

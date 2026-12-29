@@ -16,9 +16,19 @@ struct Rollback {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(i32)]
 pub enum Side {
     Storage,
     Test,
+}
+
+impl Side {
+    pub fn other(self) -> Self {
+        match self {
+            Self::Storage => Self::Test,
+            Self::Test => Self::Storage,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -6,7 +6,7 @@ use crustacean_runtime::{
 };
 use futures::TryFutureExt;
 
-use crate::{race::first, value::Rest};
+use crate::{race::first, reading::Rest};
 
 pub trait Reaching: Host {
     fn proxies_changed(&self) -> Operation<()>;

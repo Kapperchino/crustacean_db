@@ -1,10 +1,8 @@
 use crustacean_core::version::Version;
 use crustacean_exported::exported;
 use crustacean_native_client::feed::{
-    cache::{Cached, Extent, Occupancy, Opening, Reading, Recording, opening, unsaved, wanted},
-    check::{Batch, FeedCheck, Mismatch, Side, Verdict},
-    cursor::{Cursor, Reply},
-    merge::Merge,
+    cache::{Cached, Extent, Occupancy, unsaved, wanted},
+    check::{Batch, FeedCheck, Side},
     route::{Follower, Member, ReplyBuffer, lowest_version, stretches},
 };
 
@@ -32,16 +30,6 @@ fn side(side: i32) -> Side {
         0 => Side::Storage,
         _ => Side::Test,
     }
-}
-
-#[repr(C)]
-pub struct RawVerdict {
-    differs: i32,
-    storage: Version,
-    test: Version,
-    matches: i64,
-    last_match: Version,
-    popped: Version,
 }
 
 #[exported]
@@ -77,26 +65,6 @@ pub extern "C-unwind" fn crustacean_feed_check_add(
 }
 
 #[exported]
-pub extern "C-unwind" fn crustacean_feed_check_end(check: &mut FeedCheck, from: i32) {
-    check.end(side(from));
-}
-
-#[exported]
-pub extern "C-unwind" fn crustacean_feed_check_ended(check: &mut FeedCheck, from: i32) -> i32 {
-    i32::from(check.has_ended(side(from)))
-}
-
-#[exported]
-pub extern "C-unwind" fn crustacean_feed_check_lacks(check: &mut FeedCheck, from: i32) -> i32 {
-    i32::from(check.wants_more(side(from)))
-}
-
-#[exported]
-pub extern "C-unwind" fn crustacean_feed_check_awaits_test(check: &FeedCheck) -> i32 {
-    i32::from(check.is_waiting_for_test())
-}
-
-#[exported]
 pub extern "C-unwind" fn crustacean_feed_check_complete(check: &mut FeedCheck) {
     check.complete();
 }
@@ -104,126 +72,6 @@ pub extern "C-unwind" fn crustacean_feed_check_complete(check: &mut FeedCheck) {
 #[exported]
 pub extern "C-unwind" fn crustacean_feed_check_is_complete(check: &FeedCheck) -> i32 {
     i32::from(check.is_complete())
-}
-
-#[exported]
-pub extern "C-unwind" fn crustacean_feed_check_compare(check: &mut FeedCheck) -> RawVerdict {
-    let (differs, pair) = match check.compare() {
-        Verdict::Alike => (
-            0,
-            Mismatch {
-                storage: Version::NONE,
-                test: Version::NONE,
-            },
-        ),
-        Verdict::Different(pair) => (1, pair),
-    };
-    RawVerdict {
-        differs,
-        storage: pair.storage,
-        test: pair.test,
-        matches: check.matches(),
-        last_match: check.last_match(),
-        popped: check.popped(),
-    }
-}
-
-#[exported]
-pub extern "C-unwind" fn crustacean_feed_cursor_open(begin: Version, end: Version) -> *mut Cursor {
-    Box::into_raw(Box::new(Cursor::over(begin, end)))
-}
-
-#[exported]
-pub unsafe extern "C-unwind" fn crustacean_feed_cursor_close(cursor: *mut Cursor) {
-    drop(unsafe { Box::from_raw(cursor) });
-}
-
-#[exported]
-pub extern "C-unwind" fn crustacean_feed_cursor_next(cursor: &Cursor) -> Version {
-    cursor.next()
-}
-
-#[exported]
-pub extern "C-unwind" fn crustacean_feed_cursor_finished(cursor: &Cursor) -> i32 {
-    i32::from(cursor.is_finished())
-}
-
-#[exported]
-pub extern "C-unwind" fn crustacean_feed_cursor_at_latest(cursor: &Cursor) -> i32 {
-    i32::from(cursor.is_at_latest())
-}
-
-#[exported]
-pub extern "C-unwind" fn crustacean_feed_cursor_reach_latest(cursor: &mut Cursor) {
-    cursor.reach_latest();
-}
-
-#[exported]
-pub extern "C-unwind" fn crustacean_feed_cursor_greeting(
-    cursor: &Cursor,
-    batches: usize,
-    first_mutations: usize,
-    first: Version,
-) -> i32 {
-    i32::from(cursor.is_greeting(Reply {
-        batches,
-        first_mutations,
-        first,
-    }))
-}
-
-#[exported]
-pub extern "C-unwind" fn crustacean_feed_cursor_takes(cursor: &Cursor, version: Version) -> i32 {
-    i32::from(cursor.takes(version))
-}
-
-#[exported]
-pub extern "C-unwind" fn crustacean_feed_cursor_pass(cursor: &mut Cursor, version: Version) {
-    cursor.pass(version);
-}
-
-#[exported]
-pub extern "C-unwind" fn crustacean_feed_cursor_pass_empty(
-    cursor: &mut Cursor,
-    sent: Version,
-    reached: Version,
-) {
-    cursor.pass_empty(sent, reached);
-}
-
-#[exported]
-pub extern "C-unwind" fn crustacean_feed_cursor_take_empty(cursor: &mut Cursor) -> Version {
-    cursor.take_last_empty().unwrap_or(Version::NONE)
-}
-
-#[exported]
-pub extern "C-unwind" fn crustacean_feed_merge_open() -> *mut Merge {
-    Box::into_raw(Box::new(Merge::default()))
-}
-
-#[exported]
-pub unsafe extern "C-unwind" fn crustacean_feed_merge_close(merge: *mut Merge) {
-    drop(unsafe { Box::from_raw(merge) });
-}
-
-#[exported]
-pub extern "C-unwind" fn crustacean_feed_merge_offer(
-    merge: &mut Merge,
-    stream: usize,
-    version: Version,
-) {
-    merge.offer(stream, version);
-}
-
-#[exported]
-pub unsafe extern "C-unwind" fn crustacean_feed_merge_round(
-    merge: &mut Merge,
-    receiver: Collector<usize>,
-) -> Version {
-    merge.next_round().map_or(Version::NONE, |round| {
-        receiver.extend(round.streams);
-        round.version
-    })
 }
 
 #[repr(C)]
@@ -246,35 +94,6 @@ impl From<RawCached> for Option<Cached> {
                 _ => Occupancy::Active,
             },
         })
-    }
-}
-
-#[exported]
-pub unsafe extern "C-unwind" fn crustacean_feed_opening(cached: RawCached, begin: Version) -> i32 {
-    match opening(cached.into(), begin) {
-        Opening::Popped => 0,
-        Opening::ReadDisk => 1,
-        Opening::Skip => 2,
-    }
-}
-
-#[exported]
-pub unsafe extern "C-unwind" fn crustacean_feed_recording(
-    cached: RawCached,
-    original_begin: Version,
-    begin: Version,
-    end: Version,
-) -> i32 {
-    let reading = Reading {
-        original_begin,
-        begin,
-        end,
-    };
-    match reading.recording(cached.into()) {
-        Recording::Create => 0,
-        Recording::Continue => 1,
-        Recording::Restart => 2,
-        Recording::Decline => 3,
     }
 }
 

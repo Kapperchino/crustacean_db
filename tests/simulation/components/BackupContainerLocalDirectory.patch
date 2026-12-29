@@ -1,16 +1,18 @@
 --- x/fdbclient/BackupContainerLocalDirectory.actor.cpp
 +++ x/fdbclient/BackupContainerLocalDirectory.actor.cpp
-@@ -26,6 +26,9 @@
+@@ -26,6 +26,11 @@
  #include "flow/Platform.h"
  #include "fdbrpc/simulator.h"
  #include "fdbrpc/SimulatorProcessInfo.h"
 +#ifdef CRUSTACEAN
 +#include "CrustaceanFolder.h"
++#include "fdbrpc/HTTP.h"
++#include "CrustaceanStores.h"
 +#endif
  #include "flow/actorcompiler.h" // This must be the last #include.
  
  namespace {
-@@ -33,6 +36,13 @@
+@@ -33,6 +38,13 @@
  class BackupFile : public IBackupFile, ReferenceCounted<BackupFile> {
  public:
  	BackupFile(const std::string& fileName, Reference<IAsyncFile> file, const std::string& finalFullPath)
@@ -24,7 +26,7 @@
  	  : IBackupFile(fileName), m_file(file), m_writeOffset(0), m_finalFullPath(finalFullPath),
  	    m_blockSize(CLIENT_KNOBS->BACKUP_LOCAL_FILE_WRITE_BLOCK) {
  		if (BUGGIFY) {
-@@ -40,8 +50,15 @@
+@@ -40,8 +52,15 @@
  		}
  		m_buffer.reserve(m_buffer.arena(), m_blockSize);
  	}
@@ -40,7 +42,7 @@
  		m_buffer.append(m_buffer.arena(), (const uint8_t*)data, len);
  
  		if (m_buffer.size() >= m_blockSize) {
-@@ -49,8 +66,10 @@
+@@ -49,8 +68,10 @@
  		}
  
  		return Void();
@@ -51,7 +53,7 @@
  	Future<Void> flush(int size) {
  		// Avoid empty write
  		if (size == 0) {
-@@ -85,22 +104,51 @@
+@@ -85,22 +106,51 @@
  
  		return Void();
  	}
@@ -103,7 +105,7 @@
  ACTOR static Future<BackupContainerFileSystem::FilesAndSizesT> listFiles_impl(std::string path, std::string m_path) {
  	state std::vector<std::string> files;
  	wait(platform::findFilesRecursivelyAsync(joinPath(m_path, path), &files));
-@@ -126,6 +174,7 @@
+@@ -126,6 +176,7 @@
  
  	return results;
  }
@@ -111,7 +113,29 @@
  
  } // namespace
  
-@@ -262,6 +311,14 @@
+@@ -140,6 +191,13 @@
+ 	return "file://</path/to/base/dir/>";
+ }
+ 
++#ifdef CRUSTACEAN
++BackupContainerLocalDirectory::BackupContainerLocalDirectory(const std::string& path,
++                                                             const Optional<std::string>& encryptionKeyFileName)
++  : m_path(path) {
++	setEncryptionKey(encryptionKeyFileName);
++}
++#else
+ BackupContainerLocalDirectory::BackupContainerLocalDirectory(const std::string& url,
+                                                              const Optional<std::string>& encryptionKeyFileName) {
+ 	setEncryptionKey(encryptionKeyFileName);
+@@ -214,6 +272,7 @@
+ 
+ 	return results;
+ }
++#endif
+ 
+ Future<Void> BackupContainerLocalDirectory::create() {
+ 	if (usesEncryption()) {
+@@ -262,6 +321,14 @@
  	Future<Reference<IAsyncFile>> f = IAsyncFileSystem::filesystem()->open(fullPath, flags, 0644);
  
  	if (g_network->isSimulated()) {
@@ -126,7 +150,7 @@
  		int blockSize = 0;
  		// Extract block size from the filename, if present
  		size_t lastComma = path.find_last_of(',');
-@@ -282,6 +339,7 @@
+@@ -282,6 +349,7 @@
  			int cacheSize = deterministicRandom()->randomInt(0, 3);
  			return Reference<IAsyncFile>(new AsyncFileReadAheadCache(fr, blockSize, readAhead, reads, cacheSize));
  		});
@@ -134,3 +158,21 @@
  	}
  
  	return f;
+@@ -317,7 +385,12 @@
+ 	return listFiles_impl(path, m_path);
+ }
+ 
++#ifdef CRUSTACEAN
+ Future<Void> BackupContainerLocalDirectory::deleteContainer(int* pNumDeleted) {
++	return crustaceanDemolishPlace(this, m_path, pNumDeleted);
++}
++#else
++Future<Void> BackupContainerLocalDirectory::deleteContainer(int* pNumDeleted) {
+ 	// In order to avoid deleting some random directory due to user error, first describe the backup
+ 	// and make sure it has something in it.
+ 	return map(describeBackup(false, invalidVersion), [=](BackupDescription const& desc) {
+@@ -332,3 +405,4 @@
+ 		return Void();
+ 	});
+ }
++#endif

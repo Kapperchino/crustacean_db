@@ -11,12 +11,12 @@ use crustacean_backup::{
         decoding::{SealedBlock, Unsealer},
         depot::{
             ACCESS, Account, Archive, Block, Completion, Configuration, Depot, Depth, Encryption,
-            Keeper, Knobs, Manifest, Order, RangeFileName, Restorable, Shop, Source, Tenancy,
-            Tenants, Wanted, Workers,
+            Keeper, Knobs, Manifest, Order, Persistence, RangeFileName, Registry, Restorable, Shop,
+            Source, Tenancy, Tenants, Wanted, Workers,
         },
         encrypted::{CipherKeys, Frame, Freshness, Sealed, VECTOR_BYTES, Vault},
         records::{BACKUP_AGENT, BackupRecords, Claim, Standing, claim_of},
-        submission::{Founded, Place},
+        submission::Place,
     },
     services::LogFile,
     task_bucket::{
@@ -103,6 +103,14 @@ impl Archive for Folder {
         }
     }
 
+    fn description(&self) -> Bytes {
+        Bytes::from_static(b"cellar")
+    }
+
+    fn create(&self) -> Operation<()> {
+        unreachable!("the folder exists already")
+    }
+
     fn describe(&self, _: Depth) -> Operation<Nothing> {
         settled(Nothing)
     }
@@ -137,12 +145,8 @@ impl Source for Folder {
         LogFile::name(self)
     }
 
-    fn read_ranges(&self, _: Block) -> Operation<Bytes> {
+    fn read(&self, _: Block, _: Persistence) -> Operation<Bytes> {
         settled(Bytes::copy_from_slice(&self.contents.borrow()))
-    }
-
-    fn read_logs(&self, block: Block) -> Operation<Bytes> {
-        self.read_ranges(block)
     }
 }
 
@@ -297,10 +301,29 @@ impl Keeper for Cellar {
     }
 }
 
-impl Depot for Cellar {
-    type Archive = Folder;
+impl Registry<Store> for Cellar {
     type Tenants = Nobody;
     type Vault = Unlocked;
+
+    fn configuration(&self, _: &Store) -> Operation<Configuration> {
+        settled(Configuration {
+            workers: Workers::Disabled,
+            encryption: Encryption::Off,
+            tenancy: Tenancy::Other,
+        })
+    }
+
+    fn tenants(&self, _: &Store) -> Operation<Nobody> {
+        settled(Nobody)
+    }
+
+    fn vault(&self, _: &Store) -> Unlocked {
+        Unlocked
+    }
+}
+
+impl Depot for Cellar {
+    type Archive = Folder;
 
     fn knobs(&self) -> &Knobs {
         &self.knobs
@@ -320,36 +343,12 @@ impl Depot for Cellar {
         Bytes::new()
     }
 
-    fn found(&self, _: &Place) -> Operation<Founded> {
-        unreachable!("the folder exists already")
-    }
-
-    fn describe(&self, _: &Place) -> Result<Bytes, Fault> {
-        unreachable!("the folder exists already")
-    }
-
     fn standard_ranges(&self) -> Vec<KeyRange> {
         Vec::new()
     }
 
-    fn configuration(&self, _: &Store) -> Operation<Configuration> {
-        settled(Configuration {
-            workers: Workers::Disabled,
-            encryption: Encryption::Off,
-            tenancy: Tenancy::Other,
-        })
-    }
-
     fn enable_workers(&self, _: &Store) -> Operation<()> {
         settled(())
-    }
-
-    fn tenants(&self, _: &Store) -> Operation<Nobody> {
-        settled(Nobody)
-    }
-
-    fn vault(&self, _: &Store) -> Unlocked {
-        Unlocked
     }
 }
 

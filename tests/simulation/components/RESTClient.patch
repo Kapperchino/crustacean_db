@@ -1,0 +1,34 @@
+--- x/fdbclient/RESTClient.actor.cpp
++++ x/fdbclient/RESTClient.actor.cpp
+@@ -51,6 +51,7 @@
+ 		}                                                                                                              \
+ 	} while (0);
+ 
++#ifndef CRUSTACEAN
+ json_spirit::mObject RESTClient::Stats::getJSON() {
+ 	json_spirit::mObject o;
+ 
+@@ -71,6 +72,7 @@
+ 
+ 	return r;
+ }
++#endif
+ 
+ RESTClient::RESTClient() : conectionPool(makeReference<RESTConnectionPool>(knobs.connection_pool_size)) {}
+ 
+@@ -87,6 +89,7 @@
+ 	return knobs.get();
+ }
+ 
++#ifndef CRUSTACEAN
+ ACTOR Future<Reference<HTTP::IncomingResponse>> doRequest_impl(Reference<RESTClient> client,
+                                                                std::string verb,
+                                                                HTTP::Headers headers,
+@@ -347,6 +350,7 @@
+ 	TRACE_REST_OP("DoTrace", url);
+ 	return doGetHeadDeleteOrTrace(HTTP::HTTP_VERB_TRACE, optHeaders, url, { HTTP::HTTP_STATUS_CODE_OK });
+ }
++#endif
+ 
+ // Only used to link unit tests
+ void forceLinkRESTClientTests() {}

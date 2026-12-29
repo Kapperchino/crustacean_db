@@ -5,17 +5,28 @@ use crustacean_core::key::KeyRange;
 use crustacean_runtime::{
     event::{Event, Severity},
     fault::Fault,
-    host::Host,
+    host::{Host, Odds, Site},
     priority::Priority,
 };
 
 const SETTLING_DELAY: f64 = 5.0;
 
+const LOST_TRACK: Site = Site {
+    component: "storage fetches",
+    number: 1,
+};
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Running {
+    pub since: f64,
+    pub range: KeyRange,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Fetches {
-    pub running: i32,
-    pub longest: f64,
-    pub range: KeyRange,
+    running: usize,
+    longest: f64,
+    range: KeyRange,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -29,7 +40,8 @@ pub trait FetchRecords: 'static {
     type Host: Host;
     fn host(&self) -> &Self::Host;
     fn tuning(&self) -> FetchTuning;
-    fn fetches(&self) -> Option<Fetches>;
+    fn running(&self) -> Vec<Running>;
+    fn lose_track(&self);
 }
 
 pub async fn report_fetches(records: impl FetchRecords) -> Result<Infallible, Fault> {
@@ -37,14 +49,36 @@ pub async fn report_fetches(records: impl FetchRecords) -> Result<Infallible, Fa
     loop {
         let FetchTuning { interval, .. } = records.tuning();
         host.pause(interval, Priority::DEFAULT_DELAY).await?;
-        records
-            .fetches()
+        Fetches::of(&records)
             .into_iter()
             .for_each(|fetches| host.report(fetches.described(records.tuning(), host.now())));
     }
 }
 
 impl Fetches {
+    fn of(records: &impl FetchRecords) -> Option<Self> {
+        let host = records.host();
+        let running = records.running();
+        let longest = running
+            .iter()
+            .max_by(|one, other| other.since.total_cmp(&one.since))?;
+        Some(match host.misbehaves(LOST_TRACK, Odds::Usual) {
+            true => {
+                records.lose_track();
+                Self {
+                    running: running.len(),
+                    longest: -1.0,
+                    range: KeyRange::until_key(Bytes::new()),
+                }
+            }
+            false => Self {
+                running: running.len(),
+                longest: host.now() - longest.since,
+                range: longest.range.clone(),
+            },
+        })
+    }
+
     fn described(&self, tuning: FetchTuning, now: f64) -> Event {
         let severity = match self.longest >= tuning.too_long {
             true => Severity::Alarm,
@@ -55,7 +89,7 @@ impl Fetches {
             .detail(c"LongestRunningTime", self.longest)
             .detail(c"StartKey", self.range.begin())
             .detail(c"EndKey", self.range.end())
-            .detail(c"NumRunning", i64::from(self.running))
+            .detail(c"NumRunning", self.running)
     }
 }
 

@@ -1,4 +1,5 @@
 #include "CrustaceanDatabase.h"
+#include "CrustaceanSpans.h"
 #include "fdbclient/DatabaseContext.h"
 #include "fdbclient/ReadYourWrites.h"
 #include "flow/ThreadHelper.actor.h"
@@ -370,6 +371,9 @@ void crustacean_transaction_discard_unbound(int32_t readsItsWrites) {
 }
 void crustacean_transaction_end(CrustaceanBackupTransaction* transaction) {
 	delete transaction;
+}
+void crustacean_transaction_end_span(CrustaceanBackupTransaction* transaction) {
+	crustaceanEndSpan(transaction->native());
 }
 CrustaceanOutcome crustacean_transaction_claim(CrustaceanBackupTransaction* transaction, int32_t privilege) {
 	return attempted([&] { transaction->setOption(crustaceanOption(privilege)); });

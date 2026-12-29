@@ -6,14 +6,15 @@ use crustacean_backup::file::{
     encrypted::{CipherKeys, Frame, Freshness, Sealed, VECTOR_BYTES, Vault},
 };
 use crustacean_backup::{
+    container::shelf::Contents,
     file::{
         depot::{
             Account, Archive, Block, Configuration, Consistency, Depot, Depth, Encryption, Keeper,
-            KeyMap, Knobs, Manifest, Order, RangeFileName, Restorable, Shop, Source, Tenancy,
-            Tenants, Wanted, Workers,
+            KeyMap, Knobs, Manifest, Order, Persistence, RangeFileName, Registry, Restorable, Shop,
+            Source, Tenancy, Tenants, Wanted, Workers,
         },
         restoring::records::{FileKind, RestoreFile},
-        submission::{Founded, Place},
+        submission::Place,
     },
     keys::INVALID,
     local_time::LocalTime,
@@ -36,8 +37,6 @@ use crate::{
     memory::{Collector, Items, Span, collected, flagged},
     task_bucket::{FlowCraft, FlowTask, FlowWorkshop},
 };
-
-const TIMESTAMP_BYTES: usize = 26;
 
 type RawContainer = c_void;
 type RawTenants = c_void;
@@ -119,8 +118,8 @@ unsafe extern "C-unwind" {
     fn crustacean_file_tenants_clone(tenants: *const RawTenants) -> *mut RawTenants;
     fn crustacean_file_tenants_drop(tenants: *mut RawTenants);
     fn crustacean_file_archive_open(described: Items<u8>) -> Outcome;
-    fn crustacean_file_found(place: RawPlace) -> *mut RawOperation;
-    fn crustacean_file_describe(place: RawPlace) -> Outcome;
+    fn crustacean_file_archive_description(container: *const RawContainer) -> *mut c_void;
+    fn crustacean_file_archive_create(container: *const RawContainer) -> *mut RawOperation;
     fn crustacean_file_standard_ranges(ranges: Collector<Span>);
     fn crustacean_file_tenants_check(
         tenants: *const RawTenants,
@@ -159,15 +158,12 @@ unsafe extern "C-unwind" {
     fn crustacean_file_restorable_drop(found: *mut RawRestorable);
     fn crustacean_file_release(source: *mut RawSource);
     fn crustacean_file_source_name(source: *mut RawSource) -> *mut c_void;
-    fn crustacean_file_read_ranges(
+    fn crustacean_file_source_size(source: *mut RawSource) -> *mut RawOperation;
+    fn crustacean_file_source_read(
         source: *mut RawSource,
         offset: i64,
         bytes: i64,
-    ) -> *mut RawOperation;
-    fn crustacean_file_read_logs(
-        source: *mut RawSource,
-        offset: i64,
-        bytes: i64,
+        uninterrupted: i32,
     ) -> *mut RawOperation;
     fn crustacean_file_archive_create_log(
         container: *const RawContainer,
@@ -196,12 +192,17 @@ unsafe extern "C-unwind" {
         payload: Items<u8>,
     ) -> Outcome;
     fn crustacean_file_vault_domain(options: Items<u8>, header: Items<u8>) -> Outcome;
-    fn crustacean_file_vault_unseal(
+    fn crustacean_file_vault_find(
         vault: *const RawVault,
         options: Items<u8>,
         header: Items<u8>,
-        payload: Items<u8>,
     ) -> *mut RawOperation;
+    fn crustacean_file_vault_unseal(
+        keys: *const RawCipherPair,
+        options: Items<u8>,
+        header: Items<u8>,
+        payload: Items<u8>,
+    ) -> Outcome;
     fn crustacean_file_cipher_pair_text(pair: *const RawCipherPair) -> *mut RawCipherKey;
     fn crustacean_file_cipher_pair_header(pair: *const RawCipherPair) -> *mut RawCipherKey;
     fn crustacean_file_cipher_pair_drop(pair: *mut RawCipherPair);
@@ -284,7 +285,7 @@ impl Tenants for FlowTenants {
 pub struct FlowSource(*mut RawSource);
 
 impl FlowSource {
-    fn received(source: u64) -> Self {
+    pub fn received(source: u64) -> Self {
         Self(source as *mut RawSource)
     }
 
@@ -305,16 +306,30 @@ impl Source for FlowSource {
             .into_owned()
     }
 
-    fn read_ranges(&self, block: Block) -> Operation<Bytes> {
-        fetched(unsafe { crustacean_file_read_ranges(self.raw(), block.offset, block.bytes) })
+    fn read(&self, Block { offset, bytes }: Block, persistence: Persistence) -> Operation<Bytes> {
+        let uninterrupted = match persistence {
+            Persistence::Abandonable => 0,
+            Persistence::Uninterrupted => 1,
+        };
+        fetched(unsafe { crustacean_file_source_read(self.raw(), offset, bytes, uninterrupted) })
             .map_ok(Bytes::from)
             .boxed_local()
     }
+}
 
-    fn read_logs(&self, block: Block) -> Operation<Bytes> {
-        fetched(unsafe { crustacean_file_read_logs(self.raw(), block.offset, block.bytes) })
-            .map_ok(Bytes::from)
+impl Contents for FlowSource {
+    fn size(&self) -> Operation<i64> {
+        started(unsafe { crustacean_file_source_size(self.raw()) })
+            .map_ok(|size| size as i64)
             .boxed_local()
+    }
+
+    fn name(&self) -> String {
+        Source::name(self)
+    }
+
+    fn read(&self, offset: i64, bytes: i64) -> Operation<Bytes> {
+        Source::read(self, Block { offset, bytes }, Persistence::Uninterrupted)
     }
 }
 
@@ -399,6 +414,14 @@ impl Archive for FlowArchive {
             proxy: texts.next(),
             key_file: None,
         }
+    }
+
+    fn description(&self) -> Bytes {
+        text(unsafe { crustacean_file_archive_description(self.0.raw()) })
+    }
+
+    fn create(&self) -> Operation<()> {
+        finished(unsafe { crustacean_file_archive_create(self.0.raw()) })
     }
 
     fn describe(&self, depth: Depth) -> Operation<FlowAccount> {
@@ -580,16 +603,43 @@ impl Unsealer for FlowVault {
     }
 
     fn unseal(&self, sealed: SealedBlock) -> Operation<Bytes> {
-        fetched(unsafe {
-            crustacean_file_vault_unseal(
-                self.0,
-                sealed.options.as_ref().into(),
-                sealed.header.as_ref().into(),
-                sealed.payload.as_ref().into(),
-            )
-        })
-        .map_ok(Bytes::from)
+        let (options, header) = (sealed.options.as_ref(), sealed.header.as_ref());
+        let found =
+            started(unsafe { crustacean_file_vault_find(self.0, options.into(), header.into()) });
+        async move {
+            let keys = FlowCipherPair(found.await? as *mut RawCipherPair);
+            let opened = unsafe {
+                crustacean_file_vault_unseal(
+                    keys.0,
+                    sealed.options.as_ref().into(),
+                    sealed.header.as_ref().into(),
+                    sealed.payload.as_ref().into(),
+                )
+            };
+            Ok(text(opened.result()? as *mut c_void))
+        }
         .boxed_local()
+    }
+}
+
+pub struct FlowRegistry;
+
+impl Registry<FlowDatabase> for FlowRegistry {
+    type Tenants = FlowTenants;
+    type Vault = FlowVault;
+
+    fn configuration(&self, database: &FlowDatabase) -> Operation<Configuration> {
+        configuration_of(database)
+    }
+
+    fn tenants(&self, database: &FlowDatabase) -> Operation<FlowTenants> {
+        let tenants = FlowTenants(unsafe { crustacean_file_tenants_open(database.raw()) });
+        let prepared = finished(unsafe { crustacean_file_tenants_prepare(tenants.0) });
+        prepared.map_ok(|()| tenants).boxed_local()
+    }
+
+    fn vault(&self, database: &FlowDatabase) -> FlowVault {
+        FlowVault(unsafe { crustacean_file_vault_open(database.raw()) })
     }
 }
 
@@ -703,10 +753,25 @@ impl Keeper for FlowDepot {
     }
 }
 
-impl Depot for FlowDepot {
-    type Archive = FlowArchive;
+impl Registry<FlowDatabase> for FlowDepot {
     type Tenants = FlowTenants;
     type Vault = FlowVault;
+
+    fn configuration(&self, database: &FlowDatabase) -> Operation<Configuration> {
+        FlowRegistry.configuration(database)
+    }
+
+    fn tenants(&self, database: &FlowDatabase) -> Operation<FlowTenants> {
+        FlowRegistry.tenants(database)
+    }
+
+    fn vault(&self, database: &FlowDatabase) -> FlowVault {
+        FlowRegistry.vault(database)
+    }
+}
+
+impl Depot for FlowDepot {
+    type Archive = FlowArchive;
 
     fn knobs(&self) -> &Knobs {
         &self.knobs
@@ -739,45 +804,11 @@ impl Depot for FlowDepot {
         text(unsafe { crustacean_file_order_text(order) }).into()
     }
 
-    fn found(&self, place: &Place) -> Operation<Founded> {
-        let texts = PlaceTexts::from(place);
-        started(unsafe { crustacean_file_found(texts.raw(place)) })
-            .map_ok(|text| {
-                let mut described = Text::received(text as *mut c_void).to_vec();
-                let at = described.split_off(described.len() - TIMESTAMP_BYTES);
-                Founded {
-                    described: described.into(),
-                    at: at.into(),
-                }
-            })
-            .boxed_local()
-    }
-
-    fn describe(&self, place: &Place) -> Result<Bytes, Fault> {
-        let texts = PlaceTexts::from(place);
-        let described = unsafe { crustacean_file_describe(texts.raw(place)) }.result()?;
-        Ok(Text::received(described as *mut c_void).to_vec().into())
-    }
-
     fn standard_ranges(&self) -> Vec<KeyRange> {
         standard_ranges()
     }
 
-    fn configuration(&self, database: &FlowDatabase) -> Operation<Configuration> {
-        configuration_of(database)
-    }
-
     fn enable_workers(&self, database: &FlowDatabase) -> Operation<()> {
         finished(unsafe { crustacean_file_enable_workers(database.raw()) })
-    }
-
-    fn tenants(&self, database: &FlowDatabase) -> Operation<FlowTenants> {
-        let tenants = FlowTenants(unsafe { crustacean_file_tenants_open(database.raw()) });
-        let prepared = finished(unsafe { crustacean_file_tenants_prepare(tenants.0) });
-        prepared.map_ok(|()| tenants).boxed_local()
-    }
-
-    fn vault(&self, database: &FlowDatabase) -> FlowVault {
-        FlowVault(unsafe { crustacean_file_vault_open(database.raw()) })
     }
 }

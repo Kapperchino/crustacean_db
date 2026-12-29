@@ -257,7 +257,7 @@ impl<M: Mover> Auditor<'_, M> {
     }
 
     async fn revisit(&self, keys: &KeyRange) -> Result<(), Fault> {
-        let transaction = self.mover.database().begin(Dialect::Native);
+        let transaction = self.mover.database().begin_untraced(Dialect::Native);
         let mut round = Round {
             begin: keys.begin().clone(),
             findings: Vec::new(),

@@ -1,9 +1,18 @@
 --- x/fdbserver/ApplyMetadataMutation.cpp
 +++ x/fdbserver/ApplyMetadataMutation.cpp
-@@ -1472,6 +1472,22 @@
+@@ -49,6 +49,7 @@
+ 	}
+ 	return storageInfo;
+ }
++#ifndef CRUSTACEAN
+ namespace {
+ 
+ // It is incredibly important that any modifications to txnStateStore are done in such a way that the same operations
+@@ -1472,6 +1473,23 @@
  };
  
  } // anonymous namespace
++#endif
 +
 +#ifdef CRUSTACEAN
 +#include "CrustaceanMemoryStore.h"
@@ -23,7 +32,7 @@
  
  void applyMetadataMutations(SpanContext const& spanContext,
                              ProxyCommitData& proxyCommitData,
-@@ -1486,6 +1502,78 @@
+@@ -1486,6 +1504,78 @@
                              Version popVersion,
                              bool initialCommit,
                              bool provisionalCommitProxy) {
@@ -102,7 +111,7 @@
  	ApplyMetadataMutationsImpl(spanContext,
  	                           arena,
  	                           mutations,
-@@ -1517,3 +1605,4 @@
+@@ -1517,3 +1607,4 @@
                              IKeyValueStore* txnStateStore) {
  	ApplyMetadataMutationsImpl(spanContext, dbgid, arena, mutations, txnStateStore).apply();
  }

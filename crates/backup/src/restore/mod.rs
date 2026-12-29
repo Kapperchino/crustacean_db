@@ -1,9 +1,12 @@
 pub mod applier;
 pub mod asset;
+pub mod batch_requests;
 pub mod block;
 pub mod candidate;
 pub mod commits;
 pub mod controller;
+pub mod duty;
+pub mod inventory;
 pub mod loader;
 pub mod parsing;
 pub mod plan;
@@ -13,3 +16,4 @@ pub mod role;
 pub mod routes;
 pub mod samples;
 pub mod staging;
+pub mod worker;

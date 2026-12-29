@@ -1,29 +1,30 @@
-use std::{ffi::c_void, ptr::NonNull};
+use std::{ffi::c_void, rc::Rc};
 
 use bytes::Bytes;
 use crustacean_backup::{
     change::{Change, Kind},
     messages::Moment,
     restore::{
-        applier::{Applier, Chore, Contents, Delivered, Knobs, Shipment},
+        applier::{Applier, ApplierLetter, Contents, Delivered, Knobs, Rate, Shipment},
+        duty::Mailbox,
         role::{Tenure, Title},
+        worker::Post,
     },
     uid::Uid,
 };
 use crustacean_core::version::Version;
-use crustacean_exported::exported;
-use crustacean_runtime::fault::Fault;
-use futures::FutureExt;
+use crustacean_runtime::{fault::Fault, host::Operation};
+use futures::{FutureExt, TryFutureExt};
 
 use crate::{
     database::FlowDatabase,
-    flow::{Outcome, RawCompletion},
+    flow::{RawOperation, started},
     host::FlowHost,
     memory::Items,
     restore::{FlowSurroundings, RawAsset, RawDated, RawReply},
 };
 
-type FlowApplier = Applier<FlowSurroundings>;
+pub type FlowApplier = Applier<FlowSurroundings>;
 
 #[repr(C)]
 struct RawDelivered {
@@ -79,97 +80,102 @@ impl RawShipment {
     }
 }
 
-#[exported]
-pub unsafe extern "C-unwind" fn crustacean_applier_new(
-    id: Uid,
-    database: NonNull<c_void>,
-    knobs: Knobs,
-) -> *mut FlowApplier {
-    let surroundings = FlowSurroundings {
-        title: Title::Applier,
-        id,
-        host: FlowHost { id: id.0 },
-        database: unsafe { FlowDatabase::retained(database) },
-    };
-    Box::into_raw(Box::new(Applier::new(surroundings, id, knobs)))
+type RawPost = c_void;
+type RawLetter = c_void;
+
+#[derive(Clone, Copy)]
+#[repr(i32)]
+#[allow(dead_code)]
+enum Topic {
+    Heartbeat,
+    Ship,
+    Write,
+    Rate,
+    Initialize,
+    Finish,
 }
 
-#[exported]
-pub unsafe extern "C-unwind" fn crustacean_applier_drop(applier: *mut FlowApplier) {
-    drop(unsafe { Box::from_raw(applier) });
-}
-
-#[exported]
-pub extern "C-unwind" fn crustacean_applier_perform(
-    applier: &FlowApplier,
-    chore: Chore,
-    completion: RawCompletion,
-) -> u64 {
-    completion.run(applier.clone().perform(chore).boxed_local())
-}
-
-#[exported]
-pub extern "C-unwind" fn crustacean_applier_heartbeat(
-    applier: &FlowApplier,
-    reply: RawReply,
-    completion: RawCompletion,
-) -> u64 {
-    let answered = applier.clone().answer_heartbeat(reply.with_novelty());
-    completion.run(answered.boxed_local())
-}
-
-#[exported]
-pub extern "C-unwind" fn crustacean_applier_initialize(
-    applier: &FlowApplier,
+#[repr(C)]
+struct RawPage {
+    topic: Topic,
     batch: i32,
-    reply: RawReply,
-    completion: RawCompletion,
-) -> u64 {
-    let initialized = applier.clone().initialize(batch, reply.with_novelty());
-    completion.run(initialized.boxed_local())
-}
-
-#[exported]
-pub unsafe extern "C-unwind" fn crustacean_applier_receive(
-    applier: &FlowApplier,
-    shipment: RawShipment,
-    reply: RawReply,
-    completion: RawCompletion,
-) -> u64 {
-    let shipment = unsafe { shipment.to_shipment() };
-    let applier = applier.clone();
-    let received = async move { applier.receive(shipment?, reply.with_novelty()).await };
-    completion.run(received.boxed_local())
-}
-
-#[exported]
-pub extern "C-unwind" fn crustacean_applier_write(
-    applier: &FlowApplier,
-    batch: i32,
-    reply: RawReply,
-    completion: RawCompletion,
-) -> u64 {
-    let written = applier.clone().write(batch, reply.with_novelty());
-    completion.run(written.boxed_local())
-}
-
-#[exported]
-pub extern "C-unwind" fn crustacean_applier_adjust_rate(
-    applier: &FlowApplier,
-    batch: i32,
+    tenure: Tenure,
     megabytes: f64,
     reply: RawReply,
-) -> Outcome {
-    applier
-        .adjust_rate(batch, megabytes, reply.with_number())
-        .into()
+    shipment: RawShipment,
 }
 
-#[exported]
-pub extern "C-unwind" fn crustacean_applier_finish(
-    applier: &FlowApplier,
-    tenure: Tenure,
-    reply: RawReply,
-) {
-    applier.finish(tenure, reply.with_novelty());
+unsafe extern "C-unwind" {
+    fn crustacean_applier_knobs() -> Knobs;
+    fn crustacean_applier_id(post: *const RawPost) -> Uid;
+    fn crustacean_applier_next(post: *const RawPost) -> *mut RawOperation;
+    fn crustacean_applier_open(post: *const RawPost, letter: *mut RawLetter) -> RawPage;
+    fn crustacean_applier_letter_drop(letter: *mut RawLetter);
+    fn crustacean_applier_drop(post: *mut RawPost);
+}
+
+struct Letter(*mut RawLetter);
+
+impl Drop for Letter {
+    fn drop(&mut self) {
+        unsafe { crustacean_applier_letter_drop(self.0) };
+    }
+}
+
+struct Owned(*mut RawPost);
+
+impl Drop for Owned {
+    fn drop(&mut self) {
+        unsafe { crustacean_applier_drop(self.0) };
+    }
+}
+
+#[derive(Clone)]
+pub struct FlowApplierMail(Rc<Owned>);
+
+impl FlowApplierMail {
+    pub fn hired(post: *mut RawPost, database: FlowDatabase) -> Post<FlowApplier, Self> {
+        let id = unsafe { crustacean_applier_id(post) };
+        let surroundings = FlowSurroundings {
+            title: Title::Applier,
+            id,
+            host: FlowHost { id: id.0 },
+            database,
+        };
+        Post {
+            role: Applier::new(surroundings, id, unsafe { crustacean_applier_knobs() }),
+            mail: Self(Rc::new(Owned(post))),
+        }
+    }
+
+    fn open(&self, letter: u64) -> ApplierLetter {
+        let letter = Letter(letter as *mut RawLetter);
+        let page = unsafe { crustacean_applier_open(self.0.0, letter.0) };
+        match page.topic {
+            Topic::Heartbeat => ApplierLetter::Heartbeat(page.reply.with_novelty()),
+            Topic::Ship => {
+                let shipment = unsafe { page.shipment.to_shipment() };
+                ApplierLetter::Ship(shipment, page.reply.with_novelty())
+            }
+            Topic::Write => ApplierLetter::Write(page.batch, page.reply.with_novelty()),
+            Topic::Rate => ApplierLetter::Rate(Rate {
+                batch: page.batch,
+                megabytes: page.megabytes,
+                reply: page.reply.with_number(),
+            }),
+            Topic::Initialize => ApplierLetter::Initialize(page.batch, page.reply.with_novelty()),
+            Topic::Finish => ApplierLetter::Finish(page.tenure, page.reply.with_novelty()),
+        }
+    }
+}
+
+impl Mailbox for FlowApplierMail {
+    type Letter = ApplierLetter;
+
+    fn next(&self) -> Operation<ApplierLetter> {
+        let mail = self.clone();
+        started(unsafe { crustacean_applier_next(self.0.0) })
+            .map_ok(move |letter| mail.open(letter))
+            .boxed_local()
+    }
 }

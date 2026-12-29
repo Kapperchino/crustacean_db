@@ -534,7 +534,7 @@ void crustacean_storage_shard_audit_report_complete(CrustaceanInspection* self,
 	    .detail("AuditId", self->req.id)
 	    .detail("AuditRange", self->req.range)
 	    .detail("AuditServer", self->data->thisServerID)
-	    .detail("ClaimRange", toStorageRange(claim))
+	    .detail("ClaimRange", KeyRange())
 	    .detail("CompleteRange", self->res.range)
 	    .detail("NumValidatedLocalShards", count.localShards)
 	    .detail("NumValidatedServerKeys", count.serverKeys)

@@ -36,7 +36,7 @@ pub trait LatencyDesk: Records {
 
 pub async fn watch_latency_bands(desk: impl LatencyDesk) -> Result<(), Fault> {
     let vigil = Vigil {
-        key: Bytes::from_static(LATENCY_BANDS),
+        keys: vec![Bytes::from_static(LATENCY_BANDS)],
         privileges: &[
             Privilege::ReadSystemKeys,
             Privilege::FirstInLine,
@@ -67,7 +67,7 @@ pub trait Storeroom: Records {
 
 pub async fn watch_storage_servers(storeroom: impl Storeroom) -> Result<(), Fault> {
     let vigil = Vigil {
-        key: Bytes::from_static(SERVER_DETAILS_CHANGE),
+        keys: vec![Bytes::from_static(SERVER_DETAILS_CHANGE)],
         privileges: &[
             Privilege::ReadSystemKeys,
             Privilege::LockAware,
@@ -153,7 +153,7 @@ fn history(desk: &impl SettingsDesk, rows: &[Row]) -> Result<Vec<Chapter>, Fault
 
 pub async fn watch_settings(desk: impl SettingsDesk) -> Result<(), Fault> {
     let vigil = Vigil {
-        key: Bytes::from_static(SETTINGS_VERSION),
+        keys: vec![Bytes::from_static(SETTINGS_VERSION)],
         privileges: &[Privilege::SystemKeys, Privilege::FirstInLine],
         renewal: Renewal::Replacement,
     };

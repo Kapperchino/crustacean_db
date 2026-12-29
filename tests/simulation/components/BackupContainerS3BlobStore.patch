@@ -1,0 +1,29 @@
+--- x/fdbclient/BackupContainerS3BlobStore.actor.cpp
++++ x/fdbclient/BackupContainerS3BlobStore.actor.cpp
+@@ -24,6 +24,7 @@
+ #include "fdbrpc/AsyncFileReadAhead.actor.h"
+ #include "flow/actorcompiler.h" // This must be the last #include.
+ 
++#ifndef CRUSTACEAN
+ class BackupContainerS3BlobStoreImpl {
+ public:
+ 	// Backup files to under a single folder prefix with subfolders for each named backup
+@@ -177,11 +178,13 @@
+ void BackupContainerS3BlobStore::delref() {
+ 	return ReferenceCounted<BackupContainerS3BlobStore>::delref();
+ }
++#endif
+ 
+ std::string BackupContainerS3BlobStore::getURLFormat() {
+ 	return S3BlobStoreEndpoint::getURLFormat(true) + " (Note: The 'bucket' parameter is required.)";
+ }
+ 
++#ifndef CRUSTACEAN
+ Future<Reference<IAsyncFile>> BackupContainerS3BlobStore::readFile(const std::string& path) {
+ 	Reference<IAsyncFile> f = makeReference<AsyncFileS3BlobStoreRead>(m_bstore, m_bucket, dataPath(path));
+ 
+@@ -242,3 +245,4 @@
+ std::string BackupContainerS3BlobStore::getBucket() const {
+ 	return m_bucket;
+ }
++#endif

@@ -9,6 +9,7 @@ use std::{
 use bytes::Bytes;
 use crustacean_core::key::{KeyRange, successor};
 use crustacean_runtime::{
+    crew::Crew,
     event::{Event, Repetition, Severity},
     fault::Fault,
     host::{Host, Setting},
@@ -21,7 +22,11 @@ use futures::{FutureExt, future::try_join_all};
 
 use super::{
     asset::Asset,
-    role::{Counters, Novelty, Reply, Role, RoleKnobs, Stage, Surroundings, Tenure, Title},
+    duty::{Complaint, Duty, Mailbox, Shift, serve},
+    role::{
+        Counters, Novelty, Reply, Role, RoleKnobs, Stage, Surroundings, Tenure, Title,
+        answer_heartbeat,
+    },
     staging::{Observer, Staging, Update, Write, WriteBatch},
 };
 use crate::{
@@ -212,14 +217,6 @@ impl<C: Counters> Batch<C> {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(i32)]
-pub enum Chore {
-    RefreshUsage,
-    ReportUsage,
-    ReportProgress,
-}
-
 type ApplierRole<E> = Role<E, Batch<<E as Surroundings>::Counters>>;
 
 pub struct Applier<E: Surroundings> {
@@ -233,6 +230,71 @@ impl<E: Surroundings> Clone for Applier<E> {
             role: self.role.clone(),
             knobs: self.knobs,
         }
+    }
+}
+
+pub enum ApplierLetter {
+    Heartbeat(Reply<Novelty>),
+    Ship(Result<Shipment, Fault>, Reply<Novelty>),
+    Write(i32, Reply<Novelty>),
+    Rate(Rate),
+    Initialize(i32, Reply<Novelty>),
+    Finish(Tenure, Reply<Novelty>),
+}
+
+pub struct Rate {
+    pub batch: i32,
+    pub megabytes: f64,
+    pub reply: Reply<f64>,
+}
+
+impl<E: Surroundings> Duty for Applier<E> {
+    type Letter = ApplierLetter;
+
+    fn topic(letter: &ApplierLetter) -> &'static str {
+        match letter {
+            ApplierLetter::Heartbeat(_) => "heartbeat",
+            ApplierLetter::Ship(..) => "sendMutationVector",
+            ApplierLetter::Write(..) => "applyToDB",
+            ApplierLetter::Rate(_) => "updateRate",
+            ApplierLetter::Initialize(..) => "initVersionBatch",
+            ApplierLetter::Finish(..) => "finishRestore",
+        }
+    }
+
+    fn handle(&self, letter: ApplierLetter, crew: &Crew) -> Result<Shift, Fault> {
+        let mut shift = Shift::Working;
+        match letter {
+            ApplierLetter::Heartbeat(reply) => crew.add(self.clone().answer_heartbeat(reply)),
+            ApplierLetter::Ship(shipment, reply) => {
+                let applier = self.clone();
+                crew.add(async move { applier.receive(shipment?, reply).await });
+            }
+            ApplierLetter::Write(batch, reply) => crew.add(self.clone().write(batch, reply)),
+            ApplierLetter::Rate(rate) => {
+                self.adjust_rate(rate.batch, rate.megabytes, rate.reply)?;
+            }
+            ApplierLetter::Initialize(batch, reply) => {
+                crew.add(self.clone().initialize(batch, reply));
+            }
+            ApplierLetter::Finish(tenure, reply) => {
+                crew.dismiss();
+                self.finish(tenure, reply);
+                shift = tenure.into();
+            }
+        }
+        Ok(shift)
+    }
+
+    fn depart(&self) {
+        self.role
+            .host()
+            .report(Event::info(c"RestoreApplierCoreExitRole"));
+    }
+
+    fn complain(&self, complaint: Complaint) {
+        let event = Event::new(complaint.severity(), c"FastRestoreApplierError");
+        self.role.host().report(complaint.attach(event));
     }
 }
 
@@ -262,16 +324,16 @@ impl<E: Surroundings> Applier<E> {
         }
     }
 
-    pub async fn perform(self, chore: Chore) -> Result<(), Fault> {
-        match chore {
-            Chore::RefreshUsage => self.role.refresh_usage().await,
-            Chore::ReportUsage => self.role.report_usage().await,
-            Chore::ReportProgress => self.role.report_progress().await,
-        }
+    pub async fn serve(self, mail: impl Mailbox<Letter = ApplierLetter>) -> Result<(), Fault> {
+        let crew = Crew::default();
+        crew.add(self.role.clone().refresh_usage());
+        crew.add(self.role.clone().report_usage());
+        crew.add(self.role.clone().report_progress());
+        serve(self, mail, crew).await
     }
 
-    pub async fn answer_heartbeat(self, reply: Reply<Novelty>) -> Result<(), Fault> {
-        ApplierRole::<E>::answer_heartbeat(self.role.surroundings.clone(), reply).await
+    async fn answer_heartbeat(self, reply: Reply<Novelty>) -> Result<(), Fault> {
+        answer_heartbeat(self.role.host(), reply).await
     }
 
     pub async fn initialize(self, batch: i32, reply: Reply<Novelty>) -> Result<(), Fault> {

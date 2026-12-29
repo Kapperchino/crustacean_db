@@ -360,7 +360,7 @@ pub async fn poll_lease<M: Mover>(mover: M, lease: Lease) -> Result<(), Fault> {
     while held.is_ok() {
         let pause = mover.rules().lease_pause;
         mover.pause(pause, Priority::DEFAULT_DELAY).await?;
-        let transaction = latest.insert(mover.database().begin(Dialect::Native));
+        let transaction = latest.insert(mover.database().begin_untraced(Dialect::Native));
         held = persist(transaction, async |transaction| {
             start_reading(transaction);
             lease.hold(&mover, transaction, Intent::Observe).await

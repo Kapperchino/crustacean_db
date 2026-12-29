@@ -16,13 +16,14 @@ use crate::{
         records::{BackupRecords, Binding, JOB, Mishap, Records},
         restoring::{moving::Moving, records::RestoreFile},
         schema::{MISSING, Parameter, Setting},
-        submission::{Founded, Place},
+        submission::Place,
     },
     replica::grouping::Origin,
     services::LogFile,
     task_bucket::{
         bucket::Bucket,
         milestone::{Milestone, Milestones},
+        retired::UNSUPPORTED,
         task::{self, DONE, Description, KIND, Priority, Task, VERSION},
         workshop::{TransactionOf, Workshop},
     },
@@ -32,7 +33,6 @@ use crate::{
 pub const ACCESS: [Privilege; 2] = [Privilege::SystemKeys, Privilege::LockAware];
 pub const HELD_BACK: &[u8] = b"OnSetAddTask";
 pub const SCHEDULED_AT: Parameter<Version> = Parameter::named("scheduledVersion");
-const UNSUPPORTED: Fault = Fault::genuine(crustacean_core::error::ErrorCode(2381));
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[repr(C)]
@@ -133,6 +133,8 @@ pub trait Archive: Clone + 'static {
     type Database;
 
     fn place(&self) -> Place;
+    fn description(&self) -> Bytes;
+    fn create(&self) -> Operation<()>;
     fn describe(&self, depth: Depth) -> Operation<Self::Account>;
     fn through_proxy(&self) -> Result<Self, Fault>;
     fn open(&self, name: &Bytes) -> Operation<Self::Source>;
@@ -186,10 +188,24 @@ pub trait Tenants: Clone + 'static {
     fn knows(&self, tenant: i64) -> Operation<Option<()>>;
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Persistence {
+    Abandonable,
+    Uninterrupted,
+}
+
 pub trait Source: 'static {
     fn name(&self) -> String;
-    fn read_ranges(&self, block: Block) -> Operation<Bytes>;
-    fn read_logs(&self, block: Block) -> Operation<Bytes>;
+    fn read(&self, block: Block, persistence: Persistence) -> Operation<Bytes>;
+}
+
+pub trait Registry<D>: 'static {
+    type Tenants: Tenants;
+    type Vault: Vault + Unsealer;
+
+    fn configuration(&self, database: &D) -> Operation<Configuration>;
+    fn tenants(&self, database: &D) -> Operation<Self::Tenants>;
+    fn vault(&self, database: &D) -> Self::Vault;
 }
 
 pub type SourceOf<D> = <<D as Depot>::Archive as Archive>::Source;
@@ -217,23 +233,16 @@ impl<K: Keeper> Origin for K {
     }
 }
 
-pub trait Depot: Keeper {
+pub trait Depot: Keeper + Registry<<Self as Workshop>::Database> {
     type Archive: Archive<Database = Self::Database>;
-    type Tenants: Tenants;
-    type Vault: Vault + Unsealer;
 
     fn knobs(&self) -> &Knobs;
     fn meet_agent(&self);
     fn archive(&self, described: &Bytes) -> Result<Self::Archive, Fault>;
     fn open(&self, place: &Place) -> Result<Self::Archive, Fault>;
     fn order_text(&self, order: &Order<'_>) -> Bytes;
-    fn found(&self, place: &Place) -> Operation<Founded>;
-    fn describe(&self, place: &Place) -> Result<Bytes, Fault>;
     fn standard_ranges(&self) -> Vec<KeyRange>;
-    fn configuration(&self, database: &Self::Database) -> Operation<Configuration>;
     fn enable_workers(&self, database: &Self::Database) -> Operation<()>;
-    fn tenants(&self, database: &Self::Database) -> Operation<Self::Tenants>;
-    fn vault(&self, database: &Self::Database) -> Self::Vault;
 }
 
 pub struct Order<'a> {

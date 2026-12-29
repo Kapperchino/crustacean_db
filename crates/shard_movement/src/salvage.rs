@@ -191,7 +191,7 @@ async fn clear_once<M: Mover>(
     keys: &KeyRange,
     audits: Switch,
 ) -> Result<Clearing, Setback<TransactionOf<M>>> {
-    let transaction = mover.database().begin(Dialect::Native);
+    let transaction = mover.database().begin_untraced(Dialect::Native);
     let outcome = clear_with(mover, &transaction, id, keys, audits).await;
     outcome.map_err(|fault| Setback { fault, transaction })
 }
@@ -446,7 +446,7 @@ impl<M: Mover> Clearance<M> {
 
     async fn advance(&mut self) -> Result<Step, Fault> {
         self.reached = whole().until(whole().begin());
-        let transaction = self.mover.database().begin(Dialect::Native);
+        let transaction = self.mover.database().begin_untraced(Dialect::Native);
         match self.attempt(&transaction).await {
             Ok(step) => Ok(step),
             Err(fault) if fault.code == METADATA_CORRUPTED => Err(fault),
@@ -532,7 +532,7 @@ async fn clean_up_later<M: Mover>(mover: M, order: Salvage) -> Result<(), Fault>
     };
     mover.report(event(c"CleanUpDataMoveBackgroundBegin").detail(c"Range", &order.keys));
     let _permit = mover.permit(order.stage).await?;
-    let transaction = mover.database().begin(Dialect::Native);
+    let transaction = mover.database().begin_untraced(Dialect::Native);
     let failure = |fault| {
         let event = Event::new(Severity::Warning, c"CleanUpDataMoveBackgroundFail");
         Some(event.about(order.id).because(fault))

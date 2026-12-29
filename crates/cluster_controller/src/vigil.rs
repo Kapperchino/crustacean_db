@@ -3,7 +3,8 @@ use crustacean_backup::{
     database::{Attempt, Database, Dialect, Privilege, Transaction},
     slot::Slot,
 };
-use crustacean_runtime::fault::Fault;
+use crustacean_runtime::{alternatives::Alternatives, fault::Fault, host::Operation};
+use futures::{FutureExt, future::pending};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Renewal {
@@ -13,7 +14,7 @@ pub enum Renewal {
 }
 
 pub struct Vigil {
-    pub key: Bytes,
+    pub keys: Vec<Bytes>,
     pub privileges: &'static [Privilege],
     pub renewal: Renewal,
 }
@@ -35,8 +36,8 @@ impl Vigil {
         study: impl AsyncFn(&D::Transaction, &H) -> Result<T, Fault>,
         conclude: impl Fn(T),
     ) -> Result<(), Fault> {
+        let mut transaction = self.begun(database);
         let change = Slot::default();
-        let mut transaction = database.begin(Dialect::ReadsItsWrites);
         let mut held = H::default();
         loop {
             match Attempt::on(&transaction)
@@ -69,11 +70,19 @@ impl Vigil {
             .iter()
             .try_for_each(|privilege| transaction.claim(*privilege))?;
         let finding = study(transaction).await?;
-        let changed = change.fill(transaction.watch(&self.key));
+        let changed = change.fill(self.watched(transaction));
         transaction.commit().await?;
         conclude(finding);
         changed.await?;
         self.reset_at(Renewal::ResetAfterChange, transaction)
+    }
+
+    fn watched(&self, transaction: &impl Transaction) -> Operation<()> {
+        self.keys
+            .iter()
+            .map(|key| transaction.watch(key))
+            .reduce(|earlier, later| Alternatives::of(earlier, later).boxed_local())
+            .unwrap_or_else(|| pending().boxed_local())
     }
 
     fn reset_at(&self, moment: Renewal, transaction: &impl Transaction) -> Result<(), Fault> {
@@ -85,8 +94,17 @@ impl Vigil {
 
     fn renewed<D: Database>(&self, database: &D, spent: D::Transaction) -> D::Transaction {
         match self.renewal {
-            Renewal::Replacement => database.begin(Dialect::ReadsItsWrites),
+            Renewal::Replacement => self.begun(database),
             Renewal::ResetAfterChange | Renewal::ResetBeforeAttempt => spent,
+        }
+    }
+
+    fn begun<D: Database>(&self, database: &D) -> D::Transaction {
+        match self.renewal {
+            Renewal::Replacement => database.begin_untraced(Dialect::ReadsItsWrites),
+            Renewal::ResetAfterChange | Renewal::ResetBeforeAttempt => {
+                database.begin(Dialect::ReadsItsWrites)
+            }
         }
     }
 }

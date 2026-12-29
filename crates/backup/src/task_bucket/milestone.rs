@@ -9,13 +9,12 @@ use crate::{
     subspace::Subspace,
     task_bucket::{
         bucket::{Access, LAST_ID, Stock, store, validation_value},
+        chore::{ADD_TASK, UNBLOCK},
         task::{ADDED_KIND, BLOCK, FUTURE, KIND, Task, bind},
         workshop::{Craft, TransactionOf, Workshop},
     },
 };
 
-const UNBLOCK: &[u8] = b"UnblockFuture";
-const ADD_TASK: &[u8] = b"AddTask";
 const UNNAMED_BLOCK: &[u8] = b"";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

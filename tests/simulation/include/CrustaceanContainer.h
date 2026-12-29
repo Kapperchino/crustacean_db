@@ -7,9 +7,6 @@ struct CrustaceanFolders;
 struct CrustaceanShelfKnobs {
 	int64_t longestLog, concurrentDeletions;
 };
-struct CrustaceanReading {
-	Reference<IAsyncFile> file;
-};
 struct CrustaceanContainerReceiver {
 	std::string* text;
 	void (*receive)(std::string*, CrustaceanKey);
@@ -84,6 +81,11 @@ uint64_t crustacean_moment_version(int64_t epochs,
                                    DatabaseContext*,
                                    int64_t versionsPerSecond,
                                    CrustaceanCompletion);
+uint64_t crustacean_moment_epochs(int64_t version,
+                                  CrustaceanBackupTransaction*,
+                                  int64_t versionsPerSecond,
+                                  CrustaceanCompletion);
+uint64_t crustacean_container_read_key(CrustaceanKey path, CrustaceanCompletion);
 void crustacean_description_text(CrustaceanKey description, int64_t versionsPerSecond, CrustaceanContainerReceiver);
 void crustacean_description_document(CrustaceanKey description, int64_t versionsPerSecond, CrustaceanContainerReceiver);
 uint64_t crustacean_description_find_times(CrustaceanKey description,

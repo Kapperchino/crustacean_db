@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, pin::pin, task::Poll};
 
 use bytes::Bytes;
 use crustacean_core::key::KeyRange;
@@ -7,7 +7,7 @@ use crustacean_runtime::{
     fault::Fault,
     host::Host,
 };
-use futures::future::try_join_all;
+use futures::{future::try_join_all, poll};
 
 use crate::{
     arrivals::Arrivals,
@@ -218,16 +218,25 @@ impl<M: Mover> Settlement<M> {
             .ending()
             .detail(c"ReadyServers", present + arrived)
             .detail(c"Dests", handover.destinations.len());
-        mover.report(match self.arrivals.twins.as_slice() {
+        let ending = match self.arrivals.twins.as_slice() {
             [] => ending,
             twins => ending.detail(c"ReadyTSS", Arrivals::ready(twins).len()),
-        });
+        };
         match arrived == awaited.len() {
             true => {
-                self.record(transaction, book, keys, handover).await?;
+                let mut recording = pin!(self.record(transaction, book, keys, handover));
+                let at_once = poll!(&mut recording);
+                mover.report(ending);
+                match at_once {
+                    Poll::Ready(recorded) => recorded,
+                    Poll::Pending => recording.await,
+                }?;
                 Ok(Progress::Settled(keys.end().clone()))
             }
-            false => Ok(Progress::Unready),
+            false => {
+                mover.report(ending);
+                Ok(Progress::Unready)
+            }
         }
     }
 
@@ -259,7 +268,7 @@ impl<M: Mover> Settlement<M> {
     }
 
     async fn persevere(&mut self, begin: &Bytes) -> Result<Bytes, Fault> {
-        let transaction = self.mover.database().begin(Dialect::Native);
+        let transaction = self.mover.database().begin_untraced(Dialect::Native);
         let mut reached = None;
         while reached.is_none() {
             reached = match self.attempt(&transaction, begin).await {

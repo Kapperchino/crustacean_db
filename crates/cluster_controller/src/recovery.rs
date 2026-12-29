@@ -15,6 +15,21 @@ pub enum Predecessor {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rehearsal {
+    Underway,
+    Over,
+}
+
+impl Rehearsal {
+    fn expected(self, expected: Self, expectation: &str) -> Result<(), Refusal> {
+        match self == expected {
+            true => Ok(()),
+            false => Err(Refusal::contradiction(expectation)),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Heritage {
     Created,
     Inherited,
@@ -38,7 +53,9 @@ pub trait Realm {
     fn epoch_end(&self) -> Operation<()>;
     fn settle(&self) -> Result<Heritage, Fault>;
     fn commit(&self) -> Result<(), Fault>;
-    fn discard(&self) -> Operation<()>;
+    fn rehearse(&self) -> Operation<()>;
+    fn rehearsal(&self) -> Rehearsal;
+    fn acknowledge(&self) -> Rehearsal;
     fn confirmation(&self) -> Operation<Reply>;
     fn track_logs(&self) -> Result<(), Fault>;
     fn durable(&self) -> Operation<()>;
@@ -96,7 +113,7 @@ impl<R: Realm> Recovery<R> {
             }
             Stage::RecoveryTransaction => {
                 self.realm.commit()?;
-                self.realm.discard().await?;
+                self.discard().await?;
                 match self.realm.confirmation().await? {
                     Reply::Accepted => Ok(Stage::WritingState),
                     Reply::Declined => Err(Refusal::RecoveryFailed.into()),
@@ -115,6 +132,18 @@ impl<R: Realm> Recovery<R> {
                 pending().await
             }
         }
+    }
+
+    async fn discard(&self) -> Result<(), Fault> {
+        self.realm.rehearse().await?;
+        let rehearsal = self.realm.rehearsal();
+        rehearsal.expected(
+            Rehearsal::Underway,
+            "a commit waits for the log to acknowledge it",
+        )?;
+        let rehearsal = self.realm.acknowledge();
+        rehearsal.expected(Rehearsal::Over, "an acknowledged commit is complete")?;
+        Ok(())
     }
 
     async fn recruit(&self) -> Result<(), Fault> {

@@ -6,20 +6,24 @@ use crustacean_runtime::{event::Severity, fault::Fault, host::Host};
 use crate::{
     config::Ranges,
     database::{Privilege, Transaction},
+    deadline::within,
     file::{
-        depot::{ACCESS, Completion, Depot, Keeper, Shop},
+        depot::{ACCESS, Archive, Completion, Depot, Keeper, Shop},
         logs::LATEST_VERSIONS,
         records::{BACKUP_AGENT, BackupRecords, Claim, Standing, claim_of},
         schema::Property,
         shared_stream::SharedStream,
         status::BackupState,
     },
+    local_time::Timestamp,
     subspace::Subspace,
     task_bucket::workshop::TransactionOf,
     trace::{Printable, unsigned},
     uid::Uid,
 };
 
+const LOCAL: &[u8] = b"file://";
+const CREATION_SECONDS: f64 = 30.0;
 const FAILED: Fault = Fault::genuine(ErrorCode(2300));
 const DUPLICATE: Fault = Fault::genuine(ErrorCode(2311));
 
@@ -89,7 +93,7 @@ pub async fn submit_backup<D: Depot>(
         retire(shop, transaction, previous.job).await?;
     }
     let records = BackupRecords::of(shop.depot.unique_id());
-    let founded = shop.depot.found(&submission.place).await?;
+    let founded = found(shop, &submission.place).await?;
     follow_last_backup(shop, transaction, &founded.at).await?;
     let Ranges(ranges) = merged(shop, &submission.ranges)?;
     records.0.clear(transaction)?;
@@ -118,6 +122,35 @@ pub async fn submit_backup<D: Depot>(
     order_start(shop, transaction, &records, completion)
         .await
         .map(|_| ())
+}
+
+async fn found<D: Depot>(shop: &Shop<D>, place: &Place) -> Result<Founded, Fault> {
+    let at = Timestamp(shop.host().now()).to_string();
+    let place = match place.url.starts_with(LOCAL) {
+        true => Place {
+            url: folder_within(&place.url, &format!("backup-{at}")),
+            ..place.clone()
+        },
+        false => place.clone(),
+    };
+    let archive = shop.depot.open(&place)?;
+    within(shop.host(), CREATION_SECONDS, archive.create())
+        .await
+        .map_err(|fault| {
+            let reason = shop.depot.explain(fault);
+            eprintln!("ERROR: Could not create backup container: {reason}");
+            FAILED
+        })?;
+    Ok(Founded {
+        described: archive.description(),
+        at: at.into(),
+    })
+}
+
+fn folder_within(url: &[u8], name: &str) -> Bytes {
+    let end = url.iter().rposition(|byte| *byte != b'/');
+    let parent = &url[..end.map_or(0, |end| end + 1)];
+    [parent, b"/", name.as_bytes()].concat().into()
 }
 
 pub fn merged<D: Keeper>(shop: &Shop<D>, ranges: &[KeyRange]) -> Result<Ranges, Fault> {

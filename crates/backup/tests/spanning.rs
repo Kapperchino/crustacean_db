@@ -40,14 +40,14 @@ impl RangeSource for Tape {
         async { Ok(()) }.boxed_local()
     }
 
-    fn rows(&self, _: &(), extent: Range<i64>) -> Operation<Vec<Row>> {
+    async fn rows(&self, _: &(), extent: Range<i64>) -> Result<Vec<Row>, Fault> {
         let rows = [extent.start, extent.end].map(|position| Row {
             key: Bytes::from(format!("{position:02}")),
             value: Bytes::new(),
         });
         let fault = self.faults.borrow_mut().pop_front();
         self.read.borrow_mut().push(extent);
-        async move { fault.map_or(Ok(rows.into()), Err) }.boxed_local()
+        fault.map_or(Ok(rows.into()), Err)
     }
 }
 

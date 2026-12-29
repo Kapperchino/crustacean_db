@@ -1,12 +1,17 @@
-use std::{ffi::c_void, ptr::NonNull, rc::Rc};
+use std::{ffi::c_void, rc::Rc};
 
 use bytes::Bytes;
 use crustacean_backup::{
+    actor::Actor,
+    container::spanning::{Blocks, span_of},
     restore::{
         asset::Rebasing,
         controller::{
             Appointment, Brief, Controller, Ending, Fleet, Inventory, Knobs, Load, Recruit,
+            SampleLetter,
         },
+        duty::Mailbox,
+        inventory::{Errand, FileUses, take_inventory},
         loader::Cargo,
         plan::{BackupFile, Contents},
         ranges::RangeVersions,
@@ -17,22 +22,27 @@ use crustacean_backup::{
     uid::Uid,
 };
 use crustacean_core::{key::KeyRange, version::Version};
-use crustacean_exported::exported;
 use crustacean_runtime::{fault::Fault, host::Operation};
 use futures::{FutureExt, TryFutureExt};
 
 use crate::{
+    container::{FlowCalendar, FlowRanges, FlowShelf, RawShelf},
     database::FlowDatabase,
-    flow::{Outcome, RawCompletion, RawOperation, fetched, finished, started},
+    flow::{Outcome, RawOperation, started},
     host::FlowHost,
-    memory::{Items, Span},
-    restore::{FlowCounters, FlowSurroundings, RawAsset, RawRangeVersion, RawRoute, RawSample},
+    memory::{Collector, Items, Span, collected},
+    restore::{
+        FlowBatch, FlowCounters, FlowSurroundings, RawAsset, RawBatch, RawRangeVersion, RawReply,
+        RawRoute, RawSample, novelty,
+    },
 };
 
-type FlowController = Rc<Controller<FlowFleet>>;
-type RawFleet = c_void;
+pub type FlowController = Controller<FlowFleet>;
+pub type RawFleet = c_void;
+pub type RawSampleMail = c_void;
 type RawOrder = c_void;
-type RawInventory = c_void;
+type RawRecruited = c_void;
+type RawLetter = c_void;
 
 #[repr(C)]
 struct RawBrief {
@@ -42,58 +52,6 @@ struct RawBrief {
     url: Items<u8>,
     added: Items<u8>,
     removed: Items<u8>,
-    description: Items<u8>,
-}
-
-#[repr(C)]
-struct RawBackupFile {
-    name: Items<u8>,
-    version: i64,
-    begin: i64,
-    end: i64,
-    block_bytes: i64,
-    bytes: i64,
-    index: i32,
-    partition: i32,
-    contents: Contents,
-}
-
-impl From<&BackupFile> for RawBackupFile {
-    fn from(file: &BackupFile) -> Self {
-        Self {
-            name: file.name.as_bytes().into(),
-            version: file.version.0,
-            begin: file.begin.0,
-            end: file.end.0,
-            block_bytes: file.block_bytes,
-            bytes: file.bytes,
-            index: file.index,
-            partition: file.partition,
-            contents: file.contents,
-        }
-    }
-}
-
-impl RawBackupFile {
-    unsafe fn to_file(&self) -> BackupFile {
-        BackupFile {
-            contents: self.contents,
-            name: String::from_utf8_lossy(unsafe { self.name.as_slice() }).into_owned(),
-            version: Version(self.version),
-            begin: Version(self.begin),
-            end: Version(self.end),
-            block_bytes: self.block_bytes,
-            bytes: self.bytes,
-            index: self.index,
-            partition: self.partition,
-        }
-    }
-}
-
-#[repr(C)]
-struct RawInventoryView {
-    files: Items<RawBackupFile>,
-    target: i64,
     description: Items<u8>,
 }
 
@@ -108,88 +66,89 @@ struct RawAppointment {
 struct RawLoad {
     loader: Uid,
     asset: RawAsset,
-    file: RawBackupFile,
+    version: i64,
+    block_bytes: i64,
+    holds_rows: i32,
+}
+
+#[repr(C)]
+struct RawSamplesPage {
+    batch: i32,
+    message: Uid,
+    samples: Items<RawSample>,
+    reply: RawReply,
 }
 
 unsafe extern "C-unwind" {
-    fn crustacean_fleet_retain(fleet: *mut RawFleet);
+    fn crustacean_controller_knobs() -> Knobs;
+    fn crustacean_versions_per_second() -> i64;
+    fn crustacean_fleet_id(fleet: *const RawFleet) -> Uid;
+    fn crustacean_fleet_workers(fleet: *const RawFleet, workers: Collector<Uid>);
     fn crustacean_fleet_release(fleet: *mut RawFleet);
     fn crustacean_order_read(stored: Items<u8>) -> Outcome;
-    fn crustacean_order_brief(order: *mut RawOrder) -> RawBrief;
+    fn crustacean_order_brief(order: *const RawOrder) -> RawBrief;
     fn crustacean_order_drop(order: *mut RawOrder);
-    fn crustacean_inventory_view(inventory: *mut RawInventory) -> RawInventoryView;
-    fn crustacean_inventory_release(inventory: *mut RawInventory);
+    fn crustacean_fleet_container(fleet: *mut RawFleet, order: *const RawOrder) -> Outcome;
     fn crustacean_fleet_recruit(
         fleet: *mut RawFleet,
         appointments: Items<RawAppointment>,
-    ) -> *mut RawOperation;
-    fn crustacean_fleet_take_inventory(
-        fleet: *mut RawFleet,
-        order: *mut RawOrder,
-    ) -> *mut RawOperation;
-    fn crustacean_fleet_rows_range(fleet: *mut RawFleet, file: RawBackupFile) -> *mut RawOperation;
+    ) -> *mut RawBatch;
+    fn crustacean_fleet_enlist(fleet: *mut RawFleet, recruited: *const RawRecruited) -> Recruit;
+    fn crustacean_recruit_drop(recruited: *mut RawRecruited);
     fn crustacean_fleet_share_ranges(
         fleet: *mut RawFleet,
         ranges: Items<RawRangeVersion>,
-    ) -> *mut RawOperation;
-    fn crustacean_fleet_prepare(
-        fleet: *mut RawFleet,
-        title: Title,
-        batch: i32,
-    ) -> *mut RawOperation;
+    ) -> *mut RawBatch;
+    fn crustacean_fleet_prepare(fleet: *mut RawFleet, title: Title, batch: i32) -> *mut RawBatch;
     fn crustacean_fleet_load(
         fleet: *mut RawFleet,
-        order: *mut RawOrder,
+        order: *const RawOrder,
         batch: i32,
         loads: Items<RawLoad>,
-    ) -> *mut RawOperation;
+    ) -> *mut RawBatch;
     fn crustacean_fleet_send(
         fleet: *mut RawFleet,
         batch: i32,
         cargo: i32,
         routes: Items<RawRoute>,
-    ) -> *mut RawOperation;
-    fn crustacean_fleet_apply(fleet: *mut RawFleet, batch: i32) -> *mut RawOperation;
+    ) -> *mut RawBatch;
+    fn crustacean_fleet_apply(fleet: *mut RawFleet, batch: i32) -> *mut RawBatch;
     fn crustacean_fleet_adjust_rates(
         fleet: *mut RawFleet,
         batch: i32,
         megabytes: Items<f64>,
-    ) -> *mut RawOperation;
-    fn crustacean_fleet_conclude(fleet: *mut RawFleet, batch: i32) -> *mut RawOperation;
-    fn crustacean_fleet_finish(
-        fleet: *mut RawFleet,
-        title: Title,
-        ending: Ending,
-    ) -> *mut RawOperation;
+    ) -> *mut RawBatch;
+    fn crustacean_fleet_conclude(fleet: *mut RawFleet, batch: i32) -> *mut RawBatch;
+    fn crustacean_fleet_finish(fleet: *mut RawFleet, title: Title, ending: Ending)
+    -> *mut RawBatch;
+    fn crustacean_samples_next(mail: *const RawSampleMail) -> *mut RawOperation;
+    fn crustacean_samples_open(letter: *mut RawLetter) -> RawSamplesPage;
+    fn crustacean_samples_letter_drop(letter: *mut RawLetter);
+    fn crustacean_samples_drop(mail: *mut RawSampleMail);
 }
 
-fn words(answer: &[u8]) -> impl Iterator<Item = u64> {
-    let (words, _) = answer.as_chunks();
-    words.iter().map(|word| u64::from_ne_bytes(*word))
-}
+struct Owned(*mut RawFleet);
 
-fn novelties(operation: *mut RawOperation) -> Operation<Vec<Novelty>> {
-    fetched(operation)
-        .map_ok(|answers| {
-            words(&answers)
-                .map(|answer| [Novelty::New, Novelty::Repeated][answer as usize])
-                .collect()
-        })
-        .boxed_local()
-}
-
-struct Retained(NonNull<RawFleet>);
-
-impl Retained {
-    unsafe fn by(fleet: NonNull<RawFleet>) -> Self {
-        unsafe { crustacean_fleet_retain(fleet.as_ptr()) };
-        Self(fleet)
+impl Drop for Owned {
+    fn drop(&mut self) {
+        unsafe { crustacean_fleet_release(self.0) };
     }
 }
 
-impl Drop for Retained {
+struct RecruitReply(*mut RawRecruited);
+
+impl Drop for RecruitReply {
     fn drop(&mut self) {
-        unsafe { crustacean_fleet_release(self.0.as_ptr()) };
+        unsafe { crustacean_recruit_drop(self.0) };
+    }
+}
+
+#[derive(Clone)]
+struct Recruited(Rc<RecruitReply>);
+
+impl Recruited {
+    fn received(reply: u64) -> Self {
+        Self(Rc::new(RecruitReply(reply as *mut RawRecruited)))
     }
 }
 
@@ -204,36 +163,52 @@ impl Drop for Decoded {
 #[derive(Clone)]
 pub struct FlowOrder(Rc<Decoded>);
 
-struct Listed(*mut RawInventory);
-
-impl Drop for Listed {
-    fn drop(&mut self) {
-        unsafe { crustacean_inventory_release(self.0) };
-    }
-}
-
-impl From<Listed> for Inventory {
-    fn from(listed: Listed) -> Self {
-        let view = unsafe { crustacean_inventory_view(listed.0) };
-        let files = unsafe { view.files.as_slice() };
-        Self {
-            target: Version(view.target),
-            description: unsafe { view.description.to_bytes() },
-            files: files.iter().map(|file| unsafe { file.to_file() }).collect(),
-        }
-    }
-}
-
 #[derive(Clone)]
 pub struct FlowFleet {
     surroundings: FlowSurroundings,
-    fleet: Rc<Retained>,
+    fleet: Rc<Owned>,
     workers: Rc<[Uid]>,
+    uses: FileUses,
 }
 
 impl FlowFleet {
+    pub fn commanded(fleet: *mut RawFleet, database: FlowDatabase) -> FlowController {
+        let id = unsafe { crustacean_fleet_id(fleet) };
+        let workers = collected::<Uid, Uid>(|ids| unsafe { crustacean_fleet_workers(fleet, ids) });
+        let knobs = unsafe { crustacean_controller_knobs() };
+        let fleet = Self {
+            surroundings: FlowSurroundings {
+                title: Title::Controller,
+                id,
+                host: FlowHost { id: id.0 },
+                database,
+            },
+            fleet: Rc::new(Owned(fleet)),
+            workers: workers.into(),
+            uses: FileUses {
+                range_files: knobs.range_files,
+                log_files: knobs.log_files,
+            },
+        };
+        Controller::new(fleet, id, knobs)
+    }
+
     fn raw(&self) -> *mut RawFleet {
-        self.fleet.0.as_ptr()
+        self.fleet.0
+    }
+
+    fn shelf(&self, order: &FlowOrder) -> Result<FlowShelf, Fault> {
+        unsafe { crustacean_fleet_container(self.raw(), order.0.0) }
+            .result()
+            .map(|shelf| unsafe { FlowShelf::adopted(shelf as *mut RawShelf) })
+    }
+
+    fn told(&self, batch: *mut RawBatch) -> Operation<()> {
+        FlowBatch::received(batch, novelty).deliver(self.host())
+    }
+
+    fn asked(&self, batch: *mut RawBatch) -> Operation<Vec<Novelty>> {
+        FlowBatch::received(batch, novelty).answers(self.host())
     }
 }
 
@@ -283,15 +258,14 @@ impl Fleet for FlowFleet {
                 position: appointment.position,
             })
             .collect();
-        let recruited =
-            fetched(unsafe { crustacean_fleet_recruit(self.raw(), raw.as_slice().into()) });
+        let batch = unsafe { crustacean_fleet_recruit(self.raw(), raw.as_slice().into()) };
+        let recruited = FlowBatch::received(batch, Recruited::received).answers(self.host());
+        let fleet = self.clone();
         async move {
-            let answers: Vec<u64> = words(&recruited.await?).collect();
-            let (recruits, _) = answers.as_chunks();
-            let recruits = recruits.iter().map(|[title, first, second]| Recruit {
-                title: [Title::Loader, Title::Applier][*title as usize],
-                id: Uid([*first, *second]),
-            });
+            let recruited = recruited.await?;
+            let recruits = recruited
+                .iter()
+                .map(|Recruited(reply)| unsafe { crustacean_fleet_enlist(fleet.raw(), reply.0) });
             Ok(recruits.collect())
         }
         .boxed_local()
@@ -327,21 +301,33 @@ impl Fleet for FlowFleet {
     }
 
     fn take_inventory(&self, order: &FlowOrder) -> Operation<Inventory> {
-        started(unsafe { crustacean_fleet_take_inventory(self.raw(), order.0.0) })
-            .map_ok(|inventory| Listed(inventory as *mut RawInventory).into())
-            .boxed_local()
-    }
-
-    fn rows_range(&self, _order: &FlowOrder, file: &BackupFile) -> Operation<KeyRange> {
-        let range = fetched(unsafe { crustacean_fleet_rows_range(self.raw(), file.into()) });
+        let (fleet, order) = (self.clone(), order.clone());
         async move {
-            let answer = Bytes::from(range.await?);
-            let begin_bytes = words(&answer).next().map_or(0, |length| length as usize);
-            let keys = answer.slice(size_of::<u64>()..);
-            let (begin, end) = (keys.slice(..begin_bytes), keys.slice(begin_bytes..));
-            Ok(KeyRange::new(begin, end).expect("the keys of a file are in order"))
+            let brief = fleet.brief(&order)?;
+            let shelf = fleet.shelf(&order)?;
+            let calendar = FlowCalendar {
+                versions_per_second: unsafe { crustacean_versions_per_second() },
+            };
+            let errand = Errand {
+                target: brief.target,
+                uses: fleet.uses,
+            };
+            take_inventory(&shelf, fleet.database(), &calendar, errand).await
         }
         .boxed_local()
+    }
+
+    fn rows_range(&self, order: &FlowOrder, file: &BackupFile) -> Operation<KeyRange> {
+        let blocks = Blocks {
+            file_bytes: file.bytes,
+            block_bytes: file.block_bytes,
+        };
+        let ranges = self.shelf(order).map(|shelf| FlowRanges {
+            shelf,
+            database: self.database().clone(),
+            path: file.name.clone(),
+        });
+        Actor::launch(async move { span_of(&ranges?, blocks).await }).boxed_local()
     }
 
     fn share_ranges(&self, ranges: &RangeVersions) -> Operation<()> {
@@ -353,11 +339,11 @@ impl Fleet for FlowFleet {
                 version: version.0,
             })
             .collect();
-        finished(unsafe { crustacean_fleet_share_ranges(self.raw(), raw.as_slice().into()) })
+        self.told(unsafe { crustacean_fleet_share_ranges(self.raw(), raw.as_slice().into()) })
     }
 
     fn prepare(&self, title: Title, batch: i32) -> Operation<()> {
-        finished(unsafe { crustacean_fleet_prepare(self.raw(), title, batch) })
+        self.told(unsafe { crustacean_fleet_prepare(self.raw(), title, batch) })
     }
 
     fn load(&self, order: &FlowOrder, batch: i32, loads: &[Load]) -> Operation<Vec<Novelty>> {
@@ -366,10 +352,15 @@ impl Fleet for FlowFleet {
             .map(|load| RawLoad {
                 loader: load.loader,
                 asset: (&load.asset).into(),
-                file: (&load.file).into(),
+                version: load.file.version.0,
+                block_bytes: load.file.block_bytes,
+                holds_rows: match load.file.contents {
+                    Contents::Rows => 1,
+                    Contents::Log => 0,
+                },
             })
             .collect();
-        novelties(unsafe {
+        self.asked(unsafe {
             crustacean_fleet_load(self.raw(), order.0.0, batch, raw.as_slice().into())
         })
     }
@@ -382,74 +373,74 @@ impl Fleet for FlowFleet {
                 applier: *applier,
             })
             .collect();
-        finished(unsafe {
+        self.told(unsafe {
             crustacean_fleet_send(self.raw(), batch, cargo as i32, routes.as_slice().into())
         })
     }
 
     fn apply(&self, batch: i32) -> Operation<Vec<Novelty>> {
-        novelties(unsafe { crustacean_fleet_apply(self.raw(), batch) })
+        self.asked(unsafe { crustacean_fleet_apply(self.raw(), batch) })
     }
 
     fn adjust_rates(&self, batch: i32, megabytes: &[f64]) -> Operation<Vec<f64>> {
-        fetched(unsafe { crustacean_fleet_adjust_rates(self.raw(), batch, megabytes.into()) })
-            .map_ok(|answers| words(&answers).map(f64::from_bits).collect())
-            .boxed_local()
+        let batch = unsafe { crustacean_fleet_adjust_rates(self.raw(), batch, megabytes.into()) };
+        FlowBatch::received(batch, f64::from_bits).answers(self.host())
     }
 
     fn conclude(&self, batch: i32) -> Operation<()> {
-        finished(unsafe { crustacean_fleet_conclude(self.raw(), batch) })
+        self.told(unsafe { crustacean_fleet_conclude(self.raw(), batch) })
     }
 
     fn finish(&self, title: Title, ending: Ending) -> Operation<()> {
-        finished(unsafe { crustacean_fleet_finish(self.raw(), title, ending) })
+        self.told(unsafe { crustacean_fleet_finish(self.raw(), title, ending) })
     }
 }
 
-#[exported]
-pub unsafe extern "C-unwind" fn crustacean_controller_new(
-    id: Uid,
-    database: NonNull<c_void>,
-    fleet: NonNull<c_void>,
-    workers: Items<Uid>,
-    knobs: Knobs,
-) -> *mut FlowController {
-    let fleet = FlowFleet {
-        surroundings: FlowSurroundings {
-            title: Title::Controller,
-            id,
-            host: FlowHost { id: id.0 },
-            database: unsafe { FlowDatabase::retained(database) },
-        },
-        fleet: Rc::new(unsafe { Retained::by(fleet) }),
-        workers: unsafe { workers.as_slice() }.into(),
-    };
-    Box::into_raw(Box::new(Rc::new(Controller::new(fleet, id, knobs))))
+struct Letter(*mut RawLetter);
+
+impl Drop for Letter {
+    fn drop(&mut self) {
+        unsafe { crustacean_samples_letter_drop(self.0) };
+    }
 }
 
-#[exported]
-pub unsafe extern "C-unwind" fn crustacean_controller_drop(controller: *mut FlowController) {
-    drop(unsafe { Box::from_raw(controller) });
+pub struct FlowSampleMail(*mut RawSampleMail);
+
+impl Drop for FlowSampleMail {
+    fn drop(&mut self) {
+        unsafe { crustacean_samples_drop(self.0) };
+    }
 }
 
-#[exported]
-pub extern "C-unwind" fn crustacean_controller_serve(
-    controller: &FlowController,
-    completion: RawCompletion,
-) -> u64 {
-    completion.run(controller.clone().serve())
+impl FlowSampleMail {
+    pub fn received(mail: *mut RawSampleMail) -> Self {
+        Self(mail)
+    }
 }
 
-#[exported]
-pub unsafe extern "C-unwind" fn crustacean_controller_sample(
-    controller: &FlowController,
-    batch: i32,
-    message: Uid,
-    samples: Items<RawSample>,
-) -> Outcome {
-    let samples = unsafe { samples.as_slice() }.iter().map(|sample| Sample {
-        key: unsafe { sample.key.to_bytes() },
-        bytes: sample.bytes,
-    });
-    controller.sample(batch, message, samples).map(drop).into()
+fn opened(letter: u64) -> SampleLetter {
+    let letter = Letter(letter as *mut RawLetter);
+    let page = unsafe { crustacean_samples_open(letter.0) };
+    let samples = unsafe { page.samples.as_slice() }
+        .iter()
+        .map(|sample| Sample {
+            key: unsafe { sample.key.to_bytes() },
+            bytes: sample.bytes,
+        });
+    SampleLetter {
+        batch: page.batch,
+        message: page.message,
+        samples: samples.collect(),
+        reply: page.reply.without_details(),
+    }
+}
+
+impl Mailbox for FlowSampleMail {
+    type Letter = SampleLetter;
+
+    fn next(&self) -> Operation<SampleLetter> {
+        started(unsafe { crustacean_samples_next(self.0) })
+            .map_ok(opened)
+            .boxed_local()
+    }
 }

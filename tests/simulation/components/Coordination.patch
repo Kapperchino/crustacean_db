@@ -76,37 +76,18 @@
  struct LeaderRegisterCollection {
  	// SOMEDAY: Factor this into a generic tool?  Extend ActorCollection to support removal actions?  What?
  	ActorCollection actors;
-@@ -754,6 +776,7 @@
+@@ -754,7 +776,9 @@
  		}
  	}
  }
 +#endif
  
++#ifndef CRUSTACEAN
  ACTOR Future<Void> coordinationServer(std::string dataFolder,
                                        Reference<IClusterConnectionRecord> ccr,
-@@ -788,9 +811,17 @@
+                                       Reference<ConfigNode> configNode,
+@@ -862,3 +886,4 @@
  	}
- }
- 
-+#ifdef CRUSTACEAN
- ACTOR Future<Void> changeClusterDescription(std::string datafolder, KeyRef newClusterKey, KeyRef oldClusterKey) {
- 	state UID myID = deterministicRandom()->randomUniqueID();
- 	state OnDemandStore store(datafolder, myID, "coordination-");
-+	wait(crustaceanRename(&store, oldClusterKey, newClusterKey));
-+	return Void();
-+}
-+#else
-+ACTOR Future<Void> changeClusterDescription(std::string datafolder, KeyRef newClusterKey, KeyRef oldClusterKey) {
-+	state UID myID = deterministicRandom()->randomUniqueID();
-+	state OnDemandStore store(datafolder, myID, "coordination-");
- 	RangeResult res = wait(store->readRange(allKeys));
- 	// Context, in coordinators' kv-store
- 	// cluster description and the random id are always appear together as the clusterKey
-@@ -834,6 +865,7 @@
- 	wait(store->commit());
- 	return Void();
+ 	return waitForAll(futures);
  }
 +#endif
- 
- Future<Void> coordChangeClusterKey(std::string dataFolder, KeyRef newClusterKey, KeyRef oldClusterKey) {
- 	TraceEvent(SevInfo, "CoordChangeClusterKey")

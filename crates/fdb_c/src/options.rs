@@ -23,6 +23,7 @@ const MAX_IDENTIFIER: usize = 100;
 const SPAN_LENGTH: usize = 33;
 const SHARED_READ_VERSION_CACHE: c_int = 720;
 pub const EXTERNAL_CLIENT: c_int = 1_001;
+const TRANSPORT_ID: c_int = 1_002;
 const MAX_WATCHES: i64 = 1_000_000;
 const MAX_CLIENT_THREADS: i64 = 1_024;
 
@@ -35,6 +36,13 @@ fn integer(value: &Bytes, allowed: impl RangeBounds<i64>) -> Result<i64, ErrorCo
         .ok()
         .map(i64::from_le_bytes)
         .filter(|number| allowed.contains(number))
+        .ok_or(ErrorCode::INVALID_OPTION_VALUE)
+}
+
+fn transport_id(value: &Bytes) -> Result<u64, ErrorCode> {
+    std::str::from_utf8(value)
+        .ok()
+        .and_then(|digits| digits.parse().ok())
         .ok_or(ErrorCode::INVALID_OPTION_VALUE)
 }
 
@@ -212,10 +220,30 @@ fn shared(code: c_int, value: &Bytes) -> Result<(), ErrorCode> {
             .ok_or(ErrorCode::INVALID_OPTION_VALUE),
         36 => trace::configure(value.as_ref().try_into().map(TraceSetting::Identifier)),
         39 => trace::configure(Ok(TraceSetting::PartialSuffix(value.clone()))),
-        31 | 32 | 50 | 51 | 82 | 83 | 1002 => integer(value, 0..=i64::from(i32::MAX)).map(|_| ()),
+        31 | 32 | 50 | 51 | 82 | 83 => integer(value, 0..=i64::from(i32::MAX)).map(|_| ()),
+        TRANSPORT_ID => transport_id(value).map(|_| ()),
         10 | 20 | 37 | 38 | 40..=43 | 45..=49 | 52..=54 | 70 | 71 | 80 | 81 | 90 | 91 | 1000 => {
             Ok(())
         }
         _ => Err(ErrorCode::INVALID_OPTION),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn given(id: &'static str) -> Result<(), ErrorCode> {
+        shared(TRANSPORT_ID, &Bytes::from_static(id.as_bytes()))
+    }
+
+    #[test]
+    fn a_transport_id_is_given_as_a_decimal_text_of_64_bits() {
+        for id in ["2", "1072365447516824549", "18446744073709551615"] {
+            assert_eq!(given(id), Ok(()));
+        }
+        for id in ["", "-1", "18446744073709551616", "transport"] {
+            assert_eq!(given(id), Err(ErrorCode::INVALID_OPTION_VALUE));
+        }
     }
 }

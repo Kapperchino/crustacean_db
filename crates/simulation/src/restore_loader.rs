@@ -1,54 +1,45 @@
-use std::{ffi::c_void, ptr::NonNull, rc::Rc};
+use std::{ffi::c_void, rc::Rc};
 
 use bytes::Bytes;
 use crustacean_backup::{
     change::{Change, Decoded},
     database::Row,
+    file::{
+        decoding::{read_ranges, read_shaky},
+        depot::{self, Block},
+    },
     restore::{
         asset::Asset,
-        loader::{Cargo, Consignment, Knobs, LoadRequest, Loader, SendRequest, Shipping},
+        duty::Mailbox,
+        loader::{
+            Cargo, Consignment, Knobs, LoadRequest, Loader, LoaderLetter, SendRequest, Shipping,
+        },
         parsing::{Chunk, Container, File, Loading, Sample, Source},
         role::{Surroundings, Tenure, Title, Usage},
         routes::Routes,
+        worker::Post,
     },
     uid::Uid,
 };
-use crustacean_core::{key::KeyRange, version::Version};
-use crustacean_exported::exported;
+use crustacean_core::version::Version;
 use crustacean_runtime::{fault::Fault, host::Operation};
 use futures::{FutureExt, TryFutureExt};
 
 use crate::{
-    database::{FlowDatabase, scanned},
-    flow::{Outcome, RawCompletion, RawOperation, fetched, finished},
+    database::FlowDatabase,
+    file_backup::{FlowRegistry, FlowSource},
+    flow::{Outcome, RawOperation, fetched, finished, started},
     host::FlowHost,
-    memory::Items,
+    memory::{Items, flagged},
     restore::{
-        FlowCounters, FlowSurroundings, RawAsset, RawDated, RawRangeVersion, RawReply, RawRoute,
-        RawSample,
+        FlowBatch, FlowCounters, FlowSurroundings, RawAsset, RawBatch, RawDated, RawRangeVersion,
+        RawReply, RawRoute, RawSample, novelty,
     },
 };
 
-type FlowLoader = Loader<FlowLoading>;
+pub type FlowLoader = Loader<FlowLoading>;
 type RawPeers = c_void;
 type RawOrigin = c_void;
-
-#[repr(C)]
-struct RawBlock {
-    name: Items<u8>,
-    offset: i64,
-    length: i64,
-}
-
-impl From<&Asset> for RawBlock {
-    fn from(asset: &Asset) -> Self {
-        Self {
-            name: asset.name.as_ref().into(),
-            offset: asset.offset,
-            length: asset.length,
-        }
-    }
-}
 
 #[repr(C)]
 struct RawParcel {
@@ -64,11 +55,9 @@ struct RawConsignment {
 }
 
 unsafe extern "C-unwind" {
-    fn crustacean_loader_peers_retain(peers: *mut RawPeers);
     fn crustacean_loader_peers_release(peers: *mut RawPeers);
     fn crustacean_loader_origin_drop(origin: *mut RawOrigin);
-    fn crustacean_loader_read(peers: *mut RawPeers, block: RawBlock) -> *mut RawOperation;
-    fn crustacean_loader_read_rows(peers: *mut RawPeers, block: RawBlock) -> *mut RawOperation;
+    fn crustacean_loader_open(peers: *mut RawPeers, name: Items<u8>) -> *mut RawOperation;
     fn crustacean_loader_unseal(
         peers: *mut RawPeers,
         header: Items<u8>,
@@ -84,21 +73,15 @@ unsafe extern "C-unwind" {
         peers: *mut RawPeers,
         origin: *const RawOrigin,
         consignment: RawConsignment,
-    ) -> *mut RawOperation;
+    ) -> *mut RawBatch;
+    fn crustacean_loader_visit(peers: *mut RawPeers, url: Items<u8>, proxy: Items<u8>) -> Outcome;
 }
 
-struct Peers(NonNull<RawPeers>);
-
-impl Peers {
-    unsafe fn retained(peers: NonNull<RawPeers>) -> Self {
-        unsafe { crustacean_loader_peers_retain(peers.as_ptr()) };
-        Self(peers)
-    }
-}
+struct Peers(*mut RawPeers);
 
 impl Drop for Peers {
     fn drop(&mut self) {
-        unsafe { crustacean_loader_peers_release(self.0.as_ptr()) };
+        unsafe { crustacean_loader_peers_release(self.0) };
     }
 }
 
@@ -110,7 +93,20 @@ pub struct FlowLoading {
 
 impl FlowLoading {
     fn raw(&self) -> *mut RawPeers {
-        self.peers.0.as_ptr()
+        self.peers.0
+    }
+
+    fn source(&self, asset: &Asset) -> Operation<FlowSource> {
+        started(unsafe { crustacean_loader_open(self.raw(), asset.name.as_ref().into()) })
+            .map_ok(FlowSource::received)
+            .boxed_local()
+    }
+}
+
+fn block_of(asset: &Asset) -> Block {
+    Block {
+        offset: asset.offset,
+        bytes: asset.length,
     }
 }
 
@@ -145,21 +141,29 @@ impl Surroundings for FlowLoading {
 }
 
 impl Loading for FlowLoading {
-    fn read(&self, asset: &Asset) -> Operation<Chunk> {
-        let length = asset.length as usize;
-        fetched(unsafe { crustacean_loader_read(self.raw(), asset.into()) })
-            .map_ok(move |fetched| {
-                let mut contents = Bytes::from(fetched);
-                let path = contents.split_off(length);
-                Chunk { contents, path }
+    type Opened = FlowSource;
+
+    fn read(&self, asset: &Asset) -> Operation<Chunk<FlowSource>> {
+        let (host, block, opened) = (self.host().clone(), block_of(asset), self.source(asset));
+        async move {
+            let source = opened.await?;
+            Ok(Chunk {
+                contents: read_shaky(&host, &source, block).await?,
+                path: depot::Source::name(&source).into(),
+                opened: source,
             })
-            .boxed_local()
+        }
+        .boxed_local()
     }
 
     fn read_rows(&self, asset: &Asset) -> Operation<Vec<Row>> {
-        scanned(unsafe { crustacean_loader_read_rows(self.raw(), asset.into()) })
-            .map_ok(Vec::from)
-            .boxed_local()
+        let (host, block, opened) = (self.host().clone(), block_of(asset), self.source(asset));
+        let database = self.database().clone();
+        async move {
+            let source = opened.await?;
+            read_ranges(&host, &FlowRegistry, &database, &source, block).await
+        }
+        .boxed_local()
     }
 
     fn unseal(&self, change: &Change) -> Operation<Change> {
@@ -186,6 +190,11 @@ impl Drop for FlowOrigin {
 
 impl Shipping for FlowLoading {
     type Origin = FlowOrigin;
+
+    fn open(&self, container: &Container) -> Result<(), Fault> {
+        let (url, proxy) = (container.url.as_ref(), container.proxy.as_ref());
+        unsafe { crustacean_loader_visit(self.raw(), url.into(), proxy.into()) }.finished()
+    }
 
     fn send_samples(&self, batch: i32, samples: &[Sample]) -> Operation<()> {
         let samples: Vec<RawSample> = samples
@@ -232,7 +241,8 @@ impl Shipping for FlowLoading {
             parcels: parcels.as_slice().into(),
             batch: consignment.batch,
         };
-        finished(unsafe { crustacean_loader_ship(self.raw(), origin.0, raw) })
+        let batch = unsafe { crustacean_loader_ship(self.raw(), origin.0, raw) };
+        FlowBatch::received(batch, novelty).deliver(self.host())
     }
 }
 
@@ -269,143 +279,130 @@ impl RawFile {
     }
 }
 
+type RawPost = c_void;
+type RawLetter = c_void;
+
 #[derive(Clone, Copy)]
 #[repr(i32)]
 #[allow(dead_code)]
-pub enum LoaderChore {
-    Dispatch,
-    RefreshUsage,
-    ReportUsage,
+enum Topic {
+    Heartbeat,
+    Configure,
+    Load,
+    Send,
+    Initialize,
+    FinishBatch,
+    Finish,
 }
 
-#[exported]
-pub unsafe extern "C-unwind" fn crustacean_loader_new(
-    id: Uid,
-    database: NonNull<c_void>,
-    peers: NonNull<c_void>,
-    knobs: Knobs,
-) -> *mut FlowLoader {
-    let loading = FlowLoading {
-        surroundings: FlowSurroundings {
-            title: Title::Loader,
-            id,
-            host: FlowHost { id: id.0 },
-            database: unsafe { FlowDatabase::retained(database) },
-        },
-        peers: Rc::new(unsafe { Peers::retained(peers) }),
-    };
-    Box::into_raw(Box::new(Loader::new(loading, id, knobs)))
-}
-
-#[exported]
-pub unsafe extern "C-unwind" fn crustacean_loader_drop(loader: *mut FlowLoader) {
-    drop(unsafe { Box::from_raw(loader) });
-}
-
-#[exported]
-pub extern "C-unwind" fn crustacean_loader_perform(
-    loader: &FlowLoader,
-    chore: LoaderChore,
-    completion: RawCompletion,
-) -> u64 {
-    let loader = loader.clone();
-    completion.run(match chore {
-        LoaderChore::Dispatch => loader.dispatch().boxed_local(),
-        LoaderChore::RefreshUsage => loader.refresh_usage().boxed_local(),
-        LoaderChore::ReportUsage => loader.report_usage().boxed_local(),
-    })
-}
-
-#[exported]
-pub extern "C-unwind" fn crustacean_loader_heartbeat(
-    loader: &FlowLoader,
-    reply: RawReply,
-    completion: RawCompletion,
-) -> u64 {
-    let answered = loader.clone().answer_heartbeat(reply.with_novelty());
-    completion.run(answered.boxed_local())
-}
-
-#[exported]
-pub extern "C-unwind" fn crustacean_loader_initialize(
-    loader: &FlowLoader,
+#[repr(C)]
+struct RawPage {
+    topic: Topic,
     batch: i32,
+    choice: i32,
     reply: RawReply,
-    completion: RawCompletion,
-) -> u64 {
-    let initialized = loader.clone().initialize(batch, reply.with_novelty());
-    completion.run(initialized.boxed_local())
-}
-
-#[exported]
-pub extern "C-unwind" fn crustacean_loader_finish_batch(
-    loader: &FlowLoader,
-    batch: i32,
-    reply: RawReply,
-    completion: RawCompletion,
-) -> u64 {
-    let finished = loader.clone().finish_batch(batch, reply.with_novelty());
-    completion.run(finished.boxed_local())
-}
-
-#[exported]
-pub unsafe extern "C-unwind" fn crustacean_loader_configure(
-    loader: &FlowLoader,
-    versions: Items<RawRangeVersion>,
-    reply: RawReply,
-) {
-    let versions: Vec<(KeyRange, Version)> = unsafe { versions.as_slice() }
-        .iter()
-        .map(|known| (unsafe { known.range.to_range() }, Version(known.version)))
-        .collect();
-    loader.configure(&versions, reply.with_novelty());
-}
-
-#[exported]
-pub unsafe extern "C-unwind" fn crustacean_loader_load(
-    loader: &FlowLoader,
-    batch: i32,
     file: RawFile,
     origin: *mut RawOrigin,
-    reply: RawReply,
-) -> Outcome {
-    let origin = FlowOrigin(origin);
-    unsafe { file.to_file() }
-        .map(|file| {
-            loader.request_load(LoadRequest {
-                batch,
-                file,
-                origin,
-                reply: reply.with_novelty(),
-            });
-        })
-        .into()
-}
-
-#[exported]
-pub unsafe extern "C-unwind" fn crustacean_loader_send(
-    loader: &FlowLoader,
-    batch: i32,
-    cargo: i32,
+    versions: Items<RawRangeVersion>,
     routes: Items<RawRoute>,
-    reply: RawReply,
-) {
-    let routes = unsafe { routes.as_slice() }
-        .iter()
-        .map(|route| (unsafe { route.begin.to_bytes() }, route.applier));
-    loader.request_send(SendRequest {
-        batch,
-        cargo: [Cargo::Logs, Cargo::Rows][cargo as usize],
-        routes: Routes::from_iter(routes),
-        reply: reply.with_novelty(),
-    });
 }
 
-#[exported]
-pub extern "C-unwind" fn crustacean_loader_finish(
-    loader: &FlowLoader,
-    tenure: Tenure,
-    reply: RawReply,
-) {
-    loader.finish(tenure, reply.with_novelty());
+unsafe extern "C-unwind" {
+    fn crustacean_loader_knobs() -> Knobs;
+    fn crustacean_loader_post_id(post: *const RawPost) -> Uid;
+    fn crustacean_loader_peers(post: *const RawPost) -> *mut RawPeers;
+    fn crustacean_loader_next(post: *const RawPost) -> *mut RawOperation;
+    fn crustacean_loader_open_letter(post: *const RawPost, letter: *mut RawLetter) -> RawPage;
+    fn crustacean_loader_letter_drop(letter: *mut RawLetter);
+    fn crustacean_loader_drop(post: *mut RawPost);
+}
+
+struct Letter(*mut RawLetter);
+
+impl Drop for Letter {
+    fn drop(&mut self) {
+        unsafe { crustacean_loader_letter_drop(self.0) };
+    }
+}
+
+struct Owned(*mut RawPost);
+
+impl Drop for Owned {
+    fn drop(&mut self) {
+        unsafe { crustacean_loader_drop(self.0) };
+    }
+}
+
+#[derive(Clone)]
+pub struct FlowLoaderMail(Rc<Owned>);
+
+impl FlowLoaderMail {
+    pub fn hired(post: *mut RawPost, database: FlowDatabase) -> Post<FlowLoader, Self> {
+        let id = unsafe { crustacean_loader_post_id(post) };
+        let loading = FlowLoading {
+            surroundings: FlowSurroundings {
+                title: Title::Loader,
+                id,
+                host: FlowHost { id: id.0 },
+                database,
+            },
+            peers: Rc::new(Peers(unsafe { crustacean_loader_peers(post) })),
+        };
+        Post {
+            role: Loader::new(loading, id, unsafe { crustacean_loader_knobs() }),
+            mail: Self(Rc::new(Owned(post))),
+        }
+    }
+
+    fn open(&self, letter: u64) -> LoaderLetter<FlowOrigin> {
+        let letter = Letter(letter as *mut RawLetter);
+        let page = unsafe { crustacean_loader_open_letter(self.0.0, letter.0) };
+        let batch = page.batch;
+        match page.topic {
+            Topic::Heartbeat => LoaderLetter::Heartbeat(page.reply.with_novelty()),
+            Topic::Configure => {
+                let versions = unsafe { page.versions.as_slice() }.iter();
+                let versions = versions
+                    .map(|known| (unsafe { known.range.to_range() }, Version(known.version)));
+                LoaderLetter::Configure(versions.collect(), page.reply.with_novelty())
+            }
+            Topic::Load => {
+                let (origin, reply) = (FlowOrigin(page.origin), page.reply.with_novelty());
+                LoaderLetter::Load(unsafe { page.file.to_file() }.map(|file| LoadRequest {
+                    batch,
+                    file,
+                    origin,
+                    reply,
+                }))
+            }
+            Topic::Send => {
+                let routes = unsafe { page.routes.as_slice() }
+                    .iter()
+                    .map(|route| (unsafe { route.begin.to_bytes() }, route.applier));
+                LoaderLetter::Send(SendRequest {
+                    batch,
+                    cargo: flagged(page.choice, Cargo::Rows, Cargo::Logs),
+                    routes: Routes::from_iter(routes),
+                    reply: page.reply.with_novelty(),
+                })
+            }
+            Topic::Initialize => LoaderLetter::Initialize(batch, page.reply.with_novelty()),
+            Topic::FinishBatch => LoaderLetter::FinishBatch(batch, page.reply.with_novelty()),
+            Topic::Finish => {
+                let tenure = flagged(page.choice, Tenure::Ends, Tenure::Continues);
+                LoaderLetter::Finish(tenure, page.reply.with_novelty())
+            }
+        }
+    }
+}
+
+impl Mailbox for FlowLoaderMail {
+    type Letter = LoaderLetter<FlowOrigin>;
+
+    fn next(&self) -> Operation<LoaderLetter<FlowOrigin>> {
+        let mail = self.clone();
+        started(unsafe { crustacean_loader_next(self.0.0) })
+            .map_ok(move |letter| mail.open(letter))
+            .boxed_local()
+    }
 }

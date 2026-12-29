@@ -123,6 +123,7 @@ unsafe extern "C-unwind" {
     ) -> *mut RawTransaction;
     fn crustacean_transaction_discard_unbound(dialect: Dialect);
     fn crustacean_transaction_end(transaction: *mut RawTransaction);
+    fn crustacean_transaction_end_span(transaction: *mut RawTransaction);
     fn crustacean_transaction_claim(
         transaction: *mut RawTransaction,
         privilege: Privilege,
@@ -277,6 +278,10 @@ impl Database for FlowDatabase {
         FlowTransaction::received(begun)
     }
 
+    fn begin_untraced(&self, dialect: Dialect) -> FlowTransaction {
+        self.begin(dialect).untraced()
+    }
+
     fn discard_unbound(&self, dialect: Dialect) {
         discard_unbound(dialect);
     }
@@ -300,6 +305,11 @@ impl FlowTransaction {
 
     pub fn raw(&self) -> *mut RawTransaction {
         self.0.0
+    }
+
+    pub fn untraced(self) -> Self {
+        unsafe { crustacean_transaction_end_span(self.raw()) };
+        self
     }
 
     pub fn trace(&self, id: Uid) -> Result<(), Fault> {

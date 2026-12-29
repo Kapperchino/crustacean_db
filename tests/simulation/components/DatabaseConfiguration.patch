@@ -1,0 +1,383 @@
+--- x/fdbclient/DatabaseConfiguration.cpp
++++ x/fdbclient/DatabaseConfiguration.cpp
+@@ -26,7 +26,142 @@
+ #include "flow/Trace.h"
+ #include "flow/genericactors.actor.h"
+ #include "flow/UnitTest.h"
++#ifdef CRUSTACEAN
++#include "CrustaceanDatabaseConfiguration.h"
+ 
++namespace {
++
++CrustaceanUsualConfiguration usualConfiguration() {
++	return { CLIENT_KNOBS->DEFAULT_AUTO_COMMIT_PROXIES, CLIENT_KNOBS->DEFAULT_AUTO_GRV_PROXIES,
++		     CLIENT_KNOBS->DEFAULT_AUTO_RESOLVERS,      CLIENT_KNOBS->DEFAULT_AUTO_LOGS,
++		     CLIENT_KNOBS->DEFAULT_MAX_GRV_PROXIES,     CLIENT_KNOBS->DEFAULT_COMMIT_GRV_PROXIES_RATIO };
++}
++
++CrustaceanConfigurationNumbers toNumbers(const DatabaseConfiguration& configuration) {
++	return { configuration.initialized,
++		     configuration.commitProxyCount,
++		     configuration.grvProxyCount,
++		     configuration.resolverCount,
++		     configuration.desiredTLogCount,
++		     configuration.autoCommitProxyCount,
++		     configuration.autoGrvProxyCount,
++		     configuration.autoResolverCount,
++		     configuration.autoDesiredTLogCount,
++		     configuration.tLogReplicationFactor,
++		     configuration.tLogWriteAntiQuorum,
++		     int32_t(configuration.tLogVersion),
++		     int32_t(configuration.tLogDataStoreType.storeType()),
++		     int32_t(configuration.tLogSpillType),
++		     configuration.storageTeamSize,
++		     int32_t(configuration.storageServerStoreType.storeType()),
++		     configuration.desiredTSSCount,
++		     int32_t(configuration.testingStorageServerStoreType.storeType()),
++		     configuration.desiredLogRouterCount,
++		     configuration.remoteDesiredTLogCount,
++		     configuration.remoteTLogReplicationFactor,
++		     configuration.usableRegions,
++		     configuration.repopulateRegionAntiQuorum,
++		     configuration.backupWorkerEnabled,
++		     configuration.perpetualStorageWiggleSpeed,
++		     int32_t(configuration.perpetualStoreType.storeType()),
++		     int32_t(configuration.storageMigrationType),
++		     configuration.blobGranulesEnabled,
++		     int32_t(configuration.tenantMode),
++		     int32_t(configuration.encryptionAtRestMode) };
++}
++
++void keepNumbers(DatabaseConfiguration& configuration, const CrustaceanConfigurationNumbers& numbers) {
++	configuration.initialized = numbers.initialized;
++	configuration.commitProxyCount = numbers.commitProxies;
++	configuration.grvProxyCount = numbers.grvProxies;
++	configuration.resolverCount = numbers.resolvers;
++	configuration.desiredTLogCount = numbers.logs;
++	configuration.autoCommitProxyCount = numbers.autoCommitProxies;
++	configuration.autoGrvProxyCount = numbers.autoGrvProxies;
++	configuration.autoResolverCount = numbers.autoResolvers;
++	configuration.autoDesiredTLogCount = numbers.autoLogs;
++	configuration.tLogReplicationFactor = numbers.logReplicas;
++	configuration.tLogWriteAntiQuorum = numbers.logAntiQuorum;
++	configuration.tLogVersion = TLogVersion::Version(numbers.logVersion);
++	configuration.tLogDataStoreType = KeyValueStoreType::StoreType(numbers.logEngine);
++	configuration.tLogSpillType = TLogSpillType::SpillType(numbers.logSpill);
++	configuration.storageTeamSize = numbers.storageReplicas;
++	configuration.storageServerStoreType = KeyValueStoreType::StoreType(numbers.storageEngine);
++	configuration.desiredTSSCount = numbers.testStorages;
++	configuration.testingStorageServerStoreType = KeyValueStoreType::StoreType(numbers.testEngine);
++	configuration.desiredLogRouterCount = numbers.logRouters;
++	configuration.remoteDesiredTLogCount = numbers.remoteLogs;
++	configuration.remoteTLogReplicationFactor = numbers.remoteLogReplicas;
++	configuration.usableRegions = numbers.usableRegions;
++	configuration.repopulateRegionAntiQuorum = numbers.repopulateAntiQuorum;
++	configuration.backupWorkerEnabled = numbers.backupWorkers;
++	configuration.perpetualStorageWiggleSpeed = numbers.wiggleSpeed;
++	configuration.perpetualStoreType = KeyValueStoreType::StoreType(numbers.wiggleEngine);
++	configuration.storageMigrationType = StorageMigrationType::MigrationType(numbers.migration);
++	configuration.blobGranulesEnabled = numbers.blobGranules;
++}
++
++template <class Write>
++json_spirit::mValue readJson(const Write& write) {
++	json_spirit::mValue document;
++	write(CrustaceanCollector<CrustaceanKey>{ &document, [](void* document, CrustaceanKey text) {
++		                                         json_spirit::read_string(toRef(text).toString(),
++		                                                                  *static_cast<json_spirit::mValue*>(document));
++	                                         } });
++	return document;
++}
++
++class ConfigurationView : NonCopyable {
++public:
++	explicit ConfigurationView(const DatabaseConfiguration& configuration) {
++		regions.reserve(configuration.regions.size());
++		satellites.reserve(configuration.regions.size());
++		for (const RegionInfo& region : configuration.regions) {
++			auto& known = satellites.emplace_back();
++			for (const SatelliteInfo& satellite : region.satellites) {
++				known.push_back(
++				    { toCrustacean(satellite.dcId), satellite.priority, satellite.satelliteDesiredTLogCount });
++			}
++			regions.push_back({ toCrustacean(region.dcId),
++			                    region.priority,
++			                    region.satelliteDesiredTLogCount,
++			                    { region.satelliteTLogReplicationFactor,
++			                      region.satelliteTLogUsableDcs,
++			                      region.satelliteTLogWriteAntiQuorum },
++			                    { region.satelliteTLogReplicationFactorFallback,
++			                      region.satelliteTLogUsableDcsFallback,
++			                      region.satelliteTLogWriteAntiQuorumFallback },
++			                    described(region.satelliteTLogPolicy),
++			                    described(region.satelliteTLogPolicyFallback),
++			                    { known.data(), known.size() } });
++		}
++		whole = { toNumbers(configuration),
++			      described(configuration.storagePolicy),
++			      described(configuration.tLogPolicy),
++			      described(configuration.remoteTLogPolicy),
++			      { regions.data(), regions.size() } };
++	}
++
++	CrustaceanWholeConfiguration whole;
++
++private:
++	const CrustaceanKey* described(const Reference<IReplicationPolicy>& policy) {
++		if (!policy) {
++			return nullptr;
++		}
++		const std::string& text = texts.emplace_back(policy->info());
++		return &keys.emplace_back(toCrustacean(StringRef(text)));
++	}
++
++	std::deque<std::string> texts;
++	std::deque<CrustaceanKey> keys;
++	std::vector<std::vector<CrustaceanConfiguredSatellite>> satellites;
++	std::vector<CrustaceanConfiguredRegion> regions;
++};
++
++} // namespace
++#endif
++
+ DatabaseConfiguration::DatabaseConfiguration() {
+ 	resetInternal();
+ }
+@@ -81,9 +216,60 @@
+ void parseReplicationPolicy(Reference<IReplicationPolicy>* policy, ValueRef const& v) {
+ 	BinaryReader reader(v, IncludeVersion());
+ 	serializeReplicationPolicy(reader, *policy);
++}
++
++#ifdef CRUSTACEAN
++static Reference<IReplicationPolicy> satellitePolicy(const CrustaceanSatellitePlacement& placement) {
++	if (placement.zones == 0) {
++		return Reference<IReplicationPolicy>();
++	}
++	const Reference<IReplicationPolicy> one(new PolicyOne());
++	const Reference<IReplicationPolicy> zones =
++	    placement.zones == 1 ? one : Reference<IReplicationPolicy>(new PolicyAcross(placement.zones, "zoneid", one));
++	return placement.datacenters == 0
++	           ? zones
++	           : Reference<IReplicationPolicy>(new PolicyAcross(placement.datacenters, "dcid", zones));
+ }
+ 
+ void parse(std::vector<RegionInfo>* regions, ValueRef const& v) {
++	regions->clear();
++	const ErrorOr<std::string> document = [&v]() -> ErrorOr<std::string> {
++		try {
++			return BinaryReader::fromStringRef<std::string>(v, IncludeVersion());
++		} catch (Error& e) {
++			return e;
++		}
++	}();
++	if (document.isError()) {
++		return;
++	}
++	crustacean_configuration_read_regions(
++	    toCrustacean(StringRef(document.get())), { regions, [](void* regions, CrustaceanRegionPlan plan) {
++		                                              RegionInfo info;
++		                                              info.dcId = Key(toRef(plan.datacenter));
++		                                              info.priority = plan.priority;
++		                                              info.satelliteDesiredTLogCount = plan.satelliteLogs;
++		                                              info.satelliteTLogReplicationFactor = plan.spread.replicas;
++		                                              info.satelliteTLogUsableDcs = plan.spread.usableDatacenters;
++		                                              info.satelliteTLogWriteAntiQuorum = plan.spread.antiQuorum;
++		                                              info.satelliteTLogPolicy = satellitePolicy(plan.placement);
++		                                              info.satelliteTLogReplicationFactorFallback = plan.fallback.replicas;
++		                                              info.satelliteTLogUsableDcsFallback = plan.fallback.usableDatacenters;
++		                                              info.satelliteTLogWriteAntiQuorumFallback = plan.fallback.antiQuorum;
++		                                              info.satelliteTLogPolicyFallback = satellitePolicy(plan.fallbackPlacement);
++		                                              for (size_t i = 0; i < plan.satellites.count; i++) {
++			                                              const auto& satellite = plan.satellites.first[i];
++			                                              SatelliteInfo known;
++			                                              known.dcId = Key(toRef(satellite.datacenter));
++			                                              known.priority = satellite.priority;
++			                                              known.satelliteDesiredTLogCount = satellite.logs;
++			                                              info.satellites.push_back(known);
++		                                              }
++		                                              static_cast<std::vector<RegionInfo>*>(regions)->push_back(info);
++	                                              } });
++}
++#else
++void parse(std::vector<RegionInfo>* regions, ValueRef const& v) {
+ 	try {
+ 		StatusObject statusObj = BinaryReader::fromStringRef<StatusObject>(v, IncludeVersion());
+ 		regions->clear();
+@@ -183,6 +369,7 @@
+ 		return;
+ 	}
+ }
++#endif
+ 
+ void DatabaseConfiguration::setDefaultReplicationPolicy() {
+ 	if (!storagePolicy) {
+@@ -209,7 +396,14 @@
+ 	}
+ }
+ 
++#ifdef CRUSTACEAN
+ bool DatabaseConfiguration::isValid() const {
++	const ConfigurationView view(*this);
++	return crustacean_configuration_is_valid(&view.whole,
++	                                         isValidPerpetualStorageWiggleLocality(perpetualStorageWiggleLocality));
++}
++#else
++bool DatabaseConfiguration::isValid() const {
+ 	if (!(initialized && tLogWriteAntiQuorum >= 0 && tLogWriteAntiQuorum <= tLogReplicationFactor / 2 &&
+ 	      tLogReplicationFactor >= 1 && storageTeamSize >= 1 && getDesiredCommitProxies() >= 1 &&
+ 	      getDesiredGrvProxies() >= 1 && getDesiredLogs() >= 1 && getDesiredResolvers() >= 1 &&
+@@ -255,11 +449,45 @@
+ 
+ 	return true;
+ }
++#endif
+ 
+ // The database configuration is what we desired state of the cluster, which may be different from ongoing cluster
+ // states. For example, the real count of roles, which is reported in each process, can differ from the desired role
+ // count.
++#ifdef CRUSTACEAN
+ StatusObject DatabaseConfiguration::toJSON(bool noPolicies) const {
++	const ConfigurationView view(*this);
++	const std::string logEngine = tLogDataStoreType.toString(), storageEngine = storageServerStoreType.toString(),
++	                  testEngine = testingStorageServerStoreType.toString(), wiggleEngine = perpetualStoreType.toString(),
++	                  migration = storageMigrationType.toString(), tenants = tenantMode.toString(),
++	                  encryption = encryptionAtRestMode.toString();
++	const CrustaceanConfigurationNames names{ toCrustacean(StringRef(logEngine)),
++		                                      toCrustacean(StringRef(storageEngine)),
++		                                      toCrustacean(StringRef(testEngine)),
++		                                      toCrustacean(StringRef(wiggleEngine)),
++		                                      toCrustacean(StringRef(perpetualStorageWiggleLocality)),
++		                                      toCrustacean(StringRef(migration)),
++		                                      toCrustacean(StringRef(tenants)),
++		                                      toCrustacean(StringRef(encryption)) };
++	const CrustaceanConfigurationOverrides overrides{
++		this,
++		[](const void* configuration, CrustaceanKey name) {
++		    return int32_t(static_cast<const DatabaseConfiguration*>(configuration)->isOverridden(toRef(name).toString()));
++		}
++	};
++	return readJson([&](auto document) {
++		       crustacean_configuration_document(&view.whole,
++		                                         &names,
++		                                         usualConfiguration(),
++		                                         noPolicies ? CrustaceanPolicyDetail::Hidden
++		                                                    : CrustaceanPolicyDetail::Shown,
++		                                         overrides,
++		                                         document);
++	       })
++	    .get_obj();
++}
++#else
++StatusObject DatabaseConfiguration::toJSON(bool noPolicies) const {
+ 	StatusObject result;
+ 
+ 	if (!initialized) {
+@@ -385,6 +613,7 @@
+ 	result["encryption_at_rest_mode"] = encryptionAtRestMode.toString();
+ 	return result;
+ }
++#endif
+ 
+ std::string DatabaseConfiguration::configureStringFromJSON(const StatusObject& json) {
+ 	std::string result;
+@@ -446,7 +675,13 @@
+ 	return result;
+ }
+ 
++#ifdef CRUSTACEAN
+ StatusArray DatabaseConfiguration::getRegionJSON() const {
++	const ConfigurationView view(*this);
++	return readJson([&view](auto document) { crustacean_configuration_regions(&view.whole, document); }).get_array();
++}
++#else
++StatusArray DatabaseConfiguration::getRegionJSON() const {
+ 	StatusArray regionArr;
+ 	for (auto& r : regions) {
+ 		StatusObject regionObj;
+@@ -509,6 +744,7 @@
+ 	}
+ 	return regionArr;
+ }
++#endif
+ 
+ std::string DatabaseConfiguration::toString() const {
+ 	return json_spirit::write_string(json_spirit::mValue(toJSON()), json_spirit::Output_options::none);
+@@ -518,6 +754,18 @@
+ 	return StringRef(k).withPrefix(configKeysPrefix);
+ }
+ 
++#ifdef CRUSTACEAN
++void DatabaseConfiguration::overwriteProxiesCount() {
++	const auto stored = [this](const char* name) {
++		const Optional<ValueRef> count = DatabaseConfiguration::get(StringRef(name).withPrefix(configKeysPrefix));
++		return count.present() ? toInt(count.get()) : -1;
++	};
++	CrustaceanConfigurationNumbers numbers = toNumbers(*this);
++	const CrustaceanStoredProxies proxies{ stored("commit_proxies"), stored("grv_proxies"), stored("proxies") };
++	crustacean_configuration_split_proxies(&numbers, proxies, usualConfiguration());
++	keepNumbers(*this, numbers);
++}
++#else
+ void DatabaseConfiguration::overwriteProxiesCount() {
+ 	Key commitProxiesKey = getKeyWithPrefix("commit_proxies");
+ 	Key grvProxiesKey = getKeyWithPrefix("grv_proxies");
+@@ -571,7 +819,50 @@
+ 		    .detail("ProxyCount", mutableProxiesCount);
+ 	}
+ }
++#endif
+ 
++#ifdef CRUSTACEAN
++bool DatabaseConfiguration::setInternal(KeyRef key, ValueRef value) {
++	CrustaceanConfigurationNumbers numbers = toNumbers(*this);
++	const auto assignment = crustacean_configuration_assign(
++	    &numbers, toCrustacean(key.removePrefix(configKeysPrefix)), toCrustacean(value));
++	keepNumbers(*this, numbers);
++	switch (assignment) {
++	case CrustaceanConfigurationAssignment::Refused:
++		return false;
++	case CrustaceanConfigurationAssignment::Done:
++		return true;
++	case CrustaceanConfigurationAssignment::SplitProxies:
++		overwriteProxiesCount();
++		return true;
++	case CrustaceanConfigurationAssignment::StoragePolicy:
++		parseReplicationPolicy(&storagePolicy, value);
++		return true;
++	case CrustaceanConfigurationAssignment::LogPolicy:
++		parseReplicationPolicy(&tLogPolicy, value);
++		return true;
++	case CrustaceanConfigurationAssignment::RemoteLogPolicy:
++		parseReplicationPolicy(&remoteTLogPolicy, value);
++		return true;
++	case CrustaceanConfigurationAssignment::Regions:
++		parse(&regions, value);
++		return true;
++	case CrustaceanConfigurationAssignment::WiggleLocality:
++		if (!isValidPerpetualStorageWiggleLocality(value.toString())) {
++			return false;
++		}
++		perpetualStorageWiggleLocality = value.toString();
++		return true;
++	case CrustaceanConfigurationAssignment::TenantMode:
++		tenantMode = TenantMode::fromValue(value);
++		return true;
++	case CrustaceanConfigurationAssignment::EncryptionMode:
++		encryptionAtRestMode = EncryptionAtRestMode::fromValueRef(Optional<ValueRef>(value));
++		return true;
++	}
++	UNREACHABLE();
++}
++#else
+ bool DatabaseConfiguration::setInternal(KeyRef key, ValueRef value) {
+ 	KeyRef ck = key.removePrefix(configKeysPrefix);
+ 	int type;
+@@ -683,6 +974,7 @@
+ 	}
+ 	return true; // All of the above options currently require recovery to take effect
+ }
++#endif
+ 
+ static KeyValueRef const* lower_bound(VectorRef<KeyValueRef> const& config, KeyRef const& key) {
+ 	return std::lower_bound(config.begin(), config.end(), KeyValueRef(key, ValueRef()), KeyValueRef::OrderByKey());

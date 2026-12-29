@@ -61,6 +61,12 @@ impl From<&RawEpoch> for (Epoch, Span) {
     }
 }
 
+impl From<RawEpoch> for (Epoch, Span) {
+    fn from(raw: RawEpoch) -> Self {
+        Self::from(&raw)
+    }
+}
+
 #[repr(C)]
 pub struct RawStatus {
     epoch: u64,

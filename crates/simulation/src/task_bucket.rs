@@ -10,8 +10,9 @@ use crustacean_backup::{
     task_bucket::{
         agent::{Activity, Agent, Work},
         bucket::{Access, Bucket, Limits, Parameters, Standing, Stock, Urgency, Validity},
+        chore::{Chore, Premises},
         milestone::{Milestone, Milestones, Progress},
-        task::{self, BLOCK, Description, FUTURE, PRIORITY, Priority, Task, VERSION, bind},
+        task::{self, Description, PRIORITY, Priority, Task, VERSION, bind},
         workshop::{Craft, Tally, Workshop},
     },
     uid::Uid,
@@ -210,6 +211,12 @@ pub enum FlowCraft {
     Upstream(UpstreamCraft),
     File(PortedCraft),
     Replica(PortedReplicaCraft),
+    Own(PortedChore),
+}
+
+pub struct PortedChore {
+    chore: Chore,
+    premises: Premises<FlowWorkshop>,
 }
 
 pub struct PortedCraft {
@@ -258,16 +265,25 @@ impl Workshop for FlowWorkshop {
     fn craft(&self, kind: Option<&Bytes>) -> Result<Option<FlowCraft>, Fault> {
         let file = kind.and_then(|kind| FileCraft::named(kind));
         let replica = kind.and_then(|kind| ReplicaCraft::named(kind));
-        Ok(match (file, replica) {
-            (Some(craft), _) => Some(FlowCraft::File(PortedCraft {
+        let chore = kind.and_then(Chore::named);
+        Ok(match (file, replica, chore) {
+            (Some(craft), _, _) => Some(FlowCraft::File(PortedCraft {
                 craft,
                 shop: FlowDepot::open(self.clone()),
             })),
-            (None, Some(craft)) => Some(FlowCraft::Replica(PortedReplicaCraft {
+            (None, Some(craft), _) => Some(FlowCraft::Replica(PortedReplicaCraft {
                 craft,
                 shop: FlowMirror::open(self.clone()),
             })),
-            (None, None) => {
+            (None, None, Some(chore)) => Some(FlowCraft::Own(PortedChore {
+                chore,
+                premises: Premises {
+                    workshop: self.clone(),
+                    bucket: self.bucket(),
+                    milestones: self.milestones(),
+                },
+            })),
+            (None, None, None) => {
                 let craft = kind.map_or(std::ptr::null_mut(), |kind| unsafe {
                     crustacean_task_craft(kind.as_ref().into())
                 });
@@ -300,6 +316,7 @@ impl<W: Workshop<Database = FlowDatabase, Task = FlowTask>> Craft<W> for FlowCra
             Self::Replica(PortedReplicaCraft { craft, shop }) => {
                 craft.execute(shop.clone(), database.clone(), task.clone())
             }
+            Self::Own(_) => Promised::settled(Ok(())).boxed_local(),
         }
     }
 
@@ -312,6 +329,7 @@ impl<W: Workshop<Database = FlowDatabase, Task = FlowTask>> Craft<W> for FlowCra
             Self::Replica(PortedReplicaCraft { craft, shop }) => {
                 craft.finish(shop.clone(), transaction.clone(), task.clone())
             }
+            Self::Own(PortedChore { chore, premises }) => chore.finish(premises, transaction, task),
         }
     }
 
@@ -321,7 +339,7 @@ impl<W: Workshop<Database = FlowDatabase, Task = FlowTask>> Craft<W> for FlowCra
             Self::File(PortedCraft { craft, shop }) => {
                 craft.blame(shop.clone(), database.clone(), task.clone(), fault)
             }
-            Self::Replica(_) => Promised::settled(Ok(())).boxed_local(),
+            Self::Replica(_) | Self::Own(_) => Promised::settled(Ok(())).boxed_local(),
         }
     }
 }
@@ -902,17 +920,6 @@ pub unsafe extern "C-unwind" fn crustacean_milestone_reach(
 }
 
 #[exported]
-pub unsafe extern "C-unwind" fn crustacean_milestone_perform_all(
-    milestones: RawMilestones,
-    key: Items<u8>,
-    transaction: *mut RawTransaction,
-    completion: RawCompletion,
-) -> u64 {
-    let (workshop, milestone) = unsafe { milestones.find(key) };
-    completion.run(milestone.perform_all(workshop, FlowTransaction::received(transaction)))
-}
-
-#[exported]
 pub unsafe extern "C-unwind" fn crustacean_milestone_react(
     milestones: RawMilestones,
     key: Items<u8>,
@@ -957,20 +964,6 @@ pub unsafe extern "C-unwind" fn crustacean_milestone_react_by_adding_validated(
 }
 
 #[exported]
-pub unsafe extern "C-unwind" fn crustacean_milestone_unblock(
-    milestones: RawMilestones,
-    transaction: *mut RawTransaction,
-    task: *mut RawTask,
-    completion: RawCompletion,
-) -> u64 {
-    let (workshop, milestones) = unsafe { milestones.open() };
-    let task = unsafe { FlowTask::retained(task) };
-    let milestone = milestones.find(task.demand(FUTURE));
-    let transaction = FlowTransaction::received(transaction);
-    completion.run(milestone.unblock(workshop, transaction, task.demand(BLOCK)))
-}
-
-#[exported]
 pub unsafe extern "C-unwind" fn crustacean_milestone_join(
     milestones: RawMilestones,
     key: Items<u8>,
@@ -985,17 +978,4 @@ pub unsafe extern "C-unwind" fn crustacean_milestone_join(
         .map(|other| milestones.find(unsafe { other.to_bytes() }))
         .collect();
     completion.run(milestone.join(workshop, FlowTransaction::received(transaction), others))
-}
-
-#[exported]
-pub unsafe extern "C-unwind" fn crustacean_milestone_joined(
-    milestones: RawMilestones,
-    key: Items<u8>,
-    transaction: *mut RawTransaction,
-    completion: RawCompletion,
-) -> u64 {
-    let (workshop, milestones) = unsafe { milestones.open() };
-    let milestone = milestones.find(unsafe { key.to_bytes() });
-    let transaction = FlowTransaction::received(transaction);
-    completion.run(milestone.joined(milestones, workshop, transaction))
 }

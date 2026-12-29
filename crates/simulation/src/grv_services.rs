@@ -3,7 +3,6 @@ use crustacean_exported::exported;
 use crustacean_grv_proxy::{
     client_settings::{LegacySettings, Migration, SettingsVersion},
     distributor::{Distributor, Event, Move},
-    tenure::{Ending, Listing, Standing},
 };
 
 use crate::memory::{Collector, Items, flagged};
@@ -40,21 +39,6 @@ pub extern "C-unwind" fn crustacean_grv_distributor_measured() -> i32 {
 #[exported]
 pub extern "C-unwind" fn crustacean_grv_distributor_failed(code: i32) -> i32 {
     raw_move(Move::after(Event::Failed(ErrorCode(code))))
-}
-
-#[exported]
-pub extern "C-unwind" fn crustacean_grv_is_removed(
-    recruited: u64,
-    published: u64,
-    listed: i32,
-) -> i32 {
-    let listing = flagged(listed, Listing::Listed, Listing::Missing);
-    i32::from(Standing::of(recruited, published, listing) == Standing::Removed)
-}
-
-#[exported]
-pub extern "C-unwind" fn crustacean_grv_ends_quietly(code: i32) -> i32 {
-    i32::from(Ending::from(ErrorCode(code)) == Ending::Expected)
 }
 
 #[exported]

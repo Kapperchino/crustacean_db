@@ -34,16 +34,14 @@ public:
 	explicit CrustaceanFetchRecords(StorageServer* data) : data(data) {}
 
 	StorageServer* const data;
-	KeyRange longest;
 };
 
 struct CrustaceanFetchTuning {
 	double interval;
 	double tooLong;
 };
-struct CrustaceanFetches {
-	int32_t running;
-	double longest;
+struct CrustaceanFetch {
+	double since;
 	CrustaceanSpan range;
 };
 struct CrustaceanHeldShard {
@@ -93,13 +91,13 @@ void crustacean_fetch_records_drop(CrustaceanFetchRecords* self) {
 CrustaceanFetchTuning crustacean_fetch_records_tuning(CrustaceanFetchRecords*) {
 	return { SERVER_KNOBS->DD_METRICS_REPORT_INTERVAL, SERVER_KNOBS->FETCH_KEYS_TOO_LONG_TIME_CRITERIA };
 }
-int32_t crustacean_fetch_records_running(CrustaceanFetchRecords* self) {
-	return self->data->currentRunningFetchKeys.numRunning();
+void crustacean_fetch_records_running(CrustaceanFetchRecords* self, CrustaceanCollector<CrustaceanFetch> found) {
+	self->data->currentRunningFetchKeys.visit([&](double since, const KeyRange& range) {
+		found({ since, toHeldSpan(range) });
+	});
 }
-CrustaceanFetches crustacean_fetch_records_fetches(CrustaceanFetchRecords* self) {
-	auto [seconds, range] = self->data->currentRunningFetchKeys.longestTime();
-	self->longest = range;
-	return { self->data->currentRunningFetchKeys.numRunning(), seconds, toHeldSpan(self->longest) };
+void crustacean_fetch_records_lose_track(CrustaceanFetchRecords*) {
+	deterministicRandom()->randomUniqueID();
 }
 uint64_t crustacean_fetch_records_run(CrustaceanFetchRecords*, const uint64_t server[2], CrustaceanCompletion);
 

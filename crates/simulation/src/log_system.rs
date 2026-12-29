@@ -1,10 +1,14 @@
+mod books;
 mod durability;
+mod epoch;
+mod founding;
 mod frame;
 mod history;
 mod inheritance;
 mod peek;
-mod placement;
+pub mod placement;
 mod pops;
 mod recovery;
 mod regions;
 mod unicast;
+mod watch;

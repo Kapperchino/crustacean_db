@@ -16,6 +16,10 @@ use crustacean_encryption::{
 };
 use crustacean_runtime::{fault::Fault, host::Operation};
 use crustacean_storage::host::File;
+use crustacean_web::{
+    message::Headers,
+    rest::client::{Posting, RestClient, RestKnobs},
+};
 use futures::{FutureExt, TryFutureExt};
 
 use crate::{
@@ -25,6 +29,7 @@ use crate::{
     keys::unique_id,
     memory::Items,
     queue::shared,
+    web::FlowNetwork,
 };
 
 type RawPort = c_void;
@@ -121,13 +126,7 @@ unsafe extern "C-unwind" {
     fn crustacean_rest_port_presence(path: Items<u8>) -> i32;
     fn crustacean_rest_port_open(path: Items<u8>) -> *mut RawOperation;
     fn crustacean_rest_port_read(file: *mut RawFile, bytes: i64) -> *mut RawOperation;
-    fn crustacean_rest_port_post(
-        port: *mut RawPort,
-        url: Items<u8>,
-        body: Items<u8>,
-    ) -> *mut RawOperation;
-    fn crustacean_rest_response_view(response: *const c_void) -> RawResponse;
-    fn crustacean_rest_response_drop(response: *mut c_void);
+    fn crustacean_rest_knobs() -> RestKnobs;
 }
 
 pub struct RestFile(FlowFile);
@@ -142,27 +141,26 @@ impl TextFile for RestFile {
     }
 }
 
-struct Letter(*mut c_void);
-
-impl Letter {
-    fn to_response(&self) -> Response {
-        unsafe { crustacean_rest_response_view(self.0).to_response() }
-    }
+pub struct FlowOutside {
+    port: *mut RawPort,
+    client: Rc<RestClient<FlowNetwork>>,
 }
 
-impl Drop for Letter {
-    fn drop(&mut self) {
-        unsafe { crustacean_rest_response_drop(self.0) };
+impl FlowOutside {
+    fn new(port: *mut RawPort) -> Self {
+        let knobs = unsafe { crustacean_rest_knobs() };
+        Self {
+            port,
+            client: Rc::new(RestClient::new(FlowNetwork::open(), knobs)),
+        }
     }
 }
-
-pub struct FlowOutside(*mut RawPort);
 
 impl Outside for FlowOutside {
     type File = RestFile;
 
     fn next_request(&self) -> Operation<KmsRequest> {
-        received(unsafe { crustacean_rest_port_next(self.0) })
+        received(unsafe { crustacean_rest_port_next(self.port) })
     }
 
     fn policy(&self) -> Policy {
@@ -187,9 +185,21 @@ impl Outside for FlowOutside {
     }
 
     fn post(&self, url: &[u8], body: &[u8]) -> Operation<Response> {
-        let (url, body) = (Items::from(url), Items::from(body));
-        started(unsafe { crustacean_rest_port_post(self.0, url, body) })
-            .map_ok(|response| Letter(response as *mut c_void).to_response())
+        let mut headers = Headers::default();
+        headers.set("Content-type", "application/json");
+        headers.set("Accept", "application/json");
+        let posting = Posting {
+            url: String::from_utf8_lossy(url).into_owned(),
+            headers,
+            body: Bytes::copy_from_slice(body),
+        };
+        self.client
+            .clone()
+            .post(posting)
+            .map_ok(|answer| Response {
+                status: answer.status.into(),
+                content: answer.content.to_vec(),
+            })
             .boxed_local()
     }
 
@@ -204,13 +214,13 @@ impl Outside for FlowOutside {
 
 impl Drop for FlowOutside {
     fn drop(&mut self) {
-        unsafe { crustacean_rest_port_drop(self.0) };
+        unsafe { crustacean_rest_port_drop(self.port) };
     }
 }
 
 fn connect(port: *mut RawPort, id: RawId) -> Rc<Connector> {
     let UniqueId(id) = id.unique_id();
-    RestConnector::new(FlowHost { id }, FlowOutside(port))
+    RestConnector::new(FlowHost { id }, FlowOutside::new(port))
 }
 
 #[exported]

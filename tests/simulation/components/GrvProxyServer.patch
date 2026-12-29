@@ -17,16 +17,22 @@
  struct GrvProxyStats {
  	CounterCollection cc;
  	Counter txnRequestIn, txnRequestOut, txnRequestErrors;
-@@ -226,6 +233,8 @@
+@@ -226,6 +233,9 @@
  	}
  };
  
 +#endif
 +
++#ifndef CRUSTACEAN
  ACTOR Future<Void> healthMetricsRequestServer(GrvProxyInterface grvProxy,
                                                GetHealthMetricsReply* healthMetricsReply,
                                                GetHealthMetricsReply* detailedHealthMetricsReply) {
-@@ -244,6 +253,44 @@
+@@ -240,10 +250,49 @@
+ 		}
+ 	}
+ }
++#endif
+ 
  // Older FDB versions used different keys for client profiling data. This
  // function performs a one-time migration of data in these keys to the new
  // global configuration key space.
@@ -71,7 +77,7 @@
  ACTOR Future<Void> globalConfigMigrate(GrvProxyData* grvProxyData) {
  	state Key migratedKey("\xff\x02/fdbClientInfo/migrated/"_sr);
  	state Reference<ReadYourWritesTransaction> tr = makeReference<ReadYourWritesTransaction>(grvProxyData->cx);
-@@ -266,18 +313,7 @@
+@@ -266,18 +315,7 @@
  				tr->setOption(FDBTransactionOptions::SPECIAL_KEY_SPACE_ENABLE_WRITES);
  				// The value doesn't matter too much, as long as the key is set.
  				tr->set(migratedKey.contents(), "1"_sr);
@@ -91,7 +97,7 @@
  
  				wait(tr->commit());
  				break;
-@@ -296,6 +332,16 @@
+@@ -296,6 +334,16 @@
  }
  
  // Periodically refresh local copy of global configuration.
@@ -108,7 +114,7 @@
  ACTOR Future<Void> globalConfigRefresh(GrvProxyData* grvProxyData, Version* cachedVersion, RangeResult* cachedData) {
  	state Reference<ReadYourWritesTransaction> tr = makeReference<ReadYourWritesTransaction>(grvProxyData->cx);
  	loop {
-@@ -307,9 +353,7 @@
+@@ -307,9 +355,7 @@
  			RangeResult tmpCachedData = wait(tmpCachedDataFuture);
  			*cachedData = tmpCachedData;
  			if (globalConfigVersion.present()) {
@@ -119,7 +125,7 @@
  			}
  			return Void();
  		} catch (Error& e) {
-@@ -321,6 +365,24 @@
+@@ -321,6 +367,24 @@
  // Handle common GlobalConfig transactions on the server side, because not all
  // clients are allowed to read system keys. Eventually, this could become its
  // own role.
@@ -144,7 +150,7 @@
  ACTOR Future<Void> globalConfigRequestServer(GrvProxyData* grvProxyData, GrvProxyInterface grvProxy) {
  	state ActorCollection actors(false);
  	state Future<Void> refreshFuture; // so there is only one running attempt
-@@ -345,11 +407,7 @@
+@@ -345,11 +409,7 @@
  				// order to serve it to the client (up to date from the clients
  				// point of view. The client learns the version through a
  				// ClientDBInfo update).
@@ -157,7 +163,7 @@
  			}
  			when(wait(refreshFuture)) {
  				refreshFuture = timeout(globalConfigRefresh(grvProxyData, &cachedVersion, &cachedData),
-@@ -364,6 +422,7 @@
+@@ -364,6 +424,7 @@
  	}
  }
  
@@ -165,13 +171,12 @@
  // Get transaction rate info from RateKeeper.
  ACTOR Future<Void> getRate(UID myID,
                             Reference<AsyncVar<ServerDBInfo> const> db,
-@@ -780,10 +839,79 @@
- 
+@@ -781,9 +842,78 @@
  	return Void();
  }
-+
-+#endif
  
++#endif
++
 +#ifdef CRUSTACEAN
 +static void askDistributor(CrustaceanDistributorMove move,
 +                           Reference<AsyncVar<ServerDBInfo> const> db,
@@ -245,13 +250,12 @@
  
  	if (db->get().distributor.present())
  		nextRequestTimer = Void();
-@@ -824,8 +952,24 @@
- 			nextReply = Never();
+@@ -825,7 +955,23 @@
  		}
  	}
-+}
+ }
 +#endif
-+
+ 
 +#ifdef CRUSTACEAN
 +static Future<Void> transactionStarter(GrvProxyInterface proxy,
 +                                       Reference<AsyncVar<ServerDBInfo> const> db,
@@ -261,8 +265,8 @@
 +                                       GetHealthMetricsReply* detailedHealthMetricsReply) {
 +	addActor.send(monitorDDMetricsChanges(&grvProxyData->midShardSize, db));
 +	return grvProxyData->serve(proxy, addActor, healthMetricsReply, detailedHealthMetricsReply);
- }
- 
++}
++
 +static Future<Void> lastCommitUpdater(GrvProxyData* grvProxyData, PromiseStream<Future<Void>>) {
 +	return grvProxyData->keepLease();
 +}
@@ -270,65 +274,20 @@
  ACTOR static Future<Void> transactionStarter(GrvProxyInterface proxy,
                                               Reference<AsyncVar<ServerDBInfo> const> db,
                                               PromiseStream<Future<Void>> addActor,
-@@ -1067,6 +1211,8 @@
+@@ -1067,6 +1213,11 @@
  	}
  }
  
 +#endif
 +
++#ifdef CRUSTACEAN
++#include "CrustaceanGrvOffice.h"
++#else
  ACTOR Future<Void> grvProxyServerCore(GrvProxyInterface proxy,
                                        MasterInterface master,
                                        LifetimeToken masterLifetime,
-@@ -1122,18 +1268,38 @@
+@@ -1155,3 +1306,4 @@
  	}
+ 	return Void();
  }
- 
-+static bool isRemoved(const ServerDBInfo& info, uint64_t recoveryCount, const GrvProxyInterface& proxy) {
-+	const auto& proxies = info.client.grvProxies;
-+#ifdef CRUSTACEAN
-+	return crustacean_grv_is_removed(
-+	    recoveryCount, info.recoveryCount, std::count(proxies.begin(), proxies.end(), proxy) != 0);
-+#else
-+	return info.recoveryCount >= recoveryCount && !std::count(proxies.begin(), proxies.end(), proxy);
 +#endif
-+}
-+
- ACTOR Future<Void> checkRemoved(Reference<AsyncVar<ServerDBInfo> const> db,
-                                 uint64_t recoveryCount,
-                                 GrvProxyInterface myInterface) {
- 	loop {
--		if (db->get().recoveryCount >= recoveryCount &&
--		    !std::count(db->get().client.grvProxies.begin(), db->get().client.grvProxies.end(), myInterface)) {
-+		if (isRemoved(db->get(), recoveryCount, myInterface)) {
- 			throw worker_removed();
- 		}
- 		wait(db->onChange());
- 	}
- }
- 
-+static bool endsQuietly(const Error& e) {
-+#ifdef CRUSTACEAN
-+	return crustacean_grv_ends_quietly(e.code());
-+#else
-+	return e.code() == error_code_worker_removed || e.code() == error_code_tlog_stopped ||
-+	       e.code() == error_code_tlog_failed || e.code() == error_code_coordinators_changed ||
-+	       e.code() == error_code_coordinated_state_conflict || e.code() == error_code_new_coordinators_timed_out ||
-+	       e.code() == error_code_master_failed;
-+#endif
-+}
-+
- ACTOR Future<Void> grvProxyServer(GrvProxyInterface proxy,
-                                   InitializeGrvProxyRequest req,
-                                   Reference<AsyncVar<ServerDBInfo> const> db) {
-@@ -1146,10 +1312,7 @@
- 		       error_code_broken_promise); // all broken_promise should be transformed to the correct error code
- 		CODE_PROBE(e.code() == error_code_master_failed, "GrvProxyServer master failed");
- 		CODE_PROBE(e.code() == error_code_tlog_failed, "GrvProxyServer tlog failed");
--		if (e.code() != error_code_worker_removed && e.code() != error_code_tlog_stopped &&
--		    e.code() != error_code_tlog_failed && e.code() != error_code_coordinators_changed &&
--		    e.code() != error_code_coordinated_state_conflict && e.code() != error_code_new_coordinators_timed_out &&
--		    e.code() != error_code_master_failed) {
-+		if (!endsQuietly(e)) {
- 			throw;
- 		}
- 	}

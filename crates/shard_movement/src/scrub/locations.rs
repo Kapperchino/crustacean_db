@@ -231,7 +231,7 @@ impl<O: Office> LocationSurvey<O> {
 
     async fn compare_all(&self, keys: &KeyRange) -> Result<(), Fault> {
         let office = &self.0.office;
-        let transaction = office.database().begin(Dialect::Native);
+        let transaction = office.database().begin_untraced(Dialect::Native);
         let throttle = Throttle::new(office.clone(), office.rules().bytes_per_second);
         let mut inspection = Inspection {
             keys: keys.clone(),

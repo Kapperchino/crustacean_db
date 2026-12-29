@@ -137,10 +137,10 @@ impl<H: Host, D: Database> Archive<'_, H, D> {
 
     async fn attempts<R>(
         &self,
+        transaction: D::Transaction,
         failed: impl Fn() -> Event,
         attempt: impl AsyncFn(&D::Transaction) -> Result<R, Fault>,
     ) -> Result<R, Fault> {
-        let transaction = self.database.begin(Dialect::Native);
         persist(&transaction, async |transaction| {
             let report = |fault| self.host.report(failed().because(fault));
             witnessed(report, attempt(transaction)).await
@@ -153,10 +153,14 @@ impl<H: Host, D: Database> Archive<'_, H, D> {
         self.host
             .report(event(c"AuditUtilStorageServerRemovedStart"));
         let failed = || event(c"AuditUtilStorageServerRemovedError");
-        let listing = self.attempts(failed, async |transaction| {
-            prepare(transaction, Privilege::ReadSystemKeys);
-            transaction.get(&owned_by(SERVER_LIST, server)).await
-        });
+        let listing = self.attempts(
+            self.database.begin(Dialect::Native),
+            failed,
+            async |transaction| {
+                prepare(transaction, Privilege::ReadSystemKeys);
+                transaction.get(&owned_by(SERVER_LIST, server)).await
+            },
+        );
         let is_removed = listing.await?.is_none();
         self.host.report(
             event(c"AuditUtilStorageServerRemovedEnd").detail(c"Removed", i64::from(is_removed)),
@@ -173,10 +177,14 @@ impl<H: Host, D: Database> Archive<'_, H, D> {
                 .detail(c"AuditKey", subject.key())
         };
         let failed = || event(c"AuditUtilReadAuditStateError");
-        let record = self.attempts(failed, async |transaction| {
-            prepare(transaction, Privilege::ReadSystemKeys);
-            kept_record(transaction, subject).await
-        });
+        let record = self.attempts(
+            self.database.begin(Dialect::Native),
+            failed,
+            async |transaction| {
+                prepare(transaction, Privilege::ReadSystemKeys);
+                kept_record(transaction, subject).await
+            },
+        );
         let record = record.await?;
         self.host.report(event(c"AuditUtilReadAuditState"));
         Ok(record)
@@ -229,24 +237,28 @@ impl<H: Host, D: Database> Archive<'_, H, D> {
         let started = c"AuditUtilCancelAuditMetadataStart";
         self.host.report(event(Severity::Info, started));
         let failed = || event(Severity::Warning, c"AuditUtilCancelAuditMetadataError");
-        let withdrawn = self.attempts(failed, async |transaction| {
-            prepare(transaction, Privilege::ChangeSystemKeys);
-            match kept_record(transaction, subject).await? {
-                None => Ok(()),
-                Some(kept) => {
-                    let kept = Some(kept)
-                        .filter(|kept| kept.subject() == Ok(subject))
-                        .ok_or_else(|| Fault::violated("an audit is kept under its own key"))?;
-                    let failed = kept.become_phase(Phase::Failed);
-                    transaction.set(&subject.key(), &failed.encoded(self.release));
-                    transaction.clear(&subject.all_progress());
-                    transaction.commit().await?;
-                    let ended = c"AuditUtilCancelAuditMetadataEnd";
-                    self.host.report(event(Severity::Info, ended));
-                    Ok(())
+        let withdrawn = self.attempts(
+            self.database.begin_untraced(Dialect::Native),
+            failed,
+            async |transaction| {
+                prepare(transaction, Privilege::ChangeSystemKeys);
+                match kept_record(transaction, subject).await? {
+                    None => Ok(()),
+                    Some(kept) => {
+                        let kept = Some(kept)
+                            .filter(|kept| kept.subject() == Ok(subject))
+                            .ok_or_else(|| Fault::violated("an audit is kept under its own key"))?;
+                        let failed = kept.become_phase(Phase::Failed);
+                        transaction.set(&subject.key(), &failed.encoded(self.release));
+                        transaction.clear(&subject.all_progress());
+                        transaction.commit().await?;
+                        let ended = c"AuditUtilCancelAuditMetadataEnd";
+                        self.host.report(event(Severity::Info, ended));
+                        Ok(())
+                    }
                 }
-            }
-        });
+            },
+        );
         withdrawn
             .await
             .map_err(|_| Fault::genuine(AUDIT_NOT_CANCELLED))
@@ -275,7 +287,7 @@ impl<H: Host, D: Database> Archive<'_, H, D> {
         let failed = |fault| {
             let event = Event::info(c"AuditUtilClearAuditMetadataForTypeError").unnamed();
             self.host
-                .report(event.detail(c"AuditType", kind).because(fault));
+                .report(event.detail(c"AuditType", kind).then_because(fault));
         };
         if let Ok(count) = witnessed(failed, pruned).await {
             let ended = self.debug(c"AuditUtilClearAuditMetadataForTypeEnd");
@@ -300,20 +312,24 @@ impl<H: Host, D: Database> Archive<'_, H, D> {
                 Sphere::On(server) => event.detail(c"AuditServerID", server),
             }
         };
-        self.attempts(failed, async |transaction| {
-            prepare(transaction, Privilege::ChangeSystemKeys);
-            let kept = kept_record(transaction, subject).await?;
-            let kept = kept.ok_or(Fault::genuine(AUDIT_CANCELLED))?;
-            match standing(&kept, noted)? {
-                Standing::Closed => Ok(()),
-                Standing::Open => {
-                    let value = noted.encoded(self.release);
-                    let progress = subject.progress(sphere);
-                    progress.overwrite(transaction, &noted.keys, &value).await?;
-                    transaction.commit().await
+        self.attempts(
+            self.database.begin(Dialect::Native),
+            failed,
+            async |transaction| {
+                prepare(transaction, Privilege::ChangeSystemKeys);
+                let kept = kept_record(transaction, subject).await?;
+                let kept = kept.ok_or(Fault::genuine(AUDIT_CANCELLED))?;
+                match standing(&kept, noted)? {
+                    Standing::Closed => Ok(()),
+                    Standing::Open => {
+                        let value = noted.encoded(self.release);
+                        let progress = subject.progress(sphere);
+                        progress.overwrite(transaction, &noted.keys, &value).await?;
+                        transaction.commit().await
+                    }
                 }
-            }
-        })
+            },
+        )
         .await
     }
 
@@ -335,10 +351,14 @@ impl<H: Host, D: Database> Archive<'_, H, D> {
             }
         };
         let map = subject.progress(sphere);
-        let regions = self.attempts(failed, async |transaction| {
-            prepare(transaction, Privilege::ReadSystemKeys);
-            map.read(transaction, keys, self.portion).await
-        });
+        let regions = self.attempts(
+            self.database.begin(Dialect::Native),
+            failed,
+            async |transaction| {
+                prepare(transaction, Privilege::ReadSystemKeys);
+                map.read(transaction, keys, self.portion).await
+            },
+        );
         regions.await?.into_iter().map(stretch).collect()
     }
 

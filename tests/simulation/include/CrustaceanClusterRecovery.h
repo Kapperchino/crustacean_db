@@ -20,7 +20,9 @@ struct CrustaceanRealm {
 	CrustaceanOperation* (*epochEnd)(void* context);
 	CrustaceanAnswer (*settle)(void* context);
 	int32_t (*commit)(void* context);
-	CrustaceanOperation* (*discard)(void* context);
+	CrustaceanOperation* (*rehearse)(void* context);
+	int32_t (*rehearsed)(void* context);
+	int32_t (*acknowledge)(void* context);
 	CrustaceanOperation* (*confirmation)(void* context);
 	int32_t (*trackLogs)(void* context);
 	CrustaceanOperation* (*durable)(void* context);

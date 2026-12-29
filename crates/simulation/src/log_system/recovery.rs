@@ -4,7 +4,7 @@ use crustacean_core::{tag::Locality, version::Version};
 use crustacean_exported::exported;
 use crustacean_log_system::{
     durability::Durable,
-    ending::{Ending, Recruiter, extra_locks, router_stages},
+    ending::{Ending, Recovery, Recruiter, extra_locks, router_stages},
     history::Uid,
     takeover::{Assessment, Kept, Region, Site},
 };
@@ -106,6 +106,16 @@ pub struct RawRecovery {
     recover_at: i64,
     known_committed: i64,
     known_committed_everywhere: i64,
+}
+
+impl From<Recovery> for RawRecovery {
+    fn from(recovery: Recovery) -> Self {
+        Self {
+            recover_at: recovery.recover_at.0,
+            known_committed: recovery.known_committed.0,
+            known_committed_everywhere: recovery.known_committed_everywhere.0,
+        }
+    }
 }
 
 #[exported]

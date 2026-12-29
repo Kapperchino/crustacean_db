@@ -1,0 +1,73 @@
+--- x/fdbclient/Tracing.actor.cpp
++++ x/fdbclient/Tracing.actor.cpp
+@@ -31,6 +31,9 @@
+ #include <memory>
+ #include "flow/IUDPSocket.h"
+ 
++#ifdef CRUSTACEAN
++#include "CrustaceanTracedSpans.h"
++#endif
+ #include "flow/actorcompiler.h" // has to be last include
+ 
+ #ifdef NO_INTELLISENSE
+@@ -132,7 +135,52 @@
+ }
+ */
+ 
++#ifdef CRUSTACEAN
+ struct UDPTracer : public ITracer {
++	void serialize_span(const Span& span, MsgpackBuffer& buf) {
++		std::vector<CrustaceanTracedSpanContext> links;
++		for (const auto& link : span.links) {
++			links.push_back(contextOf(link));
++		}
++		std::vector<std::vector<CrustaceanTracedSpanAttribute>> eventAttributes;
++		eventAttributes.reserve(span.events.size());
++		std::vector<CrustaceanTracedSpanEvent> events;
++		for (const auto& event : span.events) {
++			const auto& attributes = eventAttributes.emplace_back(attributesOf(event.attributes));
++			events.push_back({ toCrustacean(event.name), event.time, { attributes.data(), attributes.size() } });
++		}
++		const auto attributes = attributesOf(span.attributes);
++		const CrustaceanTracedSpan packed{ contextOf(span.context),
++			                         span.parentContext.spanID,
++			                         toCrustacean(span.location.name),
++			                         span.begin,
++			                         span.end,
++			                         uint8_t(span.kind),
++			                         uint8_t(span.status),
++			                         { links.data(), links.size() },
++			                         { events.data(), events.size() },
++			                         { attributes.data(), attributes.size() } };
++		crustacean_span_pack(&packed, { &buf, [](void* buf, CrustaceanKey packet) {
++			                               static_cast<MsgpackBuffer*>(buf)->write_bytes(packet.first, packet.count);
++		                               } });
++	}
++
++private:
++	static CrustaceanTracedSpanContext contextOf(const SpanContext& context) {
++		return { { context.traceID.first(), context.traceID.second() }, context.spanID };
++	}
++
++	static std::vector<CrustaceanTracedSpanAttribute> attributesOf(const SmallVectorRef<KeyValueRef>& attributes) {
++		std::vector<CrustaceanTracedSpanAttribute> given;
++		given.reserve(attributes.size());
++		for (const auto& attribute : attributes) {
++			given.push_back({ toCrustacean(attribute.key), toCrustacean(attribute.value) });
++		}
++		return given;
++	}
++};
++#else
++struct UDPTracer : public ITracer {
+ 	// Serializes span fields as an array into the supplied TraceRequest
+ 	// buffer.
+ 	void serialize_span(const Span& span, MsgpackBuffer& buf) {
+@@ -221,6 +269,7 @@
+ 		}
+ 	}
+ };
++#endif
+ 
+ #ifndef WIN32
+ ACTOR Future<Void> fastTraceLogger(int* unreadyMessages, int* failedMessages, int* totalMessages, bool* sendError) {

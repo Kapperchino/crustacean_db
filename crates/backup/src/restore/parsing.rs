@@ -38,13 +38,16 @@ const OUTAGES: [ErrorCode; 4] = [
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Chunk {
+pub struct Chunk<O> {
     pub contents: Bytes,
     pub path: Bytes,
+    pub opened: O,
 }
 
 pub trait Loading: Surroundings {
-    fn read(&self, asset: &Asset) -> Operation<Chunk>;
+    type Opened: 'static;
+
+    fn read(&self, asset: &Asset) -> Operation<Chunk<Self::Opened>>;
     fn read_rows(&self, asset: &Asset) -> Operation<Vec<Row>>;
     fn unseal(&self, change: &Change) -> Operation<Change>;
     fn sampled_bytes(&self, key: &Bytes, bytes: i64) -> Option<i64>;
@@ -383,7 +386,11 @@ impl<L: Loading> Parser<L> {
     }
 
     async fn decode(&self, asset: &Asset) -> Result<(), Fault> {
-        let Chunk { contents, path } = self.loading.read(asset).await?;
+        let Chunk {
+            contents,
+            path,
+            opened,
+        } = self.loading.read(asset).await?;
         self.host()
             .report(block_event(c"FastRestoreLoaderDecodingLogFile", asset));
         self.decode_records(asset, contents)
@@ -392,7 +399,9 @@ impl<L: Loading> Parser<L> {
                 let event = unsigned(Severity::Warning, c"FileRestoreCorruptLogFileBlock")
                     .detail(c"BatchIndex", i64::from(asset.batch));
                 blame(self.host(), locate(event, &path, asset), *fault);
-            })
+            })?;
+        drop(opened);
+        Ok(())
     }
 
     async fn decode_records(&self, asset: &Asset, contents: Bytes) -> Result<(), Fault> {
@@ -475,7 +484,7 @@ impl<L: Loading> Parser<L> {
     }
 
     async fn legacy(&self, asset: &Asset) -> Result<(), Fault> {
-        let Chunk { contents, path } = self.loading.read(asset).await?;
+        let Chunk { contents, path, .. } = self.loading.read(asset).await?;
         let entries = block::legacy(contents)
             .inspect_err(|damage| self.report_damage(&path, asset, *damage))
             .map_err(|damage| damage.fault)?;

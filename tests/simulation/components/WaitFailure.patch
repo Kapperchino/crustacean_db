@@ -1,0 +1,16 @@
+--- x/fdbserver/WaitFailure.actor.cpp
++++ x/fdbserver/WaitFailure.actor.cpp
+@@ -23,6 +23,8 @@
+ #include "fdbserver/Knobs.h"
+ #include "flow/actorcompiler.h" // This must be the last #include.
+ 
++#ifndef CRUSTACEAN
++
+ ACTOR Future<Void> waitFailureServer(FutureStream<ReplyPromise<Void>> waitFailure) {
+ 	// when this actor is cancelled, the promises in the queue will send broken_promise
+ 	state Deque<ReplyPromise<Void>> queue;
+@@ -108,3 +110,4 @@
+ 		}
+ 	}
+ }
++#endif

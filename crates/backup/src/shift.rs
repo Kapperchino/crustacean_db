@@ -53,10 +53,11 @@ impl<C: Cluster> Shift<C> {
         Ok(())
     }
 
-    async fn work(&self, mut changed: Actor<Presence>) -> Result<Stage, Fault> {
+    async fn work(&self, changed: Actor<Presence>) -> Result<Stage, Fault> {
         let state = &self.state;
         state.pulling.set(Pulling::Active);
         let mut pulling = Actor::launch(Puller::new(state.clone()).run());
+        let mut changed = changed;
         match select(&mut changed, &mut pulling).await {
             Either::Left((presence, _)) => presence.map(|_| ())?,
             Either::Right((finished, _)) => finished?,

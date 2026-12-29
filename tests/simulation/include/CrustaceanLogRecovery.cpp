@@ -1,8 +1,6 @@
 #include "CrustaceanGeneration.h"
 #include "CrustaceanLogRecovery.h"
 
-Future<Void> rejoinRequestHandler(Reference<ClusterRecoveryData> const&);
-
 namespace {
 
 class LogKeeper : NonCopyable {
@@ -73,7 +71,13 @@ public:
 
 	void retire() {
 		oldLogSystems->get()->stopRejoins();
-		Future<Void> lastAnswers = rejoinRequestHandler(recovery);
+		auto rejoins = recovery->clusterController.tlogRejoin.getFuture();
+		while (rejoins.isReady()) {
+			const TLogRejoinRequest request = rejoins.pop();
+			TraceEvent(SevDebug, "TLogRejoinRequestHandler")
+			    .detail("MasterLifeTime", recovery->dbInfo->get().masterLifetime.toString());
+			request.reply.send(true);
+		}
 	}
 
 private:

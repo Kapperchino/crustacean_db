@@ -1,3 +1,17 @@
+--- x/bindings/c/CMakeLists.txt
++++ x/bindings/c/CMakeLists.txt
+@@ -60,6 +60,11 @@
+ add_dependencies(fdbclient fdb_c_options)
+ add_dependencies(fdbclient_sampling fdb_c_options)
+ target_link_libraries(fdb_c PRIVATE $<BUILD_INTERFACE:fdbclient>)
++if(CRUSTACEAN_LIBRARY)
++  target_sources(fdb_c PRIVATE $<TARGET_OBJECTS:crustacean_client>)
++  target_link_libraries(fdb_c PRIVATE ${CRUSTACEAN_LIBRARY})
++  target_link_options(fdb_c PRIVATE -Wl,-dead_strip)
++endif()
+ if(USE_UBSAN)
+   # The intent of this hack is to force c targets that depend on fdb_c to use
+   # c++ as their linker language. Otherwise you see undefined references to c++
 --- x/fdbbackup/CMakeLists.txt
 +++ x/fdbbackup/CMakeLists.txt
 @@ -2,24 +2,59 @@
@@ -93,17 +107,17 @@
    # the types in fdbcli and external libfdb_c clients agree for ubsan's vptr
 --- x/fdbclient/CMakeLists.txt
 +++ x/fdbclient/CMakeLists.txt
-@@ -99,3 +99,28 @@
+@@ -99,3 +99,33 @@
    target_link_libraries(fdbclient_sampling PUBLIC awssdk_target)
  endif()
  
 +if(CRUSTACEAN_LIBRARY)
 +  set(CRUSTACEAN_CLIENT_BRIDGE)
-+  foreach(name Admission Assignments Automatic BackupTool BlobRanges Cipher ClientFeed Commit ConfigTransaction Connection Container Council
-+               Database Departures Entrance FeedStreams FileBackup Flow Folder GranuleReads Layers Libraries Lifetime Management
++  foreach(name Admission Assignments Automatic BackupTool Balancing BlobRanges Cipher ClientFeed ClientWatches Commit ConfigTransaction Connection Container Council
++               Database Departures Entrance Failure FeedReading FeedStreams FileBackup Flow Folder GranuleReads Layers Libraries Lifetime Management
 +               Measuring Membership Metacluster Monitoring NativeClient Profiling RangeStream ReadVersions ReadYourWrites Replica Rounds
-+               Schema Settings SpecialKeys SpecialRegistry Splits StatusClient Submission Succession TaskBucket TenantBook Twins Upheaval Upkeep
-+               ValueReads Watching Wishes)
++               Schema Settings SpecialKeys SpecialRegistry Splits StatusClient Stores Submission Succession Switching TaskBucket
++               TenantBook Transport Twins Upheaval Upkeep ValueReads Watching Web Wishes WriteCheck)
 +    list(APPEND CRUSTACEAN_CLIENT_BRIDGE ${CRUSTACEAN_INCLUDE}/Crustacean${name}.cpp)
 +  endforeach()
 +  set(CRUSTACEAN_CLIENT_BRIDGE ${CRUSTACEAN_CLIENT_BRIDGE} PARENT_SCOPE)
@@ -116,12 +130,32 @@
 +      list(APPEND CRUSTACEAN_CLIENT_SRCS ${compiled})
 +    endif()
 +  endforeach()
++  set(CRUSTACEAN_TRANSPORT ${CMAKE_BINARY_DIR}/fdbrpc/FlowTransport.actor.g.cpp)
++  set_source_files_properties(${CRUSTACEAN_TRANSPORT} PROPERTIES GENERATED TRUE)
++  list(APPEND CRUSTACEAN_CLIENT_SRCS ${CRUSTACEAN_TRANSPORT})
++  list(APPEND CRUSTACEAN_CLIENT_SRCS ${CMAKE_BINARY_DIR}/fdbrpc/HTTP.actor.g.cpp)
++  set_source_files_properties(${CMAKE_BINARY_DIR}/fdbrpc/HTTP.actor.g.cpp PROPERTIES GENERATED TRUE)
 +  add_library(crustacean_client OBJECT ${CRUSTACEAN_CLIENT_SRCS})
 +  add_dependencies(crustacean_client fdbclient)
 +  target_include_directories(crustacean_client PRIVATE ${CRUSTACEAN_INCLUDE})
 +  target_compile_definitions(crustacean_client PRIVATE CRUSTACEAN $<$<BOOL:${CRUSTACEAN_SHADOW}>:CRUSTACEAN_SHADOW>)
 +  target_link_libraries(crustacean_client PRIVATE fdbclient rapidxml)
 +endif()
+--- x/fdbrpc/CMakeLists.txt
++++ x/fdbrpc/CMakeLists.txt
+@@ -64,10 +64,10 @@
+   endif()
+ endif()
+ 
+-target_include_directories(fdbrpc PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_BINARY_DIR}/include" PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/libeio)
++target_include_directories(fdbrpc PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include" ${CRUSTACEAN_INCLUDE} "${CMAKE_CURRENT_BINARY_DIR}/include" PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/libeio)
+ target_link_libraries(fdbrpc PUBLIC flow libb64 md5 PRIVATE rapidjson)
+ 
+-target_include_directories(fdbrpc_sampling PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_BINARY_DIR}/include" PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/libeio)
++target_include_directories(fdbrpc_sampling PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include" ${CRUSTACEAN_INCLUDE} "${CMAKE_CURRENT_BINARY_DIR}/include" PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/libeio)
+ target_link_libraries(fdbrpc_sampling PUBLIC flow_sampling libb64 md5 PRIVATE rapidjson)
+ 
+ if(${COROUTINE_IMPL} STREQUAL libcoro)
 --- x/fdbserver/CMakeLists.txt
 +++ x/fdbserver/CMakeLists.txt
 @@ -1,4 +1,7 @@

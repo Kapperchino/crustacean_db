@@ -36,6 +36,8 @@ pub enum Deed {
     Reset,
     GuardReads(KeyRange),
     GuardWrites(KeyRange),
+    Forget(Bytes),
+    End,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -45,6 +47,26 @@ enum Commits {
     Hanging,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Watches {
+    #[default]
+    Counted,
+    Endless,
+}
+
+struct Farewell {
+    shelves: Rc<Shelves>,
+    deed: Deed,
+}
+
+impl Drop for Farewell {
+    fn drop(&mut self) {
+        if self.shelves.watches.get() == Watches::Endless {
+            self.shelves.deeds.borrow_mut().push(self.deed.clone());
+        }
+    }
+}
+
 #[derive(Default)]
 struct Shelves {
     rows: RefCell<Contents>,
@@ -52,6 +74,7 @@ struct Shelves {
     conflicts: Cell<usize>,
     changes: Cell<usize>,
     commits: Cell<Commits>,
+    watches: Cell<Watches>,
     ids: Cell<u64>,
 }
 
@@ -65,6 +88,7 @@ pub struct Archive {
 pub struct Draft {
     shelves: Rc<Shelves>,
     written: Rc<RefCell<Contents>>,
+    _farewell: Rc<Farewell>,
 }
 
 impl Archive {
@@ -83,6 +107,18 @@ impl Archive {
     pub fn hanging(self) -> Self {
         self.shelves.commits.set(Commits::Hanging);
         self
+    }
+
+    pub fn unchanging(self) -> Self {
+        self.shelves.watches.set(Watches::Endless);
+        self
+    }
+
+    fn farewell(&self, deed: Deed) -> Farewell {
+        Farewell {
+            shelves: self.shelves.clone(),
+            deed,
+        }
     }
 
     pub fn changing(self, changes: usize) -> Self {
@@ -142,6 +178,7 @@ impl Database for Archive {
         let draft = Draft {
             shelves: self.shelves.clone(),
             written: Rc::new(RefCell::new(self.shelves.rows.borrow().clone())),
+            _farewell: Rc::new(self.farewell(Deed::End)),
         };
         draft.note(Deed::Begin(dialect));
         draft
@@ -232,12 +269,21 @@ impl Transaction for Draft {
     }
 
     fn watch(&self, key: &[u8]) -> Operation<()> {
-        self.note(Deed::Watch(Bytes::copy_from_slice(key)));
-        let outcome = match spent(&self.shelves.changes) {
-            true => Err(Fault::CANCELLED),
-            false => Ok(()),
+        let key = Bytes::copy_from_slice(key);
+        self.note(Deed::Watch(key.clone()));
+        let farewell = Farewell {
+            shelves: self.shelves.clone(),
+            deed: Deed::Forget(key),
         };
-        soon(outcome)
+        match (self.shelves.watches.get(), spent(&self.shelves.changes)) {
+            (Watches::Endless, _) => async move {
+                let _farewell = farewell;
+                pending().await
+            }
+            .boxed_local(),
+            (Watches::Counted, true) => soon(Err(Fault::CANCELLED)),
+            (Watches::Counted, false) => soon(Ok(())),
+        }
     }
 
     fn set(&self, key: &[u8], value: &[u8]) -> Result<(), Fault> {

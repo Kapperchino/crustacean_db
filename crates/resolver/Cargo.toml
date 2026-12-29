@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 bytes.workspace = true
+crustacean-commit-proxy.workspace = true
 crustacean-core.workspace = true
 crustacean-runtime.workspace = true
 futures.workspace = true

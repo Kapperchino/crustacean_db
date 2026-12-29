@@ -1,6 +1,6 @@
 use crustacean_core::version::Version;
 use crustacean_exported::exported;
-use crustacean_log_system::durability::{Inquest, Locked, Redundancy, Reply};
+use crustacean_log_system::durability::{Durable, Inquest, Locked, Redundancy, Reply};
 use crustacean_runtime::host::Host;
 
 use crate::{
@@ -23,6 +23,24 @@ impl RawReply {
         end: UNKNOWN,
         known_committed: UNKNOWN,
     };
+}
+
+impl From<RawReply> for Option<Durable> {
+    fn from(raw: RawReply) -> Self {
+        known(raw.end).map(|end| Durable {
+            end,
+            known_committed: Version(raw.known_committed),
+        })
+    }
+}
+
+impl From<RawReply> for Durable {
+    fn from(raw: RawReply) -> Self {
+        Self {
+            end: Version(raw.end),
+            known_committed: Version(raw.known_committed),
+        }
+    }
 }
 
 impl From<&RawReply> for Reply {

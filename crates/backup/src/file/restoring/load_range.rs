@@ -25,7 +25,7 @@ use crate::{
         schema::{MISSING, Parameter},
     },
     task_bucket::workshop::TransactionOf,
-    trace::{Printable, Stretch, unsigned},
+    trace::unsigned,
 };
 
 pub const TRADE: Trade = Trade {
@@ -53,7 +53,7 @@ struct Loading<'a, D: Depot> {
     records: RestoreRecords,
     file: RestoreFile,
     block: Block,
-    tenants: Option<<D as Depot>::Tenants>,
+    tenants: Option<D::Tenants>,
     checks: RefCell<Vec<Operation<()>>>,
 }
 
@@ -121,7 +121,7 @@ pub async fn execute<D: Depot>(
         .report(loading.about(start).detail(c"TaskInstance", 0_i64));
     let goal = loading.read_goal(&database).await?;
     let source = goal.archive.open(&loading.file.name).await?;
-    let read = read_ranges(&shop, &database, &source, loading.block);
+    let read = read_ranges(shop.host(), &shop.depot, &database, &source, loading.block);
     match read.await {
         Err(fault) if GONE.contains(&fault.code) => Ok(()),
         Err(fault) => Err(fault),
@@ -264,13 +264,13 @@ impl<D: Depot> Loading<'_, D> {
         self.shop.host().report(
             self.about(event)
                 .detail(c"CommitVersion", committed)
-                .detail(c"BeginRange", Printable(cleared.begin()).to_string())
-                .detail(c"EndRange", Printable(cleared.end()).to_string())
+                .detail(c"BeginRange", cleared.begin())
+                .detail(c"EndRange", cleared.end())
                 .detail(c"StartIndex", share.start)
                 .detail(c"EndIndex", taken.start)
                 .detail(c"DataSize", piece.rows.len())
                 .detail(c"Bytes", taken.bytes)
-                .detail(c"OriginalFileRange", Stretch(&piece.original).to_string())
+                .detail(c"OriginalFileRange", &piece.original)
                 .detail(c"TaskInstance", 0_i64),
         );
         Ok(taken.start)

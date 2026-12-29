@@ -285,7 +285,7 @@ impl<M: Mover> Trustee<M> {
 
     async fn persevere(&self, begin: &Bytes) -> Result<Bytes, Fault> {
         let mover = &self.mover;
-        let transaction = mover.database().begin(Dialect::Native);
+        let transaction = mover.database().begin_untraced(Dialect::Native);
         let mut outcome = asserting(self.batch(&transaction, begin)).await;
         while let Err(fault) = outcome {
             let failed = Event::info(c"FailedServerError").about(self.order.server);

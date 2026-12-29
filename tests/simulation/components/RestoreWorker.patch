@@ -1,6 +1,6 @@
 --- x/fdbserver/RestoreWorker.actor.cpp
 +++ x/fdbserver/RestoreWorker.actor.cpp
-@@ -41,6 +41,10 @@
+@@ -41,7 +41,13 @@
  #include "fdbserver/RestoreController.actor.h"
  #include "fdbrpc/SimulatorProcessInfo.h"
  
@@ -9,79 +9,21 @@
 +#endif
 +
  #include "flow/actorcompiler.h" // This must be the last #include.
++
++#ifndef CRUSTACEAN
  
  class RestoreConfigFR;
-@@ -65,6 +69,14 @@
-                                             RestoreWorkerInterface workerInterf,
-                                             Database cx);
+ struct RestoreWorkerData; // Only declare the struct exist but we cannot use its field
+@@ -408,6 +414,12 @@
+ 	return Void();
+ }
  
-+#ifdef CRUSTACEAN
-+Future<Void> handlerTerminateWorkerRequest(RestoreSimpleRequest const& req,
-+                                           Reference<RestoreWorkerData> const& self,
-+                                           RestoreWorkerInterface const& workerInterf,
-+                                           Database const& cx) {
-+	return CrustaceanEnlistment(cx, workerInterf).retire();
-+}
 +#else
- // Remove the worker interface from restoreWorkerKey and remove its roles interfaces from their keys.
- ACTOR Future<Void> handlerTerminateWorkerRequest(RestoreSimpleRequest req,
-                                                  Reference<RestoreWorkerData> self,
-@@ -81,6 +93,7 @@
- 
- 	return Void();
- }
-+#endif
- 
- // Assume only 1 role on a restore worker.
- // Future: Multiple roles in a restore worker
-@@ -142,6 +155,12 @@
- 	return;
- }
- 
-+#ifdef CRUSTACEAN
-+ACTOR Future<Void> collectRestoreWorkerInterface(Reference<RestoreWorkerData> self, Database cx, int min_num_workers) {
-+	wait(CrustaceanEnlistment(cx, self->id()).gather(min_num_workers, &self->workerInterfaces));
-+	return Void();
++Future<Void> _restoreWorker(Database const& cx, LocalityData const& locality) {
++	return crustaceanRestoreWorker(cx);
 +}
-+#else
- // Read restoreWorkersKeys from DB to get each restore worker's workerInterface and set it to self->workerInterfaces;
- // This is done before we assign restore roles for restore workers.
- ACTOR Future<Void> collectRestoreWorkerInterface(Reference<RestoreWorkerData> self, Database cx, int min_num_workers) {
-@@ -182,6 +201,7 @@
- 
- 	return Void();
- }
 +#endif
- 
- // Periodically send worker heartbeat to
- ACTOR Future<Void> monitorWorkerLiveness(Reference<RestoreWorkerData> self) {
-@@ -274,6 +294,21 @@
- 	return Void();
- }
- 
-+#ifdef CRUSTACEAN
-+static Future<Void> waitOnRestoreRequests(Database const& cx, UID nodeID) {
-+	return CrustaceanEnlistment(cx, nodeID).waitForOrders();
-+}
 +
-+ACTOR Future<Void> monitorleader(Reference<AsyncVar<RestoreWorkerInterface>> leader,
-+                                 Database cx,
-+                                 RestoreWorkerInterface myWorkerInterf) {
-+	state RestoreWorkerInterface elected;
-+	int leads = wait(
-+	    CrustaceanEnlistment(cx, myWorkerInterf).stand(SERVER_KNOBS->FASTRESTORE_MONITOR_LEADER_DELAY, &elected));
-+	leader->set(leads ? myWorkerInterf : elected);
-+	return Void();
-+}
-+#else
- ACTOR static Future<Void> waitOnRestoreRequests(Database cx, UID nodeID = UID()) {
- 	state ReadYourWritesTransaction tr(cx);
- 	state Optional<Value> numRequests;
-@@ -353,6 +388,7 @@
- 	    .detail("IamLeader", leaderInterf == myWorkerInterf);
- 	return Void();
- }
-+#endif
- 
- ACTOR Future<Void> _restoreWorker(Database cx, LocalityData locality) {
- 	state ActorCollection actors(false);
+ ACTOR Future<Void> restoreWorker(Reference<IClusterConnectionRecord> connRecord,
+                                  LocalityData locality,
+                                  std::string coordFolder) {

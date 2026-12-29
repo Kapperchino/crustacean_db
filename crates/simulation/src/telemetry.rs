@@ -270,6 +270,10 @@ impl Meters for FlowMeters {
         FlowTransaction::received(unsafe { crustacean_meters_begin(self.raw(), dialect) })
     }
 
+    fn begin_untraced(&self, dialect: Dialect) -> FlowTransaction {
+        self.begin(dialect).untraced()
+    }
+
     fn discard_unbound(&self, dialect: Dialect) {
         discard_unbound(dialect);
     }

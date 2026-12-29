@@ -100,11 +100,14 @@ struct Palace {
 		TraceEvent("CCWDB", cluster.id).errorUnsuppressed(Error::fromCode(code)).detail("Master", master.id());
 	}
 
-	CrustaceanOperation* cleanUp() const {
-		return toOperation(map(cleanupRecoveryActorCollection(db.recoveryData, false), [this](const Void&) {
-			ASSERT(addActor.isEmpty());
-			return Void();
-		}));
+	CrustaceanOperation* settleActors() const {
+		return toOperation(db.recoveryData.isValid() ? delay(0.0) : Future<Void>(Void()));
+	}
+
+	void clearActors() {
+		while (!addActor.isEmpty()) {
+			addActor.getFuture().pop();
+		}
 	}
 
 	void dismissRequests() const {
@@ -153,7 +156,8 @@ Future<Void> crustaceanReign(ClusterControllerData* cluster,
 		[](void* context) { Palace::of(context).noteLoss(); },
 		[](void* context, int32_t code) { Palace::of(context).noteFailure(code); },
 		[](void* context) { Palace::of(context).recovery.cancel(); },
-		[](void* context) { return Palace::of(context).cleanUp(); },
+		[](void* context) { return Palace::of(context).settleActors(); },
+		[](void* context) { Palace::of(context).clearActors(); },
 		[](void* context) { return toOperation(Palace::of(context).respite); },
 		[](void* context) { Palace::of(context).dismissRequests(); },
 		[](void* context) { delete &Palace::of(context); },

@@ -1,10 +1,11 @@
-use std::pin::pin;
+use std::{pin::pin, task::Poll};
 
 use crustacean_core::error::ErrorCode;
-use crustacean_runtime::fault::Fault;
+use crustacean_runtime::{fault::Fault, host::Operation, tasks::outlast};
 use futures::{
     TryFutureExt,
     future::{Either, select},
+    poll,
 };
 
 pub async fn first<T>(preferred: impl Future<Output = T>, other: impl Future<Output = T>) -> T {
@@ -20,4 +21,23 @@ pub async fn unless_interrupted<T>(
     let interrupted =
         interruption.and_then(|()| async { Err(Fault::genuine(ErrorCode::INTERNAL_ERROR)) });
     first(work, interrupted).await
+}
+
+pub async fn choose<T: 'static>(
+    mut preferred: Operation<T>,
+    other: impl FnOnce() -> Operation<T>,
+) -> Result<T, Fault> {
+    match poll!(&mut preferred) {
+        Poll::Ready(outcome) => outcome,
+        Poll::Pending => {
+            let mut other = other();
+            match poll!(&mut other) {
+                Poll::Ready(outcome) => {
+                    outlast(preferred);
+                    outcome
+                }
+                Poll::Pending => first(preferred, other).await,
+            }
+        }
+    }
 }

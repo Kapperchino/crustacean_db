@@ -364,6 +364,7 @@ Future<Void> runMetrics() {
 		if (model == MetricsDataModel::NONE) {
 			return Void();
 		}
+		line = openMetricLine(model);
 		line->receiver = g_network->isSimulated() ? startMetricsSimulationServer(model) : Future<Void>(Void());
 		return CrustaceanActor<Void>::run(
 		    [&](CrustaceanCompletion completion) { return crustacean_metrics_emit(line.release(), completion); });

@@ -9,6 +9,7 @@ use std::{
 use bench::{
     Bench, Dice,
     history::{Rows, at, replayed, rolled},
+    post::Postbox,
     store::Store,
 };
 use bytes::Bytes;
@@ -19,9 +20,12 @@ use crustacean_backup::{
     messages::Moment,
     restore::{
         asset::{Asset, Rebasing},
-        loader::{Cargo, Consignment, Knobs, LoadRequest, Loader, Scrutiny, SendRequest, Shipping},
+        loader::{
+            Cargo, Consignment, Knobs, LoadRequest, Loader, LoaderLetter, Scrutiny, SendRequest,
+            Shipping,
+        },
         parsing::{Chunk, Container, Dated, File, Loading, Sample, Source},
-        role::{Counters, Novelty, Reply, RoleKnobs, Surroundings, Usage},
+        role::{Counters, Novelty, Reply, RoleKnobs, Surroundings, Tenure, Usage},
         routes::Routes,
     },
     uid::Uid,
@@ -117,12 +121,15 @@ fn mask(text: &Bytes) -> Bytes {
 }
 
 impl Loading for Machine {
-    fn read(&self, asset: &Asset) -> Operation<Chunk> {
+    type Opened = ();
+
+    fn read(&self, asset: &Asset) -> Operation<Chunk<()>> {
         let (offset, length) = (asset.offset as usize, asset.length as usize);
         let contents = self.files.borrow()[&asset.name].slice(offset..offset + length);
         self.stored(Chunk {
             contents,
             path: asset.name.clone(),
+            opened: (),
         })
     }
 
@@ -159,6 +166,13 @@ impl Loading for Machine {
 
 impl Shipping for Machine {
     type Origin = Bytes;
+
+    fn open(&self, container: &Container) -> Result<(), Fault> {
+        match container.url.is_empty() {
+            true => Ok(()),
+            false => Err(Fault::genuine(LOOKUP_FAILED)),
+        }
+    }
 
     fn send_samples(&self, _batch: i32, samples: &[Sample]) -> Operation<()> {
         assert!(!samples.is_empty());
@@ -515,13 +529,11 @@ fn restored(seed: u64, sampling_failure: ErrorCode) -> Vec<Event> {
         }
     });
     let loader = Loader::new(machine.clone(), Uid([9, 9]), knobs(&dice));
+    let postbox = Postbox::default();
+    let serving = Actor::launch(loader.clone().serve(postbox.clone()));
     let configured = Promise::default();
-    loader.configure(&versions, heard(&configured));
-    let dispatching = Actor::launch(loader.clone().dispatch());
-    let chores = [
-        Actor::launch(loader.clone().refresh_usage()),
-        Actor::launch(loader.clone().report_usage()),
-    ];
+    postbox.post(LoaderLetter::Configure(versions, heard(&configured)));
+    assert_eq!(configured.promised().outcome(), Some(Ok(Novelty::New)));
     let restored: Vec<Actor<()>> = (1..=batches)
         .map(|batch| {
             let files = plans
@@ -535,8 +547,12 @@ fn restored(seed: u64, sampling_failure: ErrorCode) -> Vec<Event> {
         .collect();
     let all = Actor::launch(async move { try_join_all(restored).await.map(drop) });
     assert_eq!(bench.finish(&all), Ok(()), "seed {seed}");
-    assert!(dispatching.outcome().is_none(), "seed {seed}");
-    assert!(chores.iter().all(|chore| chore.outcome().is_none()));
+    assert!(serving.outcome().is_none(), "seed {seed}");
+    let left = Promise::default();
+    postbox.post(LoaderLetter::Finish(Tenure::Ends, heard(&left)));
+    assert_eq!(bench.finish(&serving), Ok(()), "seed {seed}");
+    assert_eq!(left.promised().outcome(), Some(Ok(Novelty::New)));
+    assert_eq!(bench.events(c"FastRestoreLoaderCoreExitRole").len(), 1);
     let delivered: Vec<Dated> = machine
         .received
         .borrow()
@@ -642,4 +658,31 @@ fn an_abandoned_turn_fails_the_loader() {
         let warnings = bench.events(c"FastRestoreLoaderHasPendingSendLoadParamRequests");
         assert_eq!(warnings.len(), 1);
     });
+}
+
+#[test]
+fn an_unopened_container_ends_the_loader_with_an_error() {
+    let bench = Bench::new(&Dice::seeded(1));
+    let machine = machine(&bench, BROKEN_PROMISE);
+    let loader = Loader::new(machine, Uid([9, 9]), knobs(&bench.dice));
+    let postbox = Postbox::default();
+    let name = Bytes::from_static(b"log");
+    postbox.post(LoaderLetter::Load(Ok(LoadRequest {
+        batch: 1,
+        file: File {
+            source: Source::Log,
+            block_bytes: BLOCK_BYTES as i64,
+            container: Container {
+                url: Bytes::from_static(b"nowhere"),
+                ..Container::default()
+            },
+            asset: asset(1, 0, &name, 0),
+        },
+        origin: name,
+        reply: Box::new(|_| panic!("nothing was loaded")),
+    })));
+    let serving = Actor::launch(loader.serve(postbox));
+    assert_eq!(bench.finish(&serving), Ok(()));
+    assert_eq!(bench.events(c"FastRestoreLoaderError").len(), 1);
+    assert!(bench.events(c"FastRestoreLoaderCoreExitRole").is_empty());
 }

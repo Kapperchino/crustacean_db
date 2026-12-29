@@ -282,7 +282,7 @@ pub async fn resume_moves<R: Realm>(realm: &R, survey: &Survey) -> Result<(), Fa
 async fn clear_tombstones<R: Realm>(realm: R, tombstones: Vec<Id>) -> Result<(), Fault> {
     realm.mover().database().spend(Blank::Transaction);
     let database = realm.open_database();
-    let transaction = database.begin(Dialect::Native);
+    let transaction = database.begin_untraced(Dialect::Native);
     let cleared = persist(&transaction, async |transaction| {
         transaction.claim(Privilege::ChangeSystemKeys);
         transaction.claim(Privilege::FirstInLine);

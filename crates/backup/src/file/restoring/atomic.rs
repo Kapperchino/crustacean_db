@@ -90,7 +90,7 @@ pub async fn restore_atomically<D: Depot>(
         }
     })
     .await?;
-    let locking = database.begin(Dialect::Native);
+    let locking = database.begin_untraced(Dialect::Native);
     let job = shop.depot.unique_id();
     let locked = persevere(&locking, &[], async |locking| {
         locking.guard_writes(&records.dispatched_ranges().range())?;

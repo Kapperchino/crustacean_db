@@ -10,6 +10,7 @@ crate-type = ["staticlib"]
 [dependencies]
 bytes.workspace = true
 crustacean-backup.workspace = true
+crustacean-balancing.workspace = true
 crustacean-console.workspace = true
 crustacean-blob.workspace = true
 crustacean-cipher.workspace = true
@@ -44,7 +45,9 @@ crustacean-status.workspace = true
 crustacean-storage.workspace = true
 crustacean-storage-server.workspace = true
 crustacean-telemetry.workspace = true
+crustacean-transport.workspace = true
 crustacean-tenancy.workspace = true
+crustacean-web.workspace = true
 crustacean-wire.workspace = true
 crustacean-worker.workspace = true
 futures.workspace = true

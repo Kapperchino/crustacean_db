@@ -9,10 +9,14 @@ use crustacean_runtime::{
 use crate::{
     database::Row,
     file::{
-        depot::{Block, Depot, Encryption, Shop, Source, SourceOf, Tenancy, Tenants},
+        blob_mishap::strike,
+        depot::{
+            Block, Depot, Encryption, Persistence, Registry, Shop, Source, SourceOf, Tenancy,
+            Tenants,
+        },
         encrypted::{self, DEFAULT_DOMAIN, Domains, SYSTEM_DOMAIN, TENANT_BYTES, Trust},
     },
-    restore::block::{self, BAD_PADDING, Texts, UNSUPPORTED},
+    restore::block::{self, BAD_PADDING, BAD_READ, Texts, UNSUPPORTED},
     trace::{blame, unsigned},
 };
 
@@ -241,21 +245,44 @@ async fn require_truncated<T: Tenants>(
     }
 }
 
-pub async fn read_ranges<D: Depot>(
-    shop: &Shop<D>,
-    database: &D::Database,
-    source: &SourceOf<D>,
+pub async fn read_whole(
+    source: &impl Source,
+    block: Block,
+    persistence: Persistence,
+) -> Result<Bytes, Fault> {
+    let contents = source.read(block, persistence).await?;
+    match contents.len() as i64 == block.bytes {
+        true => Ok(contents),
+        false => Err(BAD_READ),
+    }
+}
+
+pub async fn read_shaky(
+    host: &impl Host,
+    source: &impl Source,
+    block: Block,
+) -> Result<Bytes, Fault> {
+    let contents = read_whole(source, block, Persistence::Abandonable).await?;
+    strike(host)?;
+    Ok(contents)
+}
+
+pub async fn read_ranges<D, R: Registry<D>>(
+    host: &impl Host,
+    registry: &R,
+    database: &D,
+    source: &impl Source,
     block: Block,
 ) -> Result<Vec<Row>, Fault> {
-    let contents = source.read_ranges(block).await?;
-    let configuration = shop.depot.configuration(database).await?;
+    let contents = read_whole(source, block, Persistence::Uninterrupted).await?;
+    strike(host)?;
+    let configuration = registry.configuration(database).await?;
     let tenants = match configuration.tenancy {
-        Tenancy::Required => Some(shop.depot.tenants(database).await?),
+        Tenancy::Required => Some(registry.tenants(database).await?),
         _ => None,
     };
-    let host = shop.host();
     let decoder = RangeDecoder {
-        unsealer: &shop.depot.vault(database),
+        unsealer: &registry.vault(database),
         domains: &Domains {
             encryption: configuration.encryption,
             tenants,
@@ -301,7 +328,7 @@ pub async fn read_logs<D: Depot>(
     source: &SourceOf<D>,
     block: Block,
 ) -> Result<Vec<Row>, Fault> {
-    let contents = source.read_logs(block).await?;
+    let contents = read_whole(source, block, Persistence::Abandonable).await?;
     block::legacy(contents)
         .map(|entries| {
             entries

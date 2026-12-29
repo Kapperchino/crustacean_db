@@ -81,19 +81,26 @@ int32_t crustacean_process_usage(CrustaceanBackupUsage* usage) {
 int64_t crustacean_process_memory() {
 	return getSystemStatistics().processMemory;
 }
-CrustaceanOutcome crustacean_restore_worker_decode(RestoreWorkerInterface* worker,
-                                                   CrustaceanKey stored,
-                                                   CrustaceanBackupUid* id) {
-	return attempted([&] {
-		*worker = decodeRestoreWorkerInterfaceValue(toRef(stored));
-		*id = toCrustacean(worker->id());
-	});
+size_t crustacean_errands_count(const CrustaceanErrands* batch) {
+	return batch->count();
 }
-CrustaceanOutcome crustacean_restore_worker_enlist(CrustaceanRoster* roster, CrustaceanKey stored) {
-	return attempted([&] {
-		RestoreWorkerInterface worker = decodeRestoreWorkerInterfaceValue(toRef(stored));
-		roster->emplace(worker.id(), worker);
-	});
+CrustaceanBackupUid crustacean_errands_recipient(const CrustaceanErrands* batch, size_t index) {
+	return toCrustacean(batch->recipient(index));
+}
+Standalone<StringRef>* crustacean_errands_describe(const CrustaceanErrands* batch, size_t index) {
+	return new Standalone<StringRef>(StringRef(batch->describe(index)));
+}
+CrustaceanOperation* crustacean_errands_send(CrustaceanErrands* batch, size_t index) {
+	return batch->send(index);
+}
+void crustacean_errands_renew(CrustaceanErrands* batch) {
+	batch->renew();
+}
+void crustacean_errands_drop(CrustaceanErrands* batch) {
+	delete batch;
+}
+CrustaceanRequestKnobs crustacean_restore_request_knobs() {
+	return {};
 }
 const char* crustacean_restore_explain(int32_t code) {
 	return Error::fromCode(code).what();

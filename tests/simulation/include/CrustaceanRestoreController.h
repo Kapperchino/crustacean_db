@@ -1,46 +1,7 @@
 #pragma once
 #include "CrustaceanRestore.h"
-#include "fdbclient/BackupContainer.h"
+#include "fdbclient/BackupContainerFileSystem.h"
 #include "fdbclient/RestoreInterface.h"
-#include "fdbserver/RestoreCommon.actor.h"
-
-struct CrustaceanBackupFile {
-	CrustaceanKey name;
-	int64_t version, begin, end, blockBytes, bytes;
-	int32_t index, partition, isRange;
-};
-
-struct CrustaceanInventoryView {
-	CrustaceanItems<CrustaceanBackupFile> files;
-	int64_t target;
-	CrustaceanKey description;
-};
-
-struct CrustaceanInventory : ReferenceCounted<CrustaceanInventory>, NonCopyable {
-	CrustaceanInventory(Version target, const std::string& description, const RestorableFileSet& found)
-	  : target(target), description(description), files(found.ranges.begin(), found.ranges.end()) {
-		files.insert(files.end(), found.logs.begin(), found.logs.end());
-		for (const RestoreFileFR& file : files) {
-			listed.push_back({ toCrustacean(StringRef(file.fileName)),
-			                   file.version,
-			                   file.beginVersion,
-			                   file.endVersion,
-			                   file.blockSize,
-			                   file.fileSize,
-			                   file.fileIndex,
-			                   file.partitionId,
-			                   file.isRange });
-		}
-	}
-
-	CrustaceanInventoryView view() const { return { toCrustacean(listed), target, toCrustacean(StringRef(description)) }; }
-
-private:
-	const Version target;
-	const std::string description;
-	std::vector<RestoreFileFR> files;
-	std::vector<CrustaceanBackupFile> listed;
-};
 
 struct CrustaceanOrder {
 	explicit CrustaceanOrder(const RestoreRequest& request) : request(request), description(request.toString()) {}
@@ -55,7 +16,7 @@ struct CrustaceanFleet : ReferenceCounted<CrustaceanFleet>, NonCopyable {
 	                const std::map<UID, RestoreWorkerInterface>& workers)
 	  : database(database), controller(controller), workers(workers) {}
 
-	void open(const Key& requested, const Optional<std::string>& proxy) {
+	BackupContainerFileSystem* open(const Key& requested, const Optional<std::string>& proxy) {
 		if (url != requested || !container.isValid()) {
 			TraceEvent("FastRestoreControllerInitBackupContainer")
 			    .detail("URL", requested)
@@ -63,6 +24,8 @@ struct CrustaceanFleet : ReferenceCounted<CrustaceanFleet>, NonCopyable {
 			url = requested;
 			container = IBackupContainer::openContainer(url.toString(), proxy, {});
 		}
+		container->addref();
+		return static_cast<BackupContainerFileSystem*>(container.getPtr());
 	}
 
 	const Database database;
@@ -91,42 +54,27 @@ struct CrustaceanControllerKnobs {
 	int32_t dumpsInsertions = SERVER_KNOBS->FASTRESTORE_DUMP_INSERT_RANGE_VERSION;
 };
 
-struct CrustaceanRawController;
+enum class CrustaceanTitle : int32_t { Loader, Applier, Controller };
 
-extern "C" {
-CrustaceanRawController* crustacean_controller_new(CrustaceanBackupUid,
-                                                   DatabaseContext*,
-                                                   CrustaceanFleet*,
-                                                   CrustaceanItems<CrustaceanBackupUid> workers,
-                                                   CrustaceanControllerKnobs);
-void crustacean_controller_drop(CrustaceanRawController*);
-uint64_t crustacean_controller_serve(CrustaceanRawController*, CrustaceanCompletion);
-CrustaceanOutcome crustacean_controller_sample(CrustaceanRawController*,
-                                               int32_t batch,
-                                               CrustaceanBackupUid message,
-                                               CrustaceanItems<CrustaceanSample>);
-}
+struct CrustaceanSamplesPage {
+	int32_t batch;
+	CrustaceanBackupUid message;
+	CrustaceanItems<CrustaceanSample> samples;
+	CrustaceanReply reply;
+};
 
-Future<Reference<CrustaceanInventory>> listRestoredFiles(Reference<IBackupContainer> const& container,
-                                                         Database const& database,
-                                                         RestoreRequest const& request);
-
-class CrustaceanController : public ReferenceCounted<CrustaceanController>, NonCopyable {
+class CrustaceanSamplesLetter : NonCopyable {
 public:
-	CrustaceanController(const Database& database,
-	                     const RestoreControllerInterface& controller,
-	                     const std::map<UID, RestoreWorkerInterface>& workers);
-	~CrustaceanController() { crustacean_controller_drop(controller); }
+	explicit CrustaceanSamplesLetter(const RestoreSamplesRequest& request) : request(request) {}
 
-	UID id() const { return fleet->controller.id(); }
-
-	Future<Void> serve() {
-		return CrustaceanActor<Void>::run(
-		    [this](auto completion) { return crustacean_controller_serve(controller, completion); });
+	CrustaceanSamplesPage open() {
+		for (const SampledMutation& sampled : request.samples) {
+			samples.push_back({ toCrustacean(sampled.key), sampled.size });
+		}
+		return { request.batchIndex, toCrustacean(request.id), toCrustacean(samples), toCommonReply(request.reply, request.id) };
 	}
-	void sample(const RestoreSamplesRequest& req);
 
 private:
-	const Reference<CrustaceanFleet> fleet;
-	CrustaceanRawController* controller;
+	const RestoreSamplesRequest request;
+	std::vector<CrustaceanSample> samples;
 };

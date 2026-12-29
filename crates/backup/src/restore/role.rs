@@ -28,6 +28,7 @@ const PRESSURE: Site = Site {
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(i32)]
 pub enum Novelty {
     New,
     Repeated,
@@ -124,6 +125,13 @@ enum Pressure {
     High { memory: f64 },
 }
 
+pub async fn answer_heartbeat(host: &impl Host, reply: Reply<Novelty>) -> Result<(), Fault> {
+    host.pause_about(HEARTBEAT_SECONDS, Priority::DEFAULT_DELAY)
+        .await?;
+    reply(Novelty::New);
+    Ok(())
+}
+
 pub struct Role<E: Surroundings, B> {
     pub surroundings: E,
     pub id: Uid,
@@ -198,15 +206,6 @@ impl<E: Surroundings, B: Stage> Role<E, B> {
 
     fn event(&self, severity: Severity, kind: &'static CStr) -> Event {
         Event::new(severity, kind).detail(c"Role", self.title.to_string())
-    }
-
-    pub async fn answer_heartbeat(surroundings: E, reply: Reply<Novelty>) -> Result<(), Fault> {
-        surroundings
-            .host()
-            .pause_about(HEARTBEAT_SECONDS, Priority::DEFAULT_DELAY)
-            .await?;
-        reply(Novelty::New);
-        Ok(())
     }
 
     pub async fn initialize(

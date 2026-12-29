@@ -2,6 +2,7 @@
 
 pub mod desk;
 pub mod history;
+pub mod post;
 pub mod store;
 
 use std::{
@@ -103,6 +104,10 @@ impl Bench {
             .filter(|event| event.kind == kind)
             .cloned()
             .collect()
+    }
+
+    pub fn everything(&self) -> Vec<Event> {
+        self.events.borrow().clone()
     }
 
     pub fn errors(&self) -> Vec<Event> {

@@ -1,0 +1,72 @@
+--- x/fdbclient/RESTUtils.actor.cpp
++++ x/fdbclient/RESTUtils.actor.cpp
+@@ -28,8 +28,13 @@
+ #include <boost/algorithm/string.hpp>
+ #include <queue>
+ 
++#ifdef CRUSTACEAN
++#include "fdbrpc/HTTP.h"
++#include "CrustaceanWeb.h"
++#endif
+ #include "flow/actorcompiler.h" // always the last include
+ 
++#ifndef CRUSTACEAN
+ const std::unordered_map<std::string, RESTConnectionType> RESTConnectionType::supportedConnTypes = {
+ 	{ "http", RESTConnectionType("http", RESTConnectionType::NOT_SECURE_CONNECTION) },
+ 	{ "https", RESTConnectionType("https", RESTConnectionType::SECURE_CONNECTION) }
+@@ -58,6 +63,7 @@
+ 	}
+ 	return itr->second.secure == RESTConnectionType::SECURE_CONNECTION;
+ }
++#endif
+ 
+ RESTClientKnobs::RESTClientKnobs() {
+ 	connection_pool_size = FLOW_KNOBS->RESTCLIENT_MAX_CONNECTIONPOOL_SIZE;
+@@ -109,6 +115,7 @@
+ 	return details;
+ }
+ 
++#ifndef CRUSTACEAN
+ ACTOR Future<RESTConnectionPool::ReusableConnection> connect_impl(Reference<RESTConnectionPool> connectionPool,
+                                                                   RESTConnectionPoolKey connectKey,
+                                                                   bool isSecure,
+@@ -198,6 +205,7 @@
+ 	}
+ 	rconn.conn = Reference<IConnection>();
+ }
++#endif
+ 
+ RESTUrl::RESTUrl(const std::string& fUrl) {
+ 	parseUrl(fUrl);
+@@ -207,7 +215,23 @@
+ 	parseUrl(fullUrl);
+ }
+ 
++#ifdef CRUSTACEAN
+ void RESTUrl::parseUrl(const std::string& fullUrl) {
++	demand(crustacean_rest_url_read(
++	    textOf(fullUrl),
++	    crustacean_rest_knobs(),
++	    [](void* context, CrustaceanRestAddress address) {
++		    auto* url = static_cast<RESTUrl*>(context);
++		    url->connType = RESTConnectionType(address.isSecure ? "https" : "http", address.isSecure);
++		    url->host = toRef(address.host).toString();
++		    url->service = toRef(address.service).toString();
++		    url->resource = toRef(address.resource).toString();
++		    url->reqParameters = toRef(address.parameters).toString();
++	    },
++	    this));
++}
++#else
++void RESTUrl::parseUrl(const std::string& fullUrl) {
+ 	// Sample valid URIs
+ 	// 1. With 'host' & 'resource' := '<protocol>://<host>/<resource>'
+ 	// 2. With 'host', 'service' & 'resource' := '<protocol>://<host>:port/<resource>'
+@@ -262,6 +286,7 @@
+ 		throw rest_invalid_uri();
+ 	}
+ }
++#endif
+ 
+ // Only used to link unit tests
+ void forceLinkRESTUtilsTests() {}

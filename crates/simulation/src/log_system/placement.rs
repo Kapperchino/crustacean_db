@@ -91,6 +91,12 @@ pub struct Located {
     found: Vec<i32>,
 }
 
+impl Located {
+    pub fn is_enough(&mut self, servers: &[usize]) -> bool {
+        self.placement.is_enough(servers, &mut draw)
+    }
+}
+
 #[exported]
 pub unsafe extern "C-unwind" fn crustacean_placement_create(
     locality: i8,
@@ -150,7 +156,7 @@ pub unsafe extern "C-unwind" fn crustacean_placement_is_enough(
         .iter()
         .map(|server| *server as usize)
         .collect();
-    i32::from(located.placement.is_enough(&servers, &mut draw))
+    i32::from(located.is_enough(&servers))
 }
 
 #[exported]

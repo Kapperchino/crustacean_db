@@ -38,6 +38,9 @@ pub trait Precinct: Host {
     fn id(&self) -> [u64; 2];
     fn rhythm(&self) -> Rhythm;
     fn begin(&self, dialect: Dialect) -> Self::Transaction;
+    fn begin_untraced(&self, dialect: Dialect) -> Self::Transaction {
+        self.begin(dialect)
+    }
     fn discard_unbound(&self, dialect: Dialect);
     fn begin_in(&self, tenant: i64) -> Self::Transaction;
     fn welcome(&self, prefix: &Bytes);
@@ -157,7 +160,7 @@ impl<D: Precinct> Registrar<D> {
     pub async fn watch_tenants(self) -> Result<(), Fault> {
         self.0.precinct.discard_unbound(Dialect::Native);
         self.announce(c"StartingTenantCacheMonitor");
-        let transaction = self.0.precinct.begin(Dialect::Native);
+        let transaction = self.0.precinct.begin_untraced(Dialect::Native);
         let mut listed_at = self.0.precinct.now();
         loop {
             let refreshed = self.refresh(&transaction, &mut listed_at);

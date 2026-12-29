@@ -21,3 +21,4 @@ pub mod stamped;
 pub mod storage_versions;
 pub mod supervision;
 pub mod tenancy;
+pub mod vitality;

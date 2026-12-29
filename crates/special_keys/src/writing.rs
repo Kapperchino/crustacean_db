@@ -1,5 +1,5 @@
 use bytes::Bytes;
-use crustacean_core::{error::ErrorCode, key::KeyRange};
+use crustacean_core::{error::ErrorCode, key::KeyRange, tuple::printable};
 use crustacean_runtime::{
     event::{Event, Reporter, Severity},
     fault::Fault,
@@ -138,7 +138,11 @@ impl<M: Writer> Writing<M> {
                     let kind = c"SpecialKeySpaceManagementAPIError";
                     let event = Event::new(Severity::Debug, kind).by(Reporter::Nobody);
                     host.mention(event, |event| {
-                        event.detail(c"Reason", String::from_utf8_lossy(&refusal).into_owned())
+                        let range = module.range();
+                        let [begin, end] = [range.begin(), range.end()].map(|key| printable(key));
+                        event
+                            .detail(c"Reason", &refusal[..])
+                            .detail(c"Range", format!("{{ begin={begin}  end={end} }}"))
                     });
                     Err(REFUSED)
                 }

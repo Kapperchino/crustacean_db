@@ -3,7 +3,7 @@ use std::ffi::c_void;
 use crustacean_cluster_controller::{
     incumbents::Stage,
     office::Reply,
-    recovery::{Heritage, Predecessor, Realm, Recovery},
+    recovery::{Heritage, Predecessor, Realm, Recovery, Rehearsal},
 };
 use crustacean_exported::exported;
 use crustacean_runtime::{fault::Fault, host::Operation};
@@ -37,7 +37,9 @@ pub struct RawRealm {
     epoch_end: Begin,
     settle: extern "C-unwind" fn(*mut c_void) -> RawAnswer,
     commit: Ask,
-    discard: Begin,
+    rehearse: Begin,
+    rehearsed: Ask,
+    acknowledge: Ask,
     confirmation: Begin,
     track_logs: Ask,
     durable: Begin,
@@ -125,8 +127,18 @@ impl Realm for FlowRealm {
         completed((self.raw.commit)(self.raw.context))
     }
 
-    fn discard(&self) -> Operation<()> {
-        self.begin(self.raw.discard)
+    fn rehearse(&self) -> Operation<()> {
+        self.begin(self.raw.rehearse)
+    }
+
+    fn rehearsal(&self) -> Rehearsal {
+        let rehearsed = (self.raw.rehearsed)(self.raw.context);
+        flagged(rehearsed, Rehearsal::Over, Rehearsal::Underway)
+    }
+
+    fn acknowledge(&self) -> Rehearsal {
+        let over = (self.raw.acknowledge)(self.raw.context);
+        flagged(over, Rehearsal::Over, Rehearsal::Underway)
     }
 
     fn confirmation(&self) -> Operation<Reply> {

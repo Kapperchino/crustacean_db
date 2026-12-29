@@ -12,6 +12,11 @@ struct CrustaceanLoaderPeers : ReferenceCounted<CrustaceanLoaderPeers> {
 			container = IBackupContainer::openContainer(url.toString(), proxy, {});
 		}
 	}
+	void meet(const RestoreSysInfo& sysInfo) {
+		if (appliers.empty()) {
+			appliers = sysInfo.appliers;
+		}
+	}
 
 	const Database database;
 	const RestoreControllerInterface controller;
@@ -56,90 +61,40 @@ struct CrustaceanLoaderKnobs {
 	int32_t scrutinizes = SERVER_KNOBS->FASTRESTORE_EXPENSIVE_VALIDATION;
 };
 
-enum class CrustaceanLoaderChore : int32_t { Dispatch, RefreshUsage, ReportUsage };
+enum class CrustaceanLoaderTopic : int32_t { Heartbeat, Configure, Load, Send, Initialize, FinishBatch, Finish };
 
-struct CrustaceanRawLoader;
-
-extern "C" {
-CrustaceanRawLoader* crustacean_loader_new(CrustaceanBackupUid,
-                                           DatabaseContext*,
-                                           CrustaceanLoaderPeers*,
-                                           CrustaceanLoaderKnobs);
-void crustacean_loader_drop(CrustaceanRawLoader*);
-uint64_t crustacean_loader_perform(CrustaceanRawLoader*, CrustaceanLoaderChore, CrustaceanCompletion);
-uint64_t crustacean_loader_heartbeat(CrustaceanRawLoader*, CrustaceanReply, CrustaceanCompletion);
-uint64_t crustacean_loader_initialize(CrustaceanRawLoader*, int32_t batch, CrustaceanReply, CrustaceanCompletion);
-uint64_t crustacean_loader_finish_batch(CrustaceanRawLoader*, int32_t batch, CrustaceanReply, CrustaceanCompletion);
-void crustacean_loader_configure(CrustaceanRawLoader*, CrustaceanItems<CrustaceanRangeVersion>, CrustaceanReply);
-CrustaceanOutcome crustacean_loader_load(CrustaceanRawLoader*,
-                                         int32_t batch,
-                                         CrustaceanRestoreFile,
-                                         CrustaceanOrigin*,
-                                         CrustaceanReply);
-void crustacean_loader_send(CrustaceanRawLoader*,
-                            int32_t batch,
-                            int32_t cargo,
-                            CrustaceanItems<CrustaceanRoute>,
-                            CrustaceanReply);
-void crustacean_loader_finish(CrustaceanRawLoader*, int32_t terminates, CrustaceanReply);
-}
-
-struct RestoreBlock {
-	std::string file;
-	int64_t offset, length;
+struct CrustaceanLoaderPage {
+	CrustaceanLoaderTopic topic;
+	int32_t batch, choice;
+	CrustaceanReply reply;
+	CrustaceanRestoreFile file;
+	CrustaceanOrigin* origin;
+	CrustaceanItems<CrustaceanRangeVersion> versions;
+	CrustaceanItems<CrustaceanRoute> routes;
 };
 
-Future<Standalone<StringRef>> readRestoreBlock(Reference<IBackupContainer> const& container, RestoreBlock const& block);
-Future<RangeResult> readRestoreRows(Reference<IBackupContainer> const& container,
-                                    RestoreBlock const& block,
-                                    Database const& database);
-Future<Standalone<StringRef>> unsealMutation(Standalone<StringRef> const& header,
-                                             Standalone<StringRef> const& sealed,
-                                             Database const& database);
+struct CrustaceanLoaderPost {
+	const RestoreLoaderInterface loader;
+	const Reference<CrustaceanLoaderPeers> peers;
+};
 
-class CrustaceanLoader : public ReferenceCounted<CrustaceanLoader>, NonCopyable {
+class CrustaceanLoaderLetter : NonCopyable {
 public:
-	CrustaceanLoader(UID id, const Database& database, const RestoreControllerInterface& controller)
-	  : identity(id), peers(makeReference<CrustaceanLoaderPeers>(database, controller)),
-	    loader(crustacean_loader_new(toCrustacean(id), toCrustacean(database), peers.getPtr(), {})) {}
-	~CrustaceanLoader() { crustacean_loader_drop(loader); }
+	using Request = std::variant<RestoreSimpleRequest,
+	                             RestoreSysInfoRequest,
+	                             RestoreLoadFileRequest,
+	                             RestoreSendMutationsToAppliersRequest,
+	                             RestoreVersionBatchRequest,
+	                             RestoreFinishRequest>;
 
-	UID id() const { return identity; }
+	CrustaceanLoaderLetter(size_t place, Request request)
+	  : topic(CrustaceanLoaderTopic(place)), request(std::move(request)) {}
 
-	Future<Void> perform(CrustaceanLoaderChore chore) {
-		return run([=](auto completion) { return crustacean_loader_perform(loader, chore, completion); });
-	}
-	Future<Void> answerHeartbeat(const RestoreSimpleRequest& req) {
-		return run([&](auto completion) {
-			return crustacean_loader_heartbeat(loader, toCommonReply(req.reply, identity), completion);
-		});
-	}
-	Future<Void> initialize(const RestoreVersionBatchRequest& req) {
-		return run([&](auto completion) {
-			return crustacean_loader_initialize(
-			    loader, req.batchIndex, toCommonReply(req.reply, identity), completion);
-		});
-	}
-	Future<Void> finishBatch(const RestoreVersionBatchRequest& req) {
-		return run([&](auto completion) {
-			return crustacean_loader_finish_batch(
-			    loader, req.batchIndex, toCommonReply(req.reply, identity), completion);
-		});
-	}
-	void configure(const RestoreSysInfoRequest& req);
-	void load(const RestoreLoadFileRequest& req);
-	void send(const RestoreSendMutationsToAppliersRequest& req);
-	void finish(const RestoreFinishRequest& req) {
-		crustacean_loader_finish(loader, req.terminate, toCommonReply(req.reply, identity));
-	}
+	CrustaceanLoaderPage open(const CrustaceanLoaderPost& post);
 
 private:
-	template <class Start>
-	static Future<Void> run(Start start) {
-		return CrustaceanActor<Void>::run(start);
-	}
-
-	const UID identity;
-	const Reference<CrustaceanLoaderPeers> peers;
-	CrustaceanRawLoader* const loader;
+	const CrustaceanLoaderTopic topic;
+	const Request request;
+	std::vector<CrustaceanRangeVersion> versions;
+	std::vector<CrustaceanRoute> routes;
 };

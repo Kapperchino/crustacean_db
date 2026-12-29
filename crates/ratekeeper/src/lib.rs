@@ -17,7 +17,6 @@ pub mod quotas;
 pub mod rate;
 pub mod ratekeeper;
 pub mod recoveries;
-pub mod smoother;
 pub mod table;
 pub mod tag;
 pub mod tag_throttler;
@@ -27,3 +26,5 @@ pub mod tracker;
 pub mod uid;
 pub mod witness;
 pub mod world;
+
+pub use crustacean_core::smoother;

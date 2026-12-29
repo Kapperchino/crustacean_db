@@ -10,9 +10,13 @@ use crustacean_runtime::{
     host::{Host, Setting},
 };
 
-use crate::trace::unsigned;
+use crate::{
+    container::entry::{LogEntry, RangeEntry},
+    trace::unsigned,
+};
 
 const NEGLIGIBLE_BYTES: f64 = 1.0;
+const UNPARTITIONED: i32 = -1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(i32)]
@@ -32,6 +36,38 @@ pub struct BackupFile {
     pub bytes: i64,
     pub index: i32,
     pub partition: i32,
+}
+
+impl From<RangeEntry> for BackupFile {
+    fn from(file: RangeEntry) -> Self {
+        Self {
+            contents: Contents::Rows,
+            name: file.name,
+            version: file.version,
+            begin: file.version,
+            end: file.version,
+            block_bytes: i64::from(file.block_bytes),
+            bytes: file.bytes,
+            index: 0,
+            partition: UNPARTITIONED,
+        }
+    }
+}
+
+impl From<LogEntry> for BackupFile {
+    fn from(file: LogEntry) -> Self {
+        Self {
+            contents: Contents::Log,
+            partition: file.partition_id(),
+            name: file.name,
+            version: file.begin,
+            begin: file.begin,
+            end: file.end,
+            block_bytes: i64::from(file.block_bytes),
+            bytes: file.bytes,
+            index: 0,
+        }
+    }
 }
 
 impl BackupFile {

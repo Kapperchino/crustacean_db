@@ -12,8 +12,9 @@ use crustacean_backup::{
     task_bucket::{
         agent::Agent,
         bucket::{Access, Bucket, Limits, Urgency},
+        chore::{Chore, Premises},
         milestone::Milestones,
-        task::{ADDED_KIND, BLOCK, DONE, Description, FUTURE, KIND, Priority, Task},
+        task::{DONE, Description, Priority, Task},
         workshop::{Craft, Tally, Workshop},
     },
     uid::Uid,
@@ -194,10 +195,7 @@ impl Workshop for Desk {
         let skill = match kind.map(Bytes::as_ref) {
             Some(TIDY) => Some(Skill::Tidy),
             Some(ENDLESS) => Some(Skill::Endless),
-            Some(b"UnblockFuture") => Some(Skill::Unblock),
-            Some(b"AddTask") => Some(Skill::Add),
-            Some(b"idle") => Some(Skill::Idle),
-            _ => None,
+            _ => kind.and_then(Chore::named).map(Skill::Own),
         };
         Ok(skill.map(|skill| Trade {
             skill,
@@ -214,9 +212,7 @@ impl Workshop for Desk {
 enum Skill {
     Tidy,
     Endless,
-    Unblock,
-    Add,
-    Idle,
+    Own(Chore),
 }
 
 pub struct Trade {
@@ -241,25 +237,22 @@ impl Craft<Desk> for Trade {
                 .boxed_local()
             }
             Skill::Endless => Promised::never().boxed_local(),
-            Skill::Unblock | Skill::Add | Skill::Idle => Promised::settled(Ok(())).boxed_local(),
+            Skill::Own(_) => Promised::settled(Ok(())).boxed_local(),
         }
     }
 
     fn finish(&self, transaction: &Attempt, task: &Paper) -> Operation<()> {
         let (desk, transaction, task) = (self.desk.clone(), transaction.clone(), task.clone());
         match self.skill {
-            Skill::Unblock => {
-                let milestone = desk.milestones.find(task.demand(FUTURE));
-                milestone
-                    .unblock(desk, transaction, task.demand(BLOCK))
-                    .boxed_local()
+            Skill::Own(chore) => {
+                let premises = Premises {
+                    bucket: desk.bucket.as_ref().clone(),
+                    milestones: desk.milestones.clone(),
+                    workshop: desk,
+                };
+                chore.finish(&premises, &transaction, &task)
             }
-            Skill::Add => {
-                task.set(KIND, &task.demand(ADDED_KIND));
-                let added = desk.bucket.add(&desk, &transaction, &task).map(drop);
-                Promised::settled(added).boxed_local()
-            }
-            Skill::Idle | Skill::Endless => {
+            Skill::Endless => {
                 Promised::settled(desk.bucket.finish(&transaction, &task)).boxed_local()
             }
             Skill::Tidy => async move {
