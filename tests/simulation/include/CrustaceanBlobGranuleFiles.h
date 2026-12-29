@@ -1,5 +1,6 @@
 #pragma once
 #include "CrustaceanBlobItems.h"
+#include <deque>
 
 struct CrustaceanBlobGranuleWrapping {
 	const BlobGranuleCipherKeysCtx* cipher;
@@ -27,6 +28,28 @@ struct CrustaceanBlobGranule {
 struct CrustaceanBlobGranuleTally {
 	int32_t snapshotRows, cleared, inserted, updated;
 };
+struct CrustaceanStoredFile {
+	CrustaceanKey name;
+	int64_t offset, length, wholeLength, version;
+	const BlobGranuleCipherKeysCtx* cipher;
+};
+struct CrustaceanStoredGranule {
+	int64_t included;
+	CrustaceanSpan range;
+	const CrustaceanStoredFile* snapshot;
+	CrustaceanBlobItems<CrustaceanStoredFile> deltas;
+	CrustaceanBlobItems<CrustaceanBlobGranuleMutation> recent;
+};
+struct CrustaceanGranuleLoader {
+	void* context;
+	int64_t (*start)(const char*, int, int64_t, int64_t, int64_t, void*);
+	uint8_t* (*contents)(int64_t, void*);
+	void (*release)(int64_t, void*);
+};
+struct CrustaceanGranuleReceiver {
+	void* context;
+	void (*accept)(void*, const CrustaceanBlobGranuleTally&, CrustaceanBlobItems<KeyValueRef>);
+};
 
 extern "C" {
 int32_t crustacean_granule_write_snapshot(CrustaceanBlobItems<KeyValueRef>,
@@ -48,6 +71,12 @@ int32_t crustacean_granule_read_history(CrustaceanKey file,
 int32_t crustacean_granule_materialize(const CrustaceanBlobGranule*,
                                        CrustaceanBlobGranuleTally*,
                                        CrustaceanBlobSink<KeyValueRef>);
+int32_t crustacean_granules_load(CrustaceanBlobItems<CrustaceanStoredGranule>,
+                                 int64_t since,
+                                 int64_t until,
+                                 size_t parallelism,
+                                 const CrustaceanGranuleLoader*,
+                                 CrustaceanGranuleReceiver);
 }
 
 static_assert(sizeof(StringRef) == 12);
@@ -276,6 +305,65 @@ RangeResult crustaceanMaterialized(const BlobGranuleChunkRef& chunk,
 	return rows;
 }
 
+CrustaceanStoredFile toStored(const BlobFilePointerRef& file) {
+	return { toCrustacean(file.filename), file.offset, file.length, file.fullFileLength, file.fileVersion,
+		     toCipher(file.cipherKeysCtx) };
+}
+
+struct CrustaceanLoadingGranule : NonCopyable {
+	CrustaceanLoadingGranule(const BlobGranuleChunkRef& chunk, const KeyRangeRef& keys)
+	  : prefix(chunk.tenantPrefix.orDefault(KeyRef())), range(keys.withPrefix(prefix)),
+	    recent(toMutations(chunk.newDeltas)), bytes(chunk.newDeltas.empty() ? 0 : chunk.newDeltas.expectedSize()) {
+		if (chunk.snapshotFile.present()) {
+			snapshot = toStored(chunk.snapshotFile.get());
+			bytes += snapshot.get().length;
+		}
+		for (const BlobFilePointerRef& file : chunk.deltaFiles) {
+			deltas.push_back(toStored(file));
+			bytes += file.length;
+		}
+	}
+
+	CrustaceanStoredGranule stored(Version included) const {
+		return { included,
+			     toSpan(range),
+			     snapshot.present() ? &snapshot.get() : nullptr,
+			     toItems(deltas),
+			     toItems(recent) };
+	}
+
+	const KeyRef prefix;
+	const KeyRange range;
+	Optional<CrustaceanStoredFile> snapshot;
+	std::vector<CrustaceanStoredFile> deltas;
+	const std::vector<CrustaceanBlobGranuleMutation> recent;
+	int64_t bytes;
+};
+
+struct CrustaceanLoadedGranules : NonCopyable {
+	explicit CrustaceanLoadedGranules(GranuleMaterializeStats& stats) : stats(stats) {}
+
+	void accept(const CrustaceanBlobGranuleTally& tally, CrustaceanBlobItems<KeyValueRef> loaded) {
+		const CrustaceanLoadingGranule& granule = granules[done++];
+		const int first = rows.size();
+		copyRows(loaded, rows);
+		for (int row = first; row < rows.size(); row++) {
+			rows[row].key = rows[row].key.removePrefix(granule.prefix);
+			stats.outputBytes += rows[row].expectedSize();
+		}
+		stats.inputBytes += granule.bytes;
+		stats.snapshotRows += tally.snapshotRows;
+		stats.rowsCleared += tally.cleared;
+		stats.rowsInserted += tally.inserted;
+		stats.rowsUpdated += tally.updated;
+	}
+
+	GranuleMaterializeStats& stats;
+	std::deque<CrustaceanLoadingGranule> granules;
+	size_t done = 0;
+	RangeResult rows;
+};
+
 bool isSame(const GranuleMutationRef& one, const GranuleMutationRef& other) {
 	return one.type == other.type && one.version == other.version && one.param1 == other.param1 &&
 	       one.param2 == other.param2;
@@ -383,6 +471,39 @@ RangeResult materializeBlobGranule(const BlobGranuleChunkRef& chunk,
 	UNSTOPPABLE_ASSERT(stats.rowsInserted == expected.rowsInserted && stats.rowsUpdated == expected.rowsUpdated);
 #endif
 	return ported;
+}
+
+ErrorOr<RangeResult> loadAndMaterializeBlobGranules(const Standalone<VectorRef<BlobGranuleChunkRef>>& files,
+                                                    const KeyRangeRef& keys,
+                                                    Version beginVersion,
+                                                    Version readVersion,
+                                                    ReadBlobGranuleContext context,
+                                                    GranuleMaterializeStats& stats) {
+	const int most = CLIENT_KNOBS->BG_MAX_GRANULE_PARALLELISM;
+	const size_t parallelism = std::clamp(context.granuleParallelism, 1, most);
+	const CrustaceanGranuleLoader loader{
+		context.userContext, context.start_load_f, context.get_load_f, context.free_load_f
+	};
+	CrustaceanLoadedGranules loaded(stats);
+	std::vector<CrustaceanStoredGranule> stored;
+	const int32_t failure = errorOf([&]() {
+		for (const BlobGranuleChunkRef& chunk : files) {
+			ASSERT_WE_THINK((chunk.deltaFiles.empty() && chunk.newDeltas.empty()) || isInVersionOrder(chunk));
+			loaded.granules.emplace_back(chunk, keys);
+			stored.push_back(loaded.granules.back().stored(chunk.includedVersion));
+		}
+		const auto accept = [](void* context,
+		                       const CrustaceanBlobGranuleTally& tally,
+		                       CrustaceanBlobItems<KeyValueRef> rows) {
+			static_cast<CrustaceanLoadedGranules*>(context)->accept(tally, rows);
+		};
+		throwOn(crustacean_granules_load(
+		    toItems(stored), beginVersion, readVersion, parallelism, &loader, { &loaded, accept }));
+	});
+	if (failure != error_code_success) {
+		return ErrorOr<RangeResult>(Error::fromCode(failure));
+	}
+	return ErrorOr<RangeResult>(loaded.rows);
 }
 
 RangeResult bgReadSnapshotFile(const StringRef& file,

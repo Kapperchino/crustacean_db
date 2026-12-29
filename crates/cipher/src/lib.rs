@@ -1,5 +1,6 @@
 pub mod digest;
 pub mod envelope;
+pub mod fetching;
 pub mod header;
 pub mod key;
 pub mod stream;

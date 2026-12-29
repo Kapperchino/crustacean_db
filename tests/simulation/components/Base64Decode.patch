@@ -1,0 +1,30 @@
+--- x/fdbrpc/Base64Decode.cpp
++++ x/fdbrpc/Base64Decode.cpp
+@@ -78,6 +78,7 @@
+ 	}
+ }
+ 
++#ifndef CRUSTACEAN
+ template <bool UrlDecode>
+ int doDecode(const uint8_t* __restrict codeIn, const int lengthIn, uint8_t* __restrict plaintextOut) noexcept {
+ 	const uint8_t* codechar = codeIn;
+@@ -161,9 +162,11 @@
+ 	ASSERT_EQ(decodedLen, actualLen);
+ 	return StringRef(out, decodedLen);
+ }
++#endif
+ 
+ } // anonymous namespace
+ 
++#ifndef CRUSTACEAN
+ namespace base64 {
+ 
+ int decodedLength(int codeLength) noexcept {
+@@ -206,6 +209,7 @@
+ } // namespace url
+ 
+ } // namespace base64
++#endif
+ 
+ // transform the input on-the-fly to build testcase for non-urlencoded cases
+ StringRef urlEncodedTestData[][2] = {

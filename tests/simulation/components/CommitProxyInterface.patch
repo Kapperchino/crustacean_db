@@ -1,0 +1,12 @@
+--- x/fdbclient/CommitProxyInterface.cpp
++++ x/fdbclient/CommitProxyInterface.cpp
+@@ -1,6 +1,9 @@
+ #include "fdbclient/CommitProxyInterface.h"
+ #include "fdbclient/CoordinationInterface.h"
+ #include "fdbclient/GetEncryptCipherKeys_impl.actor.h"
++#ifdef CRUSTACEAN
++#include "CrustaceanKeyFetching.h"
++#endif
+ 
+ // Instantiate ClientDBInfo related tempates
+ template class ReplyPromise<struct ClientDBInfo>;

@@ -1,5 +1,6 @@
 pub mod address;
 pub mod atomic;
+pub mod balanced;
 pub mod chained;
 pub mod city;
 pub mod conflict;

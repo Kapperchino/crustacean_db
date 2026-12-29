@@ -107,6 +107,10 @@ impl Migration {
         Self(granules)
     }
 
+    pub fn granule(&self, index: usize) -> &Granule {
+        &self.0[index]
+    }
+
     pub fn latest(&self) -> Version {
         self.0
             .iter()

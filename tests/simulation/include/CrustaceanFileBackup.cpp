@@ -69,9 +69,6 @@ static StringRef opened(const CrustaceanCipherPair& keys,
 static uint64_t encode(const BackupFileReference& file) {
 	return reinterpret_cast<uint64_t>(new BackupFileReference(file));
 }
-static uint64_t encode(const CrustaceanTenants& tenants) {
-	return reinterpret_cast<uint64_t>(new CrustaceanTenants(tenants));
-}
 
 static uint64_t encode(const Optional<RestorableFileSet>& found) {
 	return found.present() ? reinterpret_cast<uint64_t>(new RestorableFileSet(found.get())) : 0;
@@ -153,29 +150,11 @@ CrustaceanOperation* crustacean_file_enable_workers(DatabaseContext* database) {
 		    ManagementAPI::changeConfig(toDatabase(database).getReference(), "backup_worker_enabled:=1", true));
 	}));
 }
-CrustaceanTenants* crustacean_file_tenants_open(DatabaseContext* database) {
-	return new CrustaceanTenants(
-	    makeReference<TenantEntryCache<Void>>(toDatabase(database), TenantEntryCacheRefreshMode::WATCH));
+int32_t crustacean_file_tenants_disabled(DatabaseContext* database) {
+	return database->clientInfo->get().tenantMode == TenantMode::DISABLED;
 }
-CrustaceanOperation* crustacean_file_tenants_prepare(const CrustaceanTenants* tenants) {
-	return toOperation(guarded([&] { return (*tenants)->init(); }));
-}
-CrustaceanOperation* crustacean_file_tenants_check(const CrustaceanTenants* tenants, CrustaceanKey key) {
-	return toOperation(guarded([&]() -> Future<Void> {
-		return isSystemKey(toRef(key))
-		           ? Future<Void>(Void())
-		           : map((*tenants)->getById(TenantAPI::extractTenantIdFromKeyRef(toRef(key))),
-		                 [](const Optional<TenantEntryCachePayload<Void>>& tenant) {
-			                 ASSERT(tenant.present());
-			                 return Void();
-		                 });
-	}));
-}
-CrustaceanTenants* crustacean_file_tenants_clone(const CrustaceanTenants* tenants) {
-	return new CrustaceanTenants(*tenants);
-}
-void crustacean_file_tenants_drop(CrustaceanTenants* tenants) {
-	delete tenants;
+int32_t crustacean_file_most_tenants() {
+	return CLIENT_KNOBS->MAX_TENANTS_PER_CLUSTER;
 }
 
 CrustaceanOperation* crustacean_file_archive_read(const BackupContainerReference* container, CrustaceanKey name) {
@@ -269,13 +248,6 @@ CrustaceanOperation* crustacean_file_source_read(IAsyncFile* file,
 		Future<int> reading = holdWhile(block, file->read(mutateString(block), bytes, offset));
 		return map(uninterrupted ? uncancellable(reading) : reading,
 		           [=](int read) { return Standalone<StringRef>(block.substr(0, read), block.arena()); });
-	}));
-}
-CrustaceanOperation* crustacean_file_tenants_know(const CrustaceanTenants* tenants, int64_t tenant) {
-	return toOperation(guarded([&] {
-		return map((*tenants)->getById(tenant), [](const Optional<TenantEntryCachePayload<Void>>& found) {
-			return int64_t(found.present());
-		});
 	}));
 }
 int64_t crustacean_file_restorable_begin(const RestorableFileSet* found) {

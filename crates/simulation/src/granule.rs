@@ -1,11 +1,12 @@
 use crustacean_exported::exported;
-use std::ffi::c_void;
+use std::ffi::{CString, c_char, c_int, c_void};
 
 use crustacean_blob::{
     boundary::{Change, Mutation, Window},
     chunker::ChunkBytes,
     container::{Cipher, Contents, Filter, Sealed, Unwrapping, Wrapping, Zstd},
     deltas,
+    loading::{Loader, Portion, Stored, load_all},
     materialize::{File, Granule, Materialized},
     selection::{Placed, Purpose, Selection, Shelf, Start},
     snapshot::{self, Arrangement, Row},
@@ -38,7 +39,7 @@ fn received(text: *mut c_void) -> Vec<u8> {
     Text::received(text).to_vec()
 }
 
-struct FlowZstd;
+pub struct FlowZstd;
 
 impl Zstd for FlowZstd {
     fn compress(&self, plain: &[u8]) -> Result<Vec<u8>, ErrorCode> {
@@ -59,6 +60,10 @@ impl Zstd for FlowZstd {
 pub struct FlowCipher(*const c_void);
 
 impl FlowCipher {
+    pub fn of(context: *const c_void) -> Self {
+        Self(context)
+    }
+
     fn present(&self) -> Option<&dyn Cipher> {
         (!self.0.is_null()).then_some(self as &dyn Cipher)
     }
@@ -123,7 +128,7 @@ pub struct RawText {
 }
 
 impl RawText {
-    unsafe fn as_slice<'a>(self) -> &'a [u8] {
+    pub unsafe fn as_slice<'a>(self) -> &'a [u8] {
         match self.length {
             0 => &[],
             length => unsafe { std::slice::from_raw_parts(self.first, length as usize) },
@@ -148,10 +153,19 @@ pub struct RawRow {
 }
 
 impl RawRow {
-    unsafe fn as_row<'a>(self) -> Row<'a> {
+    pub unsafe fn as_row<'a>(self) -> Row<'a> {
         Row {
             key: unsafe { self.key.as_slice() },
             value: unsafe { self.value.as_slice() },
+        }
+    }
+}
+
+impl From<Row<'_>> for RawRow {
+    fn from(row: Row) -> Self {
+        Self {
+            key: row.key.into(),
+            value: row.value.into(),
         }
     }
 }
@@ -318,13 +332,7 @@ pub unsafe extern "C-unwind" fn crustacean_granule_read_history(
 }
 
 fn give_rows(sink: &Sink<RawRow>, rows: &[Row]) {
-    let rows: Vec<RawRow> = rows
-        .iter()
-        .map(|row| RawRow {
-            key: row.key.into(),
-            value: row.value.into(),
-        })
-        .collect();
+    let rows: Vec<RawRow> = rows.iter().copied().map(RawRow::from).collect();
     sink.give(&rows);
 }
 
@@ -409,6 +417,131 @@ pub unsafe extern "C-unwind" fn crustacean_granule_materialize(
         Ok(())
     });
     answer(materialized, |()| ())
+}
+
+#[repr(C)]
+pub struct RawStored {
+    name: Items<u8>,
+    offset: i64,
+    length: i64,
+    whole_length: i64,
+    version: i64,
+    cipher: FlowCipher,
+}
+
+impl RawStored {
+    unsafe fn as_stored(&self) -> Stored<'_> {
+        Stored {
+            name: unsafe { self.name.as_slice() },
+            offset: self.offset,
+            length: self.length,
+            whole_length: self.whole_length,
+            version: Version(self.version),
+            cipher: self.cipher.present(),
+        }
+    }
+}
+
+#[repr(C)]
+pub struct RawPortion {
+    included: i64,
+    range: Span,
+    snapshot: *const RawStored,
+    deltas: Items<RawStored>,
+    recent: Items<RawMutation>,
+}
+
+impl RawPortion {
+    unsafe fn as_portion(&self) -> Result<Portion<'_>, ErrorCode> {
+        let deltas = unsafe { self.deltas.as_slice() }.iter();
+        Ok(Portion {
+            included: Version(self.included),
+            range: unsafe { self.range.as_interval() },
+            snapshot: unsafe { self.snapshot.as_ref() }.map(|stored| unsafe { stored.as_stored() }),
+            deltas: deltas.map(|stored| unsafe { stored.as_stored() }).collect(),
+            recent: unsafe { self.recent.to_mutations() }?,
+        })
+    }
+}
+
+#[repr(C)]
+pub struct RawLoader {
+    context: *mut c_void,
+    start: unsafe extern "C" fn(*const c_char, c_int, i64, i64, i64, *mut c_void) -> i64,
+    contents: unsafe extern "C" fn(i64, *mut c_void) -> *const u8,
+    release: unsafe extern "C" fn(i64, *mut c_void),
+}
+
+impl Loader for RawLoader {
+    fn start(&self, stored: &Stored<'_>) -> i64 {
+        let length = stored.name.len() as c_int;
+        let name = CString::new(stored.name).unwrap_or_default();
+        unsafe {
+            (self.start)(
+                name.as_ptr(),
+                length,
+                stored.offset,
+                stored.length,
+                stored.whole_length,
+                self.context,
+            )
+        }
+    }
+
+    fn contents(&self, load: i64, length: usize) -> Option<&[u8]> {
+        let first = unsafe { (self.contents)(load, self.context) };
+        (!first.is_null()).then(|| unsafe { std::slice::from_raw_parts(first, length) })
+    }
+
+    fn release(&self, load: i64) {
+        unsafe { (self.release)(load, self.context) };
+    }
+}
+
+#[repr(C)]
+pub struct RawReceiver {
+    context: *mut c_void,
+    accept: extern "C-unwind" fn(*mut c_void, &RawTally, Items<RawRow>),
+}
+
+#[exported]
+pub unsafe extern "C-unwind" fn crustacean_granules_load(
+    portions: Items<RawPortion>,
+    since: i64,
+    until: i64,
+    parallelism: usize,
+    loader: &RawLoader,
+    receiver: RawReceiver,
+) -> i32 {
+    let window = Window {
+        since: Version(since),
+        until: Version(until),
+    };
+    let loaded = unsafe { portions.as_slice() }
+        .iter()
+        .map(|portion| unsafe { portion.as_portion() })
+        .collect::<Result<Vec<_>, _>>()
+        .and_then(|portions| {
+            load_all(
+                &portions,
+                window,
+                parallelism,
+                loader,
+                &FlowZstd,
+                |_, materialized| {
+                    let rows: Vec<RawRow> = materialized
+                        .merged
+                        .rows
+                        .iter()
+                        .copied()
+                        .map(RawRow::from)
+                        .collect();
+                    let tally = RawTally::from(materialized);
+                    (receiver.accept)(receiver.context, &tally, Items::from(&rows[..]));
+                },
+            )
+        });
+    answer(loaded, |()| ())
 }
 
 #[derive(Clone, Copy)]

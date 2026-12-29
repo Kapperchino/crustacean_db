@@ -1,0 +1,18 @@
+[package]
+name = "crustacean-granules"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow.workspace = true
+bytes.workspace = true
+crustacean-backup.workspace = true
+crustacean-blob.workspace = true
+crustacean-cipher.workspace = true
+crustacean-core.workspace = true
+crustacean-encryption.workspace = true
+crustacean-management.workspace = true
+crustacean-runtime.workspace = true
+crustacean-tenancy.workspace = true
+crustacean-wire.workspace = true
+futures.workspace = true

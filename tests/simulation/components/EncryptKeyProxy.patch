@@ -1,6 +1,6 @@
 --- x/fdbserver/EncryptKeyProxy.actor.cpp
 +++ x/fdbserver/EncryptKeyProxy.actor.cpp
-@@ -50,6 +50,9 @@
+@@ -50,8 +50,12 @@
  #include <utility>
  #include <memory>
  
@@ -9,10 +9,47 @@
 +#endif
  #include "flow/actorcompiler.h" // This must be the last #include.
  
++#ifndef CRUSTACEAN
  namespace {
-@@ -1010,6 +1013,13 @@
+ 
+ const std::string REST_KMS_CONNECTOR_TYPE_STR = "RESTKmsConnector";
+@@ -150,6 +154,7 @@
+ }
+ 
+ } // namespace
++#endif
+ 
+ struct EncryptBaseCipherKey {
+ 	EncryptCipherDomainId domainId;
+@@ -416,6 +421,7 @@
+ 	return lookupCipherInfoMap;
+ }
+ 
++#ifndef CRUSTACEAN
+ ACTOR Future<Void> getCipherKeysByBaseCipherKeyIds(Reference<EncryptKeyProxyData> ekpProxyData,
+                                                    KmsConnectorInterface kmsConnectorInf,
+                                                    EKPGetBaseCipherKeysByIdsRequest req) {
+@@ -517,6 +523,7 @@
+ 
+ 	return Void();
+ }
++#endif
+ 
+ std::unordered_set<EncryptCipherDomainId> getLookupDetailsLatest(
+     Reference<EncryptKeyProxyData> ekpProxyData,
+@@ -558,6 +565,7 @@
+ 	return lookupCipherDomainIds;
+ }
+ 
++#ifndef CRUSTACEAN
+ ACTOR Future<Void> getLatestCipherKeys(Reference<EncryptKeyProxyData> ekpProxyData,
+                                        KmsConnectorInterface kmsConnectorInf,
+                                        EKPGetLatestBaseCipherKeysRequest req) {
+@@ -1009,7 +1017,15 @@
+ 
  	ekpProxyData->addActor.send(ekpProxyData->kmsConnector->connectorCore(kmsConnectorInf));
  }
++#endif
  
 +#ifdef CRUSTACEAN
 +Future<Void> encryptKeyProxyServer(EncryptKeyProxyInterface const& ekpInterface,
@@ -24,7 +61,7 @@
  ACTOR Future<Void> encryptKeyProxyServer(EncryptKeyProxyInterface ekpInterface,
                                           Reference<AsyncVar<ServerDBInfo>> db,
                                           EncryptionAtRestMode encryptMode) {
-@@ -1085,6 +1095,7 @@
+@@ -1085,6 +1101,7 @@
  
  	return Void();
  }

@@ -1,4 +1,4 @@
-use crustacean_encryption::json::{Json, Malformed, Spelling};
+use crustacean_encryption::json::{Flaw, Json, Malformed, Spelling};
 
 fn read(text: &[u8]) -> Result<Json, Malformed> {
     Json::try_from(text)
@@ -37,7 +37,7 @@ fn unicode_escapes_become_utf_8() {
     assert_eq!(text("\\u0041\\u00e9\\u20AC"), utf_8("Aé€"));
     assert_eq!(text("\\ud83d\\ude00"), utf_8("😀"));
     let broken = ["\\ud83d", "\\ud83d\\u0041", "\\u12g4", "\\u12", "\\x", "\\"];
-    assert!(broken.iter().all(|escaped| text(escaped) == Err(Malformed)));
+    assert!(broken.iter().all(|escaped| text(escaped).is_err()));
 }
 
 #[test]
@@ -55,32 +55,41 @@ fn numbers_keep_their_kind() {
 }
 
 #[test]
-fn malformed_documents_are_refused() {
+fn malformed_documents_are_refused_where_the_original_reader_stops() {
     let broken = [
-        "",
-        " ",
-        "nul",
-        "[1,]",
-        "[1",
-        "[1 2]",
-        "{\"a\"}",
-        "{\"a\":1,}",
-        "{a:1}",
-        "01",
-        "-",
-        "1.",
-        ".5",
-        "1e",
-        "1e999",
-        "\"a",
-        "\"\n\"",
-        "{} {}",
-        "+1",
-        "[,1]",
+        ("", Flaw::Empty, 0),
+        (" ", Flaw::Empty, 1),
+        ("nul", Flaw::Value, 3),
+        ("[1,]", Flaw::Value, 3),
+        ("[1", Flaw::ItemEnd, 2),
+        ("[1 2]", Flaw::ItemEnd, 3),
+        ("{\"a\"}", Flaw::Colon, 4),
+        ("{\"a\":1,}", Flaw::MemberName, 7),
+        ("{\"a\":1]", Flaw::MemberEnd, 6),
+        ("{a:1}", Flaw::MemberName, 1),
+        ("01", Flaw::Continued, 1),
+        ("-", Flaw::Value, 1),
+        ("1.", Flaw::Fraction, 2),
+        (".5", Flaw::Value, 0),
+        ("1e", Flaw::Exponent, 2),
+        ("[1e999]", Flaw::Magnitude, 1),
+        ("\"a", Flaw::Quotation, 2),
+        ("\"\n\"", Flaw::Escape, 1),
+        ("\"a\\x\"", Flaw::Escape, 2),
+        ("\"a\\", Flaw::Escape, 2),
+        ("\"a\\u12g4\"", Flaw::HexDigit, 2),
+        ("\"\\ud83d\\u0041\"", Flaw::Surrogate, 1),
+        ("{} {}", Flaw::Continued, 3),
+        ("+1", Flaw::Value, 0),
+        ("[,1]", Flaw::Value, 1),
     ];
-    broken
-        .iter()
-        .for_each(|text| assert_eq!(read(text.as_bytes()), Err(Malformed), "{text}"));
+    broken.iter().for_each(|(text, flaw, offset)| {
+        let malformed = Malformed {
+            flaw: *flaw,
+            offset: *offset,
+        };
+        assert_eq!(read(text.as_bytes()), Err(malformed), "{text}");
+    });
 }
 
 #[test]

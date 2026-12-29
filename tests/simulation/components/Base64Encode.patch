@@ -1,0 +1,15 @@
+--- x/fdbrpc/Base64Encode.cpp
++++ x/fdbrpc/Base64Encode.cpp
+@@ -20,6 +20,7 @@
+ 
+ #include "fdbrpc/Base64Encode.h"
+ 
++#ifndef CRUSTACEAN
+ namespace {
+ 
+ // work around GCC bug 87476 (~9.0)
+@@ -141,3 +142,4 @@
+ } // namespace url
+ 
+ } // namespace base64
++#endif

@@ -1,6 +1,14 @@
 --- x/fdbclient/BlobGranuleFiles.cpp
 +++ x/fdbclient/BlobGranuleFiles.cpp
-@@ -767,6 +767,9 @@
+@@ -717,6 +717,7 @@
+ 	}
+ };
+ 
++#if !defined(CRUSTACEAN) || defined(CRUSTACEAN_SHADOW)
+ // Since ObjectReader doesn't update read offset after reading, we have to make the block offsets absolute offsets by
+ // serializing once, adding the serialized size to each offset, and serializing again. This relies on the fact that
+ // ObjectWriter/flatbuffers uses fixed size integers instead of variable size.
+@@ -767,6 +768,9 @@
  // TODO: this should probably be in actor file with yields? - move writing logic to separate actor file in server?
  // TODO: optimize memory copying
  // TODO: sanity check no oversized files
@@ -10,17 +18,26 @@
  Value serializeChunkedSnapshot(const Standalone<StringRef>& fileNameRef,
                                 const Standalone<GranuleSnapshot>& snapshot,
                                 int targetChunkBytes,
-@@ -836,6 +839,9 @@
+@@ -836,6 +840,10 @@
  
  	return serializeFileFromChunks(file, cipherKeysCtx, chunks, previousChunkBytes);
  }
 +#ifdef CRUSTACEAN
 +}
 +#endif
++#endif
  
  // TODO: use redwood prefix trick to optimize cpu comparison
  static Standalone<VectorRef<ParsedDeltaBoundaryRef>> loadSnapshotFile(
-@@ -1031,6 +1037,9 @@
+@@ -906,6 +914,7 @@
+ 	return results;
+ }
+ 
++#if !defined(CRUSTACEAN) || defined(CRUSTACEAN_SHADOW)
+ typedef std::map<Key, Standalone<DeltaBoundaryRef>> SortedDeltasT;
+ 
+ // FIXME: optimize all of this with common prefix comparison stuff
+@@ -1031,6 +1040,9 @@
  }
  
  // FIXME: Could maybe reduce duplicated code between this and chunkedSnapshot for chunking
@@ -30,17 +47,26 @@
  Value serializeChunkedDeltaFile(const Standalone<StringRef>& fileNameRef,
                                  const Standalone<GranuleDeltas>& deltas,
                                  const KeyRangeRef& fileRange,
-@@ -1110,6 +1119,9 @@
+@@ -1110,6 +1122,10 @@
  
  	return serializeFileFromChunks(file, cipherKeysCtx, chunks, previousChunkBytes);
  }
 +#ifdef CRUSTACEAN
 +}
 +#endif
++#endif
  
  ParsedDeltaBoundaryRef deltaAtVersion(const DeltaBoundaryRef& delta, Version beginVersion, Version readVersion) {
  	bool clearAfter = delta.clearVersion.present() && readVersion >= delta.clearVersion.get() &&
-@@ -1527,6 +1539,9 @@
+@@ -1296,6 +1312,7 @@
+ 	lastFileEndVersion = deltas.back().version;
+ }
+ 
++#if !defined(CRUSTACEAN) || defined(CRUSTACEAN_SHADOW)
+ // TODO: could optimize this slightly to avoid tracking multiple updates for the same key at all since it's always then
+ // collapsed to the last one
+ Standalone<VectorRef<ParsedDeltaBoundaryRef>> sortMemoryDeltas(const GranuleDeltas& memoryDeltas,
+@@ -1527,6 +1544,9 @@
  	return result;
  }
  
@@ -50,7 +76,7 @@
  RangeResult materializeBlobGranule(const BlobGranuleChunkRef& chunk,
                                     KeyRangeRef keyRange,
                                     Version beginVersion,
-@@ -1623,7 +1638,10 @@
+@@ -1623,8 +1643,13 @@
  	}
  
  	return mergeDeltaStreams(chunk, streams, startClears, stats);
@@ -58,12 +84,19 @@
 +#ifdef CRUSTACEAN
  }
 +#endif
++#endif
  
++#ifndef CRUSTACEAN
  struct GranuleLoadFreeHandle : NonCopyable, ReferenceCounted<GranuleLoadFreeHandle> {
  	const ReadBlobGranuleContext* granuleContext;
-@@ -1746,6 +1764,9 @@
+ 	int64_t loadId;
+@@ -1744,8 +1769,13 @@
+ 		return ErrorOr<RangeResult>(e);
+ 	}
  }
++#endif
  
++#if !defined(CRUSTACEAN) || defined(CRUSTACEAN_SHADOW)
  // just for client passthrough. reads all key-value pairs from a snapshot file, and all mutations from a delta file
 +#ifdef CRUSTACEAN
 +namespace upstream {
@@ -71,7 +104,7 @@
  RangeResult bgReadSnapshotFile(const StringRef& data,
                                 Optional<KeyRef> tenantPrefix,
                                 Optional<BlobGranuleCipherKeysCtx> encryptionCtx,
-@@ -1766,8 +1787,14 @@
+@@ -1766,8 +1796,14 @@
  	}
  	return snapshot;
  }
@@ -86,17 +119,19 @@
  Standalone<VectorRef<GranuleMutationRef>> bgReadDeltaFile(const StringRef& deltaData,
                                                            Optional<KeyRef> tenantPrefix,
                                                            Optional<BlobGranuleCipherKeysCtx> encryptionCtx) {
-@@ -1866,6 +1893,13 @@
+@@ -1866,7 +1902,15 @@
  	}
  	return deltas;
  }
 +#ifdef CRUSTACEAN
 +}
 +#endif
-+
++#endif
+ 
 +#ifdef CRUSTACEAN
 +#include "CrustaceanBlobGranuleFiles.h"
 +#endif
- 
++
  std::string randomBGFilename(UID blobWorkerID, UID granuleID, Version version, std::string suffix) {
  	// Start with random bytes to avoid metadata hotspotting
+ 	// Worker ID for uniqueness and attribution

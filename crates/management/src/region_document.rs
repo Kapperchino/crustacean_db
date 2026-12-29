@@ -5,6 +5,15 @@ use crate::database_configuration::{Satellite, Spread};
 
 const UNSET: i32 = -1;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Unreadable;
+
+impl From<Malformed> for Unreadable {
+    fn from(_: Malformed) -> Self {
+        Self
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(C)]
 pub struct Placement {
@@ -78,18 +87,18 @@ impl Redundancy {
         }
     }
 
-    fn named(mode: &[u8]) -> Result<Self, Malformed> {
+    fn named(mode: &[u8]) -> Result<Self, Unreadable> {
         match mode {
             b"one_satellite_single" => Ok(Self::in_one(1)),
             b"one_satellite_double" => Ok(Self::in_one(2)),
             b"one_satellite_triple" => Ok(Self::in_one(3)),
             b"two_satellite_safe" => Ok(Self::in_two(0)),
             b"two_satellite_fast" => Ok(Self::in_two(2)),
-            _ => Err(Malformed),
+            _ => Err(Unreadable),
         }
     }
 
-    fn read(region: &Json) -> Result<Self, Malformed> {
+    fn read(region: &Json) -> Result<Self, Unreadable> {
         let mode = region
             .member("satellite_redundancy_mode")
             .and_then(Json::as_text);
@@ -140,13 +149,13 @@ fn satellite(datacenter: &Json) -> Satellite {
 }
 
 impl RegionPlan {
-    fn read(region: &Json) -> Result<Self, Malformed> {
+    fn read(region: &Json) -> Result<Self, Unreadable> {
         let datacenters = region.member("datacenters").and_then(Json::as_array);
         let (satellites, own): (Vec<_>, Vec<_>) = datacenters
             .unwrap_or_default()
             .iter()
             .partition(|datacenter| number(datacenter, "satellite") == Some(1));
-        let [own] = <[&Json; 1]>::try_from(own).map_err(|_| Malformed)?;
+        let [own] = <[&Json; 1]>::try_from(own).map_err(|_| Unreadable)?;
         let own = satellite(own);
         let mut satellites: Vec<_> = satellites.into_iter().map(satellite).collect();
         satellites.sort_by_key(|satellite| -i64::from(satellite.priority));
@@ -159,7 +168,7 @@ impl RegionPlan {
         })
     }
 
-    pub fn all(document: &[u8]) -> Result<Vec<Self>, Malformed> {
+    pub fn all(document: &[u8]) -> Result<Vec<Self>, Unreadable> {
         let document = Json::read(document, Spelling::Bytes)?;
         let regions = document.member("regions").and_then(Json::as_array);
         let regions = regions.unwrap_or_default().iter().map(Self::read);

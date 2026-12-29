@@ -128,6 +128,13 @@ unsafe extern "C-unwind" {
     fn crustacean_file_retain(file: *mut RawFile);
     fn crustacean_file_release(file: *mut RawFile);
     fn crustacean_file_size(file: *mut RawFile) -> *mut RawOperation;
+    fn crustacean_file_read_while_wanted(
+        file: *mut RawFile,
+        data: *mut u8,
+        length: i32,
+        offset: i64,
+        lender: *mut c_void,
+    ) -> *mut RawOperation;
     fn crustacean_file_read(
         file: *mut RawFile,
         data: *mut Page,
@@ -171,6 +178,12 @@ pub struct RawNote {
 }
 
 pub struct FlowNote(*mut RawNote);
+
+impl From<*mut RawNote> for FlowNote {
+    fn from(note: *mut RawNote) -> Self {
+        Self(note)
+    }
+}
 
 impl FlowNote {
     pub fn begun(note: *mut RawNote) -> Self {
@@ -255,6 +268,23 @@ impl FlowFile {
                 Loan::lend(lender),
             )
         })
+    }
+
+    pub async fn read_up_to(&self, length: usize, offset: i64) -> Result<Bytes, Fault> {
+        let landing = Rc::new(UnsafeCell::new(vec![0_u8; length]));
+        let read = started(unsafe {
+            crustacean_file_read_while_wanted(
+                self.0.as_ptr(),
+                (*landing.get()).as_mut_ptr().cast(),
+                length as i32,
+                offset,
+                Loan::lend(landing.clone()),
+            )
+        })
+        .await? as usize;
+        let mut contents = std::mem::take(unsafe { &mut *landing.get() });
+        contents.truncate(read);
+        Ok(contents.into())
     }
 
     pub unsafe fn write_from(

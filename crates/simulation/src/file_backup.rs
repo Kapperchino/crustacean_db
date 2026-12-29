@@ -25,8 +25,13 @@ use crustacean_backup::{
     uid::Uid,
 };
 use crustacean_core::{key::KeyRange, version::Version};
-use crustacean_runtime::{fault::Fault, host::Operation};
-use futures::{FutureExt, TryFutureExt};
+use crustacean_management::office::Office;
+use crustacean_runtime::{
+    fault::Fault,
+    host::{Hosted, Operation},
+};
+use crustacean_tenancy::roster::{Census, Mode, Roster};
+use futures::{FutureExt, TryFutureExt, future::ready};
 
 use crate::{
     backup_worker::{FlowContainer, FlowLogFile},
@@ -34,12 +39,16 @@ use crate::{
     file_agency::RawPlace,
     flow::{Outcome, RawOperation, Text, fetched, finished, started},
     host::FlowHost,
+    management::OFFICE,
     memory::{Collector, Items, Span, collected, flagged},
     task_bucket::{FlowCraft, FlowTask, FlowWorkshop},
 };
 
+const SYSTEM: u8 = 0xff;
+const NO_TENANT: i64 = -1;
+const TENANT_COUNTERS: usize = 6;
+
 type RawContainer = c_void;
-type RawTenants = c_void;
 type RawVault = c_void;
 type RawCipherPair = c_void;
 type RawCipherKey = c_void;
@@ -113,19 +122,12 @@ unsafe extern "C-unwind" {
     fn crustacean_file_database_of(transaction: *mut RawTransaction) -> *mut RawDatabase;
     fn crustacean_file_configuration(database: *mut RawDatabase) -> *mut RawOperation;
     fn crustacean_file_enable_workers(database: *mut RawDatabase) -> *mut RawOperation;
-    fn crustacean_file_tenants_open(database: *mut RawDatabase) -> *mut RawTenants;
-    fn crustacean_file_tenants_prepare(tenants: *const RawTenants) -> *mut RawOperation;
-    fn crustacean_file_tenants_clone(tenants: *const RawTenants) -> *mut RawTenants;
-    fn crustacean_file_tenants_drop(tenants: *mut RawTenants);
+    fn crustacean_file_tenants_disabled(database: *mut RawDatabase) -> i32;
+    fn crustacean_file_most_tenants() -> i32;
     fn crustacean_file_archive_open(described: Items<u8>) -> Outcome;
     fn crustacean_file_archive_description(container: *const RawContainer) -> *mut c_void;
     fn crustacean_file_archive_create(container: *const RawContainer) -> *mut RawOperation;
     fn crustacean_file_standard_ranges(ranges: Collector<Span>);
-    fn crustacean_file_tenants_check(
-        tenants: *const RawTenants,
-        key: Items<u8>,
-    ) -> *mut RawOperation;
-    fn crustacean_file_tenants_know(tenants: *const RawTenants, tenant: i64) -> *mut RawOperation;
     fn crustacean_file_archive_open_place(place: RawPlace) -> Outcome;
     fn crustacean_file_archive_place(container: *const RawContainer, texts: Collector<Items<u8>>);
     fn crustacean_file_archive_describe(
@@ -256,29 +258,62 @@ pub fn standard_ranges() -> Vec<KeyRange> {
     collected(|ranges| unsafe { crustacean_file_standard_ranges(ranges) })
 }
 
-pub struct FlowTenants(*mut RawTenants);
+#[derive(Clone)]
+pub struct FlowCensus {
+    host: FlowHost,
+    database: FlowDatabase,
+}
 
-impl Clone for FlowTenants {
-    fn clone(&self) -> Self {
-        Self(unsafe { crustacean_file_tenants_clone(self.0) })
+impl Hosted for FlowCensus {
+    type Host = FlowHost;
+
+    fn host(&self) -> &FlowHost {
+        &self.host
     }
 }
 
-impl Drop for FlowTenants {
-    fn drop(&mut self) {
-        unsafe { crustacean_file_tenants_drop(self.0) };
+impl Census for FlowCensus {
+    type Database = FlowDatabase;
+
+    fn database(&self) -> &FlowDatabase {
+        &self.database
     }
+
+    fn mode(&self) -> Mode {
+        let disabled = unsafe { crustacean_file_tenants_disabled(self.database.raw()) };
+        flagged(disabled, Mode::Disabled, Mode::Enabled)
+    }
+
+    fn most_tenants(&self) -> usize {
+        (unsafe { crustacean_file_most_tenants() }) as usize
+    }
+}
+
+#[derive(Clone)]
+pub struct FlowTenants(Roster<FlowCensus>);
+
+async fn require_tenant(roster: Roster<FlowCensus>, tenant: i64) -> Result<(), Fault> {
+    let found = roster.find(tenant).await?;
+    found
+        .map(drop)
+        .ok_or_else(|| Fault::violated("a restored key belongs to a tenant"))
 }
 
 impl Tenants for FlowTenants {
     fn check(&self, key: &[u8]) -> Operation<()> {
-        finished(unsafe { crustacean_file_tenants_check(self.0, key.into()) })
+        match key.first() {
+            Some(&SYSTEM) => ready(Ok(())).boxed_local(),
+            _ => {
+                let prefix = key.first_chunk();
+                let tenant = prefix.map_or(NO_TENANT, |prefix| i64::from_be_bytes(*prefix));
+                require_tenant(self.0.clone(), tenant).boxed_local()
+            }
+        }
     }
 
     fn knows(&self, tenant: i64) -> Operation<Option<()>> {
-        started(unsafe { crustacean_file_tenants_know(self.0, tenant) })
-            .map_ok(|known| (known != 0).then_some(()))
-            .boxed_local()
+        let roster = self.0.clone();
+        async move { roster.find(tenant).await.map(|found| found.map(drop)) }.boxed_local()
     }
 }
 
@@ -633,9 +668,17 @@ impl Registry<FlowDatabase> for FlowRegistry {
     }
 
     fn tenants(&self, database: &FlowDatabase) -> Operation<FlowTenants> {
-        let tenants = FlowTenants(unsafe { crustacean_file_tenants_open(database.raw()) });
-        let prepared = finished(unsafe { crustacean_file_tenants_prepare(tenants.0) });
-        prepared.map_ok(|()| tenants).boxed_local()
+        let host = FlowHost {
+            id: OFFICE.unique_id().0,
+        };
+        (0..TENANT_COUNTERS).for_each(|_| {
+            OFFICE.unique_id();
+        });
+        let census = FlowCensus {
+            host,
+            database: database.clone(),
+        };
+        Roster::open(census).map_ok(FlowTenants).boxed_local()
     }
 
     fn vault(&self, database: &FlowDatabase) -> FlowVault {

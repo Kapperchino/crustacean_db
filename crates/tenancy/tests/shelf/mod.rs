@@ -235,7 +235,7 @@ impl Transaction for Draft {
         done(Ok(Version(self.fate.0.version.get())))
     }
     fn watch(&self, _key: &[u8]) -> Operation<()> {
-        unreachable!()
+        pending().boxed_local()
     }
     fn set(&self, key: &[u8], value: &[u8]) -> Result<(), Fault> {
         self.view

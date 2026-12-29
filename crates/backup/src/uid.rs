@@ -4,6 +4,7 @@ use std::{
 };
 
 use bytes::Bytes;
+use crustacean_core::chained::Scatter;
 use crustacean_runtime::{event::Value, fault::Fault};
 
 use crate::{
@@ -43,6 +44,12 @@ impl Uid {
 
     pub fn write(self, writer: Writer) -> Writer {
         self.0.into_iter().fold(writer, Writer::u64)
+    }
+}
+
+impl Scatter for Uid {
+    fn scatter(&self) -> u64 {
+        self.0[0]
     }
 }
 

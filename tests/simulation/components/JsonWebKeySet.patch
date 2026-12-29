@@ -1,0 +1,66 @@
+--- x/fdbrpc/JsonWebKeySet.cpp
++++ x/fdbrpc/JsonWebKeySet.cpp
+@@ -53,6 +53,10 @@
+ #include <string_view>
+ #include <type_traits>
+ 
++#ifdef CRUSTACEAN
++#include "CrustaceanAuthorization.h"
++#endif
++
+ #define JWKS_ERROR(issue, op)                                                                                          \
+ 	TraceEvent(SevWarnAlways, "JsonWebKeySet" #op "Error").suppressFor(10).detail("Issue", issue)
+ #define JWKS_PARSE_ERROR(issue) JWKS_ERROR(issue, Parse)
+@@ -83,6 +87,7 @@
+ 
+ namespace {
+ 
++#ifndef CRUSTACEAN
+ template <bool Required, class JsonValue>
+ bool getJwkStringMember(JsonValue const& value,
+                         char const* memberName,
+@@ -162,6 +167,7 @@
+ #define EC_DECLARE_DECODED_OPTIONAL_BN_MEMBER(member) DECL_DECODED_BN_MEMBER_OPTIONAL(member, "EC")
+ #define RSA_DECLARE_DECODED_REQUIRED_BN_MEMBER(member) DECL_DECODED_BN_MEMBER_REQUIRED(member, "RSA")
+ #define RSA_DECLARE_DECODED_OPTIONAL_BN_MEMBER(member) DECL_DECODED_BN_MEMBER_OPTIONAL(member, "RSA")
++#endif
+ 
+ StringRef bigNumToBase64Url(Arena& arena, const BIGNUM* bn) {
+ 	auto len = BN_num_bytes(bn);
+@@ -170,6 +176,7 @@
+ 	return base64::url::encode(arena, StringRef(buf, len));
+ }
+ 
++#ifndef CRUSTACEAN
+ Optional<PublicOrPrivateKey> parseEcP256Key(StringRef b64x, StringRef b64y, Optional<StringRef> b64d, int keyIndex) {
+ 	auto arena = Arena();
+ 	EC_DECLARE_DECODED_REQUIRED_BN_MEMBER(x);
+@@ -459,6 +466,7 @@
+ 		return {};
+ 	}
+ }
++#endif
+ 
+ bool encodeEcKey(rapidjson::Writer<rapidjson::StringBuffer>& writer,
+                  StringRef keyName,
+@@ -744,7 +752,12 @@
+ 
+ } // anonymous namespace
+ 
++#ifdef CRUSTACEAN
+ Optional<JsonWebKeySet> JsonWebKeySet::parse(StringRef jwksString, VectorRef<StringRef> allowedUses) {
++	return crustaceanReadKeys(jwksString, allowedUses);
++}
++#else
++Optional<JsonWebKeySet> JsonWebKeySet::parse(StringRef jwksString, VectorRef<StringRef> allowedUses) {
+ 	auto d = rapidjson::Document();
+ 	d.Parse(reinterpret_cast<const char*>(jwksString.begin()), jwksString.size());
+ 	if (d.HasParseError()) {
+@@ -793,6 +806,7 @@
+ 	}
+ 	return ret;
+ }
++#endif
+ 
+ Optional<StringRef> JsonWebKeySet::toStringRef(Arena& arena) {
+ 	using Buffer = rapidjson::StringBuffer;

@@ -57,6 +57,14 @@ impl KeySelector {
             }
     }
 
+    pub fn last_before(key: Bytes) -> Self {
+        Self {
+            key,
+            anchor: Anchor::BeforeKey,
+            offset: 0,
+        }
+    }
+
     pub fn last_at_or_before(key: Bytes) -> Self {
         Self {
             key,

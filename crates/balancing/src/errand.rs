@@ -140,13 +140,12 @@ impl<T: Team, H: Host> Errand<T, H> {
 
 impl<T: Team, H: Host> Drop for Errand<T, H> {
     fn drop(&mut self) {
-        let unfinished = self.course.pending.take().zip(self.course.hold.take());
-        if let Some((pending, hold)) = unfinished {
+        let started = self.course.pending.take().and(self.course.hold.take());
+        if let Some((hold, response)) = started.zip(self.response.take()) {
             let model = hold.model().clone();
-            let answer = self.terms.team.answer(&pending);
             model.make_room();
             model.finish_later(async move {
-                let answer = answer.await?;
+                let answer = response.await?;
                 hold.release(answer.appraisal());
                 Ok(())
             });

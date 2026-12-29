@@ -162,6 +162,14 @@ CrustaceanOperation* crustacean_file_size(IAsyncFile* file) {
 CrustaceanOperation* crustacean_file_read(IAsyncFile* file, uint8_t* data, int32_t length, int64_t offset, void* lender) {
 	return awaited(uncancellable(holdWhile(makeReference<Loan>(lender), file->read(data, length, offset))));
 }
+CrustaceanOperation* crustacean_file_read_while_wanted(IAsyncFile* file,
+                                                       uint8_t* data,
+                                                       int32_t length,
+                                                       int64_t offset,
+                                                       void* lender) {
+	Future<int> reading = holdWhile(makeReference<Loan>(lender), file->read(data, length, offset));
+	return awaited(g_network->isSimulated() ? reading : uncancellable(reading));
+}
 CrustaceanOperation* crustacean_file_write(IAsyncFile* file,
                                            const uint8_t* data,
                                            int32_t length,

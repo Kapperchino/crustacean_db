@@ -1,0 +1,44 @@
+--- x/fdbrpc/TokenCache.actor.cpp
++++ x/fdbrpc/TokenCache.actor.cpp
+@@ -20,6 +20,9 @@
+ #include <list>
+ #include <deque>
+ 
++#ifdef CRUSTACEAN
++#include "CrustaceanAuthorization.h"
++#endif
+ #include "flow/actorcompiler.h" // has to be last include
+ 
+ using authz::TenantId;
+@@ -132,6 +135,7 @@
+ 	return Void();
+ }
+ 
++#ifndef CRUSTACEAN
+ struct CacheEntry {
+ 	Arena arena;
+ 	VectorRef<TenantId> tenants;
+@@ -172,6 +176,7 @@
+ };
+ 
+ TokenCacheImpl::TokenCacheImpl() : cache(FLOW_KNOBS->TOKEN_CACHE_SIZE), usedTokens(), lastResetTime(0) {}
++#endif
+ 
+ TokenCache::TokenCache() : impl(new TokenCacheImpl()) {}
+ TokenCache::~TokenCache() {
+@@ -190,6 +195,7 @@
+ 	return impl->validate(tenantId, token);
+ }
+ 
++#ifndef CRUSTACEAN
+ #define TRACE_INVALID_PARSED_TOKEN(reason, token)                                                                      \
+ 	TraceEvent(SevWarn, "InvalidToken"_audit)                                                                          \
+ 	    .detail("From", peer)                                                                                          \
+@@ -331,6 +337,7 @@
+ 		    .log();
+ 	}
+ }
++#endif
+ 
+ namespace authz::jwt {
+ extern TokenRef makeRandomTokenSpec(Arena&, IRandom&, authz::Algorithm);

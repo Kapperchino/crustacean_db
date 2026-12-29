@@ -1,6 +1,7 @@
 mod format;
 mod granule;
 mod lineage;
+mod loading;
 mod manager;
 mod ownership;
 mod reading;

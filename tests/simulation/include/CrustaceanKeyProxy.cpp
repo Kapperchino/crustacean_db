@@ -127,7 +127,7 @@ CrustaceanOperation* crustacean_key_port_metadata(const CrustaceanKeyPort* port,
 	KmsConnBlobMetadataReq request;
 	request.domainIds.assign(domains.begin(), domains.end());
 	request.debugId = toUID(trace);
-	return awaited(guarded([&] { return port->kms.blobMetadataReq.getReply(request); }));
+	return awaited(holdWhile(request, guarded([&] { return port->kms.blobMetadataReq.getReply(request); })));
 }
 void crustacean_key_port_count(CrustaceanKeyPort* port, uint32_t tally, int64_t amount) {
 	port->tallies[tally] += amount;

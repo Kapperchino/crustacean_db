@@ -12,7 +12,49 @@ const INDENT: &[u8] = b"    ";
 const BEYOND_BASIC: u32 = 0x1_0000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Malformed;
+pub enum Flaw {
+    Empty,
+    Continued,
+    Value,
+    MemberName,
+    Colon,
+    MemberEnd,
+    ItemEnd,
+    HexDigit,
+    Surrogate,
+    Escape,
+    Quotation,
+    Magnitude,
+    Fraction,
+    Exponent,
+}
+
+impl Flaw {
+    pub fn explanation(self) -> &'static str {
+        match self {
+            Self::Empty => "The document is empty.",
+            Self::Continued => "The document root must not be followed by other values.",
+            Self::Value => "Invalid value.",
+            Self::MemberName => "Missing a name for object member.",
+            Self::Colon => "Missing a colon after a name of object member.",
+            Self::MemberEnd => "Missing a comma or '}' after an object member.",
+            Self::ItemEnd => "Missing a comma or ']' after an array element.",
+            Self::HexDigit => "Incorrect hex digit after \\u escape in string.",
+            Self::Surrogate => "The surrogate pair in string is invalid.",
+            Self::Escape => "Invalid escape character in string.",
+            Self::Quotation => "Missing a closing quotation mark in string.",
+            Self::Magnitude => "Number too big to be stored in double.",
+            Self::Fraction => "Miss fraction part in number.",
+            Self::Exponent => "Miss exponent in number.",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Malformed {
+    pub flaw: Flaw,
+    pub offset: usize,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(i64)]
@@ -188,13 +230,16 @@ impl Json {
     pub fn read(contents: &[u8], spelling: Spelling) -> Result<Self, Malformed> {
         let mut reader = Reader {
             rest: contents,
+            length: contents.len(),
             spelling,
         };
+        reader.skip_space();
+        reader.refuse_end()?;
         let root = reader.value()?;
         reader.skip_space();
         match reader.rest.is_empty() {
             true => Ok(root),
-            false => Err(Malformed),
+            false => Err(reader.flawed(Flaw::Continued)),
         }
     }
 
@@ -288,127 +333,166 @@ enum Progress {
 
 struct Reader<'a> {
     rest: &'a [u8],
+    length: usize,
     spelling: Spelling,
 }
 
 impl<'a> Reader<'a> {
+    fn offset(&self) -> usize {
+        self.length - self.rest.len()
+    }
+
+    fn flawed(&self, flaw: Flaw) -> Malformed {
+        Malformed {
+            flaw,
+            offset: self.offset(),
+        }
+    }
+
+    fn refuse_end(&self) -> Result<(), Malformed> {
+        match self.rest.is_empty() {
+            true => Err(self.flawed(Flaw::Empty)),
+            false => Ok(()),
+        }
+    }
+
     fn value(&mut self) -> Result<Json, Malformed> {
-        self.skip_space();
         match self.rest.first() {
             Some(b'n') => self.literal(b"null", Json::Null),
             Some(b't') => self.literal(b"true", Json::Boolean(true)),
             Some(b'f') => self.literal(b"false", Json::Boolean(false)),
             Some(b'"') => self.text().map(Json::Text),
-            Some(b'[') => self.sequence(b"[", b']', Self::value).map(Json::Array),
-            Some(b'{') => self.sequence(b"{", b'}', Self::member).map(Json::Object),
+            Some(b'[') => self
+                .sequence(*b"[]", Flaw::ItemEnd, Self::value)
+                .map(Json::Array),
+            Some(b'{') => self
+                .sequence(*b"{}", Flaw::MemberEnd, Self::member)
+                .map(Json::Object),
             _ => self.number(),
         }
     }
 
     fn member(&mut self) -> Result<Member, Malformed> {
-        self.skip_space();
         let name = self.text()?;
         self.skip_space();
-        self.expect(b":")?;
+        self.expect(b':', Flaw::Colon)?;
+        self.skip_space();
         let value = self.value()?;
         Ok(Member { name, value })
     }
 
     fn sequence<T>(
         &mut self,
-        start: &[u8],
-        end: u8,
+        [start, end]: [u8; 2],
+        unended: Flaw,
         item: impl Fn(&mut Self) -> Result<T, Malformed>,
     ) -> Result<Vec<T>, Malformed> {
-        self.expect(start)?;
+        self.expect(start, Flaw::Value)?;
         self.skip_space();
         let mut items = Vec::new();
-        let mut progress = match self.expect(&[end]) {
-            Ok(()) => Progress::Closed,
-            Err(Malformed) => Progress::Open,
+        let mut progress = match self.accept(&[end]) {
+            Some(_) => Progress::Closed,
+            None => Progress::Open,
         };
         while progress == Progress::Open {
             items.push(item(self)?);
             self.skip_space();
-            progress = match self.byte()? {
-                b',' => Progress::Open,
-                byte if byte == end => Progress::Closed,
-                _ => Err(Malformed)?,
+            progress = match self.accept(&[b',', end]) {
+                Some(b',') => Progress::Open,
+                Some(_) => Progress::Closed,
+                None => Err(self.flawed(unended))?,
             };
+            self.skip_space();
         }
         Ok(items)
     }
 
     fn text(&mut self) -> Result<Vec<u8>, Malformed> {
-        self.expect(b"\"")?;
+        self.expect(b'"', Flaw::MemberName)?;
         let mut text = Vec::new();
         let mut progress = Progress::Open;
         while progress == Progress::Open {
             text.extend_from_slice(self.run(|byte| !matches!(byte, b'"' | b'\\' | 0x00..=0x1f)));
-            progress = match self.byte()? {
-                b'"' => Progress::Closed,
-                b'\\' => {
+            progress = match self.rest.first() {
+                Some(b'"') => {
+                    self.rest = &self.rest[1..];
+                    Progress::Closed
+                }
+                Some(b'\\') => {
                     text.extend(self.escape()?);
                     Progress::Open
                 }
-                _ => Err(Malformed)?,
+                Some(1..) => Err(self.flawed(Flaw::Escape))?,
+                Some(0) | None => Err(self.flawed(Flaw::Quotation))?,
             };
         }
         Ok(text)
     }
 
     fn escape(&mut self) -> Result<Vec<u8>, Malformed> {
-        match self.byte()? {
-            byte @ (b'"' | b'\\' | b'/') => Ok(vec![byte]),
-            b'b' => Ok(vec![0x08]),
-            b'f' => Ok(vec![0x0c]),
-            b'n' => Ok(vec![b'\n']),
-            b'r' => Ok(vec![b'\r']),
-            b't' => Ok(vec![b'\t']),
-            b'u' => match self.spelling {
+        let offset = self.offset();
+        self.unescaped(self.rest.get(1).copied())
+            .map_err(|flaw| Malformed { flaw, offset })
+    }
+
+    fn unescaped(&mut self, kind: Option<u8>) -> Result<Vec<u8>, Flaw> {
+        self.rest = self.rest.get(2..).ok_or(Flaw::Escape)?;
+        match kind {
+            Some(byte @ (b'"' | b'\\' | b'/')) => Ok(vec![byte]),
+            Some(b'b') => Ok(vec![0x08]),
+            Some(b'f') => Ok(vec![0x0c]),
+            Some(b'n') => Ok(vec![b'\n']),
+            Some(b'r') => Ok(vec![b'\r']),
+            Some(b't') => Ok(vec![b'\t']),
+            Some(b'u') => match self.spelling {
                 Spelling::Characters => self.code_point().map(encode),
                 Spelling::Bytes => self.code_unit().map(|unit| vec![unit as u8]),
             },
-            _ => Err(Malformed),
+            Some(_) | None => Err(Flaw::Escape),
         }
     }
 
-    fn code_point(&mut self) -> Result<u32, Malformed> {
+    fn code_point(&mut self) -> Result<u32, Flaw> {
         let first = self.code_unit()?;
         match LEADING.contains(&first) {
             false => Ok(first),
             true => {
-                self.expect(b"\\u")?;
+                self.rest = self.rest.strip_prefix(b"\\u").ok_or(Flaw::Surrogate)?;
                 let second = self.code_unit()?;
                 let offset = (first - LEADING.start()) << 10;
                 match TRAILING.contains(&second) {
                     true => Ok(BEYOND_BASIC + offset + second - TRAILING.start()),
-                    false => Err(Malformed),
+                    false => Err(Flaw::Surrogate),
                 }
             }
         }
     }
 
-    fn code_unit(&mut self) -> Result<u32, Malformed> {
-        self.take(4)?.iter().try_fold(0, |unit, digit| {
-            let digit = char::from(*digit).to_digit(16).ok_or(Malformed)?;
+    fn code_unit(&mut self) -> Result<u32, Flaw> {
+        let (digits, rest) = self.rest.split_at_checked(4).ok_or(Flaw::HexDigit)?;
+        self.rest = rest;
+        digits.iter().try_fold(0, |unit, digit| {
+            let digit = char::from(*digit).to_digit(16).ok_or(Flaw::HexDigit)?;
             Ok(unit * 16 + digit)
         })
     }
 
     fn number(&mut self) -> Result<Json, Malformed> {
         let start = self.rest;
+        let too_big = self.flawed(Flaw::Magnitude);
         self.accept(b"-");
-        let whole = self.digits()?;
-        let fraction = self.accept(b".").map(|_| self.digits()).transpose()?;
+        let whole = self.whole()?;
+        let fraction = self
+            .accept(b".")
+            .map(|_| self.digits(Flaw::Fraction))
+            .transpose()?;
         let exponent = self.accept(b"eE").map(|_| self.exponent()).transpose()?;
         let number = &start[..start.len() - self.rest.len()];
-        let number = std::str::from_utf8(number).map_err(|_| Malformed)?;
-        match (whole, fraction, exponent, self.spelling) {
-            ([b'0', _, ..], _, _, _) => Err(Malformed),
-            (_, None, None, _) => integer(number),
-            (_, _, _, Spelling::Characters) => real(number),
-            (_, _, _, Spelling::Bytes) => {
+        let number = String::from_utf8_lossy(number);
+        match (fraction, exponent, self.spelling) {
+            (None, None, _) => integer(&number),
+            (_, _, Spelling::Characters) => real(&number),
+            (_, _, Spelling::Bytes) => {
                 let sign = match start.first() {
                     Some(b'-') => -1.0,
                     _ => 1.0,
@@ -419,8 +503,16 @@ impl<'a> Reader<'a> {
                 Some(sign * (summed(whole) + part) * power)
                     .filter(|number| number.is_finite())
                     .map(Json::Real)
-                    .ok_or(Malformed)
             }
+        }
+        .ok_or(too_big)
+    }
+
+    fn whole(&mut self) -> Result<&'a [u8], Malformed> {
+        let digits = self.rest;
+        match self.accept(b"0") {
+            Some(_) => Ok(&digits[..1]),
+            None => self.digits(Flaw::Value),
         }
     }
 
@@ -429,17 +521,21 @@ impl<'a> Reader<'a> {
             Some(b'-') => -1.0,
             _ => 1.0,
         };
-        self.digits().map(|digits| sign * summed(digits))
+        self.digits(Flaw::Exponent)
+            .map(|digits| sign * summed(digits))
     }
 
-    fn digits(&mut self) -> Result<&'a [u8], Malformed> {
+    fn digits(&mut self, missing: Flaw) -> Result<&'a [u8], Malformed> {
         Some(self.run(|byte| byte.is_ascii_digit()))
             .filter(|digits| !digits.is_empty())
-            .ok_or(Malformed)
+            .ok_or_else(|| self.flawed(missing))
     }
 
     fn literal(&mut self, spelling: &[u8], value: Json) -> Result<Json, Malformed> {
-        self.expect(spelling).map(|()| value)
+        spelling
+            .iter()
+            .try_for_each(|letter| self.expect(*letter, Flaw::Value))
+            .map(|()| value)
     }
 
     fn skip_space(&mut self) {
@@ -453,25 +549,16 @@ impl<'a> Reader<'a> {
         run
     }
 
-    fn take(&mut self, length: usize) -> Result<&'a [u8], Malformed> {
-        let (taken, rest) = self.rest.split_at_checked(length).ok_or(Malformed)?;
-        self.rest = rest;
-        Ok(taken)
-    }
-
-    fn byte(&mut self) -> Result<u8, Malformed> {
-        self.take(1).map(|taken| taken[0])
-    }
-
     fn accept(&mut self, allowed: &[u8]) -> Option<u8> {
         let next = self.rest.first().filter(|byte| allowed.contains(byte))?;
         self.rest = &self.rest[1..];
         Some(*next)
     }
 
-    fn expect(&mut self, wanted: &[u8]) -> Result<(), Malformed> {
-        self.rest = self.rest.strip_prefix(wanted).ok_or(Malformed)?;
-        Ok(())
+    fn expect(&mut self, wanted: u8, missing: Flaw) -> Result<(), Malformed> {
+        self.accept(&[wanted])
+            .map(|_| ())
+            .ok_or_else(|| self.flawed(missing))
     }
 }
 
@@ -481,21 +568,20 @@ fn summed(digits: &[u8]) -> f64 {
         .fold(0.0, |sum, digit| sum * 10.0 + f64::from(digit - b'0'))
 }
 
-fn integer(number: &str) -> Result<Json, Malformed> {
+fn integer(number: &str) -> Option<Json> {
     number
         .parse()
         .ok()
         .filter(|number| INTEGERS.contains(number))
-        .map_or_else(|| real(number), |number| Ok(Json::Integer(number)))
+        .map_or_else(|| real(number), |number| Some(Json::Integer(number)))
 }
 
-fn real(number: &str) -> Result<Json, Malformed> {
+fn real(number: &str) -> Option<Json> {
     number
         .parse()
         .ok()
         .filter(|number: &f64| number.is_finite())
         .map(Json::Real)
-        .ok_or(Malformed)
 }
 
 fn encode(code_point: u32) -> Vec<u8> {

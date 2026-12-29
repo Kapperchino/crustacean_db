@@ -1,5 +1,6 @@
 #pragma once
 #include "CrustaceanFlow.h"
+#include "CrustaceanGranuleFetching.h"
 #include "CrustaceanIncoming.h"
 #include "CrustaceanStorageFeeds.h"
 
@@ -215,8 +216,7 @@ void crustacean_storage_acquisition_read_servers(CrustaceanStorageAcquisition* s
 	self->rangeEnd = self->keys.end;
 }
 void crustacean_storage_acquisition_read_backup(CrustaceanStorageAcquisition* self, int64_t version) {
-	self->hold =
-	    tryGetRangeFromBlob(self->results, &self->tr, self->rangeStatus.first, version, self->data->blobConn);
+	self->hold = crustaceanFetchGranules(self->results, &self->tr, self->rangeStatus.first, version);
 	self->rangeEnd = self->rangeStatus.first.end;
 }
 void crustacean_storage_acquisition_expect_blocks(CrustaceanStorageAcquisition* self) {

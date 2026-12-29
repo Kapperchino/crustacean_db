@@ -2,12 +2,13 @@ use std::{
     cell::{Cell, RefCell},
     collections::VecDeque,
     rc::Rc,
+    task::{Context, Waker},
 };
 
 use crustacean_balancing::{
     balancer::balance,
     comparison::{Agreement, Ballot, Examination, Side},
-    errand::Terms,
+    errand::{Errand, Terms},
     model::{Condition, Model},
     outage::Outage,
     proxies::ask_any,
@@ -413,6 +414,36 @@ fn a_cancelled_request_still_teaches_the_model() {
         Condition::Good(standing) => assert!((standing.latency - 3.0).abs() < 1e-9),
         other => panic!("{other:?}"),
     }
+}
+
+#[test]
+fn an_overtaken_request_keeps_its_team_only_after_a_pause() {
+    let held = |backoff: f64| {
+        let servers = Servers::new(3, 3);
+        let model = servers.model();
+        servers.plan(0, 30.0, GOOD);
+        let terms = Rc::new(Terms {
+            team: servers.clone(),
+            model: Some(model.clone()),
+            rules: RULES,
+            delivery: Delivery::AtLeastOnce,
+        });
+        let mut errand = Errand::new(&terms);
+        drop(terms);
+        errand.start(0, backoff, Lap::First);
+        let mut heard = Box::pin(async move { errand.heard().await.map(drop) });
+        let mut context = Context::from_waker(Waker::noop());
+        assert!(heard.as_mut().poll(&mut context).is_pending());
+        servers.bench.run_for(1.0);
+        assert!(heard.as_mut().poll(&mut context).is_pending());
+        drop(heard);
+        let while_lagging = Rc::strong_count(&servers.servers);
+        servers.bench.run_for(200.0);
+        assert!(outstanding(&model, 0).abs() < 1e-9);
+        (while_lagging, Rc::strong_count(&servers.servers))
+    };
+    assert_eq!(held(0.0), (1, 1));
+    assert_eq!(held(0.5), (2, 1));
 }
 
 #[test]

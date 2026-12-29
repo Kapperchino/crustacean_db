@@ -143,8 +143,18 @@ pub async fn set_range_coalescing(
     range: &KeyRange,
     value: &Bytes,
 ) -> Result<(), Fault> {
+    coalesce_until(transaction, prefix, range, LAST, value).await
+}
+
+pub async fn coalesce_until(
+    transaction: &impl Transaction,
+    prefix: &Bytes,
+    range: &KeyRange,
+    last: &[u8],
+    value: &Bytes,
+) -> Result<(), Fault> {
     let neighbours = Neighbours::read(transaction, prefix, range).await?;
-    let limit = within(prefix, LAST);
+    let limit = within(prefix, last);
     let [begin, end] = [range.begin(), range.end()].map(|key| within(prefix, key));
     let value_of = |row: &Option<Row>| {
         row.as_ref()

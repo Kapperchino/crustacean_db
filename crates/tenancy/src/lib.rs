@@ -9,4 +9,5 @@ pub mod lookup;
 pub mod registration;
 pub mod removal;
 pub mod renaming;
+pub mod roster;
 pub mod stored;

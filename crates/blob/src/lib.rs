@@ -9,6 +9,7 @@ pub mod flat;
 pub mod horizon;
 pub mod inheritance;
 pub mod lineage;
+pub mod loading;
 pub mod manager;
 pub mod manifest;
 pub mod materialize;

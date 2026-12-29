@@ -1,0 +1,89 @@
+--- x/fdbclient/include/fdbclient/GetEncryptCipherKeys_impl.actor.h
++++ x/fdbclient/include/fdbclient/GetEncryptCipherKeys_impl.actor.h
+@@ -51,6 +51,78 @@
+ 	return getEncryptKeyProxyInterface(db).map(&EncryptKeyProxyInterface::id);
+ }
+ 
++#ifdef CRUSTACEAN
++#include "CrustaceanKeyFetching.h"
++
++template <class T>
++CrustaceanKeyDesk* toKeyDesk(const Reference<AsyncVar<T> const>& db, BlobCipherMetrics::UsageType usageType) {
++	return new CrustaceanKeyDeskOf<T>(db, usageType);
++}
++
++template <class T>
++Future<std::unordered_map<EncryptCipherDomainId, Reference<BlobCipherKey>>> _getLatestEncryptCipherKeys(
++    const Reference<AsyncVar<T> const>& db,
++    const std::unordered_set<EncryptCipherDomainId>& domainIds,
++    BlobCipherMetrics::UsageType usageType) {
++	return crustaceanLatestKeys(toKeyDesk(db, usageType), domainIds);
++}
++
++template <class T>
++Future<Reference<BlobCipherKey>> _getLatestEncryptCipherKey(const Reference<AsyncVar<T> const>& db,
++                                                            EncryptCipherDomainId domainId,
++                                                            BlobCipherMetrics::UsageType usageType) {
++	return map(crustaceanLatestKeys(toKeyDesk(db, usageType), { domainId }),
++	           [domainId](const CrustaceanLatestKeys& keys) { return keys.at(domainId); });
++}
++
++template <class T>
++Future<std::unordered_map<BlobCipherDetails, Reference<BlobCipherKey>>> _getEncryptCipherKeys(
++    const Reference<AsyncVar<T> const>& db,
++    const std::unordered_set<BlobCipherDetails>& cipherDetails,
++    BlobCipherMetrics::UsageType usageType) {
++	return crustaceanKnownKeys(toKeyDesk(db, usageType), cipherDetails);
++}
++
++template <class T>
++Future<TextAndHeaderCipherKeys> _getLatestEncryptCipherKeysForDomain(const Reference<AsyncVar<T> const>& db,
++                                                                     EncryptCipherDomainId domainId,
++                                                                     BlobCipherMetrics::UsageType usageType) {
++	return crustaceanLatestPair(toKeyDesk(db, usageType), domainId);
++}
++
++template <class T>
++Future<TextAndHeaderCipherKeys> _getLatestSystemEncryptCipherKeys(const Reference<AsyncVar<T> const>& db,
++                                                                  BlobCipherMetrics::UsageType usageType) {
++	return crustaceanLatestPair(toKeyDesk(db, usageType), SYSTEM_KEYSPACE_ENCRYPT_DOMAIN_ID);
++}
++
++template <class T>
++Future<TextAndHeaderCipherKeys> _getEncryptCipherKeys(const Reference<AsyncVar<T> const>& db,
++                                                      const BlobCipherEncryptHeader& header,
++                                                      BlobCipherMetrics::UsageType usageType) {
++	const bool authenticated = header.flags.authTokenMode != ENCRYPT_HEADER_AUTH_TOKEN_MODE_NONE;
++	ASSERT(header.cipherTextDetails.isValid());
++	ASSERT(!authenticated || header.cipherHeaderDetails.isValid());
++	return crustaceanKnownPair(toKeyDesk(db, usageType),
++	                           header.cipherTextDetails,
++	                           authenticated ? Optional<BlobCipherDetails>(header.cipherHeaderDetails)
++	                                         : Optional<BlobCipherDetails>());
++}
++
++template <class T>
++Future<TextAndHeaderCipherKeys> _getEncryptCipherKeys(const Reference<AsyncVar<T> const>& db,
++                                                      const BlobCipherEncryptHeaderRef& header,
++                                                      BlobCipherMetrics::UsageType usageType) {
++	ASSERT(CLIENT_KNOBS->ENABLE_CONFIGURABLE_ENCRYPTION);
++	const bool authenticated = header.getAuthTokenMode() != ENCRYPT_HEADER_AUTH_TOKEN_MODE_NONE;
++	const EncryptHeaderCipherDetails details = header.getCipherDetails();
++	ASSERT(details.textCipherDetails.isValid());
++	ASSERT(!authenticated || (details.headerCipherDetails.present() && details.headerCipherDetails.get().isValid()));
++	return crustaceanKnownPair(toKeyDesk(db, usageType),
++	                           details.textCipherDetails,
++	                           authenticated ? details.headerCipherDetails : Optional<BlobCipherDetails>());
++}
++#else
+ ACTOR template <class T>
+ Future<Void> _onEncryptKeyProxyChange(Reference<AsyncVar<T> const> db) {
+ 	state Optional<UID> previousProxyId = getEncryptKeyProxyId(db);
+@@ -388,6 +460,7 @@
+ 
+ 	return result;
+ }
++#endif
+ 
+ template <class T>
+ Future<std::unordered_map<EncryptCipherDomainId, Reference<BlobCipherKey>>>

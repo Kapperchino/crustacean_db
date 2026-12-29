@@ -22,9 +22,9 @@ impl ErrorCode {
     pub const ALL_ALTERNATIVES_FAILED: Self = Self(1006);
     pub const OPERATION_OBSOLETE: Self = Self(1002);
     pub const TIMED_OUT: Self = Self(1004);
+    pub const NO_MORE_SERVERS: Self = Self(1008);
     pub const COORDINATED_STATE_CONFLICT: Self = Self(1005);
     pub const TRANSACTION_TOO_OLD: Self = Self(1007);
-    pub const NO_MORE_SERVERS: Self = Self(1008);
     pub const FUTURE_VERSION: Self = Self(1009);
     pub const TLOG_STOPPED: Self = Self(1011);
     pub const NOT_COMMITTED: Self = Self(1020);
@@ -42,6 +42,7 @@ impl ErrorCode {
     pub const DEFAULT_ERROR_OR: Self = Self(1035);
     pub const ACCESSED_UNREADABLE: Self = Self(1036);
     pub const PROCESS_BEHIND: Self = Self(1037);
+    pub const LOOKUP_FAILED: Self = Self(1041);
     pub const DATABASE_LOCKED: Self = Self(1038);
     pub const CLUSTER_VERSION_CHANGED: Self = Self(1039);
     pub const COMMIT_PROXY_MEMORY_LIMIT_EXCEEDED: Self = Self(1042);
@@ -61,9 +62,12 @@ impl ErrorCode {
     pub const UNKNOWN_CHANGE_FEED: Self = Self(1059);
     pub const CHANGE_FEED_NOT_REGISTERED: Self = Self(1060);
     pub const CHANGE_FEED_CANCELLED: Self = Self(1062);
+    pub const BLOB_GRANULE_FILE_LOAD_ERROR: Self = Self(1063);
     pub const GRANULE_ASSIGNMENT_CONFLICT: Self = Self(1061);
     pub const BLOB_GRANULE_TRANSACTION_TOO_OLD: Self = Self(1064);
+    pub const BLOB_MANAGER_REPLACED: Self = Self(1065);
     pub const CHANGE_FEED_POPPED: Self = Self(1066);
+    pub const BLOB_WORKER_FULL: Self = Self(1077);
     pub const REMOTE_KVS_CANCELLED: Self = Self(1067);
     pub const GRV_PROXY_MEMORY_LIMIT_EXCEEDED: Self = Self(1078);
     pub const STORAGE_TOO_MANY_FEED_STREAMS: Self = Self(1080);
@@ -109,6 +113,7 @@ impl ErrorCode {
     pub const FILE_TOO_LARGE: Self = Self(1516);
     pub const CHECKSUM_FAILED: Self = Self(1520);
     pub const IO_TIMEOUT: Self = Self(1521);
+    pub const HTTP_REQUEST_FAILED: Self = Self(1523);
     pub const FILE_CORRUPT: Self = Self(1522);
     pub const LOCK_FILE_FAILURE: Self = Self(1529);
     pub const CLIENT_INVALID_OPERATION: Self = Self(2000);
@@ -197,6 +202,7 @@ impl ErrorCode {
     pub const SNAP_LOG_ANTI_QUORUM_UNSUPPORTED: Self = Self(2507);
     pub const ENCRYPT_OPS_ERROR: Self = Self(2700);
     pub const ENCRYPT_HEADER_METADATA_MISMATCH: Self = Self(2701);
+    pub const ENCRYPT_KEY_NOT_FOUND: Self = Self(2702);
     pub const ENCRYPT_HEADER_AUTHTOKEN_MISMATCH: Self = Self(2704);
     pub const ENCRYPT_UPDATE_CIPHER: Self = Self(2705);
     pub const ENCRYPT_INVALID_ID: Self = Self(2706);

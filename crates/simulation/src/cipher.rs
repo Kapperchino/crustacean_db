@@ -30,6 +30,15 @@ pub struct RawSeal {
     check: u32,
 }
 
+impl RawSeal {
+    pub fn wanted(details: Details) -> Self {
+        Self::from(Seal {
+            details,
+            check: CheckValue(0),
+        })
+    }
+}
+
 impl From<RawSeal> for Seal {
     fn from(seal: RawSeal) -> Self {
         Self {
