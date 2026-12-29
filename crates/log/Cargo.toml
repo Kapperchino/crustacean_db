@@ -10,3 +10,6 @@ crustacean-runtime.workspace = true
 crustacean-storage.workspace = true
 futures.workspace = true
 itertools.workspace = true
+
+[dev-dependencies]
+crustacean-bench.workspace = true

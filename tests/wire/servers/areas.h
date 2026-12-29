@@ -1,0 +1,19 @@
+#pragma once
+
+void coordination();
+void sequencing();
+void logs();
+void storage();
+void workers();
+void recruitment();
+void database();
+void distribution();
+void rates();
+void configuration();
+void encryption();
+void blobs();
+void restoring();
+void testing();
+void lineage();
+void remote();
+void clients();

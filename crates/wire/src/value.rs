@@ -123,6 +123,44 @@ impl<T: Value> Value for Vec<T> {
     }
 }
 
+impl<T: Value> Member for Vec<Option<T>> {
+    const SHAPES: &'static [Shape] = &[Shape::OFFSET, Shape::OFFSET];
+
+    fn save(&self, slots: &mut Slots<'_>) {
+        let [kinds, offsets] = [slots.take(), slots.take()];
+        let builder = slots.builder();
+        let targets: Vec<_> = self
+            .iter()
+            .map(|value| value.as_ref().map(|value| value.place(builder)))
+            .collect();
+        let kinds_at =
+            builder.write_vector(self.len(), Shape::scalar(1), |builder, index, slot| {
+                builder.embed(slot, &[u8::from(targets[index].is_some())]);
+            });
+        let offsets_at = builder.write_vector(self.len(), Shape::OFFSET, |builder, index, slot| {
+            if let Some(target) = targets[index] {
+                builder.link(slot, target);
+            }
+        });
+        builder.link(kinds, kinds_at);
+        builder.link(offsets, offsets_at);
+    }
+
+    fn load(fields: &mut Fields<'_>) -> Result<Self> {
+        let [kinds, offsets] = [fields.take()?, fields.take()?];
+        let message = fields.message();
+        let kinds = message.elements(message.follow(kinds)?, 1)?;
+        let offsets = message.elements(message.follow(offsets)?, Shape::OFFSET.size)?;
+        kinds
+            .zip(offsets)
+            .map(|(kind, offset)| match message.array(kind)? {
+                [0] => Ok(None),
+                _ => T::fetch(message, message.follow(offset)?).map(Some),
+            })
+            .collect()
+    }
+}
+
 impl Value for Bytes {
     fn place(&self, builder: &mut Builder) -> Position {
         builder.blob(self.len(), |out| out.copy_from_slice(self))
@@ -178,6 +216,39 @@ macro_rules! inline {
     };
 }
 
+#[macro_export]
+macro_rules! codes {
+    ($name:ident: $number:ident => { $($variant:ident = $code:literal),* $(,)? }) => {
+        #[repr($number)]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+        pub enum $name {
+            $($variant = $code),*
+        }
+
+        impl TryFrom<$number> for $name {
+            type Error = anyhow::Error;
+
+            fn try_from(code: $number) -> anyhow::Result<Self> {
+                match code {
+                    $($code => Ok(Self::$variant),)*
+                    code => Err(anyhow::anyhow!(concat!("unknown ", stringify!($name), " {}"), code)),
+                }
+            }
+        }
+
+        $crate::inline!(
+            $name,
+            $crate::layout::Shape::scalar(size_of::<$number>()),
+            |code: $name| (code as $number).to_le_bytes(),
+            |bytes| $name::try_from($number::from_le_bytes(bytes))
+        );
+
+        $crate::streamed_inline!($name, |code: $name| (code as $number).to_le_bytes(), |bytes| {
+            $name::try_from($number::from_le_bytes(bytes))
+        });
+    };
+}
+
 macro_rules! numbers {
     ($($kind:ty)*) => {
         $(inline!($kind, Shape::scalar(size_of::<$kind>()), <$kind>::to_le_bytes, |bytes| {
@@ -190,6 +261,25 @@ numbers!(u8 u16 u32 u64 i8 i16 i32 i64 f64);
 
 #[macro_export]
 macro_rules! table {
+    (streamed $name:ident $(= $identifier:expr)? => { $($field:ident: $kind:ty),* $(,)? }) => {
+        $crate::table!($name $(= $identifier)? => { $($field: $kind),* });
+
+        impl $crate::streaming::Streamed for $name {
+            fn write(&self, output: &mut bytes::BytesMut) {
+                $($crate::streaming::Streamed::write(&self.$field, output);)*
+            }
+
+            fn read(input: &mut bytes::Bytes) -> anyhow::Result<Self> {
+                Ok(Self {
+                    $($field: anyhow::Context::context(
+                        $crate::streaming::Streamed::read(input),
+                        concat!(stringify!($name), "::", stringify!($field)),
+                    )?),*
+                })
+            }
+        }
+    };
+
     ($name:ident $(= $identifier:expr)? => { $($field:ident: $kind:ty),* $(,)? }) => {
         #[derive(Clone, Debug, PartialEq)]
         pub struct $name {

@@ -1,0 +1,10 @@
+[package]
+name = "crustacean-reactor"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+crustacean-runtime.workspace = true
+fastrand = "2"
+futures.workspace = true
+mio = { version = "1", features = ["os-poll", "net"] }

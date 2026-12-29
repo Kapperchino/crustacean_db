@@ -2,6 +2,8 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use crate::error_table::{ENTRIES, Entry};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ErrorCode(pub i32);
 
@@ -102,6 +104,7 @@ impl ErrorCode {
     pub const API_FUNCTION_MISSING: Self = Self(2204);
     pub const IO_ERROR: Self = Self(1510);
     pub const FILE_NOT_FOUND: Self = Self(1511);
+    pub const FILE_NOT_WRITABLE: Self = Self(1514);
     pub const NO_CLUSTER_FILE_FOUND: Self = Self(1515);
     pub const FILE_TOO_LARGE: Self = Self(1516);
     pub const CHECKSUM_FAILED: Self = Self(1520);
@@ -123,6 +126,7 @@ impl ErrorCode {
     pub const ATTRIBUTE_TOO_LARGE: Self = Self(2019);
     pub const TRANSACTION_INVALID_VERSION: Self = Self(2020);
     pub const NO_COMMIT_VERSION: Self = Self(2021);
+    pub const TRANSACTION_READ_ONLY: Self = Self(2023);
     pub const INVALID_CONFIG_DB_RANGE_READ: Self = Self(2027);
     pub const INVALID_CONFIG_DB_KEY: Self = Self(2028);
     pub const INVALID_CONFIG_PATH: Self = Self(2029);
@@ -202,6 +206,20 @@ impl ErrorCode {
     pub const UNKNOWN_ERROR: Self = Self(4000);
     pub const INTERNAL_ERROR: Self = Self(4100);
     pub const NOT_IMPLEMENTED: Self = Self(4200);
+
+    fn entry(self) -> Option<&'static Entry> {
+        let place = ENTRIES.binary_search_by_key(&self.0, |entry| entry.code);
+        place.ok().map(|place| &ENTRIES[place])
+    }
+
+    pub fn name(self) -> &'static str {
+        self.entry().map_or("UNKNOWN_ERROR", |entry| entry.name)
+    }
+
+    pub fn description(self) -> &'static str {
+        self.entry()
+            .map_or("UNKNOWN_ERROR", |entry| entry.description)
+    }
 
     pub fn retry_class(self) -> RetryClass {
         match self {

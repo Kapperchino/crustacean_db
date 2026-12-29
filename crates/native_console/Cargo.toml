@@ -1,0 +1,28 @@
+[package]
+name = "crustacean-native-console"
+version = "0.1.0"
+edition = "2024"
+
+[[bin]]
+name = "fdbcli"
+path = "src/bin/fdbcli.rs"
+
+[dependencies]
+bytes.workspace = true
+crustacean-backup.workspace = true
+crustacean-configuration.workspace = true
+crustacean-console.workspace = true
+crustacean-core.workspace = true
+crustacean-event-log.workspace = true
+crustacean-management.workspace = true
+crustacean-native-client.workspace = true
+crustacean-native-database.workspace = true
+crustacean-native-network.workspace = true
+crustacean-reactor.workspace = true
+crustacean-runtime.workspace = true
+crustacean-transport.workspace = true
+crustacean-wire.workspace = true
+futures.workspace = true
+signal-hook = { version = "0.3", default-features = false, features = ["iterator"] }
+
+[dev-dependencies]

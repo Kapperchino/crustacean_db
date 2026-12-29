@@ -1,0 +1,306 @@
+use std::{
+    cell::{Cell, RefCell},
+    collections::{BTreeMap, HashMap},
+    process,
+    rc::Rc,
+};
+
+use bytes::Bytes;
+use crustacean_core::{
+    address::{Address, Contact},
+    error::ErrorCode,
+};
+use crustacean_reactor::reactor::Reactor;
+use crustacean_runtime::{
+    event::Event,
+    fault::Fault,
+    host::{Host, Hosted, Operation},
+    priority::Priority,
+};
+use crustacean_transport::{
+    directory::Stream,
+    network::{Manner, Network, PING},
+    station::{
+        Audited, Block, Content, Copied, Counter, Letter, Ping, Role, Rules, Service, Station,
+        Trust,
+    },
+};
+use crustacean_wire::{
+    greeting::ProtocolVersion,
+    interface::common::{PingRequest, Void},
+    uid::Uid,
+};
+use futures::{FutureExt, TryFutureExt, future::pending};
+
+use crate::{
+    block::NativeBlock,
+    link::{TcpEntrance, TcpLink},
+    peer::{NativePeer, message},
+    service::{Complaint, ComplaintDesk, Mail, PingDesk, Place, Receiver, Slot},
+};
+
+const FAILURE: i32 = 1;
+const NOT_FOUND: Uid = Uid::well_known(0);
+const UNAUTHORIZED: Uid = Uid::well_known(2);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ReceiverId(u64);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Condition {
+    Sound,
+    Degraded,
+}
+
+struct State {
+    reactor: Reactor,
+    role: Role,
+    rules: Rules,
+    contact: Cell<Contact>,
+    condition: Cell<Condition>,
+    receivers: RefCell<HashMap<ReceiverId, Rc<dyn Receiver>>>,
+    issued: Cell<u64>,
+    peers: RefCell<BTreeMap<Address, NativePeer>>,
+    network: RefCell<Option<Network<Native>>>,
+}
+
+#[derive(Clone)]
+pub struct Native(Rc<State>);
+
+pub type NativeNetwork = Network<Native>;
+
+impl Native {
+    pub fn open(reactor: Reactor, role: Role, own: Contact, rules: Rules) -> NativeNetwork {
+        const RESERVED: usize = 30;
+        let native = Self(Rc::new(State {
+            reactor,
+            role,
+            rules,
+            contact: Cell::new(own),
+            condition: Cell::new(Condition::Sound),
+            receivers: RefCell::default(),
+            issued: Cell::default(),
+            peers: RefCell::default(),
+            network: RefCell::default(),
+        }));
+        let id = fastrand::u64(2..);
+        let network = Network::open(native.clone(), rules, id, RESERVED);
+        native.0.network.replace(Some(network.clone()));
+        let pings = native.employ(PingDesk(network.clone()), Priority::READ_SOCKET);
+        let complaints = |complaint, priority| {
+            let network = network.clone();
+            native.employ(ComplaintDesk { network, complaint }, priority)
+        };
+        let reserved = [
+            (PING, pings),
+            (
+                NOT_FOUND,
+                complaints(Complaint::Missing, Priority::DEFAULT_ENDPOINT),
+            ),
+            (
+                UNAUTHORIZED,
+                complaints(Complaint::Forbidden, Priority::READ_SOCKET),
+            ),
+        ];
+        reserved.into_iter().for_each(|(token, stream)| {
+            network.reserve(token, stream).unwrap_or_default();
+        });
+        network
+    }
+
+    pub fn close(&self) {
+        let network = self.0.network.take();
+        network.iter().for_each(Network::close);
+        self.0.receivers.take();
+        self.0.peers.take();
+    }
+
+    pub fn employ(&self, receiver: impl Receiver, priority: Priority) -> Stream<ReceiverId> {
+        let id = ReceiverId(self.0.issued.replace(self.0.issued.get() + 1));
+        let mut receivers = self.0.receivers.borrow_mut();
+        receivers.insert(id, Rc::new(receiver));
+        Stream {
+            receiver: id,
+            priority,
+        }
+    }
+
+    pub fn dismiss(&self, id: ReceiverId) {
+        let dismissed = self.0.receivers.borrow_mut().remove(&id);
+        drop(dismissed);
+    }
+
+    pub fn peer(&self, address: Address) -> Option<NativePeer> {
+        self.0.peers.borrow().get(&address).cloned()
+    }
+
+    pub fn condition(&self) -> Condition {
+        self.0.condition.get()
+    }
+
+    fn receiver(&self, id: ReceiverId) -> Option<Rc<dyn Receiver>> {
+        self.0.receivers.borrow().get(&id).cloned()
+    }
+
+    fn mail(letter: &Letter<Self>) -> Mail {
+        let message = letter.block.bytes(letter.place.clone());
+        Mail {
+            message: Bytes::copy_from_slice(message),
+            sender: letter.sender,
+            departure: letter.departure.clone(),
+        }
+    }
+}
+
+impl Hosted for Native {
+    type Host = Reactor;
+
+    fn host(&self) -> &Reactor {
+        &self.0.reactor
+    }
+}
+
+pub struct NativePing(Option<Slot<Void>>);
+
+impl Ping for NativePing {
+    fn answer(&self) -> Operation<()> {
+        let answer = self.0.as_ref().map(Slot::answer);
+        answer.map_or(pending().boxed_local(), |answer| {
+            answer.map_ok(drop).boxed_local()
+        })
+    }
+}
+
+impl Station for Native {
+    type Link = TcpLink;
+    type Listener = TcpEntrance;
+    type Peer = NativePeer;
+    type Receiver = ReceiverId;
+    type Ping = NativePing;
+
+    fn role(&self) -> Role {
+        self.0.role
+    }
+
+    fn protocol(&self) -> ProtocolVersion {
+        ProtocolVersion::PLAIN
+    }
+
+    fn contact(&self) -> Contact {
+        self.0.contact.get()
+    }
+
+    fn set_contact(&self, contact: Contact) {
+        self.0.contact.set(contact);
+    }
+
+    fn trace_as(&self, _address: Address) {}
+
+    fn random_id(&self) -> Uid {
+        Uid::random()
+    }
+
+    fn random_bits(&self) -> u32 {
+        fastrand::u32(..)
+    }
+
+    fn in_turn(&self, priority: Priority) -> Operation<()> {
+        self.pause(0.0, priority)
+    }
+
+    fn count(&self, _counter: Counter, _amount: i64) {}
+
+    fn audit(&self, _audited: Audited, event: Event) {
+        self.report(event);
+    }
+
+    fn degrade(&self) {
+        self.0.condition.set(Condition::Degraded);
+    }
+
+    fn abort(&self) {
+        process::exit(FAILURE);
+    }
+
+    fn report_traced(&self, event: Event) {
+        self.report(event);
+    }
+
+    fn append_history(&self, _lines: String) {}
+
+    fn connect(&self, address: Address) -> Operation<TcpLink> {
+        TcpLink::dial(self.0.reactor.clone(), address).boxed_local()
+    }
+
+    fn listen(&self, address: Address) -> Result<TcpEntrance, Fault> {
+        TcpEntrance::open(&self.0.reactor, address)
+            .map_err(|_| Fault::genuine(ErrorCode::ADDRESS_IN_USE))
+    }
+
+    fn allows(&self, _address: Address) -> Trust {
+        Trust::Trusted
+    }
+
+    fn acquaint(&self, _address: Address) -> NativePeer {
+        NativePeer::new(self.now(), &self.0.rules)
+    }
+
+    fn keep(&self, address: Address, peer: &NativePeer) {
+        self.0.peers.borrow_mut().insert(address, peer.clone());
+    }
+
+    fn forget(&self, address: Address) {
+        self.0.peers.borrow_mut().remove(&address);
+    }
+
+    fn ping(&self, address: Address) -> NativePing {
+        let network = self.0.network.borrow().clone();
+        let slot = network.map(|network| {
+            let slot = Slot::open(&network, Priority::DEFAULT_ENDPOINT);
+            let request = PingRequest {
+                reply: slot.reply(),
+            };
+            let place = Place {
+                contact: Contact {
+                    primary: address,
+                    secondary: None,
+                },
+                token: PING,
+            };
+            place
+                .send(&network, &request, Manner::Connecting)
+                .unwrap_or_default();
+            slot
+        });
+        NativePing(slot)
+    }
+
+    fn empty_block(&self, len: usize) -> NativeBlock {
+        NativeBlock::empty(len)
+    }
+
+    fn copied(&self, content: Content<Bytes>) -> Result<Copied<Self>, Fault> {
+        let bytes = message(&content).to_vec();
+        Ok(Copied {
+            len: bytes.len(),
+            block: NativeBlock::from(bytes),
+        })
+    }
+
+    fn serves(&self, receiver: ReceiverId, letter: &Letter<Self>) -> Service {
+        let receiver = self.receiver(receiver);
+        receiver.map_or(Service::Private, |receiver| {
+            receiver.admits(letter.trust, letter.protocol)
+        })
+    }
+
+    fn receive(&self, receiver: ReceiverId, letter: &Letter<Self>) -> Result<(), Fault> {
+        let receiver = self.receiver(receiver);
+        receiver.map_or(Ok(()), |receiver| receiver.receive(Self::mail(letter)))
+    }
+
+    fn describe(&self, receiver: ReceiverId) -> String {
+        let receiver = self.receiver(receiver);
+        receiver.map_or_else(String::new, |receiver| receiver.name().to_owned())
+    }
+}

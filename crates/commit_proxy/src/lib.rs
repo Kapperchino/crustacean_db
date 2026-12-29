@@ -18,6 +18,7 @@ pub mod granules;
 pub mod locations;
 pub mod logs;
 pub mod metadata;
+pub mod office;
 pub mod outbox;
 pub mod pipeline;
 pub mod pops;

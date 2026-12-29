@@ -26,7 +26,7 @@ pub struct Layout {
 }
 
 impl Layout {
-    const MAX_SLOTS: usize = 24;
+    const MAX_SLOTS: usize = 40;
 
     pub const fn of(members: &[&[Shape]]) -> Self {
         let mut shapes = [Shape::NOTHING; Self::MAX_SLOTS];

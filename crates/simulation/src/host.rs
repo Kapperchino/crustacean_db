@@ -79,7 +79,7 @@ impl From<&Detail> for RawDetail {
     }
 }
 
-fn level(severity: Severity) -> i32 {
+pub fn level(severity: Severity) -> i32 {
     match severity {
         Severity::Verbose => 0,
         Severity::Sample => 1,

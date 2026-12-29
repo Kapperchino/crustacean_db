@@ -34,9 +34,9 @@ impl Member for IpAddr {
     }
 }
 
-table!(Host => { ip: IpAddr });
+table!(streamed Host => { ip: IpAddr });
 
-table!(NetworkAddress => { host: Host, port: u16, flags: u16, from_hostname: Flag });
+table!(streamed NetworkAddress => { host: Host, port: u16, flags: u16, from_hostname: Flag });
 
 impl NetworkAddress {
     const PUBLIC: u16 = 0;
@@ -51,11 +51,11 @@ impl NetworkAddress {
     }
 }
 
-table!(AddressList => { primary: NetworkAddress, secondary: Option<NetworkAddress> });
+table!(streamed AddressList => { primary: NetworkAddress, secondary: Option<NetworkAddress> });
 
-table!(Endpoint => { addresses: AddressList, token: Uid });
+table!(streamed Endpoint = 10618805 => { addresses: AddressList, token: Uid });
 
-table!(RequestStream => { endpoint: Endpoint });
+table!(streamed RequestStream => { endpoint: Endpoint });
 
 impl RequestStream {
     pub fn at(address: SocketAddr, token: Uid) -> Self {
@@ -69,4 +69,24 @@ impl RequestStream {
             },
         }
     }
+
+    pub fn adjusted(&self, index: u32) -> Self {
+        Self {
+            endpoint: Endpoint {
+                addresses: self.endpoint.addresses.clone(),
+                token: self.endpoint.token.adjusted(index),
+            },
+        }
+    }
+}
+
+#[macro_export]
+macro_rules! endpoints {
+    ($interface:ident.$base:ident => { $($stream:ident: $index:literal),* $(,)? }) => {
+        impl $interface {
+            $(pub fn $stream(&self) -> $crate::address::RequestStream {
+                self.$base.adjusted($index)
+            })*
+        }
+    };
 }

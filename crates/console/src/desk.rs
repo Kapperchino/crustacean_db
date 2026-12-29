@@ -268,6 +268,12 @@ pub enum TenantOrder<'a> {
     },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Availability {
+    Available,
+    Missing,
+}
+
 pub trait Feed: Clone + 'static {
     fn next(&self) -> Operation<Bytes>;
     fn reaches(&self, version: Version) -> Operation<()>;
@@ -397,6 +403,10 @@ pub trait Desk: Clone + 'static {
     fn scan_record(&self, stored: &[u8], scan: Scan) -> Result<Bytes, Fault>;
     fn schema(&self) -> Result<Bytes, Fault>;
     fn canonical(&self, place: &[u8]) -> Result<Bytes, Fault>;
+
+    fn availability(&self, _: &[u8]) -> Availability {
+        Availability::Available
+    }
 
     fn tell(&self, text: &str) {
         self.say(text.as_bytes());

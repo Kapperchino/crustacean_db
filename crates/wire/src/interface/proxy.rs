@@ -11,6 +11,7 @@ use crustacean_core::{
 use crate::{
     address::{Host, RequestStream},
     domain::{Bounds, Flag},
+    endpoints,
     greeting::ProtocolVersion,
     interface::{
         common::{RangeResult, SpanContext, TenantInfo, VersionVector, Void},
@@ -21,16 +22,37 @@ use crate::{
     uid::Uid,
 };
 
-table!(GrvProxyInterface = 8743216 => {
+table!(streamed GrvProxyInterface = 8743216 => {
     process_id: Option<Bytes>,
     provisional: Flag,
     get_read_version: RequestStream,
 });
 
-table!(CommitProxyInterface = 8954922 => {
+table!(streamed CommitProxyInterface = 8954922 => {
     process_id: Option<Bytes>,
     provisional: Flag,
     commit: RequestStream,
+});
+
+endpoints!(GrvProxyInterface.get_read_version => {
+    wait_failure: 1,
+    get_health_metrics: 2,
+    refresh_global_config: 3,
+});
+
+endpoints!(CommitProxyInterface.commit => {
+    get_read_version: 1,
+    get_key_locations: 2,
+    get_storage_rejoin_info: 3,
+    wait_failure: 4,
+    transaction_state: 5,
+    get_health_metrics: 6,
+    take_snapshot: 7,
+    check_exclusion_safety: 8,
+    get_shard_metrics: 9,
+    expire_idempotency_id: 10,
+    get_tenant_id: 11,
+    get_blob_granule_locations: 12,
 });
 
 table!(TagCount => { tag: Bytes, count: u32 });
@@ -86,13 +108,55 @@ table!(KeyLocationsReply = 10636023 => {
     server_tags: Vec<ServerTag>,
 });
 
-table!(MutationRecord => { kind: u8, first: Bytes, second: Bytes });
+table!(streamed MutationRecord => { kind: u8, first: Bytes, second: Bytes });
 
 impl MutationRecord {
     const SET: u8 = 0;
     const CLEAR_RANGE: u8 = 1;
     const STAMPED_KEY: u8 = 14;
     const STAMPED_VALUE: u8 = 15;
+
+    pub fn set(key: Bytes, value: Bytes) -> Self {
+        Self {
+            kind: Self::SET,
+            first: key,
+            second: value,
+        }
+    }
+
+    pub fn clear(range: &KeyRange) -> Self {
+        let Bounds { begin, end } = Bounds::abbreviated(range.begin(), range.end());
+        Self {
+            kind: Self::CLEAR_RANGE,
+            first: begin,
+            second: end,
+        }
+    }
+
+    pub fn stamped_key(key: Bytes, value: Bytes) -> Self {
+        Self {
+            kind: Self::STAMPED_KEY,
+            first: key,
+            second: value,
+        }
+    }
+
+    pub fn stamped_value(key: Bytes, value: Bytes) -> Self {
+        Self {
+            kind: Self::STAMPED_VALUE,
+            first: key,
+            second: value,
+        }
+    }
+
+    pub fn atomic(op: AtomicOp, key: Bytes, operand: Bytes) -> Option<Self> {
+        let code = ATOMIC_CODES.iter().find(|code| code.op == op);
+        code.map(|code| Self {
+            kind: code.kind,
+            first: key,
+            second: operand,
+        })
+    }
 
     pub fn operation(self) -> Result<Operation, ErrorCode> {
         let Self {
@@ -232,6 +296,8 @@ table!(ExpireIdempotencyId = 1900933 => {
     batch_high_byte: u8,
     tenant: TenantInfo,
 });
+
+table!(ExpiredIdempotencyIds = 3746945 => { expired: Version, expired_time: i64 });
 
 table!(TenantIdReply = 11441284 => { id: i64 });
 

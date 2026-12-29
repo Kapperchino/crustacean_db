@@ -8,7 +8,7 @@ pub mod idempotency;
 pub mod lock;
 pub mod maintenance;
 pub mod mode;
-mod number;
+pub mod number;
 pub mod office;
 pub mod quorum;
 pub mod ranges;

@@ -5,9 +5,12 @@ const SECOND_COMPOSITION: u32 = 28;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Wrapper {
+    Reply = 1,
     ErrorOr = 2,
+    VectorRef = 3,
     Optional = 4,
     Vector = 5,
+    UnorderedSet = 6,
 }
 
 impl Wrapper {

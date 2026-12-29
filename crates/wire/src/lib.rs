@@ -9,5 +9,6 @@ pub mod message;
 pub mod packet;
 pub mod peer;
 pub mod reply;
+pub mod streaming;
 pub mod uid;
 pub mod value;

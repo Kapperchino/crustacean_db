@@ -13,3 +13,6 @@ crustacean-storage.workspace = true
 crustacean-wire.workspace = true
 futures.workspace = true
 libc = "0.2"
+
+[dev-dependencies]
+crustacean-bench.workspace = true

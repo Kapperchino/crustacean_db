@@ -12,6 +12,7 @@ use crate::{
     address::RequestStream,
     builder::Slots,
     domain::Flag,
+    endpoints,
     interface::common::{
         LocalityData, RangeResult, ReadOptions, Rows, SpanContext, TenantInfo, VersionVector,
     },
@@ -29,6 +30,34 @@ table!(StorageServerInterface = 15302073 => {
     get_value: RequestStream,
     testing_pair: Option<Uid>,
     accepting_requests: Flag,
+});
+
+endpoints!(StorageServerInterface.get_value => {
+    get_key: 1,
+    get_key_values: 2,
+    get_shard_state: 3,
+    wait_metrics: 4,
+    split_metrics: 5,
+    get_storage_metrics: 6,
+    wait_failure: 7,
+    get_queuing_metrics: 8,
+    get_store_type: 9,
+    watch_value: 10,
+    get_read_hot_ranges: 11,
+    get_range_split_points: 12,
+    get_key_values_stream: 13,
+    get_mapped_key_values: 14,
+    change_feed_stream: 15,
+    overlapping_change_feeds: 16,
+    change_feed_pop: 17,
+    change_feed_version_update: 18,
+    checkpoint: 19,
+    fetch_checkpoint: 20,
+    fetch_checkpoint_key_values: 21,
+    update_commit_cost: 22,
+    audit_storage: 23,
+    get_hot_shards: 24,
+    get_check_sum: 25,
 });
 
 table!(GetValueRequest = 8454530 => {

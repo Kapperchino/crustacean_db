@@ -44,9 +44,19 @@
  
  ACTOR static Future<Void> extractClientInfo(Reference<AsyncVar<ServerDBInfo> const> db,
                                              Reference<AsyncVar<ClientDBInfo>> info) {
-@@ -239,6 +262,26 @@
+@@ -228,6 +251,7 @@
+ 	return e;
+ }
+ 
++#ifndef CRUSTACEAN
+ ACTOR Future<Void> forwardError(PromiseStream<ErrorInfo> errors, Role role, UID id, Future<Void> process) {
+ 	try {
+ 		wait(process);
+@@ -238,7 +262,28 @@
+ 		return Void();
  	}
  }
++#endif
  
 +#ifdef CRUSTACEAN
 +Future<Void> handleIOErrors(Future<Void> actor, IClosable* store, UID id, Future<Void> onClosed = Void()) {
@@ -71,7 +81,7 @@
  ACTOR Future<Void> handleIOErrors(Future<Void> actor, IClosable* store, UID id, Future<Void> onClosed = Void()) {
  	state Future<ErrorOr<Void>> storeError = actor.isReady() ? Never() : errorOr(store->getError());
  	choose {
-@@ -302,6 +345,7 @@
+@@ -302,10 +347,12 @@
  		}
  	}
  }
@@ -79,13 +89,17 @@
  
  // Improve simulation code coverage by sometimes deferring the destruction of workerInterface (and therefore "endpoint
  // not found" responses to clients
-@@ -327,9 +371,65 @@
- 		rep.payload = (pong.loadReply ? payloadBack : ""_sr);
- 		rep.id = pong.id;
+ //		for an extra second, so that clients are more likely to see broken_promise errors
++#ifndef CRUSTACEAN
+ ACTOR template <class T>
+ Future<Void> zombie(T workerInterface, Future<Void> worker) {
+ 	try {
+@@ -329,7 +376,64 @@
  		pong.reply.send(rep);
-+	}
-+}
-+
+ 	}
+ }
++#endif
+ 
 +#ifdef CRUSTACEAN
 +StringRef testingStoragePrefix = "testingstorage-"_sr;
 +StringRef tlogQueueExtension = "fdq"_sr;
@@ -125,10 +139,10 @@
 +		return DiskStore::TLogData;
 +	case CrustaceanWorkerComponent::BlobWorker:
 +		return DiskStore::BlobWorker;
- 	}
++	}
 +	UNREACHABLE();
- }
- 
++}
++
 +std::vector<DiskStore> getDiskStores(std::string folder) {
 +	std::vector<DiskStore> result;
 +	for (const auto& found : crustaceanWorkerStores(folder)) {
@@ -145,13 +159,12 @@
  StringRef fileStoragePrefix = "storage-"_sr;
  StringRef testingStoragePrefix = "testingstorage-"_sr;
  StringRef fileLogDataPrefix = "log-"_sr;
-@@ -577,8 +677,165 @@
- 	    getDiskStores(folder, shardedRocksdbSuffix.suffix, shardedRocksdbSuffix.type, shardedRocksdbSuffix.check);
+@@ -578,7 +682,164 @@
  	result.insert(result.end(), result6.begin(), result6.end());
  	return result;
-+}
+ }
 +#endif
-+
+ 
 +#ifdef CRUSTACEAN
 +std::string storageFileName(std::string folder, bool isTss, KeyValueStoreType type, UID id) {
 +	return joinPath(folder,
@@ -163,8 +176,8 @@
 +
 +std::string blobWorkerFileName(std::string folder, KeyValueStoreType type, UID id) {
 +	return joinPath(folder, crustaceanWorkerStoreFile(CrustaceanWorkerComponent::BlobWorker, type, id));
- }
- 
++}
++
 +std::string logFileName(std::string folder, TLogOptions options, KeyValueStoreType type, UID id) {
 +	return joinPath(folder, crustaceanWorkerLogFile(options, type, id));
 +}
@@ -311,12 +324,15 @@
  // Register the worker interf to cluster controller (cc) and
  // re-register the worker when key roles interface, e.g., cc, dd, ratekeeper, change.
  ACTOR Future<Void> registrationClient(
-@@ -741,9 +998,81 @@
- 		}
- 	}
- }
+@@ -738,12 +999,84 @@
+ 			when(wait(clusterId->onChange())) {
+ 				break;
+ 			}
++		}
++	}
++}
 +#endif
- 
++
 +#ifdef CRUSTACEAN
 +Future<Void> receiveDBInfo(UpdateServerDBInfoRequest req,
 +                           const ServerDBInfo& localInfo,
@@ -377,12 +393,12 @@
 +			                ? localInfo.client.encryptKeyProxy.get().id()
 +			                : UID());
 +			dbInfo->set(localInfo);
-+		}
+ 		}
 +		return success(broadcastDBInfoRequest(req, SERVER_KNOBS->DBINFO_SEND_AMOUNT, notUpdated, true));
-+	}
-+}
+ 	}
+ }
 +#endif
-+
+ 
  // Returns true if `address` is used in the db (indicated by `dbInfo`) transaction system and in the db's primary DC.
 +#ifdef CRUSTACEAN
  bool addressInDbAndPrimaryDc(const NetworkAddress& address, Reference<AsyncVar<ServerDBInfo> const> dbInfo) {
@@ -393,7 +409,7 @@
  	const auto& dbi = dbInfo->get();
  
  	if (dbi.master.addresses().contains(address)) {
-@@ -819,6 +1148,7 @@
+@@ -819,6 +1152,7 @@
  	return addressInDbAndPrimaryDc(addresses.address, dbInfo) ||
  	       (addresses.secondaryAddress.present() && addressInDbAndPrimaryDc(addresses.secondaryAddress.get(), dbInfo));
  }
@@ -401,7 +417,7 @@
  
  namespace {
  
-@@ -880,7 +1210,12 @@
+@@ -880,7 +1214,12 @@
  
  // Returns true if `address` is used in the db (indicated by `dbInfo`) transaction system and in the db's primary
  // satellite DC.
@@ -414,7 +430,7 @@
  	for (const auto& logSet : dbInfo->get().logSystemConfig.tLogs) {
  		if (logSet.isLocal && logSet.locality == tagLocalitySatellite) {
  			for (const auto& tlog : logSet.tLogs) {
-@@ -900,6 +1235,7 @@
+@@ -900,6 +1239,7 @@
  	       (addresses.secondaryAddress.present() &&
  	        addressInDbAndPrimarySatelliteDc(addresses.secondaryAddress.get(), dbInfo));
  }
@@ -422,7 +438,7 @@
  
  namespace {
  
-@@ -954,7 +1290,12 @@
+@@ -954,7 +1294,12 @@
  
  } // namespace
  
@@ -435,7 +451,7 @@
  	const auto& dbi = dbInfo->get();
  
  	for (const auto& logSet : dbi.logSystemConfig.tLogs) {
-@@ -981,6 +1322,7 @@
+@@ -981,6 +1326,7 @@
  	return addressInDbAndRemoteDc(addresses.address, dbInfo) ||
  	       (addresses.secondaryAddress.present() && addressInDbAndRemoteDc(addresses.secondaryAddress.get(), dbInfo));
  }
@@ -443,7 +459,7 @@
  
  namespace {
  
-@@ -1036,7 +1378,12 @@
+@@ -1036,7 +1382,12 @@
  
  } // namespace
  
@@ -456,7 +472,7 @@
  	const auto& dbi = dbInfo->get();
  
  	for (const auto& logSet : dbi.logSystemConfig.tLogs) {
-@@ -1051,6 +1398,7 @@
+@@ -1051,6 +1402,7 @@
  
  	return false;
  }
@@ -464,7 +480,7 @@
  
  namespace {
  
-@@ -1097,6 +1445,15 @@
+@@ -1097,6 +1449,15 @@
  
  } // namespace
  
@@ -480,7 +496,7 @@
  // Returns true if the `peer` has enough measurement samples that should be checked by the health monitor.
  bool shouldCheckPeer(Reference<Peer> peer) {
  	if (peer->connectFailedCount != 0) {
-@@ -1392,6 +1749,7 @@
+@@ -1392,6 +1753,7 @@
  		}
  	}
  }
@@ -488,9 +504,51 @@
  
  #if (defined(__linux__) || defined(__FreeBSD__)) && defined(USE_GPERFTOOLS)
  // A set of threads that should be profiled
-@@ -1544,6 +1902,41 @@
+@@ -1457,6 +1819,7 @@
+ 	}
+ }
+ 
++#ifndef CRUSTACEAN
+ ACTOR Future<Void> runCpuProfiler(ProfilerRequest req) {
+ 	if (req.action == ProfilerRequest::Action::RUN) {
+ 		req.action = ProfilerRequest::Action::ENABLE;
+@@ -1470,6 +1833,7 @@
+ 		return Void();
+ 	}
+ }
++#endif
+ 
+ void runHeapProfiler(const char* msg) {
+ #if defined(__linux__) && defined(USE_GPERFTOOLS) && !defined(VALGRIND)
+@@ -1483,6 +1847,7 @@
+ #endif
+ }
+ 
++#ifndef CRUSTACEAN
+ ACTOR Future<Void> runProfiler(ProfilerRequest req) {
+ 	if (req.type == ProfilerRequest::Type::GPROF_HEAP) {
+ 		runHeapProfiler("User triggered heap dump");
+@@ -1492,6 +1857,7 @@
+ 
  	return Void();
  }
++#endif
+ 
+ bool checkHighMemory(int64_t threshold, bool* error) {
+ #if defined(__linux__) && defined(USE_GPERFTOOLS) && !defined(VALGRIND)
+@@ -1526,6 +1892,7 @@
+ 	return false;
+ }
+ 
++#ifndef CRUSTACEAN
+ // Runs heap profiler when RSS memory usage is high.
+ ACTOR Future<Void> monitorHighMemory(int64_t threshold) {
+ 	if (threshold <= 0)
+@@ -1543,7 +1910,43 @@
+ 	}
+ 	return Void();
+ }
++#endif
  
 +#ifdef CRUSTACEAN
 +using StorageDiskCleaner = CrustaceanWorkerCleaner;
@@ -530,23 +588,27 @@
  struct StorageDiskCleaner {
  	KeyValueStoreType storeType;
  	LocalityData locality;
-@@ -1680,6 +2073,7 @@
+@@ -1680,7 +2083,9 @@
  		prevStorageServer = handleIOErrors(prevStorageServer, store, id, store->onClosed());
  	}
  }
 +#endif
  
++#ifndef CRUSTACEAN
  ACTOR Future<Void> storageCacheRollbackRebooter(Future<Void> prevStorageCache,
                                                  UID id,
-@@ -1719,9 +2113,42 @@
+                                                 LocalityData locality,
+@@ -1718,10 +2123,44 @@
+ 		prevStorageCache = storageCacheServer(recruited, 0, db);
  	}
  }
++#endif
  
 +#ifndef CRUSTACEAN
  // FIXME:  This will not work correctly in simulation as all workers would share the same roles map
  std::set<std::pair<std::string, std::string>> g_roles;
 +#endif
-+
+ 
 +#ifdef CRUSTACEAN
 +void publishRoles() {
 +	StringMetricHandle("Roles"_sr) = Standalone<StringRef>(crustaceanWorkerRoles());
@@ -566,7 +628,7 @@
 +	crustaceanWorkerRoleBegins(role, roleId, workerId, details, origination);
 +	publishRoles();
 +}
- 
++
 +void endRole(const Role& role, UID id, std::string reason, bool ok, Error e) {
 +	crustaceanWorkerRoleEnds(role, id, reason, ok, e);
 +	latestEventCache.clear(id.shortString());
@@ -581,17 +643,20 @@
  Standalone<StringRef> roleString(std::set<std::pair<std::string, std::string>> roles, bool with_ids) {
  	std::string result;
  	for (auto& r : roles) {
-@@ -1796,6 +2223,7 @@
+@@ -1796,14 +2235,20 @@
  		removeTraceRole(role.abbreviation);
  	}
  }
 +#endif
  
++#ifndef CRUSTACEAN
  ACTOR Future<Void> traceRole(Role role, UID roleId) {
  	loop {
-@@ -1804,6 +2232,9 @@
+ 		wait(delay(SERVER_KNOBS->ROLE_REFRESH_LOGGING_INTERVAL));
+ 		TraceEvent("Role", roleId).detail("Transition", "Refresh").detail("As", role.roleName);
  	}
  }
++#endif
  
 +#ifdef CRUSTACEAN
 +using WorkerSnapshots = CrustaceanWorkerSnapshots;
@@ -599,10 +664,11 @@
  ACTOR Future<Void> workerSnapCreate(
      WorkerSnapRequest snapReq,
      std::string snapFolder,
-@@ -1843,6 +2274,75 @@
+@@ -1842,7 +2287,77 @@
+ 	}
  	return Void();
  }
- 
++
 +struct WorkerSnapshots {
 +	WorkerSnapshots(const std::string& folder, const std::string& coordFolder)
 +	  : folder(folder), coordFolder(coordFolder) {}
@@ -661,7 +727,7 @@
 +		}
 +		return started;
 +	}
-+
+ 
 +private:
 +	std::string folder, coordFolder;
 +	WorkerSnapRequest lastSnapReq;
@@ -672,13 +738,38 @@
 +};
 +#endif
 +
++#ifndef CRUSTACEAN
  // TODO: `issues` is right now only updated by `monitorTraceLogIssues` and thus is being `set` on every update.
  // It could be changed to `insert` and `trigger` later if we want to use it as a generic way for the caller of this
  // function to report issues to cluster controller.
-@@ -1940,6 +2440,11 @@
+@@ -1870,6 +2385,7 @@
+ 		issues->set(_issues);
+ 	}
+ }
++#endif
+ 
+ class SharedLogsKey {
+ 	TLogVersion logVersion;
+@@ -1899,6 +2415,7 @@
+ 	  : actor(actor), uid(uid), requests(requests) {}
+ };
+ 
++#ifndef CRUSTACEAN
+ ACTOR Future<Void> chaosMetricsLogger() {
+ 
+ 	auto res = g_network->global(INetwork::enChaosMetrics);
+@@ -1937,9 +2454,19 @@
+ 	}
+ 	return Void();
+ }
++#endif
  
  static const std::string clusterIdFilename = "clusterId";
  
++#ifdef CRUSTACEAN
++#include "CrustaceanWorkerUpkeep.h"
++#endif
++
 +#ifdef CRUSTACEAN
 +Future<Void> createClusterIdFile(std::string folder, UID clusterId) {
 +	return crustaceanWorkerKeepClusterId(folder, clusterId);
@@ -687,7 +778,7 @@
  ACTOR Future<Void> createClusterIdFile(std::string folder, UID clusterId) {
  	state std::string clusterIdPath = joinPath(folder, clusterIdFilename);
  	if (fileExists(clusterIdPath)) {
-@@ -1981,6 +2486,7 @@
+@@ -1981,6 +2508,7 @@
  		}
  	}
  }
@@ -695,7 +786,7 @@
  
  // Updates this processes cluster ID based off the cluster ID received in the
  // ServerDBInfo. Persists the cluster ID to disk if it does not already exist.
-@@ -1990,8 +2496,25 @@
+@@ -1990,8 +2518,25 @@
  		clusterId->set(ccClusterId);
  	}
  	return Void();
@@ -721,7 +812,7 @@
  ACTOR Future<Void> deleteStorageFile(KeyValueStoreType storeType,
                                       std::string filename,
                                       UID storeID,
-@@ -2045,6 +2568,7 @@
+@@ -2045,6 +2590,7 @@
  		wait(delay(SERVER_KNOBS->STORAGE_DISK_CLEANUP_RETRY_INTERVAL));
  	}
  }
@@ -729,7 +820,7 @@
  
  // Delete storage server data files if it's not alive anymore
  void cleanupStorageDisks(Reference<AsyncVar<ServerDBInfo>> dbInfo,
-@@ -2056,8 +2580,283 @@
+@@ -2056,9 +2602,284 @@
  			cleaner.second.future =
  			    cleanupStaleStorageDisk(dbInfo, &storageCleaners, cleaner.first, cleaner.second, memoryLimit);
  		}
@@ -855,8 +946,8 @@
 +			return Void();
 +		}));
 +		break;
-+	}
-+}
+ 	}
+ }
 +#else
 +void initializeStorage(InitializeStorageRequest req,
 +                       const WorkerInterface& interf,
@@ -901,7 +992,7 @@
 +		ASSERT(req.initialClusterVersion >= 0);
 +		LocalLineage _;
 +		getCurrentLineage()->modify(&RoleLineage::role) = ProcessClass::ClusterRole::Storage;
-+
+ 
 +		// When a new storage server is recruited, we need to check if any other storage
 +		// server has run on this worker process(a.k.a double recruitment). The previous storage
 +		// server may have leftover disk files if it stopped with io_error or io_timeout. Now DD
@@ -1007,13 +1098,14 @@
 +			reply.sendError(recruitment_failed());
 +			return Void();
 +		}));
- 	}
- }
++	}
++}
 +#endif
- 
++
  ACTOR Future<Void> workerServer(Reference<IClusterConnectionRecord> connRecord,
                                  Reference<AsyncVar<Optional<ClusterControllerFullInterface>> const> ccInterface,
-@@ -2113,12 +2912,8 @@
+                                 LocalityData locality,
+@@ -2113,12 +2934,8 @@
  	state WorkerCache<InitializeBackupReply> backupWorkerCache;
  	state Future<Void> blobWorkerFuture = Void();
  
@@ -1022,12 +1114,13 @@
 -	state std::map<std::string, WorkerSnapRequest> snapReqMap;
 -	state std::map<std::string, ErrorOr<Void>> snapReqResultMap;
 -	state double lastSnapTime = -SERVER_KNOBS->SNAP_MINIMUM_TIME_GAP; // always successful for the first Snap Request
- 	state std::string coordFolder = abspath(_coordFolder);
+-	state std::string coordFolder = abspath(_coordFolder);
++	state std::string coordFolder = abspath(_coordFolder);
 +	state WorkerSnapshots snapshots(abspath(folder), coordFolder);
  
  	state WorkerInterface interf(locality);
  
-@@ -2313,14 +3108,6 @@
+@@ -2313,14 +3130,6 @@
  			} else if (s.storedComponent == DiskStore::TLogData) {
  				LocalLineage _;
  				getCurrentLineage()->modify(&RoleLineage::role) = ProcessClass::ClusterRole::TLog;
@@ -1042,7 +1135,7 @@
  				ASSERT_WE_THINK(abspath(parentDirectory(s.filename)) == folder);
  				IKeyValueStore* kv = openKVStore(s.storeType,
  				                                 s.filename,
-@@ -2334,7 +3121,7 @@
+@@ -2334,7 +3143,7 @@
  				const DiskQueueVersion dqv = s.tLogOptions.getDiskQueueVersion();
  				const int64_t diskQueueWarnSize =
  				    s.tLogOptions.spillType == TLogSpillType::VALUE ? 10 * SERVER_KNOBS->TARGET_BYTES_PER_TLOG : -1;
@@ -1051,7 +1144,7 @@
  				                                  tlogQueueExtension.toString(),
  				                                  s.storeID,
  				                                  dqv,
-@@ -2514,37 +3301,9 @@
+@@ -2514,37 +3323,9 @@
  				    req.serializedDbInfo, AssumeVersion(g_network->protocolVersion()));
  				localInfo.myLocality = locality;
  
@@ -1092,7 +1185,7 @@
  
  					if (!updateClusterIdFuture.isValid() && !clusterId->get().present() &&
  					    localInfo.client.clusterId.isValid()) {
-@@ -2884,10 +3643,7 @@
+@@ -2884,10 +3665,7 @@
  					// different role type for the shared actor
  					startRole(Role::SHARED_TRANSACTION_LOG, logId, interf.id(), details);
  
@@ -1104,7 +1197,7 @@
  					IKeyValueStore* data = openKVStore(req.storeType,
  					                                   filename,
  					                                   logId,
-@@ -2899,11 +3655,7 @@
+@@ -2899,11 +3677,7 @@
  					                                   EncryptionAtRestMode());
  					const DiskQueueVersion dqv = tLogOptions.getDiskQueueVersion();
  					IDiskQueue* queue = openDiskQueue(
@@ -1117,7 +1210,7 @@
  					filesClosed.add(data->onClosed());
  					filesClosed.add(queue->onClosed());
  
-@@ -2932,147 +3684,19 @@
+@@ -2932,147 +3706,19 @@
  				activeSharedTLog->set(logData.back().uid);
  			}
  			when(InitializeStorageRequest req = waitNext(interf.storage.getFuture())) {
@@ -1278,7 +1371,7 @@
  			}
  			when(InitializeBlobWorkerRequest req = waitNext(interf.blobWorker.getFuture())) {
  				if (blobWorkerFuture.isReady()) {
-@@ -3094,8 +3718,7 @@
+@@ -3094,8 +3740,7 @@
  
  					IKeyValueStore* data = nullptr;
  					if (SERVER_KNOBS->BLOB_WORKER_DISK_ENABLED && req.storeType != KeyValueStoreType::END) {
@@ -1288,7 +1381,7 @@
  						data = openKVStore(req.storeType,
  						                   filename,
  						                   recruited.id(),
-@@ -3243,55 +3866,8 @@
+@@ -3243,55 +3888,8 @@
  			}
  			when(DiskStoreRequest req = waitNext(interf.diskStoreRequest.getFuture())) {
  				Standalone<VectorRef<UID>> ids;
@@ -1346,7 +1439,7 @@
  				}
  				req.reply.send(ids);
  			}
-@@ -3300,55 +3876,9 @@
+@@ -3300,55 +3898,9 @@
  				loggingTrigger = delay(loggingDelay, TaskPriority::FlushTrace);
  			}
  			when(state WorkerSnapRequest snapReq = waitNext(interf.workerSnapReq.getFuture())) {
@@ -1405,12 +1498,38 @@
  				}
  			}
  			when(wait(errorForwarders.getResult())) {}
-@@ -3444,6 +3974,29 @@
+@@ -3383,6 +3935,7 @@
  	}
  }
  
++#ifndef CRUSTACEAN
+ ACTOR Future<Void> extractClusterInterface(Reference<AsyncVar<Optional<ClusterControllerFullInterface>> const> in,
+                                            Reference<AsyncVar<Optional<ClusterInterface>>> out) {
+ 	loop {
+@@ -3394,6 +3947,7 @@
+ 		wait(in->onChange());
+ 	}
+ }
++#endif
+ 
+ static std::set<int> const& normalWorkerErrors() {
+ 	static std::set<int> s;
+@@ -3406,6 +3960,7 @@
+ 	return s;
+ }
+ 
++#ifndef CRUSTACEAN
+ ACTOR Future<Void> fileNotFoundToNever(Future<Void> f) {
+ 	try {
+ 		wait(f);
+@@ -3443,8 +3998,34 @@
+ 		}
+ 	}
+ }
++#endif
+ 
 +#ifdef CRUSTACEAN
-+ClusterControllerPriorityInfo getCCPriorityInfo(std::string filePath, ProcessClass processClass) {
+ ClusterControllerPriorityInfo getCCPriorityInfo(std::string filePath, ProcessClass processClass) {
 +	ClusterControllerPriorityInfo initial(ProcessClass(processClass.classType(), ProcessClass::CommandLineSource)
 +	                                          .machineClassFitness(ProcessClass::ClusterController),
 +	                                      false,
@@ -1424,6 +1543,7 @@
 +	           : initial;
 +}
 +
++#ifndef CRUSTACEAN
 +ACTOR Future<Void> monitorAndWriteCCPriorityInfo(std::string filePath,
 +                                                 Reference<AsyncVar<ClusterControllerPriorityInfo>> asyncPriorityInfo) {
 +	loop {
@@ -1431,18 +1551,20 @@
 +		atomicReplace(filePath, crustaceanWorkerWritePriority(asyncPriorityInfo->get()), false);
 +	}
 +}
++#endif
 +#else
- ClusterControllerPriorityInfo getCCPriorityInfo(std::string filePath, ProcessClass processClass) {
++ClusterControllerPriorityInfo getCCPriorityInfo(std::string filePath, ProcessClass processClass) {
  	if (!fileExists(filePath))
  		return ClusterControllerPriorityInfo(ProcessClass(processClass.classType(), ProcessClass::CommandLineSource)
-@@ -3479,9 +4032,26 @@
+ 		                                         .machineClassFitness(ProcessClass::ClusterController),
+@@ -3479,9 +4060,26 @@
  		atomicReplace(filePath, contents, false);
  	}
  }
 +#endif
  
  static const std::string versionFileName = "sw-version";
- 
++
 +#ifdef CRUSTACEAN
 +Future<SWVersion> testSoftwareVersionCompatibility(std::string folder, ProtocolVersion currentVersion) {
 +	return crustaceanWorkerCompatible(folder, currentVersion);
@@ -1454,7 +1576,7 @@
 +                                         ProtocolVersion minCompatibleVersion) {
 +	return crustaceanWorkerRecordVersion(folder, SWVersion(latestVersion, currentVersion, minCompatibleVersion));
 +}
-+
+ 
 +Future<Void> testAndUpdateSoftwareVersionCompatibility(std::string dataFolder, UID processIDUid) {
 +	return crustaceanWorkerCheckVersion(dataFolder, processIDUid);
 +}
@@ -1462,7 +1584,7 @@
  ACTOR Future<SWVersion> testSoftwareVersionCompatibility(std::string folder, ProtocolVersion currentVersion) {
  	try {
  		state std::string versionFilePath = joinPath(folder, versionFileName);
-@@ -3610,6 +4180,7 @@
+@@ -3610,6 +4208,7 @@
  
  	return Void();
  }
@@ -1470,7 +1592,7 @@
  
  static const std::string swversionTestDirName = "sw-version-test";
  
-@@ -3795,6 +4366,12 @@
+@@ -3795,6 +4394,12 @@
  	return Void();
  }
  
@@ -1483,15 +1605,35 @@
  ACTOR Future<UID> createAndLockProcessIdFile(std::string folder) {
  	state UID processIDUid;
  	platform::createDirectory(folder);
-@@ -3850,6 +4427,7 @@
+@@ -3850,7 +4455,9 @@
  		}
  	}
  }
 +#endif
  
++#ifndef CRUSTACEAN
  ACTOR Future<MonitorLeaderInfo> monitorLeaderWithDelayedCandidacyImplOneGeneration(
      Reference<IClusterConnectionRecord> connRecord,
-@@ -4037,11 +4615,15 @@
+     Reference<AsyncVar<Value>> result,
+@@ -3989,9 +4596,11 @@
+ 		}
+ 	}
+ }
++#endif
+ 
+ extern void setupStackSignal();
+ 
++#ifndef CRUSTACEAN
+ ACTOR Future<Void> serveProtocolInfo() {
+ 	state PublicRequestStream<ProtocolInfoRequest> protocolInfo(
+ 	    PeerCompatibilityPolicy{ RequirePeer::AtLeast, ProtocolVersion::withStableInterfaces() });
+@@ -4032,18 +4641,24 @@
+ 		}
+ 	}
+ }
++#endif
+ 
+ Optional<UID> readClusterId(std::string filePath) {
  	if (!fileExists(filePath)) {
  		return Optional<UID>();
  	}
@@ -1506,4 +1648,20 @@
 +#endif
  }
  
++#ifndef CRUSTACEAN
  ACTOR Future<Void> fdbd(Reference<IClusterConnectionRecord> connRecord,
+                         LocalityData localities,
+                         ProcessClass processClass,
+@@ -4178,7 +4793,12 @@
+ 		throw err;
+ 	}
+ }
++#endif
+ 
++#ifdef CRUSTACEAN
++#include "CrustaceanWorkerProcess.h"
++#endif
++
+ const Role Role::WORKER("Worker", "WK", false);
+ const Role Role::STORAGE_SERVER("StorageServer", "SS");
+ const Role Role::TESTING_STORAGE_SERVER("TestingStorageServer", "ST");

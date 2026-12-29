@@ -1,0 +1,14 @@
+[package]
+name = "crustacean-native-files"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+crustacean-core.workspace = true
+crustacean-reactor.workspace = true
+crustacean-runtime.workspace = true
+crustacean-storage.workspace = true
+futures.workspace = true
+
+[dev-dependencies]
+bytes.workspace = true

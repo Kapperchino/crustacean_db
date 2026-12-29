@@ -1,45 +1,12 @@
-#include <fstream>
-#include <iostream>
-#include <map>
 #include <sstream>
-#include <string>
 
 #include "fdbclient/ClientWorkerInterface.h"
 #include "fdbclient/ClusterInterface.h"
-#include "fdbclient/CommitProxyInterface.h"
 #include "fdbclient/CoordinationInterface.h"
 #include "fdbclient/GrvProxyInterface.h"
-#include "fdbclient/StorageServerInterface.h"
-#include "fdbrpc/FlowTransport.h"
-#include "fdbrpc/WellKnownEndpoints.h"
-#include "fdbrpc/fdbrpc.h"
-#include "flow/IRandom.h"
-#include "flow/ObjectSerializer.h"
-#include "flow/TLSConfig.actor.h"
-#include "flow/network.h"
+#include "harness.h"
 
 namespace {
-
-std::map<std::string, std::string> encoded;
-int failures = 0;
-
-std::string hex(StringRef bytes) {
-	static const char digits[] = "0123456789abcdef";
-	std::string text;
-	for (uint8_t byte : bytes) {
-		text += digits[byte >> 4];
-		text += digits[byte & 15];
-	}
-	return text;
-}
-
-std::string unhex(std::string const& text) {
-	std::string bytes;
-	for (size_t at = 0; at + 1 < text.size(); at += 2) {
-		bytes += char(std::stoi(text.substr(at, 2), nullptr, 16));
-	}
-	return bytes;
-}
 
 struct PingRequest {
 	constexpr static FileIdentifier file_identifier = 4707015;
@@ -50,66 +17,6 @@ struct PingRequest {
 		serializer(ar, reply);
 	}
 };
-
-template <class T>
-std::string save(T const& message) {
-	ObjectWriter writer(AssumeVersion(currentProtocolVersion()));
-	writer.serialize(message);
-	return hex(writer.toStringRef());
-}
-
-template <class T>
-void visit(std::string const& name, T const& message) {
-	std::string expected = save(message);
-	if (encoded.empty()) {
-		std::cout << name << " " << expected << std::endl;
-	} else {
-		Standalone<StringRef> bytes = StringRef(unhex(encoded[name]));
-		T* loaded = new T();
-		ArenaObjectReader reader(bytes.arena(), bytes, AssumeVersion(currentProtocolVersion()));
-		reader.deserialize(*loaded);
-		std::string actual = save(*loaded);
-		std::cout << (actual == expected ? "same " : "different ") << name << "\n";
-		if (actual != expected) {
-			std::cout << expected << "\n" << actual << "\n";
-			++failures;
-		}
-	}
-}
-
-template <class T>
-void answer(std::string const& name, T const& message) {
-	visit(name, ErrorOr<EnsureTable<T>>(EnsureTable<T>(message)));
-}
-
-UID uid(uint64_t base) {
-	return UID(base * 0x0101010101010101, base * 0x1010101010101010 + 7);
-}
-
-Endpoint endpoint(uint64_t base) {
-	return Endpoint(NetworkAddressList{ NetworkAddress(IPAddress(0x7f000001), 4500 + base, true, false), {} },
-	                UID(uid(base).first() | 1, uid(base).second()));
-}
-
-template <class T>
-ReplyPromise<T> reply(uint64_t base) {
-	return ReplyPromise<T>(Endpoint(NetworkAddressList{ NetworkAddress(IPAddress(0x7f000001), 1, true, false), {} },
-	                                UID(uid(base).first() & ~uint64_t(1), uid(base).second())));
-}
-
-SpanContext span() {
-	return SpanContext(uid(9), 77, TraceFlags::sampled);
-}
-
-TenantInfo tenant() {
-	return TenantInfo(12, Optional<WipedString>(WipedString("token"_sr)));
-}
-
-ReadOptions options() {
-	ReadOptions options(uid(8), ReadType::HIGH, CacheResult::True, Optional<Version>(5));
-	options.lockAware = true;
-	return options;
-}
 
 TagSet tags() {
 	TagSet tags;
@@ -353,9 +260,7 @@ void reads() {
 	stream.version = 9;
 	stream.limit = 11;
 	stream.limitBytes = 12;
-	if (encoded.empty()) {
-		visit("get_stream", stream);
-	}
+	visit("get_stream", awaiting(stream, 13));
 	GetKeyValuesStreamReply part(rows);
 	part.acknowledgeToken = uid(5);
 	part.sequence = 6;
@@ -487,28 +392,12 @@ void cluster() {
 }
 
 int main(int argc, char** argv) {
-	platformInit();
-	Error::init();
-	setThreadLocalDeterministicRandomSeed(1);
-	g_network = newNet2(TLSConfig());
-	FlowTransport::createInstance(true, 1, WLTOKEN_RESERVED_COUNT);
-	if (argc > 1) {
-		std::ifstream lines(argv[1]);
-		std::string name, bytes;
-		while (lines >> name >> bytes) {
-			encoded[name] = bytes;
-		}
-		if (encoded.empty()) {
-			std::cout << "nothing to verify in " << argv[1] << std::endl;
-			_exit(1);
-		}
-	}
-	transport();
-	coordination();
-	proxies();
-	reads();
-	measurements();
-	cluster();
-	std::cout.flush();
-	_exit(failures ? 1 : 0);
+	return perform_during_delivery(argc, argv, [] {
+		transport();
+		coordination();
+		proxies();
+		reads();
+		measurements();
+		cluster();
+	});
 }

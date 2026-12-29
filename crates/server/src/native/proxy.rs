@@ -79,9 +79,7 @@ impl Proxy {
             mid_shard_size: 0,
             default_throttled: Flag::Off,
             batch_throttled: Flag::Off,
-            version_vector: VersionVector {
-                newest: UNREPORTED_VERSION,
-            },
+            version_vector: VersionVector::at(UNREPORTED_VERSION),
             proxy: self.cluster.grv_proxy,
             tag_throttled_duration: 0.0,
         })

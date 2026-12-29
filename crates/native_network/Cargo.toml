@@ -1,0 +1,15 @@
+[package]
+name = "crustacean-native-network"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+bytes.workspace = true
+crustacean-core.workspace = true
+crustacean-reactor.workspace = true
+crustacean-runtime.workspace = true
+crustacean-transport.workspace = true
+crustacean-wire.workspace = true
+fastrand = "2"
+futures.workspace = true
+mio = { version = "1", features = ["os-poll", "net"] }

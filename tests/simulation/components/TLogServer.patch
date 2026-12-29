@@ -688,7 +688,7 @@
  	}
  }
 +#endif
-+
+ 
 +#ifdef CRUSTACEAN
 +class TLogCommitter final : public CrustaceanCommitter {
 +public:
@@ -726,7 +726,7 @@
 +		}
 +	}
 +	void refuse(const Error& error) override { req.reply.sendError(error); }
- 
++
 +private:
 +	void record(const char* location) {
 +		if (debugID.present()) {
@@ -790,15 +790,17 @@
  ACTOR Future<Void> initPersistentState(TLogData* self, Reference<LogData> logData) {
  	wait(self->persistentDataCommitLock.take());
  	state FlowLock::Releaser commitLockReleaser(self->persistentDataCommitLock);
-@@ -2488,6 +2913,7 @@
+@@ -2488,7 +2913,9 @@
  	wait(self->persistentData->commit());
  	return Void();
  }
 +#endif
  
++#ifndef CRUSTACEAN
  ACTOR Future<EncryptionAtRestMode> getEncryptionAtRestMode(TLogData* self) {
  	loop {
-@@ -2512,7 +2938,7 @@
+ 		state GetEncryptionAtRestModeRequest req(self->dbgid);
+@@ -2512,7 +2939,7 @@
  ACTOR Future<Void> rejoinClusterController(TLogData* self,
                                             TLogInterface tli,
                                             DBRecoveryCount recoveryCount,
@@ -807,7 +809,7 @@
                                             Future<Void> registerWithCC,
                                             bool isPrimary) {
  	state LifetimeToken lastMasterLifetime;
-@@ -2580,7 +3006,7 @@
+@@ -2580,7 +3007,7 @@
  	}
  }
  
@@ -816,12 +818,14 @@
  	state bool finishedRecovery = true;
  	try {
  		wait(recoveryComplete.getFuture());
-@@ -2609,7 +3035,18 @@
+@@ -2608,7 +3035,19 @@
+ 		}
  	}
  }
++#endif
  
 +#ifdef CRUSTACEAN
- ACTOR Future<Void> trackRecoveryReq(TLogInterface tli, TrackTLogRecoveryRequest req, Reference<LogData> logData) {
++ACTOR Future<Void> trackRecoveryReq(TLogInterface tli, TrackTLogRecoveryRequest req, Reference<LogData> logData) {
 +	Version oldest = wait(crustaceanRun<Version>(
 +	    crustacean_generation_await_progress, logData->generation, req.oldestGenRecoverAtVersion));
 +	TraceEvent("TLogRespondRecoveredVersion", tli.id())
@@ -831,21 +835,23 @@
 +	return Void();
 +}
 +#else
-+ACTOR Future<Void> trackRecoveryReq(TLogInterface tli, TrackTLogRecoveryRequest req, Reference<LogData> logData) {
+ ACTOR Future<Void> trackRecoveryReq(TLogInterface tli, TrackTLogRecoveryRequest req, Reference<LogData> logData) {
  	loop {
  		Version oldestGenerationRecoverAtVersion = invalidVersion;
- 		for (const auto& [tag, genVersions] : logData->tagUnpoppedOldGenerations) {
-@@ -2633,6 +3070,7 @@
+@@ -2633,14 +3072,26 @@
  	}
  	return Void();
  }
 +#endif
  
++#ifndef CRUSTACEAN
  ACTOR Future<Void> respondToTrackRecovery(TLogInterface tli, Reference<LogData> logData) {
  	loop {
-@@ -2641,6 +3079,15 @@
+ 		TrackTLogRecoveryRequest req = waitNext(tli.trackRecovery.getFuture());
+ 		logData->addActor.send(trackRecoveryReq(tli, req, logData));
  	}
  }
++#endif
  
 +#ifdef CRUSTACEAN
 +Future<Void> cleanupPeekTrackers(LogData* logData) {
@@ -859,7 +865,7 @@
  ACTOR Future<Void> cleanupPeekTrackers(LogData* logData) {
  	loop {
  		double minTimeUntilExpiration = SERVER_KNOBS->PEEK_TRACKER_EXPIRATION_TIME;
-@@ -2705,6 +3152,7 @@
+@@ -2705,6 +3156,7 @@
  		wait(delay(SERVER_KNOBS->PEEK_LOGGING_DELAY * std::max(1, logCount)));
  	}
  }
@@ -867,7 +873,7 @@
  
  void getQueuingMetrics(TLogData* self, Reference<LogData> logData, TLogQueuingMetricsRequest const& req) {
  	TLogQueuingMetricsReply reply;
-@@ -2718,16 +3166,19 @@
+@@ -2718,16 +3170,19 @@
  	req.reply.send(reply);
  }
  
@@ -893,7 +899,7 @@
  	    .detail("IgnorePopUid", self->ignorePopUid)
  	    .detail("IgnorePopDeadline", self->ignorePopDeadline)
  	    .detail("PersistentDataVersion", logData->persistentDataVersion)
-@@ -2735,11 +3186,56 @@
+@@ -2735,11 +3190,57 @@
  	    .detail("QueueCommittedVersion", logData->queueCommittedVersion.get())
  	    .detail("Version", logData->version.get());
  	self->ignorePopDeadline = 0;
@@ -929,9 +935,9 @@
 +	}
  	wait(processPopRequests(self, logData));
  	enablePopReq.reply.send(Void());
- 	return Void();
- }
- 
++	return Void();
++}
++
 +#ifdef CRUSTACEAN
 +Future<Void> persistEncryptionAtRestMode(TLogData* self, Value mode) {
 +	return crustaceanRun<Void>(
@@ -943,14 +949,15 @@
 +	state FlowLock::Releaser commitLockReleaser(self->persistentDataCommitLock);
 +	self->persistentData->set(KeyValueRef(persistEncryptionAtRestModeKey, mode));
 +	wait(self->persistentData->commit());
-+	return Void();
-+}
+ 	return Void();
+ }
 +#endif
-+
+ 
++#ifndef CRUSTACEAN
  ACTOR Future<Void> checkUpdateEncryptionAtRestMode(TLogData* self) {
  	EncryptionAtRestMode encryptionAtRestMode = wait(getEncryptionAtRestMode(self));
  
-@@ -2754,11 +3250,7 @@
+@@ -2754,18 +3255,24 @@
  		}
  	} else {
  		self->encryptionAtRestMode = Optional<EncryptionAtRestMode>(encryptionAtRestMode);
@@ -963,9 +970,10 @@
  		TraceEvent("PersistEncryptionAtRestMode", self->dbgid)
  		    .detail("Mode", self->encryptionAtRestMode.get().toString());
  	}
-@@ -2766,6 +3258,14 @@
+ 
  	return Void();
  }
++#endif
  
 +void setRecoveryVersion(TLogData* self, Version version) {
 +#ifdef CRUSTACEAN
@@ -975,10 +983,11 @@
 +#endif
 +}
 +
++#ifndef CRUSTACEAN
  ACTOR Future<Void> serveTLogInterface(TLogData* self,
                                        TLogInterface tli,
                                        Reference<LogData> logData,
-@@ -2840,20 +3340,10 @@
+@@ -2840,20 +3347,10 @@
  				req.reply.sendError(tlog_stopped());
  		}
  		when(TLogDisablePopRequest req = waitNext(tli.disablePopRequest.getFuture())) {
@@ -1002,7 +1011,7 @@
  			}
  		}
  		when(TLogEnablePopRequest enablePopReq = waitNext(tli.enablePopRequest.getFuture())) {
-@@ -2861,12 +3351,22 @@
+@@ -2861,13 +3358,24 @@
  		}
  		when(setClusterRecoveryVersionRequest req = waitNext(tli.setClusterRecoveryVersion.getFuture())) {
  			ASSERT(logData->stopped());
@@ -1012,9 +1021,10 @@
  		}
  	}
  }
++#endif
  
 +#ifdef CRUSTACEAN
-+void removeLog(TLogData* self, Reference<LogData> logData) {
+ void removeLog(TLogData* self, Reference<LogData> logData) {
 +	crustacean_generation_depart(logData->generation);
 +	logData->addActor = PromiseStream<Future<Void>>();
 +	self->id_data.erase(logData->logId);
@@ -1023,10 +1033,11 @@
 +	}
 +}
 +#else
- void removeLog(TLogData* self, Reference<LogData> logData) {
++void removeLog(TLogData* self, Reference<LogData> logData) {
  	TraceEvent("TLogRemoved", self->dbgid)
  	    .detail("LogId", logData->logId)
-@@ -2895,8 +3395,51 @@
+ 	    .detail("Input", logData->bytesInput.getValue())
+@@ -2895,8 +3403,51 @@
  		logData->queueCommittedVersion.set(std::numeric_limits<Version>::max());
  	}
  }
@@ -1078,17 +1089,21 @@
  ACTOR Future<Void> pullAsyncData(TLogData* self,
                                   Reference<LogData> logData,
                                   std::vector<Tag> tags,
-@@ -3048,6 +3591,7 @@
+@@ -3048,7 +3599,9 @@
  	}
  	return Void();
  }
 +#endif
  
++#ifndef CRUSTACEAN
  ACTOR Future<Void> tLogCore(TLogData* self,
                              Reference<LogData> logData,
-@@ -3122,6 +3666,15 @@
+                             TLogInterface tli,
+@@ -3121,7 +3674,17 @@
+ 		return Void();
  	}
  }
++#endif
  
 +#ifdef CRUSTACEAN
 +Future<Void> checkEmptyQueue(TLogData* self) {
@@ -1102,16 +1117,17 @@
  ACTOR Future<Void> checkEmptyQueue(TLogData* self) {
  	TraceEvent("TLogCheckEmptyQueueBegin", self->dbgid).log();
  	try {
-@@ -3153,8 +3706,112 @@
+@@ -3152,9 +3715,121 @@
+ 
  	TraceEvent("TLogInitPersistentStorageDone", self->dbgid);
  	return Void();
- }
++}
 +#endif
- 
++
 +#ifdef CRUSTACEAN
 +void appendToPopOrder(TLogData* self, UID id) {
 +	crustacean_log_append_to_pop(self->log, self->id_data[id]->generation);
-+}
+ }
 +void appendToSpillOrder(TLogData* self, UID id) {
 +	crustacean_log_append_to_spill(self->log, self->id_data[id]->generation);
 +}
@@ -1130,9 +1146,17 @@
 +	self->id_data[id] = logData;
 +}
 +#endif
-+
+ 
  // Recovery persistent state of tLog from disk
 +#ifdef CRUSTACEAN
++Future<Void> rejoinClusterController(TLogData* self,
++                                     TLogInterface interf,
++                                     DBRecoveryCount recoveryCount,
++                                     LogSignal stopped,
++                                     Future<Void> permission,
++                                     bool isPrimary);
++Future<Void> resumeLog(TLogData* self, Reference<LogData> logData, const TLogInterface& interf);
++
 +class TLogHeir final : public CrustaceanLogHeir {
 +public:
 +	TLogHeir(TLogData* self, LocalityData locality) : self(self), locality(locality) {}
@@ -1187,7 +1211,7 @@
 +	Future<Void> abandoned() const override { return waitForAll(removed); }
 +
 +	void resume(UID id) override {
-+		self->sharedActors.send(tLogCore(self, self->id_data[id], interfaces[id], false));
++		self->sharedActors.send(resumeLog(self, self->id_data[id], interfaces[id]));
 +	}
 +
 +	void registerLogs() override {
@@ -1215,7 +1239,7 @@
  ACTOR Future<Void> restorePersistentState(TLogData* self,
                                            LocalityData locality,
                                            Promise<Void> oldLog,
-@@ -3451,7 +4108,15 @@
+@@ -3451,7 +4126,16 @@
  		registerWithCC.send(Void());
  	return Void();
  }
@@ -1228,10 +1252,19 @@
 +	self->terminated.send(Void());
 +}
 +
++#ifndef CRUSTACEAN
  bool tlogTerminated(TLogData* self, IKeyValueStore* persistentData, TLogQueue* persistentQueue, Error const& e) {
  	// Dispose the IKVS (destroying its data permanently) only if this shutdown is definitely permanent.  Otherwise just
  	// close it.
-@@ -3530,16 +4195,51 @@
+@@ -3514,6 +4198,7 @@
+ 		wait(self->dbInfo->onChange());
+ 	}
+ }
++#endif
+ 
+ void stopAllTLogs(TLogData* self, UID newLogId) {
+ 	for (auto it : self->id_data) {
+@@ -3530,16 +4215,56 @@
  				it.second->committingQueue.sendError(worker_removed());
  			}
  		}
@@ -1280,10 +1313,15 @@
 +#endif
 +}
 +
++#ifdef CRUSTACEAN
++#include "CrustaceanLogOffice.h"
++#endif
++
++#ifndef CRUSTACEAN
  ACTOR Future<Void> tLogStart(TLogData* self, InitializeTLogRequest req, LocalityData locality) {
  	state TLogInterface recruited(self->dbgid, locality);
  	recruited.initEndpoints();
-@@ -3572,14 +4272,14 @@
+@@ -3572,14 +4297,14 @@
  	                                                          req.spillType,
  	                                                          req.allTags,
  	                                                          recovering ? "Recovered" : "Recruited");
@@ -1301,7 +1339,7 @@
  
  	TraceEvent("TLogStart", logData->logId)
  	    .detail("RecoveryCount", logData->recoveryCount)
-@@ -3594,22 +4294,8 @@
+@@ -3594,22 +4319,8 @@
  		}
  
  		if (recovering) {
@@ -1325,7 +1363,7 @@
  			wait(ioTimeoutError(initPersistentState(self, logData) || logData->removed,
  			                    SERVER_KNOBS->TLOG_MAX_CREATE_DURATION,
  			                    "TLogInit"));
-@@ -3631,7 +4317,7 @@
+@@ -3631,7 +4342,7 @@
  			updater = updateLogSystem(self, logData, req.recoverFrom, logData->logSystem);
  
  			logData->initialized = true;
@@ -1334,10 +1372,11 @@
  
  			if ((req.isPrimary || req.recoverFrom.logRouterTags == 0) && !logData->stopped() &&
  			    logData->unrecoveredBefore <= recoverAt) {
-@@ -3665,21 +4351,8 @@
+@@ -3664,22 +4375,9 @@
+ 			}
  
  			state Version lastVersionPrevEpoch = req.recoverAt;
- 
+-
 -			if ((req.isPrimary || req.recoverFrom.logRouterTags == 0) &&
 -			    logData->version.get() < lastVersionPrevEpoch && !logData->stopped()) {
 -				// Log the changes to the persistent queue, to be committed by commitQueue()
@@ -1347,7 +1386,7 @@
 -				qe.messages = StringRef();
 -				qe.id = logData->logId;
 -				self->persistentQueue->push(qe, logData);
--
+ 
 -				self->diskQueueCommitBytes += qe.expectedSize();
 -				if (self->diskQueueCommitBytes > SERVER_KNOBS->MAX_QUEUE_COMMIT_BYTES) {
 -					self->largeDiskQueueCommitBytes.set(true);
@@ -1358,7 +1397,7 @@
  			}
  
  			if (logData->recoveryComplete.isSet()) {
-@@ -3699,7 +4372,7 @@
+@@ -3699,7 +4397,7 @@
  			}
  
  			logData->initialized = true;
@@ -1367,7 +1406,7 @@
  
  			logData->recoveryComplete.send(Void());
  		}
-@@ -3816,7 +4489,7 @@
+@@ -3816,7 +4514,7 @@
  			}
  		}
  	} catch (Error& e) {
@@ -1376,3 +1415,11 @@
  		TraceEvent("TLogError", tlogId).errorUnsuppressed(e);
  		if (recovered.canBeSet())
  			recovered.send(Void());
+@@ -3838,6 +4536,7 @@
+ 		}
+ 	}
+ }
++#endif
+ 
+ // UNIT TESTS
+ struct DequeAllocatorStats {

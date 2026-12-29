@@ -111,19 +111,19 @@ impl Builder {
         self.sequence(count, |builder| builder.write_vector(count, shape, fill))
     }
 
-    fn write_vector(
+    pub fn write_vector(
         &mut self,
         count: usize,
         shape: Shape,
         mut fill: impl FnMut(&mut Self, usize, usize),
     ) -> Position {
-        let position = self.frame(
-            count * shape.size,
-            shape.align.max(LEAD),
-            |builder, base| {
-                (0..count).for_each(|index| fill(builder, index, base + index * shape.size));
-            },
-        );
+        let align = match count {
+            0 => LEAD,
+            _ => shape.align.max(LEAD),
+        };
+        let position = self.frame(count * shape.size, align, |builder, base| {
+            (0..count).for_each(|index| fill(builder, index, base + index * shape.size));
+        });
         self.overwrite(position, &(count as u32).to_le_bytes());
         position
     }

@@ -1,5 +1,8 @@
 use bytes::Bytes;
-use crustacean_core::key::successor;
+use crustacean_core::{
+    key::successor,
+    selector::{Anchor, KeySelector},
+};
 use crustacean_runtime::coded;
 
 use crate::chart::{END, Side};
@@ -16,6 +19,29 @@ coded!(Selector {
     past_key,
     offset
 });
+
+impl From<KeySelector> for Selector {
+    fn from(selector: KeySelector) -> Self {
+        Self {
+            key: selector.key,
+            past_key: selector.anchor == Anchor::AfterKey,
+            offset: selector.offset,
+        }
+    }
+}
+
+impl From<Selector> for KeySelector {
+    fn from(selector: Selector) -> Self {
+        Self {
+            key: selector.key,
+            anchor: match selector.past_key {
+                true => Anchor::AfterKey,
+                false => Anchor::BeforeKey,
+            },
+            offset: selector.offset,
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Resolution {

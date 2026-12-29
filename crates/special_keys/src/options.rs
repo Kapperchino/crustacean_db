@@ -7,8 +7,8 @@ use crate::{
     session::Session,
 };
 
-const OPTIONS: &[u8] = b"\xff\xff/management/options/";
-const NAMES: [&[u8]; 5] = [
+pub const OPTIONS: &[u8] = b"\xff\xff/management/options/";
+pub const NAMES: [&[u8]; 5] = [
     b"excluded/force",
     b"excluded_locality/force",
     b"failed/force",

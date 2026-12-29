@@ -25,16 +25,25 @@ pub enum Flag {
     On,
 }
 
+impl From<bool> for Flag {
+    fn from(is_raised: bool) -> Self {
+        match is_raised {
+            true => Self::On,
+            false => Self::Off,
+        }
+    }
+}
+
 impl Flag {
     pub fn raised_by<T>(cause: Option<T>) -> Self {
         cause.map_or(Self::Off, |_| Self::On)
     }
 
-    fn to_byte(self) -> [u8; 1] {
+    pub(crate) fn to_byte(self) -> [u8; 1] {
         [self as u8]
     }
 
-    fn from_byte([byte]: [u8; 1]) -> Self {
+    pub(crate) fn from_byte([byte]: [u8; 1]) -> Self {
         match byte {
             0 => Self::Off,
             _ => Self::On,
@@ -64,6 +73,13 @@ inline!(
     Shape::scalar(8),
     |version: Version| version.0.to_le_bytes(),
     |bytes| Ok(Version(i64::from_le_bytes(bytes)))
+);
+
+inline!(
+    Locality,
+    Shape::scalar(1),
+    |locality: Locality| locality.0.to_le_bytes(),
+    |bytes| Ok(Locality(i8::from_le_bytes(bytes)))
 );
 
 inline!(

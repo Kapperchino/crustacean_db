@@ -80,9 +80,7 @@ fn no_tenant() -> TenantInfo {
 }
 
 fn no_versions() -> VersionVector {
-    VersionVector {
-        newest: Version(-1),
-    }
+    VersionVector::at(Version(-1))
 }
 
 fn reply<T>() -> ReplyPromise<T> {

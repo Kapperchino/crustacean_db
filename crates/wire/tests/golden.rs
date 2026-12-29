@@ -1,10 +1,6 @@
-use std::{
-    collections::BTreeMap,
-    fmt::Debug,
-    fs,
-    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
-    path::Path,
-};
+mod support;
+
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use bytes::Bytes;
 use crustacean_core::{
@@ -16,103 +12,13 @@ use crustacean_core::{
     version::Version,
 };
 use crustacean_wire::{
-    address::{Host, NetworkAddress, RequestStream},
+    address::{Host, NetworkAddress},
     domain::Flag,
     greeting::ProtocolVersion,
-    identity::Identified,
     interface::{cluster::*, common::*, coordination::*, proxy::*, storage::*, stream::*},
-    packet::{decode, encode},
-    reply::ReplyPromise,
     uid::Uid,
-    value::Member,
 };
-
-struct Golden {
-    recorded: BTreeMap<String, Bytes>,
-    encoded: Vec<String>,
-}
-
-fn unhex(text: &str) -> Bytes {
-    (0..text.len())
-        .step_by(2)
-        .map(|at| u8::from_str_radix(&text[at..at + 2], 16).unwrap())
-        .collect()
-}
-
-impl Golden {
-    fn load() -> Self {
-        Self {
-            recorded: include_str!("golden.txt")
-                .lines()
-                .map(|line| {
-                    let (name, bytes) = line.split_once(' ').unwrap();
-                    (name.to_owned(), unhex(bytes))
-                })
-                .collect(),
-            encoded: Vec::new(),
-        }
-    }
-
-    fn message<M: Identified + Member + PartialEq + Debug>(&mut self, name: &str, expected: M) {
-        let recorded = self.recorded.remove(name).unwrap();
-        let recorded_len = recorded.len();
-        assert_eq!(decode::<M>(recorded).unwrap(), expected, "{name} from C++");
-        let encoded = encode(&expected).finish();
-        assert_eq!(encoded.len() % 8, 0, "{name}");
-        assert!(encoded.len() <= recorded_len, "{name}");
-        let hex: String = encoded.iter().map(|byte| format!("{byte:02x}")).collect();
-        self.encoded.push(format!("{name} {hex}\n"));
-        assert_eq!(decode::<M>(encoded).unwrap(), expected, "{name} from Rust");
-    }
-
-    fn answer<M>(&mut self, name: &str, expected: M)
-    where
-        Result<M, ErrorCode>: Identified + Member + PartialEq + Debug,
-    {
-        self.message::<Result<M, ErrorCode>>(name, Ok(expected));
-    }
-
-    fn finish(self) {
-        assert!(self.recorded.is_empty(), "{:?}", self.recorded.keys());
-        let output = Path::new(env!("CARGO_TARGET_TMPDIR")).join("encoded.txt");
-        fs::write(output, self.encoded.concat()).unwrap();
-    }
-}
-
-fn text(text: &'static str) -> Bytes {
-    Bytes::from_static(text.as_bytes())
-}
-
-fn uid(base: u64) -> Uid {
-    Uid {
-        first: base.wrapping_mul(0x0101_0101_0101_0101),
-        second: base.wrapping_mul(0x1010_1010_1010_1010).wrapping_add(7),
-    }
-}
-
-fn reply<T>(base: u64) -> ReplyPromise<T> {
-    let Uid { first, second } = uid(base);
-    ReplyPromise::to(Uid {
-        first: first & !1,
-        second,
-    })
-}
-
-fn stream(base: u64) -> RequestStream {
-    let Uid { first, second } = uid(base);
-    let address = SocketAddr::new(Ipv4Addr::LOCALHOST.into(), 4500 + base as u16);
-    RequestStream::at(
-        address,
-        Uid {
-            first: first | 1,
-            second,
-        },
-    )
-}
-
-fn range(begin: &'static str, end: &'static str) -> KeyRange {
-    KeyRange::new(text(begin), text(end)).unwrap()
-}
+use support::*;
 
 fn selector(key: &'static str, anchor: Anchor, offset: i32) -> KeySelector {
     KeySelector {
@@ -126,22 +32,6 @@ fn row(key: &'static str, value: &'static str) -> Row {
     Row {
         key: text(key),
         value: text(value),
-    }
-}
-
-fn mutation(kind: u8, first: &'static str, second: &'static str) -> MutationRecord {
-    MutationRecord {
-        kind,
-        first: text(first),
-        second: text(second),
-    }
-}
-
-fn span() -> SpanContext {
-    SpanContext {
-        trace: uid(9),
-        span: 77,
-        flags: 1,
     }
 }
 
@@ -184,9 +74,7 @@ fn tags() -> Option<Bytes> {
 }
 
 fn no_versions() -> VersionVector {
-    VersionVector {
-        newest: Version(-1),
-    }
+    VersionVector::at(Version(-1))
 }
 
 fn storage() -> StorageServerInterface {
@@ -554,7 +442,7 @@ fn points(golden: &mut Golden) {
             span: span(),
             tenant: tenant(),
             options: options(),
-            commit_versions: VersionVector { newest: Version(9) },
+            commit_versions: VersionVector::at(Version(9)),
         },
     );
     golden.answer(
@@ -661,7 +549,7 @@ fn ranges(golden: &mut Golden) {
             limit: 11,
             byte_limit: 12,
             tags: None,
-            reply: ReplyPromise::to(LOCAL_STREAM),
+            reply: reply(13),
             span: span(),
             tenant: no_tenant(),
             options: None,
@@ -872,14 +760,9 @@ fn cluster(golden: &mut Golden) {
     );
 }
 
-const LOCAL_STREAM: Uid = Uid {
-    first: 0x6ad4_7cd7_750b_5fd7,
-    second: 0x8f06_4be9_0000_0019,
-};
-
 #[test]
 fn every_message_matches_the_cpp_serializer() {
-    let mut golden = Golden::load();
+    let mut golden = Golden::load("", "encoded.txt", include_str!("golden.txt"));
     [
         transport,
         coordination,

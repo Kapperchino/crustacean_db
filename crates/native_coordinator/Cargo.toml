@@ -1,0 +1,23 @@
+[package]
+name = "crustacean-native-coordinator"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+bytes.workspace = true
+crustacean-configuration.workspace = true
+crustacean-coordination.workspace = true
+crustacean-core.workspace = true
+crustacean-event-log.workspace = true
+crustacean-native-client.workspace = true
+crustacean-native-files.workspace = true
+crustacean-native-network.workspace = true
+crustacean-reactor.workspace = true
+crustacean-runtime.workspace = true
+crustacean-storage.workspace = true
+crustacean-transport.workspace = true
+crustacean-wire.workspace = true
+crustacean-worker.workspace = true
+futures.workspace = true
+
+[dev-dependencies]

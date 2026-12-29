@@ -1,6 +1,6 @@
 --- x/fdbserver/KeyValueStoreMemory.actor.cpp
 +++ x/fdbserver/KeyValueStoreMemory.actor.cpp
-@@ -30,6 +30,9 @@
+@@ -30,11 +30,15 @@
  #include "fdbserver/IKeyValueContainer.h"
  #include "fdbclient/IKeyValueStore.h"
  #include "fdbserver/RadixTree.h"
@@ -10,7 +10,21 @@
  #include "flow/ActorCollection.h"
  #include "flow/EncryptUtils.h"
  #include "flow/Knobs.h"
-@@ -1101,6 +1104,19 @@
+ #include "flow/actorcompiler.h" // This must be the last #include.
+ 
++#ifndef CRUSTACEAN
+ #define OP_DISK_OVERHEAD (sizeof(OpHeader) + 1)
+ #define ENCRYPTION_ENABLED_BIT 31
+ static_assert(sizeof(uint32_t) == 4);
+@@ -1090,6 +1094,7 @@
+ 		refreshCipherKeysActor = refreshCipherKeys(this);
+ 	}
+ }
++#endif
+ 
+ IKeyValueStore* keyValueStoreMemory(std::string const& basename,
+                                     UID logID,
+@@ -1101,6 +1106,19 @@
  	    .detail("MemoryLimit", memoryLimit)
  	    .detail("StoreType", storeType);
  
@@ -26,11 +40,19 @@
 +	                                 false,
 +	                                 false,
 +	                                 false);
-+#endif
++#else
  	// SOMEDAY: update to use DiskQueueVersion::V2 with xxhash3 checksum for FDB >= 7.2
  	IDiskQueue* log = openDiskQueue(basename, ext, logID, DiskQueueVersion::V1);
  	if (storeType == KeyValueStoreType::MEMORY_RADIXTREE) {
-@@ -1122,6 +1138,18 @@
+@@ -1110,6 +1128,7 @@
+ 		return new KeyValueStoreMemory<IKeyValueContainer>(
+ 		    log, Reference<AsyncVar<ServerDBInfo> const>(), logID, memoryLimit, storeType, false, false, false, false);
+ 	}
++#endif
+ }
+ 
+ IKeyValueStore* keyValueStoreLogSystem(class IDiskQueue* queue,
+@@ -1122,6 +1141,18 @@
                                         bool enableEncryption) {
  	// ServerDBInfo is required if encryption is to be enabled, or the KV store instance have been encrypted.
  	ASSERT(!enableEncryption || db.isValid());
@@ -45,7 +67,13 @@
 +	                                 replaceContent,
 +	                                 exactRecovery,
 +	                                 enableEncryption);
-+#endif
++#else
  	return new KeyValueStoreMemory<IKeyValueContainer>(queue,
  	                                                   db,
  	                                                   logID,
+@@ -1131,4 +1162,5 @@
+ 	                                                   replaceContent,
+ 	                                                   exactRecovery,
+ 	                                                   enableEncryption);
++#endif
+ }

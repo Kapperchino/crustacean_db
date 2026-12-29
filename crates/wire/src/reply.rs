@@ -6,7 +6,7 @@ use crustacean_core::error::ErrorCode;
 
 use crate::{
     builder::{Builder, Position},
-    identity::Identified,
+    identity::{Identified, Wrapper},
     message::Message,
     packet::packet,
     table,
@@ -67,6 +67,18 @@ impl<T> Value for ReplyPromise<T> {
 
     fn fetch(message: &Message, at: usize) -> Result<Self> {
         ReplyToken::fetch(message, at).map(|reply| Self::to(reply.token))
+    }
+}
+
+impl<T: Identified> Identified for ReplyPromise<T> {
+    const IDENTIFIER: u32 = Wrapper::Reply.around(T::IDENTIFIER);
+}
+
+impl<T: Identified + Value + Send + Sync> Request for ReplyPromise<T> {
+    type Reply = T;
+
+    fn reply(&self) -> Self {
+        *self
     }
 }
 
