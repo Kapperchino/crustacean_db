@@ -3,11 +3,12 @@ use std::ffi::CStr;
 use crustacean_core::{key::KeyRange, version::Version};
 use crustacean_runtime::{
     event::{Event, Severity},
+    eventual::Eventual,
     fault::Fault,
     host::Host,
     priority::Priority,
 };
-use futures::future::try_join_all;
+use futures::TryFutureExt;
 
 use crate::{
     arrivals::Arrivals,
@@ -305,11 +306,13 @@ impl<M: Mover> Courier<M> {
             whole(),
             uniform(keys, delivered.encode_located()),
         );
+        let placed = Eventual::launch(placed.map_ok(drop));
         let holdings = servers.iter().map(|server| {
             let held = match delivered.sources.contains(server) {
                 true => Holding::for_move(id),
                 false => Holding::Nothing,
             };
+            let assigned = Eventual::launch(holding(transaction, *server, keys, held).map_ok(drop));
             mention_move(mover, c"FinishMoveShardsSetServerKeyRange", |event| {
                 event
                     .about(id)
@@ -317,10 +320,10 @@ impl<M: Mover> Courier<M> {
                     .detail(c"KeyRange", keys)
                     .detail(c"ShardID", held.mover())
             });
-            holding(transaction, *server, keys, held)
+            assigned
         });
-        let assignments = std::iter::once(Box::pin(placed) as _).chain(holdings);
-        try_join_all(assignments).await?;
+        let assignments: Vec<_> = std::iter::once(placed).chain(holdings).collect();
+        Eventual::all(assignments).await?;
         let whole_range = record.range().clone();
         let key = owned_by(DATA_MOVES, id);
         let step = match keys.end() == whole_range.end() {

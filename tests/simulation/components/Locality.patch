@@ -1,0 +1,33 @@
+--- x/fdbrpc/Locality.cpp
++++ x/fdbrpc/Locality.cpp
+@@ -19,6 +19,9 @@
+  */
+ 
+ #include "fdbrpc/Locality.h"
++#ifdef CRUSTACEAN
++#include "CrustaceanProcessClass.h"
++#endif
+ 
+ const UID LocalityData::UNSET_ID = UID(0x0ccb4e0feddb5583, 0x010f6b77d9d10ece);
+ const StringRef LocalityData::keyProcessId = "processid"_sr;
+@@ -28,7 +31,12 @@
+ const StringRef LocalityData::keyDataHallId = "data_hall"_sr;
+ const StringRef LocalityData::ExcludeLocalityPrefix = "locality_"_sr;
+ 
++#ifdef CRUSTACEAN
+ ProcessClass::Fitness ProcessClass::machineClassFitness(ClusterRole role) const {
++	return static_cast<Fitness>(crustacean_process_fitness(_class, role));
++}
++#else
++ProcessClass::Fitness ProcessClass::machineClassFitness(ClusterRole role) const {
+ 	switch (role) {
+ 	case ProcessClass::Storage:
+ 		switch (_class) {
+@@ -322,6 +330,7 @@
+ 		return ProcessClass::NeverAssign;
+ 	}
+ }
++#endif
+ 
+ LBDistance::Type loadBalanceDistance(LocalityData const& loc1, LocalityData const& loc2, NetworkAddress const& addr2) {
+ 	if (FLOW_KNOBS->LOAD_BALANCE_ZONE_ID_LOCALITY_ENABLED && loc1.zoneId().present() &&

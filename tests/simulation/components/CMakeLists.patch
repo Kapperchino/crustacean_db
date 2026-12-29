@@ -133,7 +133,7 @@
 +  set(CRUSTACEAN_TOKENS ${CMAKE_BINARY_DIR}/fdbrpc/TokenCache.actor.g.cpp)
 +  set_source_files_properties(${CRUSTACEAN_TOKENS} PROPERTIES GENERATED TRUE)
 +  list(APPEND CRUSTACEAN_CLIENT_SRCS ${CRUSTACEAN_TOKENS})
-+  foreach(name Base64Decode Base64Encode JsonWebKeySet)
++  foreach(name Base64Decode Base64Encode JsonWebKeySet Locality)
 +    list(APPEND CRUSTACEAN_CLIENT_SRCS ${CMAKE_SOURCE_DIR}/fdbrpc/${name}.cpp)
 +  endforeach()
 +  set(CRUSTACEAN_TRANSPORT ${CMAKE_BINARY_DIR}/fdbrpc/FlowTransport.actor.g.cpp)

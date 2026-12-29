@@ -705,3 +705,8 @@ pub unsafe extern "C-unwind" fn crustacean_reshuffle(
     });
     answered(replaced.map(|()| 0))
 }
+
+#[exported]
+pub extern "C-unwind" fn crustacean_process_fitness(class: i32, role: i32) -> i32 {
+    ProcessClass::from(class).fitness(Role::from(role)) as i32
+}
