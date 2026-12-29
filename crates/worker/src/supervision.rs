@@ -137,7 +137,7 @@ pub enum Disk {
 }
 
 impl Disk {
-    fn judged(self, fault: Fault) -> Fault {
+    pub fn judged(self, fault: Fault) -> Fault {
         match self {
             Self::Responsive => fault,
             Self::TimedOut => Fault {

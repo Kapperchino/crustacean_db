@@ -471,24 +471,24 @@ CrustaceanOutcome crustacean_process_serve(CrustaceanProcess* process) {
 	return attempted([&] {
 		process->actors.push_back(
 		    reportErrors(extractClusterInterface(process->leader, process->cluster), "ExtractClusterInterface"));
-		process->actors.push_back(reportErrorsExcept(workerServer(process->record,
-		                                                          process->leader,
-		                                                          process->localities,
-		                                                          process->priority,
-		                                                          process->processClass,
-		                                                          process->dataFolder,
-		                                                          process->memoryLimit,
-		                                                          process->metricsConnection,
-		                                                          process->metricsPrefix,
-		                                                          process->memoryProfileThreshold,
-		                                                          process->coordinationFolder,
-		                                                          process->whitelist,
-		                                                          process->db,
-		                                                          process->broadcast,
-		                                                          process->configNode,
-		                                                          process->localConfiguration,
-		                                                          process->clusterId,
-		                                                          process->consistencyCheckUrgentMode),
+		process->actors.push_back(reportErrorsExcept(workerServer({ process->record,
+		                                                            process->leader,
+		                                                            process->localities,
+		                                                            process->priority,
+		                                                            process->processClass,
+		                                                            process->dataFolder,
+		                                                            process->memoryLimit,
+		                                                            process->metricsConnection,
+		                                                            process->metricsPrefix,
+		                                                            process->memoryProfileThreshold,
+		                                                            process->coordinationFolder,
+		                                                            process->whitelist,
+		                                                            process->db,
+		                                                            process->broadcast,
+		                                                            process->configNode,
+		                                                            process->localConfiguration,
+		                                                            process->clusterId,
+		                                                            process->consistencyCheckUrgentMode }),
 		                                             "WorkerServer",
 		                                             UID(),
 		                                             &normalWorkerErrors()));
@@ -502,9 +502,6 @@ void crustacean_process_dismiss(CrustaceanProcess* process) {
 	for (Future<Void> actor : process->actors) {
 		actor.cancel();
 	}
-}
-CrustaceanOutcome crustacean_process_explained(CrustaceanProcess*, CrustaceanOutcome fault) {
-	return failed(checkIOTimeout(toError(fault)));
 }
 void crustacean_process_report_zombie(CrustaceanProcess*, CrustaceanOutcome fault) {
 	TraceEvent(g_network->isSimulated() ? SevWarnAlways : SevError, "ZombieProcess").error(toError(fault));

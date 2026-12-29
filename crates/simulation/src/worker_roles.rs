@@ -122,6 +122,11 @@ pub struct RawJudgement {
     stops_worker: i32,
 }
 
+pub fn disk() -> Disk {
+    let timed_out = unsafe { crustacean_worker_disk_timed_out() };
+    flagged(timed_out, Disk::TimedOut, Disk::Responsive)
+}
+
 #[exported]
 pub extern "C-unwind" fn crustacean_worker_judge(
     role: RawText,
@@ -135,10 +140,7 @@ pub extern "C-unwind" fn crustacean_worker_judge(
     let verdict = Verdict::on(
         required(Role::called(&owned(&role))),
         required(reported),
-        || {
-            let timed_out = unsafe { crustacean_worker_disk_timed_out() };
-            flagged(timed_out, Disk::TimedOut, Disk::Responsive)
-        },
+        disk,
         flagged(
             storage_reboots,
             StorageTimeout::RebootsWorker,

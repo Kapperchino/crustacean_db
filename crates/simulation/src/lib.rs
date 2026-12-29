@@ -244,6 +244,7 @@ mod worker;
 mod worker_desk;
 mod worker_health;
 mod worker_identity;
+mod worker_office;
 mod worker_process;
 mod worker_relay;
 mod worker_roles;

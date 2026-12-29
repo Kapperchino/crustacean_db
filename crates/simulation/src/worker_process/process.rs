@@ -7,6 +7,7 @@ use crustacean_worker::process::{Ambition, Process, run_process};
 use crate::{
     flow::{Outcome, RawCompletion, RawOperation, finished},
     front::unless_null,
+    worker_roles::disk,
 };
 
 #[repr(C)]
@@ -28,7 +29,6 @@ unsafe extern "C-unwind" {
     fn crustacean_process_report_zombie(office: *mut RawOffice, fault: Outcome);
     fn crustacean_process_configuration(office: *mut RawOffice) -> *mut RawOperation;
     fn crustacean_process_ambition(office: *mut RawOffice) -> Ambition;
-    fn crustacean_process_explained(office: *mut RawOffice, fault: Outcome) -> Outcome;
 }
 
 struct FlowOffice {
@@ -97,10 +97,7 @@ impl Process for FlowOffice {
     }
 
     fn explained(&self, fault: Fault) -> Fault {
-        unsafe { crustacean_process_explained(self.raw(), Outcome::from(fault)) }
-            .finished()
-            .err()
-            .unwrap_or(fault)
+        disk().judged(fault)
     }
 }
 

@@ -67,7 +67,7 @@ void crustacean_error_desk_drop(CrustaceanErrorDesk* desk) {
 }
 void crustacean_error_desk_conclude(CrustaceanErrorDesk* desk, CrustaceanOutcome outcome) {
 	const Error error = outcome.state == CrustaceanState::Failed ? toError(outcome) : success();
-	desk->errors.send(ErrorInfo(error, desk->role, desk->id));
+	desk->errors.send(ErrorInfo{ error, desk->role, desk->id });
 }
 
 void crustacean_blob_manager_post_drop(CrustaceanBlobManagerPost* post) {

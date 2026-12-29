@@ -10,6 +10,7 @@ pub mod interruption;
 pub mod leadership;
 pub mod log_options;
 pub mod neighborhood;
+pub mod office;
 pub mod peer_health;
 pub mod priority;
 pub mod process;
