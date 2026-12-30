@@ -27,50 +27,44 @@ const PROXY_COUNTS: [&[u8]; 3] = [
     b"\xff/conf/proxies",
 ];
 
-const USUAL: Usual = Usual {
-    commit_proxies: 3,
-    read_version_proxies: 1,
-    resolvers: 1,
-    logs: 3,
-    most_read_version_proxies: 4,
-    commit_proxies_for_each_other: 3,
-};
-
-const NUMBERS: Numbers = Numbers {
-    initialized: 0,
-    commit_proxies: UNSET,
-    read_version_proxies: UNSET,
-    resolvers: UNSET,
-    logs: UNSET,
-    usual_commit_proxies: USUAL.commit_proxies,
-    usual_read_version_proxies: USUAL.read_version_proxies,
-    usual_resolvers: USUAL.resolvers,
-    usual_logs: USUAL.logs,
-    log_replicas: UNSET,
-    log_anti_quorum: UNSET,
-    log_version: LOG_VERSION,
-    log_engine: NO_ENGINE,
-    log_spill: LOG_SPILL,
-    storage_replicas: UNSET,
-    storage_engine: NO_ENGINE,
-    test_storages: 0,
-    test_engine: NO_ENGINE,
-    log_routers: UNSET,
-    remote_logs: UNSET,
-    remote_log_replicas: 0,
-    usable_regions: 1,
-    repopulate_anti_quorum: 0,
-    backup_workers: 0,
-    wiggle_speed: 0,
-    wiggle_engine: NO_WIGGLE_ENGINE,
-    migration: NO_MIGRATION,
-    blob_granules: 0,
-    tenant_mode: 0,
-    encryption_mode: 0,
-};
+fn untold(usual: &Usual) -> Numbers {
+    Numbers {
+        initialized: 0,
+        commit_proxies: UNSET,
+        read_version_proxies: UNSET,
+        resolvers: UNSET,
+        logs: UNSET,
+        usual_commit_proxies: usual.commit_proxies,
+        usual_read_version_proxies: usual.read_version_proxies,
+        usual_resolvers: usual.resolvers,
+        usual_logs: usual.logs,
+        log_replicas: UNSET,
+        log_anti_quorum: UNSET,
+        log_version: LOG_VERSION,
+        log_engine: NO_ENGINE,
+        log_spill: LOG_SPILL,
+        storage_replicas: UNSET,
+        storage_engine: NO_ENGINE,
+        test_storages: 0,
+        test_engine: NO_ENGINE,
+        log_routers: UNSET,
+        remote_logs: UNSET,
+        remote_log_replicas: 0,
+        usable_regions: 1,
+        repopulate_anti_quorum: 0,
+        backup_workers: 0,
+        wiggle_speed: 0,
+        wiggle_engine: NO_WIGGLE_ENGINE,
+        migration: NO_MIGRATION,
+        blob_granules: 0,
+        tenant_mode: 0,
+        encryption_mode: 0,
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct Plan {
+    usual: Usual,
     configuration: Configuration,
     wiggle_locality: Bytes,
     rows: Settings,
@@ -153,10 +147,11 @@ fn regions(value: &[u8]) -> Vec<Region> {
 }
 
 impl Plan {
-    pub fn stored(host: &impl Host, rows: &[(Bytes, Bytes)]) -> Result<Self, Fault> {
+    pub fn stored(host: &impl Host, usual: &Usual, rows: &[(Bytes, Bytes)]) -> Result<Self, Fault> {
         let empty = Self {
+            usual: *usual,
             configuration: Configuration {
-                numbers: NUMBERS,
+                numbers: untold(usual),
                 policies: Policies::default(),
                 regions: Vec::new(),
             },
@@ -168,6 +163,14 @@ impl Plan {
             .try_fold(empty, |plan, (key, value)| plan.with(host, key, value))?;
         plan.settle_policies();
         Ok(plan)
+    }
+
+    pub fn renewed(&self, host: &impl Host, rows: &[(Bytes, Bytes)]) -> Result<Self, Fault> {
+        Self::stored(host, &self.usual, rows)
+    }
+
+    pub fn usual(&self) -> &Usual {
+        &self.usual
     }
 
     pub fn with(mut self, host: &impl Host, key: &Bytes, value: &Bytes) -> Result<Self, Fault> {
@@ -191,7 +194,7 @@ impl Plan {
                     read_version,
                     both,
                 };
-                numbers.split_proxies(host, proxies, &USUAL);
+                numbers.split_proxies(host, proxies, &self.usual);
             }
             Assignment::StoragePolicy => policies.storage = stored_policy(value)?,
             Assignment::LogPolicy => policies.log = stored_policy(value)?,
@@ -225,7 +228,15 @@ impl Plan {
         });
     }
 
-    fn is_valid(&self) -> bool {
+    pub fn configuration(&self) -> &Configuration {
+        &self.configuration
+    }
+
+    pub fn rows(&self) -> &Settings {
+        &self.rows
+    }
+
+    pub fn is_valid(&self) -> bool {
         let locality = match is_locality_filter(&self.wiggle_locality) {
             true => Locality::Readable,
             false => Locality::Unreadable,

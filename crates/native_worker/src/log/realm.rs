@@ -13,10 +13,11 @@ use crustacean_log_cursor::{
     position::LogVersion,
     replicas::{Arrangement, Fleet, Policy as Judge, ReplicaCursor, Team},
     server::{Manner, ServerCursor, Stretch as Reach},
+    transactions::View,
 };
 use crustacean_log_system::{
     history::{Generation, History, LogFormat, LogSet, Reach as Extent, Status, Uid as LogId},
-    peek::{ForWorker, FormerTag, Retagged, Source as Origin, Tagged},
+    peek::{ForWorker, FormerTag, Popped, Retagged, Source as Origin, Tagged, TransactionState},
     placement::{Placement, Realm as Region},
     pops::{Drain, Goal, Kind, Pops},
     program::{Cursor, Gathering, Leg, Pace, Program, Reading, Step, Stretch},
@@ -201,6 +202,7 @@ pub struct Realm {
     old: Vec<Period>,
     state_tags: usize,
     status: Status,
+    recover_at: Option<Version>,
     recovered_at: Option<Version>,
     sharing: Vec<Locality>,
     pops: Rc<Pops>,
@@ -226,6 +228,7 @@ impl Realm {
                 Flag::On => Status::Stopped,
                 Flag::Off => Status::Running,
             },
+            recover_at: None,
             recovered_at: config.recovered_at.filter(|_| scope == Scope::Source),
             sharing: config.pseudo_localities.clone(),
             pops: Rc::default(),
@@ -245,6 +248,7 @@ impl Realm {
             old: older.collect::<Result<_, _>>()?,
             state_tags: state_tags as usize,
             status: Status::Stopped,
+            recover_at: None,
             recovered_at: None,
             sharing: config.pseudo_localities.clone(),
             pops: Rc::default(),
@@ -259,9 +263,33 @@ impl Realm {
             transaction_state_tags: self.state_tags,
             old: self.old.iter().map(Period::view).collect(),
             status: self.status,
-            recover_at: None,
+            recover_at: self.recover_at,
             recovered_at: self.recovered_at,
         }
+    }
+
+    pub fn ended_at(self, recover_at: Version) -> Self {
+        Self {
+            recover_at: Some(recover_at),
+            ..self
+        }
+    }
+
+    pub fn peek_state(&self, view: View) -> Shared<Sheet> {
+        let mut program = Program::default();
+        let history = self.history();
+        let peek = TransactionState {
+            history: &history,
+            begin: view.begin,
+            region: view.locality,
+            region_end: Some(view.local_end).filter(|end| end.0 >= 0),
+            popped: match view.popped_data {
+                PoppedData::Discarded => Popped::Discardable,
+                PoppedData::Kept => Popped::Kept,
+            },
+        };
+        peek.open(&mut program);
+        self.run(program)
     }
 
     fn sets_of(&self, generation: usize) -> &[Quarter] {

@@ -15,6 +15,7 @@ from pathlib import Path
 import certificates
 import clusters
 import native
+import upgrade
 
 STAGE = clusters.ROOT / "target" / "upstream"
 PARAMETER_TYPES = {"String": "type('')", "Bytes": "type(b'')", "Int": "type(0)", None: "type(None)"}
@@ -29,6 +30,7 @@ class Suite:
     fault: str = None
     timeout: int = 0
     town: clusters.Town = clusters.PLAIN
+    upgraded: bool = False
 
 
 def tester(name, *arguments):
@@ -93,7 +95,20 @@ def all_suites(source):
         )
         for workload in workloads(source)
     }
-    return {**SUITES, **api_tests}
+    upgrades = {
+        f"upgrade:{workload.stem}": Suite(
+            (
+                "{bin}/api-tester", "--cluster-file", "{cluster}", "--test-file", str(workload), "--tmp-dir", "{tmp}",
+                "--log", "--log-dir", "{tmp}", "--disable-local-client", "--retain-client-lib-copies",
+                "--transaction-retry-limit", "100",
+            ),
+            program="api-tester",
+            town=clusters.Town(granules="Granule" in workload.stem),
+            upgraded=True,
+        )
+        for workload in sorted((source / native.WORKLOADS / "upgrade").resolve().glob("*.toml"))
+    }
+    return {**SUITES, **api_tests, **upgrades}
 
 
 def client_options(town, cluster):
@@ -133,7 +148,7 @@ def stage(source, library, target=STAGE):
     shutil.copy2(library, package / library.name)
 
 
-def execute(suite, log, cluster, arguments, libraries):
+def execute(suite, log, cluster, server, arguments, libraries):
     with tempfile.TemporaryDirectory(prefix="crustacean-client-") as directory:
         fill = {
             "cluster": cluster,
@@ -146,6 +161,13 @@ def execute(suite, log, cluster, arguments, libraries):
         command += client_options(suite.town, cluster)
         options = {"--seed": arguments.seed, "--api-version": arguments.api_version} if suite.seeded else {}
         command += [str(part) for name, value in options.items() if value for part in (name, value)]
+        path = None
+        if suite.upgraded:
+            older = arguments.older / clusters.LIBRARY if arguments.older else None
+            steps = upgrade.from_older(arguments.official.resolve()) if older else upgrade.TO_THE_FUTURE
+            path = upgrade.Path(Path(directory), arguments.other_clients or libraries / native.EXTERNAL, older, steps)
+            command += path.options()
+            command += ["--api-version", str(arguments.api_version)] if arguments.api_version else []
         with log.open("w") as output:
             client = subprocess.Popen(
                 command,
@@ -156,6 +178,11 @@ def execute(suite, log, cluster, arguments, libraries):
                 start_new_session=True,
             )
             try:
+                troubles = path.follow(server, client) if path else None
+                if troubles:
+                    os.killpg(client.pid, signal.SIGKILL)
+                    client.wait()
+                    return troubles
                 code = client.wait(timeout=max(suite.timeout, arguments.timeout))
             except subprocess.TimeoutExpired:
                 os.killpg(client.pid, signal.SIGKILL)
@@ -169,11 +196,11 @@ def run_suite(name, suite, attempt, arguments, implementation, libraries):
     if not suite.connected:
         with clusters.unavailable() as cluster:
             started = time.monotonic()
-            code = execute(suite, log, cluster, arguments, libraries)
+            code = execute(suite, log, cluster, None, arguments, libraries)
             return name, code, time.monotonic() - started, log
     with clusters.running(implementation, suite.town) as (cluster, server):
         started = time.monotonic()
-        code = execute(suite, log, cluster, arguments, libraries)
+        code = execute(suite, log, cluster, server, arguments, libraries)
         crashed = server.has_crashed()
         return name, "server-crashed" if crashed else code, time.monotonic() - started, log
 
@@ -184,6 +211,8 @@ def main():
     parser.add_argument("suites", nargs="*")
     parser.add_argument("--official", type=Path)
     parser.add_argument("--client", type=Path)
+    parser.add_argument("--other-clients", type=Path, help="library that the upgrade suites load for both versions")
+    parser.add_argument("--older", type=Path, help="release that the upgrade suites start with, for example 7.2.9")
     parser.add_argument("--ops", type=int, default=500)
     parser.add_argument("--seed", type=int)
     parser.add_argument("--api-version", type=int)
@@ -199,7 +228,7 @@ def main():
         if not arguments.suites or any(name.startswith(wanted) for wanted in arguments.suites)
     }
     implementation = (
-        clusters.Official(arguments.official, arguments.client)
+        clusters.Official(arguments.older or arguments.official, arguments.client or arguments.official)
         if arguments.official
         else clusters.Rust(arguments.profile, arguments.client)
     )

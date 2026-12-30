@@ -25,18 +25,21 @@ use crustacean_wire::{
 use crustacean_worker::role::Role;
 
 use crate::{
+    backup_worker, blob_manager, blob_migrator, blob_worker,
     commit_proxy::NativeCommitProxy,
     consistency_scan,
+    distributor::office,
     doors::Doors,
     grv_proxy::NativeGrvProxy,
     household::{Household, Reboot},
-    information,
+    information, key_proxy,
     log::{hiring::NativeLogs, router},
     ratekeeper,
     resolver::NativeResolver,
     sequencer::NativeSequencer,
+    snapshots::NativeSnapshots,
     storage::hiring::NativeStorage,
-    suitability::{LogTrial, StorageTrial},
+    suitability::{DistributorTrial, StorageTrial},
 };
 
 const MOST_FAILURE_WATCHES: usize = 250;
@@ -175,6 +178,7 @@ impl Doors {
     pub fn open(&self, logs: &Rc<NativeLogs>, storage: &Rc<NativeStorage>) -> WorkerInterface {
         let logs = logs.clone();
         let storage = storage.clone();
+        let distributing = self.clone();
         let routing = self.clone();
         let household = self.0.clone();
         let usual = Priority::DEFAULT_ENDPOINT;
@@ -184,7 +188,11 @@ impl Doors {
         let recruiting = self.clone();
         let crowning = self.clone();
         let selling = self.clone();
+        let (archiving, snapping, managing) = (self.clone(), self.clone(), self.clone());
+        let migrating = self.clone();
+        let snapshots = NativeSnapshots::open(&self.0);
         let (keeping, scanning, trading) = (self.clone(), self.clone(), self.clone());
+        let guarding = self.clone();
         WorkerInterface {
             client: ClientWorkerInterface {
                 reboot: self.hear(Priority::READ_SOCKET, move |request| {
@@ -198,12 +206,7 @@ impl Doors {
                 ),
             },
             locality: household.locality.clone(),
-            log: match household.company.logs {
-                LogTrial::Refused => self.turn_away::<InitializeTLogRequest>(Role::TransactionLog),
-                LogTrial::Redwood | LogTrial::MemoryToo => {
-                    self.attend(Priority::WORKER, move |asked| logs.recruit(asked))
-                }
-            },
+            log: self.attend(Priority::WORKER, move |asked| logs.recruit(asked)),
             sequencer: self.attend(Priority::WORKER, move |asked| {
                 NativeSequencer::recruit(&crowning, asked)
             }),
@@ -213,17 +216,29 @@ impl Doors {
             grv_proxy: self.attend(Priority::WORKER, move |asked| {
                 NativeGrvProxy::recruit(&selling, asked)
             }),
-            data_distributor: self
-                .turn_away::<InitializeDataDistributorRequest>(Role::DataDistributor),
+            data_distributor: match household.company.distributor {
+                DistributorTrial::Refused => {
+                    self.turn_away::<InitializeDataDistributorRequest>(Role::DataDistributor)
+                }
+                DistributorTrial::Moving => self.attend(Priority::WORKER, move |asked| {
+                    office::recruit(&distributing, asked)
+                }),
+            },
             ratekeeper: self.attend(Priority::WORKER, move |asked| {
                 ratekeeper::recruit(&keeping, asked)
             }),
-            blob_manager: self.turn_away::<InitializeBlobManagerRequest>(Role::BlobManager),
-            blob_worker: self.turn_away::<InitializeBlobWorkerRequest>(Role::BlobWorker),
+            blob_manager: self.attend(Priority::WORKER, move |asked| {
+                blob_manager::recruit(&managing, asked)
+            }),
+            blob_worker: self.attend(Priority::WORKER, move |asked| {
+                blob_worker::recruit(&snapping, asked)
+            }),
             consistency_scan: self.attend(Priority::WORKER, move |asked| {
                 consistency_scan::recruit(&scanning, asked)
             }),
-            blob_migrator: self.turn_away::<InitializeBlobMigratorRequest>(Role::BlobMigrator),
+            blob_migrator: self.attend(Priority::WORKER, move |asked| {
+                blob_migrator::recruit(&migrating, asked)
+            }),
             resolver: self.attend(Priority::WORKER, move |asked| {
                 NativeResolver::recruit(&recruiting, asked)
             }),
@@ -235,13 +250,9 @@ impl Doors {
                     self.attend(Priority::WORKER, move |asked| storage.recruit(asked))
                 }
             },
-            log_router: match household.company.logs {
-                LogTrial::Refused => self.turn_away::<InitializeLogRouterRequest>(Role::LogRouter),
-                LogTrial::Redwood | LogTrial::MemoryToo => self
-                    .attend(Priority::WORKER, move |asked| {
-                        router::recruit(&routing, asked)
-                    }),
-            },
+            log_router: self.attend(Priority::WORKER, move |asked| {
+                router::recruit(&routing, asked)
+            }),
             debug_ping: self.answer_heavily(),
             coordination_ping: self.note_ping(),
             wait_failure: watch_for_failure(self),
@@ -266,11 +277,13 @@ impl Doors {
             },
             disk_stores: self.list_stores(),
             execute: self.decline::<ExecuteRequest>("Execute", ErrorCode::OPERATION_FAILED),
-            snapshot: self
-                .decline::<WorkerSnapshotRequest>("Snapshot", ErrorCode::OPERATION_FAILED),
-            backup: self.turn_away::<InitializeBackupRequest>(Role::Backup),
-            encrypt_key_proxy: self
-                .turn_away::<InitializeEncryptKeyProxyRequest>(Role::EncryptKeyProxy),
+            snapshot: self.attend(Priority::WORKER, move |asked| snapshots.receive(asked)),
+            backup: self.attend(Priority::WORKER, move |asked| {
+                backup_worker::recruit(&archiving, asked)
+            }),
+            encrypt_key_proxy: self.attend(Priority::WORKER, move |asked| {
+                key_proxy::recruit(&guarding, asked)
+            }),
             database_info: self.follow_information(),
         }
     }

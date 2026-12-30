@@ -128,7 +128,7 @@ impl Gathering for Gatherer {
 }
 
 pub async fn gathered(pursuer: Pursuer, round: Round) -> Result<(), Fault> {
-    let cursor = Cursor::over(pursuer.0.begin.get(), pursuer.0.course.end);
+    let cursor = Cursor::over(pursuer.0.begin.get(), pursuer.0.course.end());
     let outputs: Vec<Output> = round.sources.iter().map(|_| Output::default()).collect();
     let scouts = round.sources.iter().zip(&round.servers).zip(&outputs);
     let scouts = scouts.map(|((source, server), output)| Scout {

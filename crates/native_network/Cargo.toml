@@ -5,8 +5,10 @@ edition = "2024"
 
 [dependencies]
 bytes.workspace = true
+crustacean-authorization.workspace = true
 crustacean-core.workspace = true
 crustacean-reactor.workspace = true
+crustacean-knobs.workspace = true
 crustacean-runtime.workspace = true
 crustacean-tls.workspace = true
 crustacean-transport.workspace = true
@@ -14,9 +16,9 @@ crustacean-wire.workspace = true
 fastrand = "2"
 futures.workspace = true
 mio = { version = "1", features = ["os-poll", "net"] }
+ring = "0.17"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 
 [dev-dependencies]
 base64.workspace = true
 pkcs8 = { version = "0.10", features = ["encryption", "pem"] }
-ring = "0.17"

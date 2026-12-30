@@ -1,10 +1,10 @@
-use std::rc::Rc;
+use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
 use bytes::Bytes;
 use crustacean_backup::{
     container::{
         place::{self, Threshold, list_places, locate},
-        vault::list_vaults,
+        vault::{Purpose, list_vaults},
     },
     file::submission::Place,
     tool::office::Requests,
@@ -15,13 +15,23 @@ use crustacean_reactor::offload::Offload;
 use crustacean_runtime::fault::Fault;
 use crustacean_web::blob::endpoint::Tally;
 
-use crate::{place::Gate, shelf::FolderShelf, shelves::NativeShelf, vault::StoreShelf};
+use crate::{
+    lock::Lock,
+    place::Gate,
+    settings::Tuning,
+    shelf::FolderShelf,
+    shelves::{Lease, NativeShelf, Site},
+    terminal::WallCalendar,
+    vault::StoreShelf,
+};
 
 #[derive(Clone)]
 pub struct Storeroom {
     gate: Gate<Native>,
     files: CredentialFiles,
     books: Rc<Books>,
+    leases: Rc<RefCell<BTreeMap<Bytes, Lease>>>,
+    pub tuning: Rc<Tuning>,
 }
 
 fn readable(text: &Bytes) -> String {
@@ -34,10 +44,13 @@ impl Storeroom {
         offload: Offload,
         agent_proxy: Option<String>,
         credentials: Vec<String>,
+        tuning: Rc<Tuning>,
     ) -> Self {
         Self {
-            gate: Gate::open(host.clone(), agent_proxy),
+            gate: Gate::open(host.clone(), agent_proxy, tuning.clone()),
             books: Rc::default(),
+            leases: Rc::default(),
+            tuning,
             files: CredentialFiles {
                 paths: credentials.into(),
                 offload,
@@ -46,12 +59,27 @@ impl Storeroom {
         }
     }
 
+    pub fn sharing(self, books: Rc<Books>) -> Self {
+        Self { books, ..self }
+    }
+
     fn store(&self) -> NativeStore {
-        NativeStore::open(self.files.clone(), self.books.clone())
+        NativeStore::open(
+            self.files.clone(),
+            self.books.clone(),
+            self.tuning.store.clone(),
+            self.tuning.wire.clone(),
+        )
     }
 
     pub fn agent_proxy(&self) -> Option<Bytes> {
         self.gate.agent_proxy().map(Bytes::from)
+    }
+
+    pub fn calendar(&self) -> WallCalendar {
+        WallCalendar {
+            versions_per_second: self.tuning.office.versions_per_second,
+        }
     }
 
     pub fn refusal(&self) -> String {
@@ -59,22 +87,43 @@ impl Storeroom {
     }
 
     pub fn shelf(&self, place: &Place) -> Result<NativeShelf, Fault> {
-        let (url, proxy) = (readable(&place.url), place.proxy.as_ref().map(readable));
-        let located = locate(&self.gate, &url, proxy.as_deref())?;
-        match (located, &place.key_file) {
-            (_, Some(_)) => self
-                .gate
-                .decline("encrypted backups are not available in this program yet"),
-            (place::Place::Folder(root), None) => {
-                let CredentialFiles { host, offload, .. } = self.files.clone();
-                let shelf = FolderShelf::at(host, offload, &root);
-                Ok(NativeShelf::Folder(shelf))
+        self.shelf_for(place, Purpose::Backup)
+    }
+
+    pub fn shelf_for(&self, place: &Place, purpose: Purpose) -> Result<NativeShelf, Fault> {
+        let lease = self.lease(place);
+        let (url, proxy) = (readable(&place.url), lease.place.proxy.as_ref());
+        let located = locate(&self.gate, &url, proxy.map(readable).as_deref())?;
+        let mut leases = self.leases.borrow_mut();
+        leases
+            .entry(place.url.clone())
+            .or_insert_with(|| lease.clone());
+        let CredentialFiles { host, offload, .. } = self.files.clone();
+        let tuning = self.tuning.clone();
+        let site = match located {
+            place::Place::Folder(root) => {
+                Site::Folder(FolderShelf::at(host, offload, tuning, &root))
             }
-            (place::Place::Store(shelfmark), None) => {
-                let shelf = StoreShelf::at(self.store(), *shelfmark, &url);
-                Ok(NativeShelf::Store(shelf))
+            place::Place::Store(shelfmark) => {
+                let store = self.store();
+                Site::Store(StoreShelf::arranged(
+                    store, *shelfmark, tuning, &url, purpose,
+                ))
             }
-        }
+        };
+        Ok(NativeShelf { site, lease })
+    }
+
+    fn lease(&self, place: &Place) -> Lease {
+        let CredentialFiles { host, offload, .. } = &self.files;
+        let known = self.leases.borrow().get(&place.url).cloned();
+        known.unwrap_or_else(|| Lease {
+            lock: match &place.key_file {
+                Some(path) => Lock::keyed(host, offload, &readable(path)),
+                None => Lock::Open,
+            },
+            place: place.clone(),
+        })
     }
 
     pub async fn containers(self, place: Place) -> Result<Vec<String>, Fault> {

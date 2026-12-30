@@ -1,5 +1,5 @@
 use std::{
-    cell::{OnceCell, RefCell},
+    cell::OnceCell,
     ops::Range,
     path::Path,
     rc::{Rc, Weak},
@@ -26,7 +26,7 @@ use crustacean_runtime::{
 use crustacean_storage::host::{Opening, Removal, Volume};
 use futures::{FutureExt, TryFutureExt};
 
-use crate::{file::NativeFile, leaf::NativePage};
+use crate::{file::NativeFile, leaf::NativePage, pantry::Pantry};
 
 pub trait Ground: Volume {
     fn presence(&self, path: &str) -> Presence;
@@ -50,7 +50,7 @@ pub struct Moment {
 struct Plot<G: Ground> {
     ground: G,
     path: String,
-    tally: RefCell<Tally>,
+    pantry: Pantry,
     closed: Promise<()>,
     pager: OnceCell<Weak<Pager<Site<G>>>>,
 }
@@ -76,11 +76,11 @@ fn described(event: Event, names: [&'static std::ffi::CStr; 3], counts: Counts) 
 }
 
 impl<G: Ground> Site<G> {
-    pub fn new(ground: G, path: String) -> Self {
+    pub fn new(ground: G, path: String, pantry: Pantry) -> Self {
         Self(Rc::new(Plot {
             ground,
             path,
-            tally: RefCell::default(),
+            pantry,
             closed: Promise::default(),
             pager: OnceCell::new(),
         }))
@@ -88,6 +88,7 @@ impl<G: Ground> Site<G> {
 
     pub fn employ(&self, pager: &Rc<Pager<Self>>) {
         self.0.pager.get_or_init(|| Rc::downgrade(pager));
+        self.0.pantry.watch(pager.turns());
     }
 
     pub fn closed(&self) -> Promised<()> {
@@ -99,7 +100,7 @@ impl<G: Ground> Site<G> {
     }
 
     pub fn change(&self, change: impl FnOnce(&mut Tally)) {
-        change(&mut self.0.tally.borrow_mut());
+        self.0.pantry.change(change);
     }
 
     pub fn described(&self, event: Event) -> Event {

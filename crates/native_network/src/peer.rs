@@ -13,13 +13,12 @@ use crustacean_runtime::{
     trigger::{Trigger, Watched},
 };
 use crustacean_transport::station::{
-    Attempts, Content, Correspondent, Latency, Logged, Reliability, Rules, Standing, Summary,
+    Attempts, Content, Correspondent, Latency, Logged, Reliability, Standing, Summary,
 };
 use crustacean_wire::{greeting::ProtocolVersion, uid::Uid};
 
-use crate::{draft::NativeDraft, link::TcpLink};
+use crate::{draft::NativeDraft, link::TcpLink, rules::NetworkRules};
 
-const ACCURACY: f64 = 0.1;
 const MOST_CHUNKS: usize = 64;
 const SMALL_PACKET: usize = 4_096;
 const GATHERED: usize = 65_536;
@@ -128,19 +127,22 @@ struct State {
 pub struct NativePeer(Rc<State>);
 
 impl NativePeer {
-    pub fn new(now: f64, rules: &Rules) -> Self {
+    pub fn new(now: f64, rules: &NetworkRules) -> Self {
+        let accuracy = rules.accuracy;
         let standing = Standing::default();
         standing.compatible.set(true);
         standing.idle.set(true);
-        standing.reconnection_delay.set(rules.first_reconnection);
+        standing
+            .reconnection_delay
+            .set(rules.transport.first_reconnection);
         standing.references.set(-1);
         standing.data_sent_at.set(now);
         Self(Rc::new(State {
             standing,
             logged: Logged::default(),
             attempts: Attempts::default(),
-            pings: RefCell::new(Sketch::accurate_to(ACCURACY)),
-            connects: RefCell::new(Sketch::accurate_to(ACCURACY)),
+            pings: RefCell::new(Sketch::accurate_to(accuracy)),
+            connects: RefCell::new(Sketch::accurate_to(accuracy)),
             outbox: Rc::default(),
             protocol: Watched::new(None),
             departure: Trigger::default(),

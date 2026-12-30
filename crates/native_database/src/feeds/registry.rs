@@ -15,7 +15,7 @@ use crustacean_runtime::{
 };
 use futures::{FutureExt, TryFutureExt};
 
-use crate::{database::NativeDatabase, knobs::RETRY_DELAY, transaction::NativeTransaction};
+use crate::{database::NativeDatabase, transaction::NativeTransaction};
 
 #[derive(Clone)]
 struct Clerk {
@@ -120,7 +120,8 @@ pub async fn range_of(
     id: &Bytes,
     begin: Version,
 ) -> Result<KeyRange, Fault> {
-    find_range(Clerk::new(database, id), begin, RETRY_DELAY).await?;
+    let rest = database.tuning().retry_delay;
+    find_range(Clerk::new(database, id), begin, rest).await?;
     database.feeds().range(id).ok_or(Fault::INTERNAL)
 }
 

@@ -106,15 +106,15 @@ impl Numbers {
         chosen(self.logs, self.usual_logs)
     }
 
-    fn desired_commit_proxies(&self) -> i32 {
+    pub fn desired_commit_proxies(&self) -> i32 {
         chosen(self.commit_proxies, self.usual_commit_proxies)
     }
 
-    fn desired_read_version_proxies(&self) -> i32 {
+    pub fn desired_read_version_proxies(&self) -> i32 {
         chosen(self.read_version_proxies, self.usual_read_version_proxies)
     }
 
-    fn desired_resolvers(&self) -> i32 {
+    pub fn desired_resolvers(&self) -> i32 {
         chosen(self.resolvers, self.usual_resolvers)
     }
 

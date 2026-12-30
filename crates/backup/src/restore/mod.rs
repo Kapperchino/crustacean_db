@@ -8,6 +8,7 @@ pub mod controller;
 pub mod duty;
 pub mod inventory;
 pub mod loader;
+pub mod order;
 pub mod parsing;
 pub mod plan;
 pub mod queue;

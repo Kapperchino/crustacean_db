@@ -8,6 +8,7 @@ use crustacean_balancing::{
     model::Model,
     outage::Outage,
     proxies::ask_any,
+    rules::Rules,
     shares::Shares,
     team::{Answer, Appraisal, Delivery, Distance, Freshness, Panel, Team, Trouble},
 };
@@ -20,6 +21,7 @@ use crustacean_runtime::{
     shared::Shared,
 };
 use crustacean_transport::{failure::Endpoint, station::Availability};
+use crustacean_wire::interface::common::LocalityData;
 use crustacean_wire::{
     interface::{
         proxy::{
@@ -32,8 +34,6 @@ use crustacean_wire::{
     reply::{ReplyPromise, Request},
 };
 use futures::{FutureExt, future::select_all};
-
-use crate::knobs::BALANCING;
 
 const SAMPLE_OF_OUTAGES: f64 = 0.01;
 
@@ -87,7 +87,21 @@ impl Weighed for CommitId {}
 impl Weighed for HealthMetricsReply {}
 impl Weighed for GlobalConfigReply {}
 
-pub struct Heard<T>(Result<Rc<T>, Fault>);
+pub struct Served<T> {
+    pub reply: Rc<T>,
+    pub by: Rc<Interface>,
+}
+
+impl<T> Clone for Served<T> {
+    fn clone(&self) -> Self {
+        Self {
+            reply: self.reply.clone(),
+            by: self.by.clone(),
+        }
+    }
+}
+
+pub struct Heard<T>(Result<Served<T>, Fault>);
 
 impl<T> Clone for Heard<T> {
     fn clone(&self) -> Self {
@@ -102,10 +116,10 @@ impl<T: Weighed + 'static> Answer for Heard<T> {
                 penalty: None,
                 trouble: Some(Trouble::Lost(*fault)),
             },
-            Ok(reply) => {
+            Ok(served) => {
                 let Weight {
                     penalty, refusal, ..
-                } = reply.weight();
+                } = served.reply.weight();
                 Appraisal {
                     penalty,
                     trouble: refusal.map(|code| Trouble::Refused(Fault::genuine(code))),
@@ -115,7 +129,10 @@ impl<T: Weighed + 'static> Answer for Heard<T> {
     }
 
     fn load(&self) -> Option<i64> {
-        self.0.as_ref().ok().and_then(|reply| reply.weight().load)
+        self.0
+            .as_ref()
+            .ok()
+            .and_then(|served| served.reply.weight().load)
     }
 }
 
@@ -128,15 +145,17 @@ pub struct Circle {
     host: Native,
     members: Vec<Member>,
     freshness: Freshness,
+    rules: Rules,
 }
 
 impl Circle {
-    pub fn of(host: &Native, mut members: Vec<Member>, freshness: Freshness) -> Self {
+    pub fn of(host: &Native, mut members: Vec<Member>, freshness: Freshness, rules: Rules) -> Self {
         members.sort_by_key(|member| member.distance as i32);
         Self {
             host: host.clone(),
             members,
             freshness,
+            rules,
         }
     }
 
@@ -184,7 +203,7 @@ impl Circle {
         let members = 0..self.members.len();
         let recoveries = members.map(|member| self.becomes_available(member, channel));
         let recovered = select_all(recoveries).map(|(recovered, _, _)| recovered);
-        outage.endure(host, &BALANCING, recovered).await
+        outage.endure(host, &self.rules, recovered).await
     }
 
     fn nearby(&self) -> usize {
@@ -267,7 +286,10 @@ where
         let (channel, draft) = (self.channel, self.draft.clone());
         Shared::launch(async move {
             let answer = interface.attempt(channel, |reply| draft(reply)).await;
-            Ok(Heard(answer.map(Rc::new)))
+            Ok(Heard(answer.map(|reply| Served {
+                reply: Rc::new(reply),
+                by: interface,
+            })))
         })
     }
 
@@ -372,25 +394,35 @@ where
 {
     pub async fn balanced(self, model: Option<QueueModel>) -> Result<Rc<Q::Reply>, Fault> {
         let terms = Terms {
+            rules: self.circle.rules,
             team: self,
             model,
-            rules: BALANCING,
             delivery: Delivery::AtLeastOnce,
         };
-        balance(terms, OUTAGE.with(|outage| *outage)).await?.0
+        let heard = balance(terms, OUTAGE.with(|outage| *outage)).await?;
+        heard.0.map(|served| served.reply)
     }
 
     pub async fn shared(
         self,
         shares: Rc<Shares>,
         delivery: Delivery,
-    ) -> Result<Rc<Q::Reply>, Fault> {
-        ask_any(self, shares, BALANCING, delivery).await?.0
+    ) -> Result<Served<Q::Reply>, Fault> {
+        let rules = self.circle.rules;
+        ask_any(self, shares, rules, delivery).await?.0
     }
 }
 
-pub fn datacenter(locality: &crustacean_wire::interface::common::LocalityData) -> Option<Bytes> {
+fn entry(locality: &LocalityData, name: &[u8]) -> Option<Bytes> {
     let mut entries = locality.entries.iter();
-    let own = entries.find(|entry| entry.key == b"dcid"[..]);
+    let own = entries.find(|entry| entry.key == name);
     own.and_then(|entry| entry.value.clone())
+}
+
+pub fn datacenter(locality: &LocalityData) -> Option<Bytes> {
+    entry(locality, b"dcid")
+}
+
+pub fn zone(locality: &LocalityData) -> Option<Bytes> {
+    entry(locality, b"zoneid")
 }

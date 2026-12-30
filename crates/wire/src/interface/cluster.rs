@@ -30,7 +30,7 @@ table!(StatusReply = 9980504 => { document: String });
 
 table!(StatusRequest = 14419140 => { reply: ReplyPromise<StatusReply> });
 
-table!(ClientWorkerInterface = 12418152 => {
+table!(streamed ClientWorkerInterface = 12418152 => {
     reboot: RequestStream,
     profiler: RequestStream,
     set_failure_injection: RequestStream,

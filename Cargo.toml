@@ -36,6 +36,7 @@ crustacean-exported = { path = "crates/exported" }
 crustacean-granules = { path = "crates/granules" }
 crustacean-grv-proxy = { path = "crates/grv_proxy" }
 crustacean-inspection = { path = "crates/inspection" }
+crustacean-knobs = { path = "crates/knobs" }
 crustacean-launch = { path = "crates/launch" }
 crustacean-log = { path = "crates/log" }
 crustacean-log-cursor = { path = "crates/log_cursor" }

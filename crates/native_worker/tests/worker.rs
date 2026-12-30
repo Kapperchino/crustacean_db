@@ -168,7 +168,36 @@ fn unsuitable_classes_and_options_are_refused_at_the_start() {
     let usual = ["-C", "fdb.cluster", "-d", "data", "-L", "."];
     let address = ["-p", "127.0.0.1:2"];
     let class = ["-c", "coordinator"];
-    let refusals: [(&[&str], &str); 24] = [
+    let refusals: [(&[&str], &str); 29] = [
+        (
+            &["-c", "data_distributor"],
+            "add --unproven-distributor move",
+        ),
+        (
+            &["-c", "data_distributor", "--unproven-distributor", "move"],
+            "processes of class stateless or unset on another program",
+        ),
+        (
+            &["-c", "data_distributor", "--unproven-distributor", "watch"],
+            "--unproven-distributor takes `move'",
+        ),
+        (
+            &["-c", "cluster_controller"],
+            "add --unproven-controller elections",
+        ),
+        (
+            &[
+                "-c",
+                "cluster_controller",
+                "--unproven-controller",
+                "elections",
+            ],
+            "processes of class stateless or unset on another program",
+        ),
+        (
+            &["-c", "cluster_controller", "--unproven-controller", "yes"],
+            "--unproven-controller takes `elections'",
+        ),
         (
             &["--memory", "2GiB"],
             "--memory has to be larger than --cache-memory",
@@ -194,15 +223,13 @@ fn unsuitable_classes_and_options_are_refused_at_the_start() {
             &["-c", "grv_proxy"],
             "processes of class stateless or unset on another program",
         ),
-        (&["-c", "log"], "configure log_engine=ssd-redwood-1"),
-        (&["-c", "log"], "Encrypted Redwood files are refused"),
         (
-            &["-c", "log", "--unproven-log", "redwood"],
+            &["-c", "log"],
             "processes of class stateless or unset and of class storage or unset",
         ),
         (
-            &["-c", "log", "--unproven-log", "ssd"],
-            "--unproven-log takes `redwood'",
+            &["-c", "transaction", "--elsewhere", "storage"],
+            "processes of class stateless or unset and of class storage or unset",
         ),
         (
             &["-c", "resolution", "--elsewhere", "nowhere"],
@@ -211,19 +238,26 @@ fn unsuitable_classes_and_options_are_refused_at_the_start() {
         (&["--elsewhere"], "--elsewhere needs a value"),
         (&["-r", "restore"], "only a server process"),
         (
-            &["--trusted-subnet-a", "10.0.0.0/8"],
-            "cannot check who connects",
+            &["--trusted-subnet-a", "10.0.0.0"],
+            "use Network-Prefix/netmaskWeight syntax",
         ),
         (&["--config-path", "a/b"], "no local configuration"),
-        (&["--parentpid", "1"], "parent process"),
-        (&["-l", "127.0.0.1:3"], "only on its public address"),
+        (&["-l", "127.0.0.1:3:tls"], "TLS state of listen address"),
+        (&["-l", "public,public"], "equal to the number of public"),
         (
             &["--metrics-cluster", "fdb.cluster", "--metrics-prefix", "a"],
             "writes no metrics",
         ),
-        (&["--knob_min_balance_time", "soon"], "invalid value `soon'"),
         (
             &["--knob_prefix_compress_kvs_mem_snapshots", "false"],
+            "every process of a cluster needs the same value",
+        ),
+        (
+            &["--knob_shard_encode_location_metadata", "true"],
+            "every process of a cluster needs the same value",
+        ),
+        (
+            &["--knob_enable_dd_physical_shard", "true"],
             "every process of a cluster needs the same value",
         ),
         (

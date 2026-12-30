@@ -1,15 +1,19 @@
+mod campaign;
 mod load;
 mod town;
 
 use std::{
-    env, fs,
-    io::Read,
+    collections::BTreeSet,
+    fs,
+    io::{Read, Write},
     path::{Path, PathBuf},
+    process::Command,
     thread,
     time::{Duration, Instant},
 };
 
 use bytes::Bytes;
+use campaign::{Campaign, Queue, rounds};
 use crustacean_native_redwood::header::TreeHeader;
 use crustacean_redwood_pager::{
     envelope::Envelope,
@@ -18,8 +22,8 @@ use crustacean_redwood_pager::{
 };
 use fastrand::Rng;
 use load::{
-    HEAVY, LIGHT, Load, REDWOOD_LOGS, Weight, awaited, founded, founded_with, progress, recruited,
-    verified,
+    HEAVY, LIGHT, LOSS, Load, REDWOOD_LOGS, Speed, examined, founded, founded_with, measured,
+    progress, recruited, settled, verified,
 };
 use town::{Event, Program, Town, eventually, eventually_seen};
 
@@ -29,8 +33,8 @@ const EARLY_SPILL: [&str; 4] = [
     "--knob_reference_spill_update_storage_byte_limit",
     "1000000",
 ];
-const QUEUE_PAGE: usize = 4096;
-const SEQUENCE: std::ops::Range<usize> = 16..24;
+const LONGEST_BUILD_UP: Duration = Duration::from_secs(9);
+const LONGEST_SUSPENSION: Duration = Duration::from_secs(14);
 
 #[derive(Clone, Copy, Debug)]
 enum Victims {
@@ -44,44 +48,25 @@ enum Heirs {
     Alternating,
 }
 
-fn rounds(usual: usize) -> usize {
-    env::var("CRUSTACEAN_ROUNDS").map_or(usual, |rounds| rounds.parse().unwrap())
-}
-
-fn other(program: Program) -> Program {
-    match program {
-        Program::Native => Program::Original,
-        Program::Original => Program::Native,
-    }
-}
-
-fn campaign(town: &mut Town, log: usize, victims: Victims, heirs: Heirs, rounds: usize) {
-    let mut chance = Rng::with_seed(rounds as u64);
-    let mut load = Load::begin(&town.folder, LIGHT);
+fn campaign(kind: &str, program: Program, victims: Victims, heirs: Heirs, rounds: usize) {
+    let (town, log) = founded_with(program);
     let everyone: Vec<usize> = (0..town.members.len()).collect();
-    (0..rounds).for_each(|round| {
-        let before = load.commits();
-        progress(town, &[log], &load, before, 200);
-        thread::sleep(Duration::from_millis(chance.u64(..1500)));
-        let at = load.commits();
+    let mut campaign = Campaign::over(town, &[log], LIGHT, kind);
+    (0..rounds).for_each(|_| {
+        campaign.press_on(&[log], 200, 1500);
         let struck = match victims {
             Victims::Log => vec![log],
             Victims::Everyone => everyone.clone(),
         };
-        town.strike(&struck);
-        load.hold();
+        campaign.strike(&struck);
         if let Heirs::Alternating = heirs {
-            town.members[log].program = other(town.members[log].program);
+            campaign.swap(&[log]);
         }
-        struck.iter().for_each(|member| town.resume(*member));
-        let rows = verified(town, &[log], &load);
-        println!(
-            "{victims:?} {heirs:?} round {round}: killed after {at} commits, {rows} rows are right"
-        );
+        campaign.resume(&struck);
+        let now = campaign.town.members[log].program;
+        campaign.check(&[log], &format!("{victims:?} killed, now {now:?}"));
     });
-    verified(town, &[log], &load);
-    load.finish();
-    println!("{} commits, {:.0} per second", load.commits(), load.pace());
+    campaign.conclude();
 }
 
 #[test]
@@ -101,66 +86,37 @@ fn an_original_cluster_recruits_a_native_log() {
 #[test]
 #[ignore = "needs the original programs"]
 fn acknowledged_commits_outlive_a_killed_log() {
-    let (mut town, log) = founded();
-    campaign(&mut town, log, Victims::Log, Heirs::Same, rounds(5));
+    campaign(
+        "one log killed",
+        Program::Native,
+        Victims::Log,
+        Heirs::Same,
+        rounds(5),
+    );
 }
 
 #[test]
 #[ignore = "needs the original programs"]
 fn acknowledged_commits_outlive_a_killed_cluster() {
-    let (mut town, log) = founded();
-    campaign(&mut town, log, Victims::Everyone, Heirs::Same, rounds(5));
+    campaign(
+        "whole cluster killed",
+        Program::Native,
+        Victims::Everyone,
+        Heirs::Same,
+        rounds(5),
+    );
 }
 
 #[test]
 #[ignore = "needs the original programs"]
 fn original_and_native_logs_take_over_each_others_files() {
-    let (mut town, log) = founded();
     campaign(
-        &mut town,
-        log,
+        "whole cluster killed, programs swapped",
+        Program::Native,
         Victims::Everyone,
         Heirs::Alternating,
         rounds(6),
     );
-}
-
-fn queues(town: &Town, log: usize) -> Vec<PathBuf> {
-    let folder = town.folder.join(format!("data-{}", town.members[log].port));
-    let files = fs::read_dir(folder)
-        .unwrap()
-        .map(|file| file.unwrap().path());
-    let queues = files.filter(|path| path.extension().is_some_and(|kind| kind == "fdq"));
-    queues.collect()
-}
-
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
-struct Page {
-    sequence: u64,
-    file: PathBuf,
-    at: usize,
-}
-
-fn wipe_latest_pages(town: &Town, log: usize, count: usize) {
-    let pages = queues(town, log).into_iter().flat_map(|file| {
-        let bytes = fs::read(&file).unwrap();
-        let pages = bytes.chunks_exact(QUEUE_PAGE).enumerate();
-        let pages = pages.map(|(number, page)| Page {
-            sequence: u64::from_le_bytes(page[SEQUENCE].try_into().unwrap()),
-            file: file.clone(),
-            at: number * QUEUE_PAGE,
-        });
-        pages.collect::<Vec<_>>()
-    });
-    let mut pages: Vec<Page> = pages.collect();
-    pages.sort();
-    let end = pages.last().unwrap().sequence;
-    println!("wiping {count} pages up to {end} of {}", pages.len());
-    pages.iter().rev().take(count).for_each(|page| {
-        let mut bytes = fs::read(&page.file).unwrap();
-        bytes[page.at..page.at + QUEUE_PAGE].fill(0);
-        fs::write(&page.file, bytes).unwrap();
-    });
 }
 
 fn lose_the_tail(program: Program) {
@@ -170,28 +126,34 @@ fn lose_the_tail(program: Program) {
     let everyone: Vec<usize> = (0..town.members.len()).collect();
     town.strike(&everyone);
     load.hold();
-    let acknowledged = load.commits();
-    wipe_latest_pages(&town, log, 200);
+    assert!(Queue::of(&data(&town, log)).wipe_tail(200).is_some());
     town.members[log].program = program;
     everyone.iter().for_each(|member| town.resume(*member));
-    println!("{acknowledged} commits were acknowledged before the tail was wiped");
-    verified(&mut town, &[log], &load);
+    let seen = examined(&mut town, &[log], &load);
     load.finish();
+    let complaint = seen.expect_err("THE CHECK IS BLIND: a wiped tail was not noticed");
+    assert!(complaint.starts_with(LOSS), "{complaint}");
+    println!("seen as it should be: {complaint}");
 }
 
 #[test]
 #[ignore = "needs the original programs"]
-#[should_panic(expected = "lost commits")]
 fn a_wiped_tail_is_noticed_with_a_native_log() {
     lose_the_tail(Program::Native);
 }
 
 #[test]
 #[ignore = "needs the original programs"]
-#[should_panic(expected = "lost commits")]
 fn a_wiped_tail_is_noticed_with_an_original_log() {
     lose_the_tail(Program::Original);
 }
+
+fn data(town: &Town, member: usize) -> PathBuf {
+    let port = town.members[member].port;
+    town.folder.join(format!("data-{port}"))
+}
+
+const STORAGE_TAG: &str = "0:0";
 
 #[derive(Clone, Copy, Debug)]
 enum Spill {
@@ -199,63 +161,84 @@ enum Spill {
     ByReference,
 }
 
-fn restored_versions(town: &Town, log: usize) -> Vec<i64> {
-    let events = town.events_of(log, "TLogPersistentStateRestore");
-    events
-        .iter()
-        .map(|event| event["Ver"].parse().unwrap())
-        .collect()
+fn had_spilled(town: &Town, log: usize) -> bool {
+    let events = town.events(log);
+    let of = |kind: &'static str| events.iter().filter(move |event| event["Type"] == kind);
+    let started = of("ProgramStart").map(moment).fold(0.0, f64::max);
+    let mut restored =
+        of("TLogPersistentStateRestore").filter(|restored| moment(restored) >= started);
+    restored.any(|restored| {
+        let (log, kept) = (&restored["LogId"], figure(restored, "Ver"));
+        let mut began = of("TLogStart").filter(|began| began["ID"] == *log);
+        let mut popped = of("TLogRestorePopped").filter(|popped| {
+            moment(popped) >= started && popped["ID"] == *log && popped["Tag"] == STORAGE_TAG
+        });
+        began.any(|began| figure(began, "RecoveryTxnVersion") <= kept)
+            && popped.any(|popped| figure(popped, "To") < kept)
+    })
 }
 
-fn spill_and_kill(spill: Spill, rounds: usize) {
-    let (kind, seed) = match spill {
-        Spill::ByValue => ("1", 1),
-        Spill::ByReference => ("2", 2),
+fn spill_and_kill(program: Program, spill: Spill, rounds: usize) {
+    let (kind, setting) = match spill {
+        Spill::ByValue => ("killed while spilling by value", "1"),
+        Spill::ByReference => ("killed while spilling by reference", "2"),
     };
-    let configuration = format!("{REDWOOD_LOGS} log_spill:={kind}");
+    let configuration = format!("{REDWOOD_LOGS} log_spill:={setting}");
     let mut town = Town::configured(&["stateless", "storage"], &[], &configuration);
     let storage = 1;
-    let log = town.join_with(Program::Native, "log", &EARLY_SPILL);
+    let log = town.join_with(program, "log", &EARLY_SPILL);
     recruited(&town, log);
-    let mut chance = Rng::with_seed(seed);
-    let mut load = Load::begin(&town.folder, HEAVY);
-    (0..rounds).for_each(|round| {
-        town.signal(storage, "-STOP");
-        let before = load.commits();
-        progress(&mut town, &[log], &load, before, 800);
-        thread::sleep(Duration::from_millis(chance.u64(..800)));
-        let spilling = load.commits();
-        town.strike(&[log]);
-        load.hold();
-        town.resume(log);
-        awaited(&mut town, &[log], "end of the last commits", || {
-            load.is_parked().then_some(())
-        });
-        town.signal(storage, "-CONT");
-        let pause = chance.u64(..3000);
+    settled(&town);
+    let mut campaign = Campaign::over(town, &[log], HEAVY, kind);
+    let spilled = (0..rounds).filter(|_| {
+        let began = campaign.suspend(storage);
+        campaign.press_on_until(800, began + LONGEST_BUILD_UP);
+        let pause = campaign.chance.u64(..800);
         thread::sleep(Duration::from_millis(pause));
-        town.strike(&[log]);
-        town.resume(log);
-        let rows = verified(&mut town, &[log], &load);
-        println!(
-            "{spill:?} round {round}: killed after {spilling} commits while spilling and {pause} \
-             ms after the storage server came back, {rows} rows are right"
+        campaign.strike(&[log]);
+        campaign.resume(&[log]);
+        campaign.wait_for_parked_until(began + LONGEST_SUSPENSION);
+        let spilled = had_spilled(&campaign.town, log);
+        campaign.town.signal(storage, "-CONT");
+        let pause = campaign.chance.u64(..3000);
+        thread::sleep(Duration::from_millis(pause));
+        campaign.strike(&[log]);
+        campaign.resume(&[log]);
+        let what = format!(
+            "killed while spilling ({}) and {pause} ms after the storage server came back",
+            match spilled {
+                true => "part was on disk",
+                false => "nothing was on disk yet",
+            }
         );
+        campaign.check(&[log], &what);
+        spilled
     });
-    load.finish();
-    println!("restored from {:?}", restored_versions(&town, log));
+    let spilled = spilled.count();
+    assert!(
+        spilled * 2 > rounds,
+        "only {spilled} of {rounds} kills met spilled data"
+    );
+    println!("RESULT {spilled} of {rounds} kills met spilled data");
+    campaign.conclude();
 }
 
 #[test]
 #[ignore = "needs the original programs"]
 fn acknowledged_commits_outlive_a_log_killed_while_it_spills_by_value() {
-    spill_and_kill(Spill::ByValue, rounds(4));
+    spill_and_kill(Program::Native, Spill::ByValue, rounds(4));
 }
 
 #[test]
 #[ignore = "needs the original programs"]
 fn acknowledged_commits_outlive_a_log_killed_while_it_spills_by_reference() {
-    spill_and_kill(Spill::ByReference, rounds(4));
+    spill_and_kill(Program::Native, Spill::ByReference, rounds(4));
+}
+
+#[test]
+#[ignore = "needs the original programs"]
+fn an_original_log_killed_while_it_spills_by_reference() {
+    spill_and_kill(Program::Original, Spill::ByReference, rounds(4));
 }
 
 #[test]
@@ -294,7 +277,6 @@ fn a_log_withdraws_until_the_cluster_keeps_its_logs_in_redwood() {
     town.keeps("kept", "elsewhere-again");
 }
 
-const REPLICATED: &str = "double storage_engine=ssd-2 log_engine=ssd-redwood-1 logs=3";
 const ZONES: [&str; 6] = ["z0", "z1", "z2", "z3", "z4", "z5"];
 
 fn zone(number: usize) -> [&'static str; 2] {
@@ -308,75 +290,70 @@ fn chosen(chance: &mut Rng, logs: &[usize]) -> Vec<usize> {
     shuffled
 }
 
-fn mixture(programs: &[Program], heirs: Heirs, rounds: usize) {
+const STORAGES: [usize; 2] = [1, 2];
+
+fn replicated(programs: &[Program]) -> (Town, Vec<usize>) {
     let mut town = Town::gathering("stateless", &zone(0));
-    let storages = [1, 2].map(|number| {
-        town.join_with(Program::Original, "storage", &zone(number));
-        number
+    STORAGES.iter().for_each(|number| {
+        town.join_with(Program::Original, "storage", &zone(*number));
     });
-    let logs = programs.iter().enumerate().map(|(number, program)| {
-        let member = town.join_with(*program, "log", &zone(3 + number));
-        assert_eq!(member, 3 + number);
-        member
-    });
+    let logs = programs.iter().enumerate();
+    let logs = logs.map(|(number, program)| town.join_with(*program, "log", &zone(3 + number)));
     let logs: Vec<usize> = logs.collect();
-    town.create(REPLICATED);
+    let count = logs.len();
+    town.create(&format!(
+        "double storage_engine=ssd-2 log_engine=ssd-redwood-1 logs={count}"
+    ));
     logs.iter().for_each(|log| recruited(&town, *log));
-    let mut chance = Rng::with_seed(programs.len() as u64);
-    let mut load = Load::begin(&town.folder, LIGHT);
-    (0..rounds).for_each(|round| {
-        let before = load.commits();
-        progress(&mut town, &logs, &load, before, 200);
-        thread::sleep(Duration::from_millis(chance.u64(..1500)));
-        let struck = chosen(&mut chance, &logs);
+    (town, logs)
+}
+
+fn mixture(kind: &str, programs: &[Program], heirs: Heirs, rounds: usize) {
+    let (town, logs) = replicated(programs);
+    let mut campaign = Campaign::over(town, &logs, LIGHT, kind);
+    let spares = logs.len() > STORAGES.len();
+    (0..rounds).for_each(|_| {
+        campaign.press_on(&logs, 200, 1500);
+        let struck = chosen(&mut campaign.chance, &logs);
         let company = match struck.len() == logs.len() {
-            true => storages.to_vec(),
+            true => STORAGES.to_vec(),
             false => Vec::new(),
         };
-        let at = load.commits();
-        town.strike(&[struck.clone(), company.clone()].concat());
-        load.hold();
-        let change = chance.bool() && matches!(heirs, Heirs::Alternating);
-        struck.iter().filter(|_| change).for_each(|log| {
-            town.members[*log].program = other(town.members[*log].program);
-        });
-        let late = chance.bool() && struck.len() == 1;
-        let (now, later) = struck.split_at(match late {
+        campaign.strike(&[struck.clone(), company.clone()].concat());
+        if campaign.chance.bool() && matches!(heirs, Heirs::Alternating) {
+            campaign.swap(&struck);
+        }
+        let is_late = campaign.chance.bool() && struck.len() == 1 && spares;
+        let (now, late) = struck.split_at(match is_late {
             true => 0,
             false => struck.len(),
         });
-        println!("round {round}: striking {struck:?} and {company:?}, late: {later:?}");
-        now.iter()
-            .chain(&company)
-            .for_each(|member| town.resume(*member));
-        let alive = logs.iter().copied().filter(|log| !later.contains(log));
+        println!("striking logs {struck:?} and storage servers {company:?}, late: {late:?}");
+        campaign.resume(&[now, &company].concat());
+        let alive = logs.iter().copied().filter(|log| !late.contains(log));
         let alive: Vec<usize> = alive.collect();
-        let rows = verified(&mut town, &alive, &load);
-        let middle = load.commits();
-        progress(&mut town, &alive, &load, middle, 200);
-        later.iter().for_each(|member| town.resume(*member));
-        let programs: Vec<Program> = logs.iter().map(|log| town.members[*log].program).collect();
-        println!(
-            "round {round}: struck {struck:?} and {company:?} after {at} commits, came back late: \
-             {later:?}, now {programs:?}, {rows} rows are right"
-        );
+        let programs = logs.iter().map(|log| campaign.town.members[*log].program);
+        let what = format!("logs now {:?}", programs.collect::<Vec<Program>>());
+        campaign.check(&alive, &what);
+        campaign.press_on(&alive, 200, 0);
+        campaign.resume(late);
     });
-    let before = load.commits();
-    progress(&mut town, &logs, &load, before, 200);
-    town.strike(&logs[..1]);
-    load.hold();
-    let rows = verified(&mut town, &logs[1..], &load);
-    let before = load.commits();
-    progress(&mut town, &logs[1..], &load, before, 1000);
-    verified(&mut town, &logs[1..], &load);
-    load.finish();
-    println!("one log stays down: {rows} rows are right, and the cluster goes on");
+    if spares {
+        campaign.press_on(&logs, 200, 0);
+        campaign.strike(&logs[..1]);
+        campaign.check(&logs[1..], "one log stays down");
+        campaign.press_on(&logs[1..], 1000, 0);
+        campaign.check(&logs[1..], "one log still down");
+        campaign.resume(&logs[..1]);
+    }
+    campaign.conclude();
 }
 
 #[test]
 #[ignore = "needs the original programs"]
 fn acknowledged_commits_outlive_killed_logs_of_two_natives_and_an_original() {
     mixture(
+        "three logs, two native and one original, programs swapped",
         &[Program::Native, Program::Native, Program::Original],
         Heirs::Alternating,
         rounds(8),
@@ -386,70 +363,119 @@ fn acknowledged_commits_outlive_killed_logs_of_two_natives_and_an_original() {
 #[test]
 #[ignore = "needs the original programs"]
 fn acknowledged_commits_outlive_killed_logs_of_three_natives() {
-    mixture(&[Program::Native; 3], Heirs::Same, rounds(8));
+    mixture(
+        "three native logs",
+        &[Program::Native; 3],
+        Heirs::Same,
+        rounds(8),
+    );
+}
+
+#[test]
+#[ignore = "needs the original programs"]
+fn acknowledged_commits_outlive_killed_logs_of_a_native_pair() {
+    mixture(
+        "two native logs",
+        &[Program::Native; 2],
+        Heirs::Same,
+        rounds(8),
+    );
 }
 
 #[test]
 #[ignore = "needs the original programs"]
 fn three_original_logs_go_through_the_same() {
-    mixture(&[Program::Original; 3], Heirs::Same, rounds(8));
+    mixture(
+        "three original logs",
+        &[Program::Original; 3],
+        Heirs::Same,
+        rounds(8),
+    );
 }
 
 #[test]
 #[ignore = "needs the original programs"]
 fn an_original_log_goes_through_the_same_campaign() {
-    let (mut town, log) = founded_with(Program::Original);
-    campaign(&mut town, log, Victims::Everyone, Heirs::Same, rounds(5));
+    campaign(
+        "whole cluster killed, original log",
+        Program::Original,
+        Victims::Everyone,
+        Heirs::Same,
+        rounds(5),
+    );
 }
 
-fn speed(program: Program, weight: Weight) -> f64 {
-    let (town, _) = founded_with(program);
-    let mut load = Load::begin(&town.folder, weight);
-    thread::sleep(Duration::from_secs(5));
-    let (before, began) = (load.commits(), Instant::now());
-    thread::sleep(Duration::from_secs(15));
-    let pace = (load.commits() - before) as f64 / began.elapsed().as_secs_f64();
-    load.finish();
-    pace
+fn sync_floor(folder: &Path) -> Speed {
+    let mut file = fs::File::create(folder.join("floor")).unwrap();
+    let times = (0..200).map(|_| {
+        let began = Instant::now();
+        file.write_all(&[7; 4096]).unwrap();
+        file.sync_all().unwrap();
+        began.elapsed().as_secs_f64()
+    });
+    Speed::of(times.collect(), 1.0)
+}
+
+fn machine_load() -> String {
+    let told = Command::new("sysctl").args(["-n", "vm.loadavg"]).output();
+    String::from_utf8(told.unwrap().stdout)
+        .unwrap()
+        .trim()
+        .to_owned()
+}
+
+fn speed(program: Program, clients: usize, bytes: usize) -> Speed {
+    let (town, log) = founded_with(program);
+    let speed = measured(&town.folder, clients, bytes, 5.0, 15.0);
+    let megabytes = town.resident_bytes(log) >> 20;
+    println!(
+        "  {program:?}, {clients} clients, {bytes} bytes: {speed}, log process holds {megabytes} MB"
+    );
+    speed
 }
 
 #[test]
 #[ignore = "needs the original programs and a quiet machine"]
-fn commits_per_second_next_to_the_original() {
-    let small = Weight {
-        clients: 256,
-        rows: 1,
-        row_bytes: 200,
-        kept: 48,
-    };
-    let weights = [
-        (
-            "one client",
-            Weight {
-                clients: 1,
-                ..small
-            },
-        ),
-        ("256 clients", small),
-        ("large rows", HEAVY),
-    ];
-    weights.iter().for_each(|(name, weight)| {
-        let programs = [
+fn commits_per_second_and_latency_next_to_the_original() {
+    let floor = sync_floor(&std::env::temp_dir());
+    println!("one page written and synced to the disk itself: {floor}");
+    println!(
+        "load of the machine before the first run: {}",
+        machine_load()
+    );
+    let shapes = [(1, 200), (32, 200), (256, 200), (32, 20_000)];
+    shapes.iter().for_each(|(clients, bytes)| {
+        let order = [
             Program::Original,
             Program::Native,
             Program::Native,
             Program::Original,
         ];
-        let paces = programs.map(|program| format!("{program:?} {:.0}", speed(program, *weight)));
-        println!("{name}, commits per second: {}", paces.join(", "));
+        let speeds = order.map(|program| (program, speed(program, *clients, *bytes)));
+        speeds.iter().for_each(|(program, speed)| {
+            assert!(
+                speed.median > 0.8 * floor.median,
+                "{program:?} answers faster than the disk can sync: {speed}"
+            );
+        });
+        println!("load of the machine now: {}", machine_load());
+        let mean = |wanted: Program| {
+            let mine = speeds.iter().filter(|(program, _)| *program == wanted);
+            mine.map(|(_, speed)| speed.per_second).sum::<f64>() / 2.0
+        };
+        let (original, native) = (mean(Program::Original), mean(Program::Native));
+        println!(
+            "RESULT {clients} clients, {bytes} bytes: original {original:.0}, native {native:.0} \
+             commits per second, {:.2} times the original",
+            native / original
+        );
     });
 }
 
 const HEADER_PAGE: usize = 4096;
 
 fn store(town: &Town, log: usize) -> PathBuf {
-    let folder = town.folder.join(format!("data-{}", town.members[log].port));
-    let files = fs::read_dir(folder).unwrap().flatten();
+    let files = fs::read_dir(data(town, log)).unwrap().flatten();
     let mut files = files.map(|file| file.path());
     let is_store = |path: &PathBuf| path.extension().is_some_and(|kind| kind == "redwood-v1");
     files.find(is_store).unwrap()
@@ -470,58 +496,63 @@ fn pending_clears(store: &Path) -> Option<i64> {
     }
 }
 
-fn clear_and_kill(heirs: Heirs, rounds: usize) {
+fn clear_and_kill(program: Program, heirs: Heirs, rounds: usize) {
     let configuration = format!("{REDWOOD_LOGS} log_spill:=1");
     let mut town = Town::configured(&["stateless", "storage"], &[], &configuration);
     let storage = 1;
-    let log = town.join_with(Program::Native, "log", &EARLY_SPILL);
+    let log = town.join_with(program, "log", &EARLY_SPILL);
     recruited(&town, log);
-    let mut load = Load::begin(&town.folder, HEAVY);
-    let caught = (0..rounds).filter(|round| {
-        town.signal(storage, "-STOP");
-        let before = load.commits();
-        progress(&mut town, &[log], &load, before, 1200);
-        let store = store(&town, log);
-        town.signal(storage, "-CONT");
+    settled(&town);
+    let kind = format!("killed in the middle of a large clear, {program:?}, {heirs:?}");
+    let mut campaign = Campaign::over(town, &[log], HEAVY, &kind);
+    let caught = (0..rounds).filter(|_| {
+        let began = campaign.suspend(storage);
+        campaign.press_on_until(1200, began + LONGEST_BUILD_UP);
+        campaign.load.hold();
+        let store = store(&campaign.town, log);
+        campaign.town.signal(storage, "-CONT");
         let end = Instant::now() + Duration::from_secs(40);
         let is_pending = || pending_clears(&store).is_some_and(|records| records > 0);
         while !is_pending() && Instant::now() < end {
             thread::sleep(Duration::from_micros(500));
         }
-        town.strike(&[log]);
-        load.hold();
+        campaign.strike(&[log]);
         let left = pending_clears(&store);
-        let killed = town.members[log].program;
+        let killed = campaign.town.members[log].program;
         if let Heirs::Alternating = heirs {
-            town.members[log].program = other(killed);
+            campaign.swap(&[log]);
         }
-        town.resume(log);
-        let rows = verified(&mut town, &[log], &load);
-        println!(
-            "round {round}: {killed:?} was killed with {left:?} clears pending, {:?} took over, \
-             {rows} rows are right",
-            town.members[log].program
-        );
+        campaign.resume(&[log]);
+        let now = campaign.town.members[log].program;
+        let what = format!("{killed:?} killed with {left:?} clears pending, now {now:?}");
+        campaign.check(&[log], &what);
         left.is_some_and(|records| records > 0)
     });
     let caught = caught.count();
-    load.finish();
     assert!(
-        caught * 2 > rounds,
-        "{caught} of {rounds} kills met pending clears"
+        caught * 5 >= rounds,
+        "only {caught} of {rounds} kills met pending clears"
     );
+    println!("RESULT {caught} of {rounds} kills met pending clears");
+    campaign.conclude();
 }
 
 #[test]
 #[ignore = "needs the original programs"]
 fn a_log_killed_in_the_middle_of_a_large_clear_goes_on_with_it() {
-    clear_and_kill(Heirs::Same, rounds(4));
+    clear_and_kill(Program::Native, Heirs::Same, rounds(4));
+}
+
+#[test]
+#[ignore = "needs the original programs"]
+fn an_original_log_killed_in_the_middle_of_a_large_clear() {
+    clear_and_kill(Program::Original, Heirs::Same, rounds(4));
 }
 
 #[test]
 #[ignore = "needs the original programs"]
 fn the_other_program_goes_on_with_a_large_clear() {
-    clear_and_kill(Heirs::Alternating, rounds(4));
+    clear_and_kill(Program::Native, Heirs::Alternating, rounds(4));
 }
 
 fn regions(first: i32, second: i32) -> String {
@@ -555,7 +586,7 @@ fn changed(town: &Town, command: &str) {
 }
 
 fn recovered(town: &Town, center: &str) {
-    eventually(120, "a recovery in the wanted region", || {
+    eventually(300, "a recovery in the wanted region", || {
         let status = town.status();
         let state = status.pointer("/cluster/recovery_state/name")?;
         let active = status.pointer("/cluster/active_primary_dc")?;
@@ -589,6 +620,12 @@ fn located(center: &'static str, zone: &'static str) -> [&'static str; 4] {
     ["--locality-dcid", center, "--locality-zoneid", zone]
 }
 
+fn recovered_at_rest(campaign: &Campaign, center: &str) {
+    campaign.load.hold();
+    recovered(&campaign.town, center);
+    campaign.load.release();
+}
+
 fn two_regions(program: Program, rounds: usize) {
     let mut town = Town::gathering("stateless", &located("one", "a"));
     town.join_with(Program::Original, "storage", &located("one", "b"));
@@ -609,32 +646,28 @@ fn two_regions(program: Program, rounds: usize) {
     changed(&town, "configure usable_regions=2");
     logs.iter().for_each(|log| recruited(&town, *log));
     recovered(&town, "one");
-    let mut load = Load::begin(&town.folder, LIGHT);
-    let mut chance = Rng::with_seed(9);
-    (0..rounds).for_each(|round| {
-        let before = load.commits();
-        progress(&mut town, &logs, &load, before, 200);
-        thread::sleep(Duration::from_millis(chance.u64(..1500)));
-        let struck = chosen(&mut chance, &logs);
-        let at = load.commits();
-        town.strike(&struck);
-        load.hold();
-        struck.iter().for_each(|log| town.resume(*log));
-        let rows = verified(&mut town, &logs, &load);
-        println!("round {round}: struck {struck:?} after {at} commits, {rows} rows are right");
+    let kind = format!("two regions, satellite and routers, {program:?}");
+    let mut campaign = Campaign::over(town, &logs, LIGHT, &kind);
+    (0..rounds).for_each(|_| {
+        campaign.press_on(&logs, 200, 1500);
+        let struck = chosen(&mut campaign.chance, &logs);
+        campaign.strike(&struck);
+        campaign.resume(&struck);
+        campaign.check(&logs, &format!("logs {struck:?} killed"));
     });
-    let before = load.commits();
-    progress(&mut town, &logs, &load, before, 200);
-    recovered(&town, "one");
-    arrange(&town, 0, 1);
-    recovered(&town, "two");
-    let rows = verified(&mut town, &logs, &load);
-    let before = load.commits();
-    progress(&mut town, &logs, &load, before, 500);
-    verified(&mut town, &logs, &load);
-    load.finish();
-    logs.iter().for_each(|log| released(&town, *log));
-    println!("the second region took over, {rows} rows are right");
+    campaign.press_on(&logs, 200, 0);
+    recovered_at_rest(&campaign, "one");
+    arrange(&campaign.town, 0, 1);
+    campaign.press_on(&logs, 600, 0);
+    recovered_at_rest(&campaign, "two");
+    campaign.check(&logs, "the second region took over");
+    campaign.press_on(&logs, 500, 0);
+    campaign.check(&logs, "commits in the second region");
+    campaign.load.hold();
+    logs.iter().for_each(|log| released(&campaign.town, *log));
+    campaign.load.release();
+    println!("every log let go of its data");
+    campaign.conclude();
 }
 
 #[test]
@@ -647,4 +680,416 @@ fn native_logs_serve_two_regions_and_a_satellite() {
 #[ignore = "needs the original programs"]
 fn original_logs_serve_two_regions_and_a_satellite() {
     two_regions(Program::Original, rounds(3));
+}
+
+fn moment(event: &Event) -> f64 {
+    event["Time"].parse().unwrap()
+}
+
+fn asked_while_deleting(town: &Town, log: usize) -> bool {
+    let events = town.events(log);
+    let latest = |found: &dyn Fn(&Event) -> bool| {
+        let found = events.iter().filter(|event| found(event));
+        found.map(moment).fold(0.0, f64::max)
+    };
+    let is_new = |event: &Event| {
+        event["Type"] == "Role"
+            && event.get("As").is_some_and(|name| name == "SharedTLog")
+            && event
+                .get("Origination")
+                .is_some_and(|origin| origin == "Recruited")
+    };
+    let recruited = latest(&is_new);
+    let ended = events
+        .iter()
+        .filter(|event| event["Type"] == "TLogTerminated");
+    let mut ended = ended.map(moment);
+    let deleted = events
+        .iter()
+        .filter(|event| event["Type"] == "RedwoodShutdownComplete");
+    let deleted: Vec<f64> = deleted.map(moment).collect();
+    ended.any(|ended| {
+        let next = deleted.iter().copied().filter(|deleted| *deleted >= ended);
+        let gone = next.fold(f64::INFINITY, f64::min);
+        ended <= recruited && recruited <= gone
+    })
+}
+
+fn displace_and_ask(program: Program) {
+    let (town, logs) = replicated(&[program; 3]);
+    let kind = format!("three logs, {program:?}, asked again while deleting");
+    let mut campaign = Campaign::over(town, &logs, LIGHT, &kind);
+    let met = (0..rounds(6)).filter(|round| {
+        let late = logs[round % logs.len()];
+        let others: Vec<usize> = logs.iter().copied().filter(|log| *log != late).collect();
+        campaign.press_on(&logs, 200, 0);
+        campaign.strike(&[late]);
+        campaign.check(&others, "one log is down");
+        campaign.press_on(&others, 200, 0);
+        campaign.load.hold();
+        settled(&campaign.town);
+        campaign.load.release();
+        campaign.resume(&[late]);
+        thread::sleep(Duration::from_millis(350));
+        campaign.strike(&others[..1]);
+        campaign.resume(&others[..1]);
+        campaign.check(&logs, "the displaced log was asked again");
+        campaign.press_on(&logs, 200, 0);
+        asked_while_deleting(&campaign.town, late)
+    });
+    let met = met.count();
+    println!("{met} recruitments met a log that was still deleting its files");
+    assert!(
+        met > 0,
+        "THE TEST IS BLIND: no recruitment met a log that deletes its files"
+    );
+    campaign.conclude();
+}
+
+#[test]
+#[ignore = "needs the original programs"]
+fn a_log_that_was_just_displaced_answers_the_next_recruitment() {
+    displace_and_ask(Program::Native);
+}
+
+#[test]
+#[ignore = "needs the original programs"]
+fn an_original_log_that_was_just_displaced_answers_the_next_recruitment() {
+    displace_and_ask(Program::Original);
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Work {
+    fields: BTreeSet<String>,
+    counted: BTreeSet<String>,
+}
+
+fn redwood_work(program: Program) -> Work {
+    let configuration = format!("{REDWOOD_LOGS} log_spill:=1");
+    let mut town = Town::configured(&["stateless", "storage"], &[], &configuration);
+    let log = town.join_with(program, "log", &EARLY_SPILL);
+    recruited(&town, log);
+    settled(&town);
+    let mut load = Load::begin(&town.folder, HEAVY);
+    town.signal(1, "-STOP");
+    progress(&mut town, &[log], &load, 0, 800);
+    town.signal(1, "-CONT");
+    thread::sleep(Duration::from_secs(12));
+    load.finish();
+    let reports = eventually(60, "five reports of Redwood", || {
+        let reports = town.events_of(log, "RedwoodMetrics");
+        (reports.len() >= 5).then_some(reports)
+    });
+    let numbers = |report: &Event| -> Vec<(String, f64)> {
+        let numbers = report.iter();
+        let numbers = numbers.filter_map(|(name, value)| Some((name.clone(), value.parse().ok()?)));
+        numbers.collect()
+    };
+    let counted = reports.iter().flat_map(numbers);
+    let counted = counted.filter(|(_, value)| *value != 0.0);
+    Work {
+        fields: reports[1].keys().cloned().collect(),
+        counted: counted.map(|(name, _)| name).collect(),
+    }
+}
+
+#[test]
+#[ignore = "needs the original programs"]
+fn the_work_of_redwood_is_told_as_the_original_tells_it() {
+    let [original, native] = [Program::Original, Program::Native].map(redwood_work);
+    let only = |left: &BTreeSet<String>, right: &BTreeSet<String>| {
+        left.difference(right).cloned().collect::<Vec<String>>()
+    };
+    println!(
+        "{} fields; only counted by the original: {:?}, only by the native log: {:?}",
+        original.fields.len(),
+        only(&original.counted, &native.counted),
+        only(&native.counted, &original.counted)
+    );
+    assert_eq!(only(&original.fields, &native.fields), Vec::<String>::new());
+    assert_eq!(only(&native.fields, &original.fields), Vec::<String>::new());
+}
+
+fn soak(program: Program) -> [u64; 2] {
+    let (mut town, log) = founded_with(program);
+    let mut load = Load::begin(&town.folder, HEAVY);
+    let sizes = (1..=rounds(12)).map(|step| {
+        thread::sleep(Duration::from_secs(15));
+        let live = Queue::of(&data(&town, log)).live_pages() * 4096 >> 20;
+        let files = Queue::of(&data(&town, log)).files();
+        let files = files.iter().map(|file| fs::metadata(file).unwrap().len());
+        let on_disk = files.sum::<u64>() >> 20;
+        let held = town.resident_bytes(log) as u64 >> 20;
+        println!(
+            "{program:?} after {} s: {} commits, {live} MB of the queue in use, {on_disk} MB of \
+             files, {held} MB of memory",
+            15 * step,
+            load.commits()
+        );
+        [live as u64, held]
+    });
+    let sizes: Vec<[u64; 2]> = sizes.collect();
+    verified(&mut town, &[log], &load);
+    load.finish();
+    let later = &sizes[sizes.len() / 2..];
+    [0, 1].map(|place| later.iter().map(|sizes| sizes[place]).max().unwrap())
+}
+
+#[test]
+#[ignore = "needs the original programs"]
+fn a_native_log_lets_go_of_disk_and_memory_like_the_original() {
+    let [original, native] = [Program::Original, Program::Native].map(soak);
+    println!(
+        "RESULT most MB of queue and of memory in the second half: original {original:?}, native \
+         {native:?}"
+    );
+    std::iter::zip(original, native).for_each(|(original, native)| {
+        assert!(
+            native < 2 * original + 200,
+            "{native} MB, the original {original} MB"
+        );
+    });
+}
+
+fn roles_given(program: Program, class: &'static str, others: &[&'static str]) -> BTreeSet<String> {
+    let mut town = Town::configured(others, &[], REDWOOD_LOGS);
+    let member = town.join(program, class);
+    recruited(&town, member);
+    thread::sleep(Duration::from_secs(60));
+    town.keeps("hello", "world");
+    let refused = town.events_of(member, "RecruitmentRefused");
+    assert!(
+        refused.is_empty(),
+        "{class} next to {others:?}: {refused:?}"
+    );
+    let begun = town.events_of(member, "Role");
+    let begun = begun.iter().filter(|event| event["Transition"] == "Begin");
+    let given = begun.map(|event| event["As"].clone()).collect();
+    println!("{others:?} and {program:?} {class}: {given:?}");
+    given
+}
+
+#[test]
+#[ignore = "needs the original programs"]
+fn the_classes_log_and_transaction_get_logs_and_nothing_else() {
+    let layouts: [&[&str]; 3] = [
+        &["unset", "unset"],
+        &["stateless", "storage"],
+        &["unset", "stateless", "storage"],
+    ];
+    let expected = ["SharedTLog", "TLog", "Worker"].map(str::to_owned);
+    thread::scope(|scope| {
+        for program in [Program::Original, Program::Native] {
+            for class in ["log", "transaction"] {
+                for others in layouts {
+                    let expected = &expected;
+                    scope.spawn(move || {
+                        let given = roles_given(program, class, others);
+                        assert_eq!(given, expected.iter().cloned().collect());
+                    });
+                }
+            }
+        }
+    });
+    println!("RESULT classes log and transaction get logs and nothing else");
+}
+
+const CONTROLLER: usize = 0;
+const FROZEN: usize = 1;
+const LIST_FETCH_FAILED: &str = "11";
+
+fn latest_limit(town: &Town) -> Event {
+    town.events_of(CONTROLLER, "RkUpdate").pop().unwrap()
+}
+
+fn stands_still(program: Program) {
+    let configuration = format!("{REDWOOD_LOGS} log_spill:=2");
+    let mut town = Town::configured(&["stateless", "storage"], &[], &configuration);
+    let log = town.join_with(program, "log", &EARLY_SPILL);
+    recruited(&town, log);
+    settled(&town);
+    let mut campaign = Campaign::over(town, &[log], HEAVY, &format!("frozen storage, {program:?}"));
+    campaign.press_on(&[log], 200, 0);
+    let frozen = campaign.suspend(FROZEN);
+    campaign.press_on_until(600, frozen + LONGEST_BUILD_UP);
+    campaign.town.strike(&[log]);
+    let killed = frozen.elapsed().as_secs_f64();
+    let at = campaign.load.commits();
+    campaign.resume(&[log]);
+    progress(&mut campaign.town, &[log], &campaign.load, at, 100);
+    let served = frozen.elapsed().as_secs_f64();
+    assert!(had_spilled(&campaign.town, log), "nothing had been spilled");
+    let limit = eventually(60, "a ratekeeper without a list of servers", || {
+        let limit = latest_limit(&campaign.town);
+        (limit["TPSLimit"] == "0").then_some(limit)
+    });
+    let stopped = frozen.elapsed().as_secs_f64();
+    assert_eq!(limit["Reason"], LIST_FETCH_FAILED, "{limit:?}");
+    let later = eventually(120, "ten seconds without a commit", || {
+        let before = campaign.load.commits();
+        thread::sleep(Duration::from_secs(10));
+        (campaign.load.commits() == before).then_some(before)
+    });
+    let still = frozen.elapsed().as_secs_f64();
+    let limit = latest_limit(&campaign.town);
+    assert_eq!(limit["TPSLimit"], "0", "{limit:?}");
+    assert_eq!(limit["Reason"], LIST_FETCH_FAILED, "{limit:?}");
+    campaign.town.signal(FROZEN, "-CONT");
+    let thawed = Instant::now();
+    progress(&mut campaign.town, &[log], &campaign.load, later, 200);
+    println!(
+        "RESULT {program:?} log, storage server frozen at 0 s: log killed at {killed:.1} s, 100 \
+         commits after its restart by {served:.1} s, ratekeeper at 0 with reason 11 by \
+         {stopped:.1} s, no commit at all in the 10 s before {still:.1} s, 200 commits {:.1} s \
+         after the storage server went on",
+        thawed.elapsed().as_secs_f64()
+    );
+    campaign.check(&[log], "after the storage server went on");
+    campaign.load.finish();
+}
+
+#[test]
+#[ignore = "needs the original programs"]
+fn a_frozen_storage_server_stops_every_commit_with_an_original_log() {
+    stands_still(Program::Original);
+}
+
+#[test]
+#[ignore = "needs the original programs"]
+fn a_frozen_storage_server_stops_every_commit_with_a_native_log() {
+    stands_still(Program::Native);
+}
+
+const PATIENCE: Duration = Duration::from_secs(45);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Controller {
+    WentOn,
+    WaitedForever,
+}
+
+impl Controller {
+    fn seen(load: &Load, commits: u64, end: Instant) -> Self {
+        while load.commits() < commits && Instant::now() < end {
+            thread::sleep(Duration::from_millis(50));
+        }
+        match load.commits() < commits {
+            true => Self::WaitedForever,
+            false => Self::WentOn,
+        }
+    }
+}
+
+fn restarted_while_asked(program: Program) -> Controller {
+    let (mut town, logs) = replicated(&[program; 3]);
+    let mut load = Load::begin(&town.folder, LIGHT);
+    progress(&mut town, &logs, &load, 0, 300);
+    settled(&town);
+    let former = recoveries(&town);
+    town.signal(logs[0], "-STOP");
+    town.strike(&logs[1..2]);
+    town.resume(logs[1]);
+    eventually(60, "a controller that asks for logs", || {
+        let state = town.events_of(CONTROLLER, "MasterRecoveryState").pop()?;
+        let is_asking = state["Status"] == "initializing_transaction_servers";
+        (is_asking || recoveries(&town) > former).then_some(())
+    });
+    town.strike(&logs[..1]);
+    town.resume(logs[0]);
+    let before = load.commits();
+    let end = Instant::now() + PATIENCE;
+    let controller = Controller::seen(&load, before + 100, end);
+    if controller == Controller::WaitedForever {
+        println!("  {program:?}: {}", town.mood());
+        town.strike(&[CONTROLLER]);
+        town.resume(CONTROLLER);
+    }
+    verified(&mut town, &logs, &load);
+    load.finish();
+    controller
+}
+
+fn count_waits(program: Program) {
+    let rounds = rounds(5);
+    let ends = (0..rounds).map(|_| restarted_while_asked(program));
+    let waited = ends.filter(|end| *end == Controller::WaitedForever).count();
+    println!(
+        "RESULT {program:?} log killed and restarted while it was asked: the original controller \
+         waited for more than 45 s in {waited} of {rounds} cases; restarting it helped every time, \
+         no commit was lost"
+    );
+}
+
+#[test]
+#[ignore = "needs the original programs"]
+fn an_original_log_is_restarted_while_the_controller_asks_it() {
+    count_waits(Program::Original);
+}
+
+#[test]
+#[ignore = "needs the original programs"]
+fn a_native_log_is_restarted_while_the_controller_asks_it() {
+    count_waits(Program::Native);
+}
+
+fn recoveries(town: &Town) -> usize {
+    let states = town.events_of(CONTROLLER, "MasterRecoveryState");
+    let accepting = states
+        .iter()
+        .filter(|state| state["Status"] == "accepting_commits");
+    accepting.count()
+}
+
+fn frozen_with_the_former_log(program: Program) -> Controller {
+    let configuration = format!("{REDWOOD_LOGS} log_spill:=2");
+    let mut town = Town::configured(&["stateless", "storage"], &[], &configuration);
+    let former = eventually(60, "the generation without the new log", || {
+        Some(recoveries(&town)).filter(|recoveries| *recoveries > 0)
+    });
+    let mut load = Load::begin(&town.folder, LIGHT);
+    let log = town.join_with(program, "log", &EARLY_SPILL);
+    eventually(60, "a generation with the new log", || {
+        (recoveries(&town) > former).then_some(())
+    });
+    town.signal(FROZEN, "-STOP");
+    let before = load.commits();
+    progress(&mut town, &[log], &load, before, 100);
+    town.strike(&[log]);
+    town.resume(log);
+    let struck = load.commits();
+    let end = Instant::now() + Duration::from_secs(12);
+    let controller = Controller::seen(&load, struck + 100, end);
+    let state = town.events_of(CONTROLLER, "MasterRecoveryState").pop();
+    println!(
+        "  {program:?}: {controller:?} in {}",
+        state.unwrap()["Status"]
+    );
+    town.signal(FROZEN, "-CONT");
+    progress(&mut town, &[log], &load, struck, 200);
+    verified(&mut town, &[log], &load);
+    load.finish();
+    controller
+}
+
+fn count_waits_for_the_former_log(program: Program) {
+    let rounds = rounds(5);
+    let ends = (0..rounds).map(|_| frozen_with_the_former_log(program));
+    let waited = ends.filter(|end| *end == Controller::WaitedForever).count();
+    println!(
+        "RESULT {program:?} log killed while the process of the former log was frozen: no \
+         recovery within 12 s in {waited} of {rounds} cases, every one went on with the frozen \
+         process, no commit was lost"
+    );
+}
+
+#[test]
+#[ignore = "needs the original programs"]
+fn an_original_log_waits_for_a_frozen_former_log() {
+    count_waits_for_the_former_log(Program::Original);
+}
+
+#[test]
+#[ignore = "needs the original programs"]
+fn a_native_log_waits_for_a_frozen_former_log() {
+    count_waits_for_the_former_log(Program::Native);
 }

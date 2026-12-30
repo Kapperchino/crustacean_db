@@ -10,6 +10,7 @@ use crustacean_runtime::{event::Event, fault::Fault, host::Host};
 use crustacean_wire::interface::{common::SpanContext, proxy::MutationRecord};
 
 use crate::{
+    key_ring::CipherOf,
     log_sets::LogSystem,
     outgoing::Outgoing,
     state_world::{described, range_of, spelled},
@@ -21,6 +22,7 @@ pub struct Envoy<'a> {
     pub voice: &'a Voice,
     pub span: &'a SpanContext,
     pub mutations: &'a [MutationRecord],
+    pub cipher: Option<CipherOf>,
 }
 
 fn private_mutation(change: Change) -> Result<MutationRecord, ErrorCode> {
@@ -66,9 +68,14 @@ impl Envoy<'_> {
         }
     }
 
-    fn write(&mut self, audience: &Audience, mutation: MutationRecord) {
+    fn write(&mut self, audience: &Audience, mutation: MutationRecord) -> Result<(), ErrorCode> {
+        let written = match &self.cipher {
+            Some(cipher) => cipher.sealed(mutation).map_err(|fault| fault.code)?,
+            None => mutation,
+        };
         self.outgoing.address(audience.iter().copied());
-        self.outgoing.write_mutation(mutation);
+        self.outgoing.write_mutation(written);
+        Ok(())
     }
 }
 
@@ -85,8 +92,7 @@ impl Outbox for Envoy<'_> {
     ) -> Result<(), ErrorCode> {
         let private = private_mutation(change)?;
         self.tell(notice, audience, &private);
-        self.write(audience, private);
-        Ok(())
+        self.write(audience, private)
     }
 
     fn send_cached_range(
@@ -98,8 +104,7 @@ impl Outbox for Envoy<'_> {
         [begin, end].into_iter().try_for_each(|assignment| {
             let Assignment { key, value } = assignment;
             let private = private_mutation(Change::Set { key, value })?;
-            self.write(audience, private);
-            Ok(())
+            self.write(audience, private)
         })
     }
 

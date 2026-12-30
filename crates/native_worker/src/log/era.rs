@@ -174,9 +174,12 @@ impl Station for Mooring {
         let berth = &self.0;
         let is_wanted = berth.terms.primacy == Primacy::Remote
             || berth.routers_popped.get() < berth.pop_routers_to.get();
-        if is_wanted && berth.outlook.get().is_some() {
-            berth.routers_popped.set(version);
-            berth.pop_routers_now(version, known_committed);
+        match (is_wanted, berth.outlook.get()) {
+            (true, Some(_)) => {
+                berth.routers_popped.set(version);
+                berth.pop_routers_now(version, known_committed);
+            }
+            (false, _) | (true, None) => {}
         }
     }
 

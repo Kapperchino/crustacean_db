@@ -1,10 +1,13 @@
 use std::{
     cell::{Cell, RefCell},
+    collections::BTreeSet,
     rc::Rc,
 };
 
 use bytes::Bytes;
-use crustacean_core::{atomic::VALUE_SIZE_LIMIT, key::KeyRange, tag::Locality, version::Version};
+use crustacean_core::{
+    atomic::VALUE_SIZE_LIMIT, key::KeyRange, mutation::Mutation, tag::Locality, version::Version,
+};
 use crustacean_log_cursor::{cursor::Shared, position::LogVersion};
 use crustacean_runtime::{
     event::{Event, Severity},
@@ -30,9 +33,10 @@ use futures::{FutureExt, future::ready};
 use crate::log::keeper::Sheet;
 
 use super::{
+    injection::{Injected, Injection},
     keeper::Amendment,
     ledger::{Count, Latency},
-    letters::{Audience, Contents},
+    letters::{Audience, Contents, Letter},
     server::{Pace, Server, Skip, Traffic},
     state::every_key,
 };
@@ -70,6 +74,9 @@ pub struct Batch<H: Host> {
     pile: RefCell<Pile>,
     foresight: Rc<RefCell<Foresight>>,
     updater: RefCell<Updater>,
+    expected: RefCell<Vec<Mutation>>,
+    injection: Injection,
+    changed_feeds: RefCell<BTreeSet<Bytes>>,
 }
 
 fn blank() -> Wishes {
@@ -91,6 +98,9 @@ impl<H: Host> Batch<H> {
             }),
             foresight: Rc::new(RefCell::new(blank().settle())),
             updater: RefCell::new(Updater::new(NOTHING, NOTHING)),
+            expected: RefCell::default(),
+            injection: Injection::default(),
+            changed_feeds: RefCell::default(),
         }
     }
 
@@ -118,6 +128,33 @@ impl<H: Host> Batch<H> {
         })
     }
 
+    fn expect(&self) {
+        let mut wishes = blank();
+        self.expected
+            .borrow()
+            .iter()
+            .for_each(|mutation| wishes.expect(mutation));
+        let injection = self.injection.borrow();
+        let letters = injection.iter().flat_map(|injected| &injected.letters);
+        letters
+            .filter_map(|letter| letter.mutation().ok())
+            .for_each(|mutation| wishes.expect(&mutation));
+        self.foresight.replace(wishes.settle());
+    }
+
+    fn amend_with(&self, letter: &Letter, version: Version, origin: Origin) -> Result<(), Fault> {
+        let foresight = self.foresight.borrow();
+        let amendment = Amendment {
+            server: &self.server,
+            letter,
+            foresight: &foresight,
+            origin,
+        };
+        let mut updater = self.updater.borrow_mut();
+        updater.apply(&amendment, &letter.order(), version)?;
+        self.server.state.check_trouble()
+    }
+
     fn amend(&self, dated: &Dated) -> Result<i64, Fault> {
         let Dated { version, contents } = dated;
         let state = &self.server.state;
@@ -128,16 +165,7 @@ impl<H: Host> Batch<H> {
                 Ok(0)
             }
             Contents::Change(letter) => {
-                let foresight = self.foresight.borrow();
-                let amendment = Amendment {
-                    server: &self.server,
-                    letter,
-                    foresight: &foresight,
-                    origin: Origin::Log,
-                };
-                let mut updater = self.updater.borrow_mut();
-                updater.apply(&amendment, &letter.order(), *version)?;
-                state.check_trouble()?;
+                self.amend_with(letter, *version, Origin::Log)?;
                 let ledger = &state.vault.ledger;
                 ledger.add(Count::MutationBytes, letter.bytes);
                 ledger.add(Count::LogicalBytesInput, letter.payload());
@@ -290,16 +318,13 @@ impl<H: Host> Intake for Batch<H> {
 
     fn collect(&self) -> Result<Content, Fault> {
         let pile = self.sort()?;
-        let mut wishes = blank();
         let changes = pile.letters.iter();
         let changes = changes.filter_map(|dated| match &dated.contents {
             Contents::Change(letter) if letter.audience() == Audience::Everyone => Some(letter),
             _ => None,
         });
-        changes
-            .map(|letter| letter.mutation())
-            .try_for_each(|mutation| mutation.map(|mutation| wishes.expect(&mutation)))?;
-        self.foresight.replace(wishes.settle());
+        let mutations = changes.map(Letter::mutation);
+        self.expected.replace(mutations.collect::<Result<_, _>>()?);
         let content = content(&pile.letters);
         self.pile.replace(pile);
         content
@@ -311,9 +336,12 @@ impl<H: Host> Intake for Batch<H> {
 
     fn adopt_keys(&self) {}
 
-    fn finish_fetches(&self) {}
+    fn finish_fetches(&self) {
+        self.server.state.turns.give(&self.injection);
+    }
 
     fn read_eagerly(&self) -> Operation<()> {
+        self.expect();
         let glance = Glance {
             server: self.server.clone(),
             foresight: self.foresight.clone(),
@@ -336,15 +364,19 @@ impl<H: Host> Intake for Batch<H> {
     }
 
     fn changes(&self) -> usize {
-        0
+        self.injection.borrow().len()
     }
 
-    fn mutations(&self, _: usize) -> usize {
-        0
+    fn mutations(&self, change: usize) -> usize {
+        self.injection.borrow()[change].letters.len()
     }
 
-    fn apply_fetched(&self, _: usize, _: usize) -> Result<i64, Fault> {
-        Err(Fault::violated("nothing was fetched"))
+    fn apply_fetched(&self, change: usize, mutation: usize) -> Result<i64, Fault> {
+        let injection = self.injection.borrow();
+        let Injected { version, letters } = &injection[change];
+        let letter = &letters[mutation];
+        self.amend_with(letter, *version, Origin::Fetch)?;
+        Ok(letter.bytes)
     }
 
     fn start_messages(&self) {}
@@ -371,7 +403,10 @@ impl<H: Host> Intake for Batch<H> {
         Ok(())
     }
 
-    fn close_feeds(&self, _: Version) {}
+    fn close_feeds(&self, version: Version) {
+        let changed = self.server.state.feeds.close(version);
+        self.changed_feeds.borrow_mut().extend(changed);
+    }
 
     fn last_with_data(&self, version: Version) {
         self.server.state.versions.with_data.set(version);
@@ -398,7 +433,12 @@ impl<H: Host> Intake for Batch<H> {
         self.server.follow_source(self.cursor().current_server());
         reading.traffic.set(Traffic::Flowing);
         reading.last_update.set(state.host.now());
+        state.versions.previous.set(state.versions.current.get());
         state.versions.current.set(version);
+        let changed = self.changed_feeds.take().into_iter();
+        changed
+            .filter_map(|id| state.feeds.find(&id))
+            .for_each(|feed| feed.changed.fire());
         state.check_trouble()
     }
 

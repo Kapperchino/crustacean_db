@@ -39,20 +39,19 @@ use futures::{
     future::{Either, select},
 };
 
-use crate::{doors::Doors, employment::Post, suitability::LogTrial, voice::Voice};
+use crate::{doors::Doors, employment::Post, household::Household, voice::Voice};
 
 use super::{
     cellar::Cellar,
     deadline::Condition,
-    engine::{Engine, Memory, Redwood, queue},
+    engine::{Engine, Redwood, queue},
     era::House,
-    office::{Bureau, Office, Requests},
+    office::{Bureau, Office, Requests, Stage},
     standing::{Standing, offer_again},
     workshop::Workshop,
 };
 
 const PAGE_CACHE: i64 = 2 << 30;
-const MEMORY_LIMIT: i64 = 1 << 30;
 const FILES: ring::Tuning = ring::Tuning {
     extension: 10 << 20,
     shrinkage: 100 << 20,
@@ -109,6 +108,11 @@ struct Trade {
     kind: Kind,
 }
 
+struct Known {
+    trade: Trade,
+    store: DiskStore,
+}
+
 struct Establishment {
     trade: Trade,
     id: Uid,
@@ -120,7 +124,6 @@ pub struct NativeLogs {
     doors: Doors,
     disk: Disk,
     pantry: Pantry,
-    trial: LogTrial,
     active: Rc<Watched<Uid>>,
     establishments: RefCell<Vec<Establishment>>,
 }
@@ -144,24 +147,15 @@ impl NativeLogs {
             doors: doors.clone(),
             disk,
             pantry: Pantry::for_the_process(PAGE_CACHE),
-            trial: doors.0.company.logs,
             active: Rc::new(Watched::new(Uid::default())),
             establishments: RefCell::default(),
         })
     }
 
-    pub fn plays(&self, kind: Kind) -> bool {
-        match (kind, self.trial) {
-            (Kind::Redwood, LogTrial::Redwood | LogTrial::MemoryToo)
-            | (Kind::Memory, LogTrial::MemoryToo) => true,
-            _ => false,
-        }
-    }
-
     pub fn recruit(self: &Rc<Self>, asked: Asked<InitializeTLogRequest>) {
         let kind = kind_of(asked.request.store_type.kind);
         let version = LogVersion::try_from(asked.request.log_version.format as u32);
-        let playable = kind.filter(|kind| self.plays(*kind));
+        let playable = kind.filter(|kind| *kind == Kind::Redwood);
         match (playable, version) {
             (Some(kind), Ok(version)) => {
                 let spill = match asked.request.spill_type.kind {
@@ -188,14 +182,15 @@ impl NativeLogs {
                     .detail(c"Warning", WARNING);
                 let household = &self.doors.0;
                 household.host().report(refused);
-                if household.logs.get() == Standing::Offered {
+                let refusing = Standing::after_refusal(household.class);
+                if household.logs.get() != refusing {
                     eprintln!(
                         "ERROR: this process was asked to keep a transaction log in the engine \
                          {engine}, it can only use ssd-redwood-1. It takes no log until you run \
                          `{SWITCH}'; {WARNING}."
                     );
+                    household.logs.set(refusing);
                 }
-                household.logs.set(Standing::Withdrawn);
                 asked.caller.answer(Err(ErrorCode::RECRUITMENT_FAILED));
             }
         }
@@ -238,24 +233,28 @@ impl NativeLogs {
         self.active.set(id);
     }
 
+    pub fn keeps(store: &DiskStore) -> bool {
+        matches!(store.component, Component::Log(_)) && store.engine == Kind::Redwood
+    }
+
+    fn known(store: DiskStore) -> Result<Known, Fault> {
+        match store.component {
+            Component::Log(options) => Ok(Known {
+                trade: Trade {
+                    options,
+                    kind: store.engine,
+                },
+                store,
+            }),
+            _ => Err(Fault::violated("only logs are restored as logs")),
+        }
+    }
+
     pub async fn restore(self: &Rc<Self>, stores: Vec<DiskStore>) -> Result<(), Fault> {
+        let known = stores.into_iter().map(Self::known);
+        let known: Vec<Known> = known.collect::<Result<_, _>>()?;
         let mut recoveries = Vec::new();
-        for store in stores {
-            let options = match store.component {
-                Component::Log(options) if self.plays(store.engine) => Ok(options),
-                _ => {
-                    let foreign = Event::error(c"DataFolderHoldsStores")
-                        .unnamed()
-                        .detail(c"DataFolder", self.doors.0.folder.path())
-                        .detail(c"First", store.file.clone());
-                    self.doors.0.host().report(foreign);
-                    Err(Fault::genuine(ErrorCode::UNSUPPORTED_OPERATION))
-                }
-            }?;
-            let trade = Trade {
-                options,
-                kind: store.engine,
-            };
+        for Known { trade, store } in known {
             let traits = vec![Trait {
                 name: c"StorageEngine".to_owned(),
                 value: store.engine.name().into(),
@@ -274,10 +273,8 @@ impl NativeLogs {
         for recovered in recoveries {
             recovered.await?;
         }
-        if self.trial != LogTrial::Refused {
-            let household = self.doors.0.clone();
-            household.crew.add(offer_again(household.clone()));
-        }
+        let household = self.doors.0.clone();
+        household.crew.add(offer_again(household.clone()));
         Ok(())
     }
 
@@ -309,21 +306,18 @@ impl NativeLogs {
             host: household.host().clone(),
             id,
         };
-        let within_folder = |name: String| format!("{}/{name}", household.folder.path());
-        let engine: Rc<dyn Engine> = match trade.kind {
-            Kind::Memory => Rc::new(Memory::open(
-                self.disk.clone(),
-                within_folder(store),
-                FILES,
-                MEMORY_LIMIT,
-            )),
-            _ => Rc::new(Redwood::open(
-                self.disk.clone(),
-                within_folder(store),
-                self.pantry,
-                Sizes::USUAL,
-            )),
+        let wreck = Wreck {
+            queue: stem.clone(),
+            store: store.clone(),
         };
+        let within_folder = |name: String| format!("{}/{name}", household.folder.path());
+        self.pantry.begin_journal(household.host());
+        let engine: Rc<dyn Engine> = Rc::new(Redwood::open(
+            self.disk.clone(),
+            within_folder(store),
+            self.pantry,
+            Sizes::USUAL,
+        ));
         let pages = trade.options.checksum();
         let queue = queue(&self.disk, within_folder(stem), pages, FILES);
         let crew = Rc::new(Crew::default());
@@ -360,6 +354,7 @@ impl NativeLogs {
         let recovered = Promise::default();
         let requests = Rc::new(Requests::default());
         let office = Rc::new(Office {
+            stage: Cell::new(Stage::Opening),
             house,
             doors: self.doors.clone(),
             cellar: Rc::new(Cellar { engine, queue }),
@@ -373,7 +368,22 @@ impl NativeLogs {
         });
         let ended = Promise::default();
         let over = ended.promised();
-        post.employ(&household, keep(office, voice, ended).boxed_local());
+        let working = async move {
+            let outcome = keep(office.clone(), voice, ended).await;
+            outcome.inspect_err(|fault| {
+                let household = &office.house.household;
+                match (office.stage.get(), start, fault.code) {
+                    (Stage::Opening, Start::Restored, _) => {
+                        wreck.report(household, *fault, "cannot open its transaction log again");
+                    }
+                    (Stage::Working, _, ErrorCode::INTERNAL_ERROR) => {
+                        wreck.report(household, *fault, "cannot go on with its transaction log");
+                    }
+                    (Stage::Opening, Start::Fresh, _) | (Stage::Working, _, _) => {}
+                }
+            })
+        };
+        post.employ(&household, working.boxed_local());
         self.establishments.borrow_mut().push(Establishment {
             trade,
             id,
@@ -394,6 +404,37 @@ struct Opening {
     queue: String,
     start: Start,
     traits: Vec<Trait>,
+}
+
+struct Wreck {
+    queue: String,
+    store: String,
+}
+
+impl Wreck {
+    fn report(&self, household: &Household, fault: Fault, complaint: &str) {
+        let Self { queue, store } = self;
+        let folder = household.folder.path();
+        let files = format!("{queue}0.fdq, {queue}1.fdq and {store}");
+        let reason = fault.code.description();
+        household.host().report(
+            Event::error(c"LogFilesDamaged")
+                .unnamed()
+                .because(fault)
+                .detail(c"DataFolder", folder.clone())
+                .detail(c"Files", files.clone())
+                .detail(c"Remedy", "exclude this process or replace it"),
+        );
+        eprintln!(
+            "ERROR: this process {complaint}: {reason}.\n\
+             The files are {files} in {folder}. The disk lost or changed data that had been \
+             written safely.\n\
+             With double or triple redundancy the other logs still have the data: exclude this \
+             process with `exclude <its address>', or replace it. To use it again, move the \
+             files out of the folder first, it then starts without a log. Never do that while \
+             this was the only log and its data is needed."
+        );
+    }
 }
 
 struct Place {

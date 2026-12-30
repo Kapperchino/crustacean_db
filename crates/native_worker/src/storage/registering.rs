@@ -68,21 +68,26 @@ fn encoded(tag: Tag) -> [u8; 3] {
     tag.encoded()
 }
 
-fn tag_value(tag: Tag) -> Vec<u8> {
+pub fn tag_value(tag: Tag) -> Vec<u8> {
     [&TAGGED_VALUES.to_le_bytes()[..], &encoded(tag)].concat()
 }
 
-fn locality_value(locality: Locality) -> Vec<u8> {
+pub fn locality_value(locality: Locality) -> Vec<u8> {
     [&TAGGED_VALUES.to_le_bytes()[..], &[locality.0 as u8]].concat()
 }
 
-fn locality_key(datacenter: Option<&Bytes>) -> Bytes {
-    let prefix = b"\xff/tagLocalityList/".to_vec();
-    let name = match datacenter {
-        None => vec![0],
-        Some(name) => [&[1][..], &(name.len() as u32).to_le_bytes(), name].concat(),
-    };
-    [prefix, name].concat().into()
+pub fn locality_name(interface: &StorageServerInterface) -> Bytes {
+    match server_attribute(interface, DATACENTER) {
+        None => Bytes::from_static(&[0]),
+        Some(name) => [&[1][..], &(name.len() as u32).to_le_bytes(), &name]
+            .concat()
+            .into(),
+    }
+}
+
+pub fn locality_key(interface: &StorageServerInterface) -> Bytes {
+    let prefix = b"\xff/tagLocalityList/".as_slice();
+    [prefix, &locality_name(interface)].concat().into()
 }
 
 fn history_range(id: Uid) -> KeyRange {
@@ -234,7 +239,7 @@ impl Registrar for Registering {
         let info = self.info()?;
         let transaction = self.transaction()?;
         let id = self.id();
-        let locality = locality_key(self.datacenter().as_ref());
+        let locality = locality_key(&self.interface.borrow());
         let listed = key(b"\xff/serverList/", id);
         let tagged = key(b"\xff/serverTag/", id);
         let history = history_range(id);

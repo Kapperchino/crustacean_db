@@ -4,8 +4,11 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+crustacean-knobs.workspace = true
+fastrand = "2"
 bytes.workspace = true
 crustacean-backup.workspace = true
+crustacean-cipher.workspace = true
 crustacean-core.workspace = true
 crustacean-encryption.workspace = true
 crustacean-event-log.workspace = true
@@ -20,4 +23,5 @@ crustacean-tenancy.workspace = true
 crustacean-tls.workspace = true
 crustacean-transport.workspace = true
 crustacean-web.workspace = true
+crustacean-wire.workspace = true
 futures.workspace = true

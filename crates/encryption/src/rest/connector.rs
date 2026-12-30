@@ -68,7 +68,7 @@ impl From<i32> for Verbosity {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Policy {
     pub sourcing: Sourcing,
     pub urls_file: Bytes,
@@ -162,6 +162,10 @@ impl<H: Host, O: Outside> RestConnector<H, O> {
 
     pub fn urls(&self) -> Vec<KmsUrl> {
         self.urls.borrow().as_slice().to_vec()
+    }
+
+    pub fn forget_urls(&self) {
+        self.urls.borrow_mut().drain();
     }
 
     pub fn tokens(&self) -> Tokens {

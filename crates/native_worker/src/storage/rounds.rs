@@ -1,12 +1,9 @@
-use std::{
-    cell::{Cell, RefCell},
-    ffi::CStr,
-    rc::Rc,
-};
+use std::{cell::RefCell, ffi::CStr, rc::Rc};
 
+use bytes::Bytes;
 use crustacean_core::version::Version;
-use crustacean_log::storage::Deadline;
 use crustacean_runtime::{
+    eventual::Eventual,
     fault::Fault,
     host::{Host, Operation},
     permits::Permit,
@@ -23,14 +20,14 @@ use futures::{FutureExt, future::ready};
 
 use crate::insistence::begun;
 
-use super::{ledger::Count, state::State};
+use super::{
+    feed_store::{Feed as ChangeFeed, durable_row},
+    ledger::Count,
+    state::State,
+};
 
 const COMMIT_BYTES: i64 = 10_000_000;
 const COMMIT_INTERVAL: f64 = 0.5;
-const LONGEST_COMMIT: Deadline = Deadline {
-    seconds: 200.0,
-    activity: c"StorageCommit",
-};
 const TUNING: Tuning = Tuning {
     commit_bytes: COMMIT_BYTES,
     remembered_commits: 1_000,
@@ -49,9 +46,9 @@ pub struct Rounds<H: Host> {
     state: Rc<State<H>>,
     logs: Rc<dyn LogEnd>,
     rest: RefCell<Option<Operation<()>>>,
-    durable: RefCell<Option<Operation<()>>>,
+    durable: RefCell<Option<Eventual<()>>>,
     permit: Rc<RefCell<Option<Permit<H>>>>,
-    fetched: Cell<i64>,
+    feeds: RefCell<Vec<Bytes>>,
 }
 
 impl<H: Host> Rounds<H> {
@@ -62,8 +59,12 @@ impl<H: Host> Rounds<H> {
             rest: RefCell::default(),
             durable: RefCell::default(),
             permit: Rc::default(),
-            fetched: Cell::default(),
+            feeds: RefCell::default(),
         }
+    }
+
+    fn changed_feed(&self, index: usize) -> Option<Rc<ChangeFeed<H>>> {
+        self.state.feeds.find(&self.feeds.borrow()[index])
     }
 
     fn unless_used(&self, reached: Operation<()>) -> Operation<()> {
@@ -183,41 +184,90 @@ impl<H: Host> Store for Rounds<H> {
         self.state.vault.write_version(version);
     }
 
-    fn changed_feeds(&self, _: Version) -> usize {
-        0
+    fn changed_feeds(&self, version: Version) -> usize {
+        self.feeds.replace(self.state.feeds.changed_until(version));
+        self.feeds.borrow().len()
     }
-    fn feed(&self, _: usize) -> Option<Feed> {
-        None
+    fn feed(&self, index: usize) -> Option<Feed> {
+        let feed = self.changed_feed(index)?;
+        let progress = feed.progress();
+        Some(Feed {
+            fetched: Some(progress.fetched).filter(|fetched| *fetched != Version::NONE),
+            durably_fetched: feed.arrived().get(),
+            stored: progress.stored,
+            custody: feed.custody(),
+            cleaned_at: self.state.feeds.cleanup(&feed.id),
+        })
     }
-    fn write_feed(&self, _: usize, _: Version, _: Version) -> usize {
-        0
+    fn write_feed(&self, index: usize, after: Version, until: Version) -> usize {
+        let feed = self.changed_feed(index);
+        let entries = feed.iter().flat_map(|feed| {
+            feed.between(after, until)
+                .into_iter()
+                .map(move |entry| (feed, entry))
+        });
+        entries
+            .map(|(feed, entry)| {
+                let row = durable_row(&feed.id, entry.version);
+                self.state.vault.write_row(&row, &entry.encoded());
+                feed.store(entry.version);
+            })
+            .count()
     }
-    fn feed_reached(&self, _: usize, _: Version) {}
-    fn fetch_continues(&self, _: usize) {}
-    fn trim_feed(&self, _: usize, _: Version) {}
-    fn feed_durably_fetched(&self, _: usize, _: Version) {}
-    fn feed_fetch_ended(&self, _: usize) {}
-    fn drop_cleaned_feeds(&self, _: Version) {}
-    fn count_feed_mutations(&self, _: usize) {}
+    fn feed_reached(&self, index: usize, version: Version) {
+        let feed = self.changed_feed(index);
+        feed.iter().for_each(|feed| feed.store(version));
+    }
+    fn fetch_continues(&self, index: usize) {
+        self.state.feeds.note_fetch(&self.feeds.borrow()[index]);
+    }
+    fn trim_feed(&self, index: usize, version: Version) {
+        self.changed_feed(index).iter().for_each(|feed| {
+            feed.trim(version);
+            feed.settle();
+        });
+    }
+    fn feed_durably_fetched(&self, index: usize, version: Version) {
+        let feed = self.changed_feed(index);
+        feed.iter().for_each(|feed| feed.arrived().set(version));
+    }
+    fn feed_fetch_ended(&self, index: usize) {
+        let feed = self.changed_feed(index);
+        feed.iter().for_each(|feed| feed.fetch(Version::NONE));
+    }
+    fn drop_cleaned_feeds(&self, version: Version) {
+        self.state.feeds.drop_cleaned(version);
+    }
+    fn count_feed_mutations(&self, count: usize) {
+        let ledger = &self.state.vault.ledger;
+        ledger.add(Count::ChangeFeedMutationsDurable, count as i64);
+    }
 
     fn written(&self, _: f64, _: Version) -> i64 {
-        self.fetched.take()
+        self.state.fetched.take()
     }
     fn can_commit(&self) -> Operation<()> {
         done()
     }
     fn commit(&self) -> i64 {
         let vault = &self.state.vault;
-        let commit = begun(vault.engine().commit_within(LONGEST_COMMIT));
+        let commit = Eventual::launch(vault.engine().commit());
         self.durable.replace(Some(commit));
         vault.ledger.count(Count::KvCommits);
         vault.ledger.total(Count::KvCommits)
     }
     fn committed(&self) -> Operation<()> {
-        self.durable.borrow_mut().take().unwrap_or_else(done)
+        let running = self.durable.borrow().clone();
+        async move {
+            match running {
+                Some(commit) => commit.await,
+                None => Err(Fault::violated("a commit begins before it is awaited")),
+            }
+        }
+        .boxed_local()
     }
     fn fetched_bytes(&self) -> i64 {
-        self.fetched.get()
+        self.state.fetched.get()
     }
     fn engine_reports_its_work(&self) -> Reporting {
         Reporting::Off

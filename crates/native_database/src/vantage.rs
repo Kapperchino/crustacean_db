@@ -1,4 +1,7 @@
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 use bytes::Bytes;
 use crustacean_core::{selector::KeySelector, version::Version};
@@ -30,14 +33,16 @@ use futures::{
 
 use crate::{
     atlas::{Keepers, channel},
+    chronicle::{Chronicle, Happening},
     circle::Council,
     database::NativeDatabase,
     harvest::{Harvest, Yield, remainder},
-    knobs::{REPLY_BYTES, SHARDS_PER_RANGE, WRONG_SHARD_REST},
     locating::{Bearing, keepers_of_key, keepers_of_range},
     message::NO_COMMITS,
+    mischief::Spot,
     proxies::Generation,
     tenant::Domain,
+    trail::{self, Trail},
 };
 
 #[derive(Clone)]
@@ -49,13 +54,27 @@ pub struct Vantage {
     pub domain: Domain,
     pub span: SpanContext,
     pub tags: Option<Bytes>,
+    pub chronicle: Rc<Chronicle>,
 }
 
 struct Lookup {
     vantage: Vantage,
     key: Bytes,
+    asked: Cell<f64>,
+    trail: Cell<Trail>,
     keepers: RefCell<Option<Located<Keepers>>>,
     reply: RefCell<Option<Rc<GetValueReply>>>,
+}
+
+impl Lookup {
+    fn record(&self, happening: Happening<'_>) {
+        let Vantage {
+            database,
+            chronicle,
+            ..
+        } = &self.vantage;
+        chronicle.record(database, self.asked.get(), happening);
+    }
 }
 
 #[derive(Clone)]
@@ -105,6 +124,7 @@ impl Reading for ValueDesk {
 
     fn ask(&self) -> Operation<()> {
         let lookup = self.0.clone();
+        lookup.asked.set(self.now());
         async move {
             let Vantage {
                 database,
@@ -120,6 +140,12 @@ impl Reading for ValueDesk {
                 ..
             } = keepers.ok_or(Fault::INTERNAL)?;
             let (key, tags) = (lookup.key.clone(), lookup.vantage.sampled_tags());
+            let (host, trail) = lookup.vantage.depart();
+            let trail = trail.branch(host, c"GetValueAttachID");
+            trail.mark(host, trail::VALUE, "NativeAPI.getValue.Before");
+            database.mischief().disturb_read(Spot::Value, host)?;
+            lookup.trail.set(trail);
+            let options = trail.applied(&options);
             let council = Council::new(circle, channel::VALUE, move |reply| GetValueRequest {
                 key: key.clone(),
                 version,
@@ -131,6 +157,12 @@ impl Reading for ValueDesk {
                 commit_versions: NO_COMMITS,
             });
             let answer = council.balanced(Some(database.model())).await?;
+            trail.mark(host, trail::VALUE, "NativeAPI.getValue.After");
+            lookup.record(Happening::Value {
+                latency: database.host().now() - lookup.asked.get(),
+                bytes: answer.value.as_ref().map_or(0, Bytes::len),
+                key: &lookup.key,
+            });
             lookup.reply.replace(Some(answer));
             Ok(())
         }
@@ -147,13 +179,21 @@ impl Reading for ValueDesk {
         async { Ok(()) }.boxed_local()
     }
 
-    fn mourn(&self, _: Fault) {}
+    fn mourn(&self, _: Fault) {
+        let location = "NativeAPI.getValue.Error";
+        self.0.trail.get().mark(self.host(), trail::VALUE, location);
+    }
 
     fn recourse(&self, fault: Fault) -> Recourse {
         Recourse::from(fault.code)
     }
 
-    fn log_failure(&self, _: Fault) {}
+    fn log_failure(&self, fault: Fault) {
+        self.0.record(Happening::ValueFailed {
+            code: fault.code,
+            key: &self.0.key,
+        });
+    }
 
     fn forget(&self) {
         self.0.vantage.forget(&self.0.key, Side::Containing);
@@ -174,8 +214,20 @@ impl Vantage {
             channel,
             version: self.version,
             generation: self.generation,
-            domain: self.domain,
+            domain: self.domain.clone(),
+            trail: self.trail(),
         }
+    }
+
+    fn trail(&self) -> Trail {
+        Trail::from(&self.options)
+    }
+
+    fn depart(&self) -> (&Native, Trail) {
+        let (host, trail) = (self.database.host(), self.trail());
+        let location = "NativeAPI.getLatestCommitVersions";
+        trail.mark(host, trail::TRANSACTION, location);
+        (host, trail)
     }
 
     pub fn sampled_tags(&self) -> Option<Bytes> {
@@ -189,24 +241,29 @@ impl Vantage {
     }
 
     async fn rest(&self) -> Result<(), Fault> {
-        let host = self.database.host();
-        host.pause(WRONG_SHARD_REST.seconds, WRONG_SHARD_REST.priority)
-            .await
+        let (host, rest) = (
+            self.database.host(),
+            self.database.tuning().wrong_shard_rest(),
+        );
+        host.pause(rest.seconds, rest.priority).await
     }
 
     pub async fn value(self, key: Bytes) -> Result<Option<Bytes>, Fault> {
+        let rest = self.database.tuning().wrong_shard_rest();
         let desk = ValueDesk(Rc::new(Lookup {
             vantage: self,
             key,
+            asked: Cell::default(),
+            trail: Cell::default(),
             keepers: RefCell::default(),
             reply: RefCell::default(),
         }));
-        read(desk.clone(), WRONG_SHARD_REST).await?;
+        read(desk.clone(), rest).await?;
         let reply = desk.0.reply.borrow();
         Ok(reply.as_ref().and_then(|reply| reply.value.clone()))
     }
 
-    async fn ask_key(&self, selector: &Selector) -> Result<Selector, Fault> {
+    async fn ask_key(&self, selector: &Selector, trail: Trail) -> Result<Selector, Fault> {
         let bearing = self.bearing(channel::KEY);
         let (key, side) = (&selector.key, selector.side());
         let located = keepers_of_key(&self.database, key, side, bearing).await?;
@@ -218,6 +275,8 @@ impl Vantage {
             ..
         } = self.clone();
         let (wanted, tags) = (KeySelector::from(selector.clone()), self.sampled_tags());
+        let ((host, _), options) = (self.depart(), trail.applied(&options));
+        trail.mark(host, trail::KEY, "NativeAPI.getKey.Before");
         let Keepers(circle) = located.place;
         let council = Council::new(circle, channel::KEY, move |reply| GetKeyRequest {
             selector: wanted.clone(),
@@ -230,22 +289,29 @@ impl Vantage {
             commit_versions: NO_COMMITS,
         });
         let reply = council.balanced(Some(self.database.model())).await?;
+        trail.mark(host, trail::KEY, "NativeAPI.getKey.After");
         Ok(reply.selector.clone().into())
     }
 
     pub async fn key(&self, selector: Selector) -> Result<Bytes, Fault> {
+        let host = self.database.host();
+        let trail = self.trail().branch(host, c"GetKeyAttachID");
+        trail.mark(host, trail::KEY, "NativeAPI.getKey.AfterVersion");
         let mut pursuit = selector.pursuit();
         while let Pursuit::Ask(selector) = pursuit {
-            pursuit = match self.ask_key(&selector).await {
+            pursuit = match self.ask_key(&selector, trail).await {
                 Ok(reached) => reached.pursuit_after_reply(),
-                Err(fault) => match Recourse::from(fault.code) {
-                    Recourse::Retry => {
-                        self.forget(&selector.key, selector.side());
-                        self.rest().await?;
-                        Pursuit::Ask(selector)
+                Err(fault) => {
+                    trail.mark(host, trail::KEY, "NativeAPI.getKey.Error");
+                    match Recourse::from(fault.code) {
+                        Recourse::Retry => {
+                            self.forget(&selector.key, selector.side());
+                            self.rest().await?;
+                            Pursuit::Ask(selector)
+                        }
+                        Recourse::Fail | Recourse::FallBack => Err(fault)?,
                     }
-                    Recourse::Fail | Recourse::FallBack => Err(fault)?,
-                },
+                }
             };
         }
         match pursuit {
@@ -280,7 +346,7 @@ impl Vantage {
                         &begin,
                         &end,
                         trip.direction,
-                        SHARDS_PER_RANGE,
+                        self.database.tuning().shards_per_range,
                         self.bearing(channel::RANGE),
                     );
                     let located = located.await?;
@@ -294,9 +360,13 @@ impl Vantage {
                 }
                 _ => {
                     let place = keepers[survey.current()].clone();
-                    let asked = harvest.gather(self, place, survey.ask(REPLY_BYTES));
+                    let (host, trail) = self.depart();
+                    trail.mark(host, trail::TRANSACTION, "NativeAPI.getExactRange.Before");
+                    let asked =
+                        harvest.gather(self, place, survey.ask(self.database.tuning().reply_bytes));
                     match asked.await {
                         Ok(load) => {
+                            trail.mark(host, trail::TRANSACTION, "NativeAPI.getExactRange.After");
                             let leg = survey.digest(&load.summary())?;
                             found.sheaves.extend(load.sheaves);
                             leg
@@ -368,8 +438,19 @@ impl Vantage {
             begin: located.begin,
             end: located.end,
         };
-        let ask = journey.ask(shard, REPLY_BYTES);
-        let asked = harvest.gather(self, located.place, ask).await;
+        let ask = journey.ask(shard, self.database.tuning().reply_bytes);
+        let (host, trail) = self.depart();
+        let trail = trail.branch(host, c"TransactionAttachID");
+        trail.mark(host, trail::TRANSACTION, "NativeAPI.getRange.Before");
+        let asked = match self.database.mischief().disturb_read(Spot::Range, host) {
+            Ok(()) => harvest.gather(self, located.place, ask).await,
+            Err(fault) => Err(fault),
+        };
+        let location = match &asked {
+            Ok(_) => "NativeAPI.getRange.After",
+            Err(_) => "NativeAPI.getRange.Error",
+        };
+        trail.mark(host, trail::TRANSACTION, location);
         let stage = match asked {
             Ok(load) => {
                 let stage = journey.digest(&load.summary())?;
@@ -397,6 +478,28 @@ impl Vantage {
     }
 
     pub async fn range<H: Harvest>(self, harvest: H, trip: Trip) -> Result<Yield<H::Sheaf>, Fault> {
+        let (database, chronicle) = (self.database.clone(), self.chronicle.clone());
+        let (begin, end) = (trip.begin.key.clone(), trip.end.key.clone());
+        let began = database.host().now();
+        let outcome = self.travelled(harvest, trip).await;
+        let happening = match &outcome {
+            Ok(found) => Happening::Range {
+                latency: database.host().now() - began,
+                bytes: found.bytes(),
+                begin: &begin,
+                end: &end,
+            },
+            Err(fault) => Happening::RangeFailed {
+                code: fault.code,
+                begin: &begin,
+                end: &end,
+            },
+        };
+        chronicle.record(&database, began, happening);
+        outcome
+    }
+
+    async fn travelled<H: Harvest>(self, harvest: H, trip: Trip) -> Result<Yield<H::Sheaf>, Fault> {
         let Departure {
             mut journey,
             opening,

@@ -1,7 +1,7 @@
 mod bench;
 mod town;
 
-use std::{cell::Cell, collections::BTreeSet, thread, time::Duration};
+use std::{cell::Cell, collections::BTreeSet, rc::Rc, thread, time::Duration};
 
 use bench::{place, with_database, with_server};
 use bytes::Bytes;
@@ -243,6 +243,10 @@ async fn enlist(database: &NativeDatabase, network: &NativeNetwork, port: u16) -
     liar.into_inner().unwrap()
 }
 
+fn differences(town: &Town, member: usize) -> Vec<Event> {
+    town.events_of(member, "ConsistencyCheck_DataInconsistent")
+}
+
 #[test]
 #[ignore = "needs an original fdbserver and fdbcli"]
 fn a_different_copy_is_found_alike() {
@@ -250,14 +254,22 @@ fn a_different_copy_is_found_alike() {
         let (town, member) = twofold(program);
         town.console("consistencyscan on maxRate 50000000 targetInterval 10");
         let port = town.members[1].port;
+        let town = Rc::new(town);
+        let watched = town.clone();
         with_server(&town, async move |database, network| {
             let liar = enlist(&database, &network, port).await;
-            let end = database.host().pause(20.0, Priority::DEFAULT_DELAY);
             let telling = Box::pin(join(liar.tell_rows(), liar.tell_metrics()));
-            select(telling, end).await;
+            let noticing = Box::pin(async {
+                let mut looks = 0;
+                while differences(&watched, member).is_empty() && looks < 90 {
+                    let pause = database.host().pause(1.0, Priority::DEFAULT_DELAY);
+                    pause.await.unwrap();
+                    looks += 1;
+                }
+            });
+            select(telling, noticing).await;
         });
-        let kind = "ConsistencyCheck_DataInconsistent";
-        let found = town.events_of(member, kind).into_iter().next();
+        let found = differences(&town, member).into_iter().next();
         let found = found.expect("the difference is found");
         println!("{program:?}: {found:?}");
         let failures = town.events_of(member, "TestFailure");
@@ -269,7 +281,10 @@ fn a_different_copy_is_found_alike() {
         let told = ["Reason", "Workload", "Severity"].map(|name| failure[name].clone());
         let mismatches = ["ValueMismatches", "ValueMismatchKey", "Severity", "IsTSS"];
         let mismatches = mismatches.map(|name| found[name].clone());
-        assert!(!town.events_of(member, "ConsistencyScan_Failed").is_empty());
+        eventually(60, "the end of the round", || {
+            let ends = town.events_of(member, "ConsistencyScan_Failed");
+            (!ends.is_empty()).then_some(())
+        });
         (uniques, keys, mismatches, told)
     });
     assert_eq!(findings[0], findings[1]);

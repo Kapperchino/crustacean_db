@@ -11,12 +11,22 @@ pub enum Standing {
     Private,
 }
 
-pub fn socket(address: Address) -> SocketAddr {
-    let ip = match address.ip {
+fn standard(ip: Ip) -> IpAddr {
+    match ip {
         Ip::Four(bits) => IpAddr::V4(Ipv4Addr::from(bits)),
         Ip::Six(octets) => IpAddr::V6(Ipv6Addr::from(octets)),
-    };
-    SocketAddr::new(ip, address.port)
+    }
+}
+
+fn plain(ip: IpAddr) -> Ip {
+    match ip {
+        IpAddr::V4(address) => Ip::Four(address.to_bits()),
+        IpAddr::V6(address) => Ip::Six(address.octets()),
+    }
+}
+
+pub fn socket(address: Address) -> SocketAddr {
+    SocketAddr::new(standard(address.ip), address.port)
 }
 
 pub fn address(socket: SocketAddr, standing: Standing, like: Address) -> Address {
@@ -26,10 +36,7 @@ pub fn address(socket: SocketAddr, standing: Standing, like: Address) -> Address
                 Standing::Public => 0,
                 Standing::Private => PRIVATE,
             },
-        ip: match socket.ip() {
-            IpAddr::V4(address) => Ip::Four(address.to_bits()),
-            IpAddr::V6(address) => Ip::Six(address.octets()),
-        },
+        ip: plain(socket.ip()),
         port: socket.port(),
         origin: Origin::Literal,
     }
@@ -56,13 +63,20 @@ pub mod wire {
         domain::Flag,
     };
 
+    pub fn ip(host: &Host) -> Ip {
+        super::plain(host.ip)
+    }
+
+    pub fn host(ip: Ip) -> Host {
+        Host {
+            ip: super::standard(ip),
+        }
+    }
+
     pub fn address(place: NetworkAddress) -> Address {
         Address {
             flags: place.flags,
-            ip: match place.host.ip {
-                std::net::IpAddr::V4(address) => Ip::Four(address.to_bits()),
-                std::net::IpAddr::V6(address) => Ip::Six(address.octets()),
-            },
+            ip: ip(&place.host),
             port: place.port,
             origin: match place.from_hostname {
                 Flag::On => Origin::Hostname,
@@ -73,9 +87,7 @@ pub mod wire {
 
     pub fn network_address(address: Address) -> NetworkAddress {
         NetworkAddress {
-            host: Host {
-                ip: super::socket(address).ip(),
-            },
+            host: host(address.ip),
             port: address.port,
             flags: address.flags,
             from_hostname: match address.origin {

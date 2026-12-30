@@ -10,6 +10,7 @@ use crustacean_core::{
     address::{Address, Contact},
     error::ErrorCode,
 };
+use crustacean_knobs::book::Knobs;
 use crustacean_reactor::{offload::Offload, reactor::Reactor};
 use crustacean_runtime::{
     event::Event,
@@ -22,8 +23,7 @@ use crustacean_transport::{
     directory::Stream,
     network::{Manner, Network, PING},
     station::{
-        Audited, Block, Content, Copied, Counter, Letter, Ping, Role, Rules, Service, Station,
-        Trust,
+        Audited, Block, Content, Copied, Counter, Letter, Ping, Role, Service, Station, Trust,
     },
 };
 use crustacean_wire::{
@@ -35,9 +35,11 @@ use crustacean_wire::{
 use futures::{FutureExt, TryFutureExt, future::pending};
 
 use crate::{
+    access::{Access, AccessRules},
     block::NativeBlock,
     link::{Exchange, TcpEntrance, TcpLink, Volume},
     peer::{NativePeer, message},
+    rules::NetworkRules,
     security::Security,
     service::{Complaint, ComplaintDesk, Mail, PingDesk, Place, Receiver, Slot},
     socket::wire::contact,
@@ -59,8 +61,10 @@ pub enum Condition {
 struct State {
     exchange: Exchange,
     role: Role,
-    rules: Rules,
+    knobs: Knobs,
+    rules: NetworkRules,
     contact: Cell<Contact>,
+    protocol: Cell<ProtocolVersion>,
     condition: Cell<Condition>,
     receivers: RefCell<HashMap<ReceiverId, Rc<dyn Receiver>>>,
     issued: Cell<u64>,
@@ -68,6 +72,7 @@ struct State {
     network: RefCell<Option<Network<Native>>>,
     tallies: RefCell<BTreeMap<Counter, i64>>,
     clerk: RefCell<Option<Offload>>,
+    access: RefCell<Rc<Access>>,
 }
 
 #[derive(Clone)]
@@ -80,19 +85,22 @@ impl Native {
         reactor: Reactor,
         role: Role,
         own: Contact,
-        rules: Rules,
+        knobs: &Knobs,
         settings: Settings,
     ) -> NativeNetwork {
         const RESERVED: usize = 30;
+        let rules = NetworkRules::from(knobs);
         let native = Self(Rc::new(State {
             exchange: Exchange {
-                security: Security::new(&reactor, settings),
+                security: Security::new(&reactor, rules.security, settings),
                 reactor,
                 received: Volume::default(),
             },
             role,
+            knobs: knobs.clone(),
             rules,
             contact: Cell::new(own),
+            protocol: Cell::new(ProtocolVersion::PLAIN),
             condition: Cell::new(Condition::Sound),
             receivers: RefCell::default(),
             issued: Cell::default(),
@@ -100,9 +108,10 @@ impl Native {
             network: RefCell::default(),
             tallies: RefCell::default(),
             clerk: RefCell::default(),
+            access: RefCell::new(Rc::new(Access::from(AccessRules::default()))),
         }));
         let id = fastrand::u64(2..);
-        let network = Network::open(native.clone(), rules, id, RESERVED);
+        let network = Network::open(native.clone(), rules.transport, id, RESERVED);
         native.0.network.replace(Some(network.clone()));
         let pings = native.employ(PingDesk(network.clone()), Priority::READ_SOCKET);
         let complaints = |complaint, priority| {
@@ -124,6 +133,10 @@ impl Native {
             network.reserve(token, stream).unwrap_or_default();
         });
         network
+    }
+
+    pub fn speak(&self, protocol: ProtocolVersion) {
+        self.0.protocol.set(protocol);
     }
 
     pub fn close(&self) {
@@ -183,6 +196,24 @@ impl Native {
         Ok(hired)
     }
 
+    pub fn knobs(&self) -> &Knobs {
+        &self.0.knobs
+    }
+
+    pub fn rules(&self) -> &NetworkRules {
+        &self.0.rules
+    }
+
+    pub fn restrict(&self, rules: AccessRules) {
+        let access = Rc::new(Access::from(rules));
+        access.begin(self);
+        self.0.access.replace(access);
+    }
+
+    pub fn access(&self) -> Rc<Access> {
+        self.0.access.borrow().clone()
+    }
+
     pub fn is_secured(&self) -> bool {
         self.0.exchange.security.is_ready()
     }
@@ -209,6 +240,7 @@ impl Native {
         Mail {
             message: Bytes::copy_from_slice(message),
             sender: letter.sender,
+            trust: letter.trust,
             departure: letter.departure.clone(),
         }
     }
@@ -245,7 +277,7 @@ impl Station for Native {
     }
 
     fn protocol(&self) -> ProtocolVersion {
-        ProtocolVersion::PLAIN
+        self.0.protocol.get()
     }
 
     fn contact(&self) -> Contact {
@@ -302,8 +334,8 @@ impl Station for Native {
             .map_err(|_| Fault::genuine(ErrorCode::ADDRESS_IN_USE))
     }
 
-    fn allows(&self, _address: Address) -> Trust {
-        Trust::Trusted
+    fn allows(&self, address: Address) -> Trust {
+        self.access().trust(address)
     }
 
     fn acquaint(&self, _address: Address) -> NativePeer {

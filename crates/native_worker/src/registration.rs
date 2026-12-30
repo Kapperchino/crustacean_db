@@ -15,7 +15,7 @@ use crustacean_wire::{
     domain::Flag,
     interface::{
         configuration::{BroadcastInterface, KnobClassSet},
-        worker::{PriorityInfo, RegisterWorkerReply, RegisterWorkerRequest, WorkerInterface},
+        worker::{RegisterWorkerReply, RegisterWorkerRequest, WorkerInterface},
     },
     reply::ReplyPromise,
     uid::Uid,
@@ -27,14 +27,12 @@ use futures::{FutureExt, future::select_all};
 
 use crate::{
     class::Class,
-    household::Household,
+    household::{Household, UNRANKED},
     insistence::{insist, unless_gone},
     storage::offering,
     suitability::{PLAYABLE, Suitability},
 };
 
-const UNSET_FITNESS: u8 = 2;
-const UNKNOWN_DATACENTER: u8 = 3;
 const UNSUITABLE: &str = "unsuitable_process_class";
 const WRONG_FILE: &str = "incorrect_cluster_file_contents";
 
@@ -62,11 +60,7 @@ impl Introduction {
         Self(Rc::new(Papers {
             standing: RefCell::new(RegisterWorkerReply {
                 class: household.class.chosen(),
-                priority: PriorityInfo {
-                    class_fitness: UNSET_FITNESS,
-                    is_excluded: Flag::Off,
-                    datacenter_fitness: UNKNOWN_DATACENTER,
-                },
+                priority: UNRANKED,
             }),
             household,
             worker,
@@ -90,7 +84,6 @@ impl Introduction {
         let standing = papers.standing.borrow().clone();
         let logs = papers.household.logs.get();
         let storage = papers.household.storage.get();
-        let trade = papers.household.trade.get();
         let class = Class::coded(standing.class.class);
         let unsuitable = match papers.household.company.suits(class) {
             Suitability::Suitable => None,
@@ -98,22 +91,21 @@ impl Introduction {
         };
         RegisterWorkerRequest {
             worker: papers.worker.clone(),
-            initial_class: storage.class(trade.class(logs.class(papers.household.class.chosen()))),
-            class: storage.class(trade.class(logs.class(standing.class))),
+            initial_class: storage.class(logs.class(papers.household.class.chosen())),
+            class: storage.class(logs.class(standing.class)),
             priority: standing.priority,
             generation: papers.generation.get(),
-            distributor: None,
+            distributor: papers.household.distributor.get(),
             ratekeeper: papers.household.ratekeeper.get(),
-            blob_manager: None,
-            blob_migrator: None,
-            encrypt_key_proxy: None,
+            blob_manager: papers.household.blob_manager.get(),
+            blob_migrator: papers.household.blob_migrator.get(),
+            encrypt_key_proxy: papers.household.key_proxy.get(),
             consistency_scan: papers.household.consistency_scan.get(),
             issues: wrong_file
                 .into_iter()
                 .chain(unsuitable)
                 .chain(logs.issue().map(Into::into))
                 .chain(offering::issue(storage).map(Into::into))
-                .chain(trade.issue().map(Into::into))
                 .collect(),
             incompatible_peers: Vec::new(),
             reply,
@@ -195,7 +187,10 @@ impl Desk for Introduction {
 
     fn accept(&self) -> String {
         let reply = self.0.reply.take().into_iter();
-        reply.for_each(|reply| *self.0.standing.borrow_mut() = reply);
+        reply.for_each(|reply| {
+            self.0.household.priority.set(reply.priority.clone());
+            *self.0.standing.borrow_mut() = reply;
+        });
         let class = Class::coded(self.0.standing.borrow().class.class);
         let name = class.name();
         if self.0.household.company.suits(class) != Suitability::Suitable {
@@ -214,11 +209,25 @@ impl Desk for Introduction {
         let cluster = household.cluster_id.next_change();
         let ratekeeper = household.ratekeeper.next_change();
         let scan = household.consistency_scan.next_change();
+        let keys = household.key_proxy.next_change();
+        let granules = household.blob_manager.next_change();
+        let migration = household.blob_migrator.next_change();
+        let distributor = household.distributor.next_change();
         let logs = household.logs.next_change();
         let storage = household.storage.next_change();
-        let trade = household.trade.next_change();
-        select_all([leader, cluster, ratekeeper, scan, logs, storage, trade])
-            .map(|(changed, ..)| changed)
-            .boxed_local()
+        select_all([
+            leader,
+            cluster,
+            ratekeeper,
+            scan,
+            keys,
+            granules,
+            migration,
+            distributor,
+            logs,
+            storage,
+        ])
+        .map(|(changed, ..)| changed)
+        .boxed_local()
     }
 }

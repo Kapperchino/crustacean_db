@@ -439,6 +439,11 @@ impl Roster {
         self.machine_teams.get(key).map_or(&[], |team| &team.teams)
     }
 
+    pub fn machines_in(&self, key: Key<MachineTeam>) -> String {
+        let team = self.machine_teams.get(key);
+        named(team.map_or(&[], |team| &team.sorted))
+    }
+
     pub fn first_lodger(&self, home: Key<MachineTeam>) -> Option<Key<Team>> {
         let first = self.lodgers(home).first().copied()?;
         let housed = self.home_of(first).map(|key| self.machine_team(key));
@@ -676,7 +681,7 @@ impl Roster {
         self.team(key).admission
     }
 
-    pub(crate) fn members(&self, key: Key<Team>) -> Rc<[ServerId]> {
+    pub fn members(&self, key: Key<Team>) -> Rc<[ServerId]> {
         self.team(key).servers.clone()
     }
 

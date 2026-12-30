@@ -29,8 +29,6 @@ use crate::{
 };
 
 const SHARDS_AT_ONCE: i32 = 100;
-const ROWS: i32 = 100_000;
-const BYTES: i32 = 100_000_000;
 
 async fn located(
     database: &NativeDatabase,
@@ -107,12 +105,13 @@ pub async fn held_rows(
     range: KeyRange,
     version: Version,
 ) -> Result<GetKeyValuesReply, Fault> {
+    let (rows, bytes) = (database.tuning().map_rows, database.tuning().map_bytes);
     let request = |reply| GetKeyValuesRequest {
         begin: first_at(range.begin()),
         end: first_at(range.end()),
         version,
-        limit: ROWS,
-        byte_limit: BYTES,
+        limit: rows,
+        byte_limit: bytes,
         tags: None,
         reply,
         span: NO_SPAN,

@@ -37,6 +37,14 @@ pub enum Audience {
 }
 
 impl Letter {
+    pub fn clearing(range: &KeyRange) -> Self {
+        Self::opened(Decoded {
+            change: Change::clearing(range),
+            seal: None,
+            flaw: None,
+        })
+    }
+
     fn opened(decoded: Decoded) -> Self {
         let texts = decoded.change.first.len() + decoded.change.second.len();
         let index = decoded.seal.and_then(|seal| seal.index);
@@ -46,6 +54,18 @@ impl Letter {
         Self {
             bytes: (FIXED_BYTES + texts + extras) as i64,
             change: decoded.change,
+        }
+    }
+
+    pub fn within(&self, range: &KeyRange) -> Option<Self> {
+        let change = &self.change;
+        match change.kind {
+            Kind::CLEAR_RANGE => {
+                let cleared = KeyRange::new(change.first.clone(), change.second.clone()).ok()?;
+                let part = cleared.since(range.begin()).until(range.end());
+                (!part.is_empty()).then(|| Self::clearing(&part))
+            }
+            _ => range.contains(&change.first).then(|| self.clone()),
         }
     }
 

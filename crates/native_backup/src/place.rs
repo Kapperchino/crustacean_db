@@ -7,9 +7,10 @@ use std::{
 
 use crustacean_backup::container::place::{RelativePaths, Threshold};
 use crustacean_core::error::ErrorCode;
-use crustacean_native_web::store::{DEFAULTS, SIGNATURE};
 use crustacean_runtime::{fault::Fault, host::Host};
 use crustacean_web::blob::address::Reading;
+
+use crate::settings::Tuning;
 
 const PLATFORM: Fault = Fault::genuine(ErrorCode(1500));
 const INVALID_URL: Fault = Fault::genuine(ErrorCode(2314));
@@ -19,11 +20,13 @@ pub struct Gate<H> {
     host: H,
     refusal: Rc<RefCell<String>>,
     agent_proxy: Option<String>,
+    tuning: Rc<Tuning>,
 }
 
 impl<H: Host> Gate<H> {
-    pub fn open(host: H, agent_proxy: Option<String>) -> Self {
+    pub fn open(host: H, agent_proxy: Option<String>, tuning: Rc<Tuning>) -> Self {
         Self {
+            tuning,
             agent_proxy,
             refusal: Rc::default(),
             host,
@@ -68,7 +71,7 @@ impl<H: Host> Threshold for Gate<H> {
     }
 
     fn relative_paths(&self) -> RelativePaths {
-        RelativePaths::Refused
+        self.tuning.relative_paths
     }
 
     fn absolute(&self, path: &str) -> Result<String, Fault> {
@@ -88,8 +91,8 @@ impl<H: Host> Threshold for Gate<H> {
     fn reading<'a>(&self, proxy: Option<&'a str>) -> Reading<'a> {
         Reading {
             proxy,
-            defaults: DEFAULTS,
-            signature: SIGNATURE,
+            defaults: self.tuning.store.defaults,
+            signature: self.tuning.store.signature,
         }
     }
 

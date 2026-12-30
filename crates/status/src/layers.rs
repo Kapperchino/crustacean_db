@@ -3,6 +3,8 @@ use std::collections::BTreeMap;
 use bytes::Bytes;
 use crustacean_runtime::{codec::Coded, coded, fault::Fault};
 
+use crate::json::{Array, Body, Composed, Object, Written};
+
 const ERROR: Bytes = Bytes::from_static(b"ERROR");
 const LEFT: Bytes = Bytes::from_static(b"a");
 const RIGHT: Bytes = Bytes::from_static(b"b");
@@ -48,6 +50,21 @@ impl Value {
         match self {
             Self::Tree(tree) => Some(tree),
             _ => None,
+        }
+    }
+}
+
+impl Written for Value {
+    fn write_to(&self, body: &mut Body) {
+        match self {
+            Self::Tree(tree) => Object::from(tree).write_to(body),
+            Self::List(values) => values.iter().collect::<Array>().write_to(body),
+            Self::Text(text) => text.write_to(body),
+            Self::Flag(flag) => flag.write_to(body),
+            Self::Whole(number) => number.write_to(body),
+            Self::Unsigned(number) => number.write_to(body),
+            Self::Real(number) => number.write_to(body),
+            Self::Null => Composed(b"null").write_to(body),
         }
     }
 }

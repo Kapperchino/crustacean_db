@@ -13,9 +13,12 @@ use crustacean_runtime::{
     host::{Host, Odds, Operation, Setting, Site},
     priority::Priority,
 };
-use crustacean_storage_server::durability::{
-    Amount, Budget, Custody, Errand, Feed, Progress, Reporting, Rest, Sharing, Store, Tuning,
-    Written, make_durable,
+use crustacean_storage_server::{
+    durability::{
+        Amount, Budget, Errand, Feed, Progress, Reporting, Rest, Sharing, Store, Tuning, Written,
+        make_durable,
+    },
+    feed_copy::Custody,
 };
 use futures::{
     FutureExt,

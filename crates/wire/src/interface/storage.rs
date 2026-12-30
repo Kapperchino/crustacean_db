@@ -18,7 +18,7 @@ use crate::{
     },
     layout::Shape,
     message::Fields,
-    reply::{Balanced, ReplyPromise},
+    reply::{Balanced, ReplyPromise, Streamed},
     requests, table,
     uid::Uid,
     value::{Member, Value, choose, chosen},
@@ -141,6 +141,26 @@ table!(KeyValuesStreamReply = 1783066 => {
     more: Continuation,
     cached: Flag,
 });
+
+const STREAM_REPLY_BYTES: usize = 80;
+const STREAM_ROW_BYTES: usize = 24;
+
+impl Streamed for KeyValuesStreamReply {
+    fn acknowledgements(&self) -> Option<Uid> {
+        self.acknowledge
+    }
+
+    fn sequence(&self) -> u16 {
+        self.sequence
+    }
+
+    fn expected_bytes(&self) -> i64 {
+        let Rows(rows) = &self.rows;
+        let rows = rows.iter();
+        let rows = rows.map(|row| STREAM_ROW_BYTES + row.key.len() + row.value.len());
+        (STREAM_REPLY_BYTES + rows.sum::<usize>()) as i64
+    }
+}
 
 table!(GetMappedKeyValuesRequest = 6795747 => {
     begin: KeySelector,
@@ -283,15 +303,15 @@ table!(StorageMetricsReply = 15491478 => {
 table!(StorageMetricsRequest = 13290999 => { reply: ReplyPromise<StorageMetricsReply> });
 
 requests! {
-    GetValueRequest -> GetValueReply as Everyone,
-    GetKeyRequest -> GetKeyReply as Everyone,
-    GetKeyValuesRequest -> GetKeyValuesReply as Everyone,
-    KeyValuesStreamRequest -> KeyValuesStreamReply as Everyone,
-    GetMappedKeyValuesRequest -> GetMappedKeyValuesReply as Everyone,
-    WatchValueRequest -> WatchValueReply as Everyone,
-    WaitMetricsRequest -> StorageMetrics as Everyone,
+    GetValueRequest -> GetValueReply as Everyone where tenant,
+    GetKeyRequest -> GetKeyReply as Everyone where tenant,
+    GetKeyValuesRequest -> GetKeyValuesReply as Everyone where tenant,
+    KeyValuesStreamRequest -> KeyValuesStreamReply as Everyone where tenant,
+    GetMappedKeyValuesRequest -> GetMappedKeyValuesReply as Everyone where tenant,
+    WatchValueRequest -> WatchValueReply as Everyone where tenant,
+    WaitMetricsRequest -> StorageMetrics as Everyone where tenant,
     SplitMetricsRequest -> SplitMetricsReply,
-    SplitRangeRequest -> SplitRangeReply,
+    SplitRangeRequest -> SplitRangeReply where tenant,
     ReadHotRangesRequest -> ReadHotRangesReply,
     StorageMetricsRequest -> StorageMetricsReply,
 }

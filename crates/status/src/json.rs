@@ -2,6 +2,8 @@ use bytes::Bytes;
 
 use crustacean_core::number::General;
 
+use crate::layers::Tree;
+
 const UNKNOWN: &[u8] = b"-999";
 const HUGE: &[u8] = b"1e99";
 
@@ -259,6 +261,15 @@ pub struct Object(Body);
 impl Default for Object {
     fn default() -> Self {
         Self(Body::opened(b'{'))
+    }
+}
+
+impl From<&Tree> for Object {
+    fn from(tree: &Tree) -> Self {
+        let entries = tree.iter();
+        entries.fold(Self::default(), |document, (name, value)| {
+            document.with(name, value)
+        })
     }
 }
 

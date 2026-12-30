@@ -2,16 +2,16 @@
 
 Bugs of the original that turned up while it was being ported. As long as parity is the goal, most of them are **copied on purpose**, so that both programs behave the same. This is the list to work through once parity is established.
 
-As of 29 December 2026 (evening): 77 bugs, 7 suspicions, and 6 flaws that only concern the simulator and the tests.
+As of 29 December 2026 (evening): 80 bugs, 7 suspicions, and 6 flaws that only concern the simulator and the tests.
 
 | Group | Bugs | Still to fix in ours |
 |---|---|---|
 | A. Data loss, wrong data, secrets | 9 | 5: A2, A3, A4, A5, A6 |
 | B. Crashes and hangs | 22 | 7: B2, B12, B17, B18, B19, B20, B21 (and B8 to check) |
-| C. Settings and commands with no effect or a wrong one | 28 | 26: all but C9 and C11 |
-| D. Misleading output, leaks, dead code | 18 | 13: all but D7, D9, D10, D11, D16 |
+| C. Settings and commands with no effect or a wrong one | 30 | 28: all but C9 and C11 |
+| D. Misleading output, leaks, dead code | 19 | 14: all but D7, D9, D10, D11, D16 |
 
-About half of the entries (32) were only found by reading the code. They are marked, and should be confirmed by a test before anything is changed.
+About half of the entries (33) were only found by reading the code. They are marked, and should be confirmed by a test before anything is changed.
 
 ## How to read it
 
@@ -72,7 +72,7 @@ Suggested order: B20 and B21 first (one ordinary call of a client stops servers)
 - **Trigger:** always for backups into a folder (`file://`). Backups to object storage (`blobstore://`) are encrypted, by luck: containers are cached by address (`fdbclient/BackupContainer.actor.cpp:263`), so the second opening without a key gets the first container with the key. For a folder the name of the backup is appended in between, so the address is a new one.
 - **Effect:** the operator believes the backup is encrypted, but all files are plain text. There is no message.
 - **Evidence:** measured.
-- **Ours:** copied, including the cache (`crates/native_backup/src/storeroom.rs`, `lease` (not merged)). `crates/backup/src/tool/assignment.rs` (`place`, `unlocked_place`)
+- **Ours:** copied, including the cache (`crates/native_backup/src/storeroom.rs`, `lease`). `crates/backup/src/tool/assignment.rs` (`place`, `unlocked_place`)
 - **Fix:** pass the key file on with the backup. Until then, refuse the option for `start` with a message.
 
 ### A5. Partitioned backups of an encrypted cluster are written in plain text
@@ -96,7 +96,7 @@ Suggested order: B20 and B21 first (one ordinary call of a client stops servers)
 - **Trigger:** `snapshot <program>` on servers that run on macOS.
 - **Effect:** the console says "Snapshot command succeeded", every server reports success, but the snapshot program was never started. Whoever relies on it has no backup.
 - **Evidence:** measured with the official 7.3.63 programs: zero calls of the program, exit code 0.
-- **Ours:** different, the program is started on macOS too. `crates/native_worker/src/snapshots.rs` (not merged); in the C++ part a patch switches it on (`tests/simulation/patches/snapshot.patch`).
+- **Ours:** different, the program is started on macOS too. `crates/native_worker/src/snapshots.rs`; in the C++ part a patch switches it on (`tests/simulation/patches/snapshot.patch`).
 - **Fix:** start the program on macOS as on Linux, or refuse the command there.
 
 ### A8. Two backups with two key files in one agent: one of them cannot be restored
@@ -104,7 +104,7 @@ Suggested order: B20 and B21 first (one ordinary call of a client stops servers)
 - **Trigger:** one `backup_agent` works on two backups with different key files at the same time.
 - **Effect:** files of one backup are encrypted with the key of the other. The backup is reported as complete; the restore with its own key fails.
 - **Evidence:** measured: both backups complete, one of the two not restorable with its key. With our agent both are.
-- **Ours:** different, the key belongs to the container. `crates/native_backup/src/lock.rs` (not merged)
+- **Ours:** different, the key belongs to the container. `crates/native_backup/src/lock.rs`
 - **Fix:** keep the key in the container instead of a global.
 
 ### A9. A restore with a key file does not wait for the key
@@ -112,7 +112,7 @@ Suggested order: B20 and B21 first (one ordinary call of a client stops servers)
 - **Trigger:** `fdbrestore start --encryption-key-file` or `fdbbackup describe` with a key file on an encrypted backup in a folder.
 - **Effect:** depends on timing. The first description writes `properties/` with the key of zeros, the next one reads them with the real key: "Backup Container info invalid". The damaged files stay in the backup, so later attempts fail too. A missing key file is not reported as such.
 - **Evidence:** measured: 1 of 8 restores from a folder succeeded, 4 of 4 from object storage.
-- **Ours:** different, every reading waits for the key, and a missing or short key file ends the command with its own error. `crates/native_backup/src/lock.rs` (not merged)
+- **Ours:** different, every reading waits for the key, and a missing or short key file ends the command with its own error. `crates/native_backup/src/lock.rs`
 - **Fix:** wait for `encryptionSetupComplete()` before every file. Helps at once: delete the folder `properties` in the backup.
 
 ---
@@ -291,7 +291,7 @@ Suggested order: B20 and B21 first (one ordinary call of a client stops servers)
 - **Trigger:** `fdbcli --exec "audit_storage cancel ha 00000000000000000000000000000000"`. No option and no permission is needed.
 - **Effect:** the controller ends with an internal error, a new one is elected, and the transaction system recovers (about one second without commits).
 - **Evidence:** measured three times.
-- **Ours:** different in the distributor, which refuses the request (`crates/native_worker/src/distributor/auditing.rs` (not merged), `handle`). The controller without C++ is not merged yet and has to refuse it as well.
+- **Ours:** different in the distributor, which refuses the request (`crates/native_worker/src/distributor/auditing.rs`, `handle`). The controller without C++ is not merged yet and has to refuse it as well.
 - **Fix:** answer `cancel_audit_storage_failed` instead of an assertion, in both roles; refuse a zero id in `fdbcli`.
 
 ---
@@ -516,6 +516,22 @@ Suggested order: B20 and B21 first (one ordinary call of a client stops servers)
 - **Ours:** copied. `crates/shard_movement/src/scrub`
 - **Fix:** wait before a range is started again.
 
+### C29. Changing the cluster key forgets the age of forwarded addresses
+- **Original:** `fdbserver/Coordination.actor.cpp:809-820`: the prefix of the times (`\xfffwdTime`) begins with the prefix of the addresses (`\xfffwd`), which is checked first. The branch for the times can never be reached.
+- **Trigger:** `fdbserver -r changeclusterkey` on coordinators that forward clients to a new place.
+- **Effect:** small. The time stays under the old key, so the warning `AccessOldForward` for outdated forwarding never appears under the new one.
+- **Evidence:** read.
+- **Ours:** copied. `crates/coordination/src/renaming.rs` (`change`)
+- **Fix:** check the longer prefix first.
+
+### C30. Four settings exist twice, and the server's copy cannot be set
+- **Original:** `fdbclient/ServerKnobCollection.cpp:50`: a name is offered to the client's settings first, and to the server's only if the client does not know it. `backup_lock_bytes`, `fastrestore_atomicop_weight`, `global_config_refresh_timeout` and `versions_per_second` belong to both.
+- **Trigger:** `fdbserver --knob_backup_lock_bytes=...` (or one of the other three).
+- **Effect:** only the client's copy changes, without a message. The server's roles keep the usual value: the backup worker keeps its lock of 3 GB, the GRV proxy its timeout of 10 s, and all roles count with 1,000,000 versions per second.
+- **Evidence:** read.
+- **Ours:** copied. `crates/knobs/src/table.rs` (`SERVER_VERSIONS_PER_SECOND` and the like, not merged)
+- **Fix:** set both copies, or give the server's four settings their own names.
+
 ---
 
 ## D. Misleading output, leaks, dead code
@@ -641,6 +657,14 @@ Suggested order: B20 and B21 first (one ordinary call of a client stops servers)
 - **Evidence:** measured.
 - **Ours:** the storage server without C++ does not audit yet.
 - **Fix:** end the stored range behind the first key that differs.
+
+### D19. The time limit of a storage commit never acts
+- **Original:** `fdbserver/storageserver.actor.cpp:11967-11975`: the limit of 200 s (`MAX_STORAGE_COMMIT_TIME`) is made anew in every pass of a loop, and another branch ends each pass after 60 s.
+- **Trigger:** a commit of the storage engine that hangs or takes longer than 200 s.
+- **Effect:** a server whose disk hangs waits for ever and only writes `CommitTooLong` every 60 s. For a commit that is merely slow this is the better behaviour: with a working limit the server would end, and its data would be fetched again from the others.
+- **Evidence:** measured: three original servers wrote `CommitTooLong` six times for one commit and went on.
+- **Ours:** copied. `crates/native_worker/src/storage/rounds.rs`
+- **Fix:** make the limit once before the loop, and choose a longer one.
 
 ---
 

@@ -2,7 +2,6 @@ use std::cell::RefCell;
 
 use bytes::Bytes;
 use crustacean_runtime::{
-    assertion::asserting,
     event::{Event, Reporter, Severity},
     fault::Fault,
     host::{Host, Operation},
@@ -24,6 +23,7 @@ use crate::{
     tag::Tag,
     throttler::StorageLoad,
     throttles::{AutoKnobs, Automation, Throttles},
+    witness::attempted,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -132,7 +132,12 @@ impl<H: Host, C: Cluster> TagThrottler<H, C> {
         let transaction = self.cluster.transaction();
         loop {
             transaction.restart();
-            while let Err(fault) = asserting(self.follow(&transaction, &mut publicity)).await {
+            while let Err(fault) = attempted(
+                |fault| transaction.recover(fault),
+                self.follow(&transaction, &mut publicity),
+            )
+            .await
+            {
                 self.host
                     .report(Event::info(c"RatekeeperMonitorThrottlingChangesError").because(fault));
                 transaction.recover(fault).await?;

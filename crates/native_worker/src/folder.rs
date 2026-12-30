@@ -7,6 +7,7 @@ use std::{
 
 use bytes::Bytes;
 use crustacean_core::error::ErrorCode;
+use crustacean_native_files::mount::Mount;
 use crustacean_runtime::{
     fault::Fault,
     host::{Host, Operation},
@@ -91,16 +92,21 @@ impl Paper for Document {
 }
 
 #[derive(Clone, Debug)]
-pub struct DataFolder(PathBuf);
+pub struct DataFolder {
+    path: PathBuf,
+    mount: Mount,
+}
 
 impl DataFolder {
-    pub fn prepared(path: PathBuf) -> io::Result<Self> {
+    pub fn prepared(path: PathBuf, mount: Mount) -> io::Result<Self> {
         fs::create_dir_all(&path)?;
-        fs::canonicalize(path).map(Self)
+        let path = fs::canonicalize(path)?;
+        mount.admit(File::open(&path)?)?;
+        Ok(Self { path, mount })
     }
 
     pub fn path(&self) -> String {
-        self.0.to_string_lossy().into_owned()
+        self.path.to_string_lossy().into_owned()
     }
 
     pub fn stores(&self, host: &impl Host) -> Result<Vec<DiskStore>, Fault> {
@@ -108,29 +114,30 @@ impl DataFolder {
     }
 
     pub fn request_validation(&self) -> io::Result<()> {
-        File::create(self.0.join(VALIDATION))?.sync_all()
+        File::create(self.path.join(VALIDATION))?.sync_all()
     }
 
     fn opened(&self, name: &str, access: Access) -> io::Result<Document> {
-        let path = self.0.join(name);
-        let mut replacing = OpenOptions::new();
+        let path = self.path.join(name);
+        let (mut existing, mut replacing) = (OpenOptions::new(), OpenOptions::new());
+        existing.read(true).write(true);
         replacing.write(true).create(true).truncate(true);
-        let partial = self.0.join(format!("{name}{PARTIAL}"));
+        let partial = self.path.join(format!("{name}{PARTIAL}"));
         let sheet = match access {
             Access::ReadOnly => Sheet {
-                file: File::open(path)?,
+                file: self.mount.admit(File::open(path)?)?,
                 destination: Destination::InPlace,
             },
             Access::Locked => Sheet {
-                file: locked(OpenOptions::new().read(true).write(true).open(path)?)?,
+                file: locked(self.mount.admit(existing.open(path)?)?)?,
                 destination: Destination::InPlace,
             },
             Access::Replacement => Sheet {
-                file: replacing.open(&partial)?,
+                file: self.mount.admit(replacing.open(&partial)?)?,
                 destination: Destination::Replacing { partial, path },
             },
             Access::LockedReplacement => Sheet {
-                file: locked(replacing.open(&partial)?)?,
+                file: locked(self.mount.admit(replacing.open(&partial)?)?)?,
                 destination: Destination::Replacing { partial, path },
             },
         };
@@ -138,7 +145,7 @@ impl DataFolder {
     }
 
     fn names(&self) -> Vec<String> {
-        let entries = fs::read_dir(&self.0).into_iter().flatten().flatten();
+        let entries = fs::read_dir(&self.path).into_iter().flatten().flatten();
         let names = entries.map(|entry| entry.file_name().to_string_lossy().into_owned());
         let mut names: Vec<String> = names.collect();
         names.sort();
@@ -154,11 +161,11 @@ impl Cabinet for DataFolder {
     }
 
     fn holds(&self, name: &str) -> bool {
-        self.0.join(name).exists()
+        self.path.join(name).exists()
     }
 
     fn remove(&self, name: &str) -> Operation<()> {
-        done(fs::remove_file(self.0.join(name)))
+        done(fs::remove_file(self.path.join(name)))
     }
 
     fn fresh_id(&self) -> Uid {
@@ -166,7 +173,7 @@ impl Cabinet for DataFolder {
     }
 
     fn complain(&self, purpose: &str, name: &str) {
-        let path = self.0.join(name);
+        let path = self.path.join(name);
         eprintln!(
             "ERROR: error creating or opening {purpose} file `{}'.",
             path.display()
@@ -177,17 +184,17 @@ impl Cabinet for DataFolder {
 impl Folder for DataFolder {
     fn files(&self, suffix: &str) -> Vec<String> {
         let mut names = self.names();
-        names.retain(|name| name.ends_with(suffix) && self.0.join(name).is_file());
+        names.retain(|name| name.ends_with(suffix) && self.path.join(name).is_file());
         names
     }
 
     fn directories(&self) -> Vec<String> {
         let mut names = self.names();
-        names.retain(|name| self.0.join(name).is_dir());
+        names.retain(|name| self.path.join(name).is_dir());
         names
     }
 
     fn holds(&self, name: &str) -> bool {
-        self.0.join(name).exists()
+        self.path.join(name).exists()
     }
 }

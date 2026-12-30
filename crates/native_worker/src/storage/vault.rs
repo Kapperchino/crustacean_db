@@ -128,6 +128,10 @@ impl<H: Host> Vault<H> {
         Some(change)
     }
 
+    pub fn note_sample(self: &Rc<Self>, destination: Destination, change: &Change) {
+        self.sample(destination, change);
+    }
+
     fn sample(self: &Rc<Self>, destination: Destination, change: &Change) {
         match change {
             Change::Set { key, value } => note_set(&Sampled {

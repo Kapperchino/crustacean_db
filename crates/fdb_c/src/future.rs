@@ -18,6 +18,7 @@ use crustacean_runtime::{host::Operation, tasks::TaskId};
 use crustacean_wire::interface::storage::{Mapped, MappedRow as Harvested, MappedValue};
 
 use crate::{
+    admin::CommonState,
     cluster::FdbCluster,
     convert::lock,
     database::FdbDatabase,
@@ -27,6 +28,7 @@ use crate::{
     },
     network::{self, ThreadRole, post},
     seats::{Remote, issue},
+    versions::hub::Hub,
 };
 
 thread_local! {
@@ -205,6 +207,8 @@ pub enum Value {
     Mapped(MappedArray),
     Cluster(FdbCluster),
     Database(FdbDatabase),
+    Hub(Arc<Hub>),
+    State(&'static CommonState),
     Keys(KeyArray),
     Strings(StringArray),
     Ranges(RangeArray),
@@ -511,10 +515,6 @@ pub unsafe extern "C" fn fdb_future_get_int64(future: *mut FdbFuture, out: *mut 
     })
 }
 
-pub unsafe extern "C" fn fdb_future_get_version(future: *mut FdbFuture, out: *mut i64) -> c_int {
-    unsafe { fdb_future_get_int64(future, out) }
-}
-
 pub unsafe extern "C" fn fdb_future_get_bool(future: *mut FdbFuture, out: *mut c_int) -> c_int {
     unsafe { &*future }.inspect(|value| match value {
         Value::Boolean(truth) => {
@@ -578,9 +578,15 @@ pub unsafe extern "C" fn fdb_future_readbg_get_descriptions(
 
 pub unsafe extern "C" fn fdb_future_get_shared_state(
     future: *mut FdbFuture,
-    _: *mut *mut c_void,
+    out: *mut *mut c_void,
 ) -> c_int {
-    unsafe { &*future }.inspect(|_| None)
+    unsafe { &*future }.inspect(|value| match value {
+        Value::State(state) => {
+            unsafe { *out = ptr::from_ref(*state).cast_mut().cast() };
+            Some(())
+        }
+        _ => None,
+    })
 }
 
 pub unsafe extern "C" fn fdb_future_get_mappedkeyvalue_array(

@@ -10,8 +10,8 @@ use crustacean_core::{
     address::{Address, Contact},
     error::ErrorCode,
 };
+use crustacean_knobs::book::Knobs;
 use crustacean_native_network::{
-    rules::USUAL,
     service::{Inbox, Place, Remote},
     station::{Native, NativeNetwork},
 };
@@ -54,7 +54,7 @@ fn server_at(reactor: &Reactor, own: Contact) -> NativeNetwork {
         reactor.clone(),
         Role::Server,
         own,
-        USUAL,
+        &Knobs::default(),
         Settings::default(),
     );
     let listening = Entrance(network.clone()).listen(own.primary);
@@ -67,7 +67,7 @@ fn client(reactor: &Reactor) -> NativeNetwork {
         reactor.clone(),
         Role::Client,
         contact("127.0.0.1:1"),
-        USUAL,
+        &Knobs::default(),
         Settings::default(),
     )
 }

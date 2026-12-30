@@ -1,13 +1,26 @@
-use std::{cell::Cell, ffi::CStr, fs, io, rc::Rc};
+use std::{
+    cell::{Cell, OnceCell},
+    ffi::CStr,
+    fs, io,
+    rc::Rc,
+};
 
 use bytes::Bytes;
 use crustacean_core::address::Address;
 use crustacean_native_network::station::Native;
+use crustacean_native_vitals::{
+    counters::{Counters, Ledger},
+    samples::LatencySample,
+};
 use crustacean_reactor::offload::Offload;
-use crustacean_runtime::{fault::Fault, host::Operation, priority::Priority};
+use crustacean_runtime::{
+    crew::Crew,
+    fault::Fault,
+    host::{Host, Operation},
+    priority::Priority,
+};
 use crustacean_web::{
     blob::{
-        address::Signature,
         credentials::Files,
         endpoint::{Store, StoreKnobs, Tally},
         knobs::BlobKnobs,
@@ -16,6 +29,7 @@ use crustacean_web::{
     connection::{Network, Pace, WireKnobs},
     destination::{Destination, Security},
 };
+use crustacean_wire::uid::Uid;
 use futures::FutureExt;
 
 use crate::{
@@ -53,26 +67,71 @@ pub const DEFAULTS: BlobKnobs = BlobKnobs([
     60,
     10,
 ]);
-pub const SIGNATURE: Signature = Signature::Fourth;
-const TALLIES: usize = 6;
+const TALLIES: [&CStr; 6] = [
+    c"RequestsSuccessful",
+    c"RequestsFailed",
+    c"NewConnections",
+    c"ExpiredConnections",
+    c"ReusedConnections",
+    c"FastRetries",
+];
+const COUNT_INTERVAL: f64 = 10.0;
+const LATENCY_INTERVAL: f64 = 120.0;
 
-static STORE_KNOBS: StoreKnobs = StoreKnobs {
-    defaults: DEFAULTS,
-    signature: SIGNATURE,
-    encryption: String::new(),
-    deletions: 45,
-};
+struct Accounts {
+    counters: Rc<Counters>,
+    latency: Rc<LatencySample>,
+    _reports: Crew,
+}
+
+impl Accounts {
+    fn open(host: &Native, pools: Rc<Pools<NativeWire>>) -> Self {
+        let id = Uid {
+            first: fastrand::u64(..),
+            second: fastrand::u64(..),
+        };
+        let counters = Rc::new(Counters::named(&TALLIES));
+        let latency = LatencySample::new(c"BlobStoreRequestLatency", id, host.now());
+        let ledger = Ledger {
+            kind: c"BlobStoreMetrics",
+            topic: "BlobStoreMetrics".into(),
+            id,
+        };
+        let reports = Crew::default();
+        let books = counters.clone();
+        reports.add(
+            books.log_every(COUNT_INTERVAL, host.clone(), ledger, move |event| {
+                event
+                    .detail(c"GlobalConnectionPoolCount", pools.count() as i64)
+                    .detail(c"GlobalConnectionPoolSize", pools.connections() as i64)
+            }),
+        );
+        let sample = latency.clone();
+        reports.add(sample.log_every(LATENCY_INTERVAL, host.clone()));
+        Self {
+            counters,
+            latency,
+            _reports: reports,
+        }
+    }
+}
 
 #[derive(Default)]
 pub struct Books {
     pools: Rc<Pools<NativeWire>>,
     sent: Rc<Cell<i64>>,
-    tallies: [Cell<i64>; TALLIES],
+    accounts: OnceCell<Accounts>,
 }
 
 impl Books {
     pub fn count(&self, tally: Tally) -> i64 {
-        self.tallies[tally as usize].get()
+        let accounts = self.accounts.get();
+        accounts.map_or(0, |accounts| accounts.counters.total(tally as usize))
+    }
+
+    fn accounts(&self, host: &Native) -> &Accounts {
+        self.accounts
+            .get_or_init(|| Accounts::open(host, self.pools.clone()))
     }
 
     pub fn bytes_sent(&self) -> i64 {
@@ -119,14 +178,24 @@ impl Files for CredentialFiles {
 #[derive(Clone)]
 pub struct NativeStore {
     web: NativeWeb,
+    knobs: Rc<StoreKnobs>,
     files: CredentialFiles,
     books: Rc<Books>,
 }
 
 impl NativeStore {
-    pub fn open(files: CredentialFiles, books: Rc<Books>) -> Self {
+    pub fn open(
+        files: CredentialFiles,
+        books: Rc<Books>,
+        knobs: Rc<StoreKnobs>,
+        wire: Rc<WireKnobs>,
+    ) -> Self {
         Self {
-            web: NativeWeb(files.host.clone()),
+            web: NativeWeb {
+                host: files.host.clone(),
+                knobs: wire,
+            },
+            knobs,
             books,
             files,
         }
@@ -176,7 +245,7 @@ impl Store for NativeStore {
     type Files = CredentialFiles;
 
     fn store_knobs(&self) -> &StoreKnobs {
-        &STORE_KNOBS
+        &self.knobs
     }
 
     fn credential_files(&self) -> Option<CredentialFiles> {
@@ -192,9 +261,12 @@ impl Store for NativeStore {
     }
 
     fn count(&self, tally: Tally) {
-        let count = &self.books.tallies[tally as usize];
-        count.set(count.get() + 1);
+        let host = self.host();
+        let counters = &self.books.accounts(host).counters;
+        counters.add(host.now(), tally as usize, 1);
     }
 
-    fn measure(&self, _seconds: f64) {}
+    fn measure(&self, seconds: f64) {
+        self.books.accounts(self.host()).latency.add(seconds);
+    }
 }

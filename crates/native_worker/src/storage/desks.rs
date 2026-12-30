@@ -54,6 +54,12 @@ pub struct Desks {
     pub watches: Inbox<WatchValueRequest>,
     pub hot_ranges: Inbox<ReadHotRangesRequest>,
     pub split_points: Inbox<SplitRangeRequest>,
+    pub streams: Inbox<KeyValuesStreamRequest>,
+    pub mapped: Inbox<GetMappedKeyValuesRequest>,
+    pub feed_streams: Inbox<ChangeFeedStreamRequest>,
+    pub feed_pops: Inbox<ChangeFeedPopRequest>,
+    pub feed_versions: Inbox<ChangeFeedVersionUpdateRequest>,
+    pub feeds: Inbox<OverlappingChangeFeedsRequest>,
     pub costs: Slot<UpdateCommitCostRequest>,
     refusals: RefCell<Vec<Refusal>>,
     folder: String,
@@ -109,7 +115,7 @@ impl Desks {
         let hot_ranges = Vacancy::new(network, usual);
         let split_points = Vacancy::new(network, usual);
         let streams = Vacancy::<KeyValuesStreamRequest>::new(network, reads);
-        let mapped = Vacancy::<GetMappedKeyValuesRequest>::new(network, reads);
+        let mapped = Vacancy::new(network, reads);
         let feed_streams = Vacancy::<ChangeFeedStreamRequest>::new(network, usual);
         let feeds = Vacancy::<OverlappingChangeFeedsRequest>::new(network, usual);
         let feed_pops = Vacancy::<ChangeFeedPopRequest>::new(network, usual);
@@ -151,36 +157,6 @@ impl Desks {
         ])[0];
         let at = |place: u32| first.adjusted(place);
         let refusals = vec![
-            refusing(
-                "GetKeyValuesStream",
-                streams.at(at(13)),
-                ErrorCode::UNSUPPORTED_OPERATION,
-            ),
-            refusing(
-                "GetMappedKeyValues",
-                mapped.at(at(14)),
-                ErrorCode::UNSUPPORTED_OPERATION,
-            ),
-            refusing(
-                "ChangeFeedStream",
-                feed_streams.at(at(15)),
-                ErrorCode::UNSUPPORTED_OPERATION,
-            ),
-            refusing(
-                "OverlappingChangeFeeds",
-                feeds.at(at(16)),
-                ErrorCode::UNSUPPORTED_OPERATION,
-            ),
-            refusing(
-                "ChangeFeedPop",
-                feed_pops.at(at(17)),
-                ErrorCode::UNSUPPORTED_OPERATION,
-            ),
-            refusing(
-                "ChangeFeedVersionUpdate",
-                feed_versions.at(at(18)),
-                ErrorCode::UNSUPPORTED_OPERATION,
-            ),
             refusing(
                 "Checkpoint",
                 checkpoints.at(at(19)),
@@ -226,6 +202,12 @@ impl Desks {
             watches: watches.at(at(10)),
             hot_ranges: hot_ranges.at(at(11)),
             split_points: split_points.at(at(12)),
+            streams: streams.at(at(13)),
+            mapped: mapped.at(at(14)),
+            feed_streams: feed_streams.at(at(15)),
+            feeds: feeds.at(at(16)),
+            feed_pops: feed_pops.at(at(17)),
+            feed_versions: feed_versions.at(at(18)),
             costs: Slot::new(costs.at(at(22))),
             refusals: RefCell::new(refusals),
             folder: doors.0.folder.path().to_string(),

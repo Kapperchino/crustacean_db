@@ -15,6 +15,9 @@ pub enum Compatibility {
 impl ProtocolVersion {
     pub const PLAIN: Self = Self(0x0FDB_00B0_7300_0000);
     pub const CURRENT: Self = Self(Self::PLAIN.0 | Self::OBJECT_SERIALIZER);
+    pub const FUTURE: Self = Self(0x0FDB_00B0_7400_0000);
+    const OLDEST: u64 = 0x0FDB_00A2_0006_0001;
+    const UNREADABLE: u64 = 0x0FDB_00B0_7500_0000;
     const OBJECT_SERIALIZER: u64 = 0x1000_0000_0000_0000;
     const FLAGS: u64 = 0xF000_0000_0000_0000;
     const COMPATIBLE: u64 = 0xFFFF_FFFF_FFFF_0000;
@@ -24,6 +27,10 @@ impl ProtocolVersion {
 
     pub fn version(self) -> u64 {
         self.0 & !Self::FLAGS
+    }
+
+    pub fn is_readable(self) -> bool {
+        (Self::OLDEST..Self::UNREADABLE).contains(&self.version())
     }
 
     pub fn for_objects(self) -> Self {

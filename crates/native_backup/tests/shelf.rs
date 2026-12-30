@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use std::{fs, path::PathBuf};
 
 use bytes::Bytes;
@@ -35,6 +37,7 @@ impl Room {
         FolderShelf::at(
             self.reactor.clone(),
             offload,
+            Rc::default(),
             self.root.to_str().expect("a readable path"),
         )
     }

@@ -27,6 +27,7 @@ use crate::{
     message::NO_SPAN,
     proxies::{Generation, commit},
     tenant::Domain,
+    trail::{TRANSACTION, Trail},
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -43,12 +44,13 @@ pub enum Sought {
     },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Bearing {
     pub channel: u32,
     pub version: Version,
     pub generation: Generation,
     pub domain: Domain,
+    pub trail: Trail,
 }
 
 struct Desk {
@@ -81,6 +83,20 @@ impl Sought {
         }
     }
 
+    fn begun(&self) -> &'static str {
+        match self {
+            Self::Key { .. } => "NativeAPI.getKeyLocation.Before",
+            Self::Range { .. } => "NativeAPI.getKeyLocations.Before",
+        }
+    }
+
+    fn passed(&self) -> &'static str {
+        match self {
+            Self::Key { .. } => "NativeAPI.getKeyLocation.After",
+            Self::Range { .. } => "NativeAPI.getKeyLocations.After",
+        }
+    }
+
     fn overload(&self) -> &'static std::ffi::CStr {
         match self {
             Self::Key { .. } => c"CommitProxyOverloadedForKeyLocation",
@@ -94,10 +110,8 @@ impl Search {
         &self,
     ) -> impl Fn(crustacean_wire::reply::ReplyPromise<KeyLocationsReply>) -> KeyLocationsRequest + 'static
     {
-        let Bearing {
-            version, domain, ..
-        } = self.0.bearing;
-        let tenant = domain.info();
+        let version = self.0.bearing.version;
+        let tenant = self.0.bearing.domain.info();
         let (begin, end, limit, reverse) = match &self.0.sought {
             Sought::Key { key, side } => (
                 key.clone(),
@@ -160,10 +174,13 @@ impl Locating for Search {
                 Some(proxies) => proxies,
                 None => pending().await,
             };
+            let (host, trail) = (desk.database.host(), desk.bearing.trail);
             let asked = proxies
                 .commit
                 .ask(commit::LOCATIONS, Delivery::AtLeastOnce, request);
-            desk.reply.replace(Some(asked.await?));
+            let reply = asked.await?;
+            trail.mark(host, TRANSACTION, desk.sought.passed());
+            desk.reply.replace(Some(reply));
             Ok(())
         }
         .boxed_local()
@@ -187,7 +204,7 @@ impl Locating for Search {
         let (begin, end) = (shard.range.begin(), shard.range.end());
         let atlas = self.0.database.atlas();
         let place = atlas.learn(begin, end, &shard.servers);
-        let domain = self.0.bearing.domain;
+        let domain = &self.0.bearing.domain;
         let begin = domain.first_within(begin.clone());
         let end = domain.end_within(end.clone());
         let (begin, end) = self.0.sought.clipped(begin, end);
@@ -215,6 +232,9 @@ async fn asked(
     bearing: Bearing,
 ) -> Result<Vec<Located<Keepers>>, Fault> {
     let reach = sought.reach();
+    bearing
+        .trail
+        .mark(database.host(), TRANSACTION, sought.begun());
     let search = Search(Rc::new(Desk {
         database: database.clone(),
         sought,
@@ -226,7 +246,7 @@ async fn asked(
     Ok(search.0.found.take())
 }
 
-fn relative(domain: Domain, located: Located<Keepers>) -> Located<Keepers> {
+fn relative(domain: &Domain, located: Located<Keepers>) -> Located<Keepers> {
     Located {
         begin: domain.first_within(located.begin),
         end: domain.end_within(located.end),
@@ -250,7 +270,7 @@ pub async fn keepers_of_key(
         !is_stale
     });
     match known {
-        Some(known) => Ok(relative(bearing.domain, known)),
+        Some(known) => Ok(relative(&bearing.domain, known)),
         None => {
             let key = key.clone();
             let found = asked(database, Sought::Key { key, side }, bearing).await?;
@@ -286,7 +306,9 @@ pub async fn keepers_of_range(
     match known {
         Some(known) => {
             let known = known.into_iter();
-            Ok(known.map(|known| relative(bearing.domain, known)).collect())
+            Ok(known
+                .map(|known| relative(&bearing.domain, known))
+                .collect())
         }
         None => {
             let sought = Sought::Range {

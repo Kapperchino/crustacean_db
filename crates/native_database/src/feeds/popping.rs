@@ -23,9 +23,9 @@ use crate::{
     message::LATEST,
     proxies::Generation,
     tenant::Domain,
+    trail::Trail,
 };
 
-const PATIENCE: f64 = 10.0;
 const FEW_PLACES: i32 = 3;
 
 struct Errand {
@@ -93,6 +93,7 @@ impl Popping for Popper {
             version: LATEST,
             generation: Generation::Regular,
             domain: Domain::default(),
+            trail: Trail::default(),
         };
         async move {
             let keys = errand.keys()?;
@@ -136,6 +137,7 @@ impl Popping for Popper {
 }
 
 pub async fn popped(database: NativeDatabase, id: Bytes, version: Version) -> Result<(), Fault> {
+    let patience = database.tuning().feeds.pop_patience;
     let popper = Popper(Rc::new(Errand {
         database,
         id,
@@ -143,5 +145,5 @@ pub async fn popped(database: NativeDatabase, id: Bytes, version: Version) -> Re
         keys: RefCell::default(),
         places: RefCell::default(),
     }));
-    pop(popper, PATIENCE).await
+    pop(popper, patience).await
 }

@@ -3,7 +3,7 @@ use std::{
     fs, io,
     os::{fd::FromRawFd, unix::ffi::OsStrExt},
     path::{Path, PathBuf},
-    ptr::NonNull,
+    ptr::{self, NonNull},
 };
 
 use crustacean_core::error::ErrorCode;
@@ -81,6 +81,12 @@ impl Loaded {
             }),
         }?;
         Ok(Self(library))
+    }
+
+    pub fn symbol(&self, name: &str) -> *mut c_void {
+        CString::new(name).map_or(ptr::null_mut(), |name| unsafe {
+            libc::dlsym(self.0.as_ptr(), name.as_ptr())
+        })
     }
 
     fn function(&self, host: &impl Host, name: &str) -> Result<*mut c_void, Fault> {

@@ -38,6 +38,7 @@ pub enum Candidacy {
     Never,
     Prompt,
     Late,
+    LastResort,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,7 +90,13 @@ impl Class {
                 Candidacy::Never
             }
             Self::ClusterController | Self::Stateless | Self::Unset => Candidacy::Prompt,
-            _ => Candidacy::Late,
+            Self::Master
+            | Self::Resolution
+            | Self::Transaction
+            | Self::CommitProxy
+            | Self::GrvProxy
+            | Self::LogRouter => Candidacy::Late,
+            _ => Candidacy::LastResort,
         }
     }
 

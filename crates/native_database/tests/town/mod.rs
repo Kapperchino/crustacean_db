@@ -3,14 +3,16 @@ use std::{
     net::TcpListener,
     path::{Path, PathBuf},
     process::{Child, Command, Output, Stdio},
+    rc::Rc,
 };
 
 use crustacean_core::address::{Address, Contact};
-use crustacean_native_database::database::NativeDatabase;
-use crustacean_native_network::{
-    rules::USUAL,
-    station::{Native, NativeNetwork},
+use crustacean_knobs::book::Knobs;
+use crustacean_native_database::{
+    database::{NativeDatabase, Preferences},
+    record::Record,
 };
+use crustacean_native_network::station::{Native, NativeNetwork};
 use crustacean_reactor::{
     journal::Journal,
     reactor::{Pace, Reactor},
@@ -137,11 +139,21 @@ impl Town {
     }
 
     pub fn visitor(&self) -> Visitor {
-        Visitor(self.file())
+        self.visitor_with(self.file())
     }
 
     pub fn visitor_with(&self, file: PathBuf) -> Visitor {
-        Visitor(file)
+        Visitor {
+            file,
+            api_version: Preferences::default().api_version,
+        }
+    }
+
+    pub fn visitor_of(&self, api_version: i32) -> Visitor {
+        Visitor {
+            file: self.file(),
+            api_version,
+        }
     }
 
     pub fn visit(&self, work: impl AsyncFnOnce(NativeDatabase) -> Result<(), Fault> + 'static) {
@@ -149,7 +161,10 @@ impl Town {
     }
 }
 
-pub struct Visitor(PathBuf);
+pub struct Visitor {
+    file: PathBuf,
+    api_version: i32,
+}
 
 impl Visitor {
     pub fn visit(&self, work: impl AsyncFnOnce(NativeDatabase) -> Result<(), Fault> + 'static) {
@@ -158,10 +173,15 @@ impl Visitor {
             reactor.clone(),
             Role::Client,
             nowhere(),
-            USUAL,
+            &Knobs::default(),
             Settings::default(),
         );
-        let database = NativeDatabase::open(&network, self.0.clone()).unwrap();
+        let record = Rc::new(Record::open(self.file.clone()).unwrap());
+        let preferences = Preferences {
+            api_version: self.api_version,
+            ..Preferences::default()
+        };
+        let database = NativeDatabase::with(&network, record, preferences);
         let visited = database.clone();
         let outcome = reactor
             .block_on(async move { work(visited).await })

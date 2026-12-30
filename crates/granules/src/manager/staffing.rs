@@ -127,7 +127,7 @@ impl<W: World> Desk<W> {
             self.revoke(range, Keeping::Kept)?;
             self.assign(range, heir)
         })?;
-        self.crew.rely_on(self.clone().halt(peer));
+        self.rely_on(self.clone().halt(peer));
         deregistered.await?;
         self.restaffing.fire();
         if enrollment == Enrollment::Registered {
@@ -273,7 +273,7 @@ impl<W: World> Desk<W> {
         self.peers.borrow_mut().insert(worker, peer.clone());
         self.count_peers();
         self.tell(|manager| manager.workforce.hire(WorkerId(worker.0)));
-        self.crew.rely_on(self.clone().oversee(peer.clone()));
+        self.rely_on(self.clone().oversee(peer.clone()));
     }
 
     fn is_welcome(&self, peer: &W::Peer) -> bool {
@@ -464,7 +464,7 @@ impl<W: World> Desk<W> {
             recruiting = match self.recruiting_news(awaited).await? {
                 Recruiting::Found(found) => {
                     let trial = self.clone().try_candidate(found, encryption);
-                    self.crew.rely_on(trial);
+                    self.rely_on(trial);
                     rest().await
                 }
                 Recruiting::Moved => {
@@ -483,7 +483,7 @@ impl<W: World> Desk<W> {
         let leaving: Vec<Eventual<()>> = peers
             .into_iter()
             .map(|peer| {
-                self.crew.rely_on(self.clone().halt(peer.clone()));
+                self.rely_on(self.clone().halt(peer.clone()));
                 Eventual::launch(self.clone().deregister(peer.id()))
             })
             .collect();

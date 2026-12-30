@@ -28,20 +28,30 @@ use crate::{
 };
 
 const ROW_OVERHEAD: usize = 8;
+const KEPT_ROW: usize = 24;
 
 pub trait Sheaf: Clone {
     fn row(&self) -> &Row;
+    fn bytes(&self) -> usize;
 }
 
 impl Sheaf for Row {
     fn row(&self) -> &Row {
         self
     }
+
+    fn bytes(&self) -> usize {
+        KEPT_ROW + self.payload()
+    }
 }
 
 impl Sheaf for MappedRow {
     fn row(&self) -> &Row {
         &self.row
+    }
+
+    fn bytes(&self) -> usize {
+        bytes_of(self)
     }
 }
 
@@ -207,6 +217,10 @@ pub fn remainder(rest: Left) -> Rest {
 }
 
 impl<S: Sheaf> Yield<S> {
+    pub fn bytes(&self) -> usize {
+        self.sheaves.iter().map(Sheaf::bytes).sum()
+    }
+
     pub fn page(&self) -> Page {
         let rows = self.sheaves.iter().map(|sheaf| sheaf.row().clone());
         Page {

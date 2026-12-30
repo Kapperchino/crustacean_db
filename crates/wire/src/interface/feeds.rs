@@ -32,7 +32,7 @@ const BATCH_BYTES: usize = 32;
 const MUTATION_BYTES: usize = 44;
 
 impl VersionedMutations {
-    fn expected_bytes(&self) -> usize {
+    pub fn expected_bytes(&self) -> usize {
         let mutations = self.mutations.iter();
         let mutations = mutations.map(|mutation| MUTATION_BYTES + mutation.expanded_bytes());
         BATCH_BYTES + mutations.sum::<usize>()

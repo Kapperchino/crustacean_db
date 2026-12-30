@@ -14,7 +14,7 @@ use rustls::Connection;
 
 use crate::{
     link::Line,
-    security::{PATIENCE, Security, Side},
+    security::{Security, Side},
 };
 
 const FAILED: Fault = Fault::genuine(ErrorCode::CONNECTION_FAILED);
@@ -238,7 +238,7 @@ impl Seal {
         }
         let permit = security.permit().await?;
         let reactor = security.reactor();
-        let patience = reactor.pause(PATIENCE, Priority::DEFAULT_DELAY);
+        let patience = reactor.pause(security.patience(), Priority::DEFAULT_DELAY);
         let greeting = std::pin::pin!(self.greet(line, far_end));
         let met = match select(greeting, patience).await {
             Either::Left((met, _)) => met,

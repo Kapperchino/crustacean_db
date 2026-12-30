@@ -13,7 +13,7 @@ use crustacean_backup::{
         station::{Commit, Knobs, Reign, Standing, Station},
         versions::Versions,
     },
-    change::Change,
+    change::{Change, Kind},
     file::depot::{Configuration, Encryption, Tenancy, Workers},
     replica::grouping::Origin,
 };
@@ -30,11 +30,20 @@ use crustacean_native_network::{
 use crustacean_runtime::{crew::Crew, fault::Fault, host::Operation, permits::Permits};
 use crustacean_wire::{
     domain::Flag,
-    interface::proxy::{CommitTransaction, CommitTransactionRequest, MutationRecord},
+    interface::{
+        proxy::{CommitTransaction, CommitTransactionRequest, MutationRecord},
+        settings::EncryptionKind,
+    },
 };
 use futures::{FutureExt, future::ready};
 
-use crate::{proxy_stats::ProxyStats, state_world::StateWorld, voice::Voice};
+use crate::{
+    household::Household,
+    key_ring::{Usage, domain_of, ring},
+    proxy_stats::ProxyStats,
+    state_world::StateWorld,
+    voice::Voice,
+};
 
 const LOCK_AWARE: u32 = 1;
 const READ_LIMIT: i32 = 1_000_000;
@@ -60,10 +69,8 @@ pub struct Workshop {
     pub stats: Rc<ProxyStats>,
     pub world: StateWorld,
     pub tenants: Rc<RefCell<BTreeSet<i64>>>,
-}
-
-fn sealed() -> Fault {
-    Fault::violated("a native proxy restores without encryption")
+    pub household: Rc<Household>,
+    pub encryption: EncryptionKind,
 }
 
 fn record(
@@ -128,18 +135,32 @@ impl Station for Workshop {
         };
         ready(Ok(Configuration {
             workers: Workers::Disabled,
-            encryption: Encryption::Off,
+            encryption: match self.encryption {
+                EncryptionKind::Disabled => Encryption::Off,
+                EncryptionKind::DomainAware => Encryption::DomainAware,
+                EncryptionKind::ClusterAware => Encryption::ClusterAware,
+            },
             tenancy,
         }))
         .boxed_local()
     }
 
-    fn domain(&self, _sealed: &Change) -> Result<i64, Fault> {
-        Err(sealed())
+    fn domain(&self, sealed: &Change) -> Result<i64, Fault> {
+        domain_of(&sealed.first).map(|domain| domain.0)
     }
 
-    fn unseal(&self, _sealed: &Change) -> Operation<Change> {
-        ready(Err(sealed())).boxed_local()
+    fn unseal(&self, sealed: &Change) -> Operation<Change> {
+        let ring = ring(&self.household, Usage::Restore);
+        let Change { first, second, .. } = sealed.clone();
+        async move {
+            let opened = ring.unsealed(&first, &second).await?;
+            Ok(Change {
+                kind: Kind(opened.kind),
+                first: opened.first,
+                second: opened.second,
+            })
+        }
+        .boxed_local()
     }
 
     fn draft(&self) {}

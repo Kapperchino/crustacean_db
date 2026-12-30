@@ -1,6 +1,6 @@
 use std::{
     cell::{Cell, RefCell},
-    ffi::{CStr, c_char, c_int, c_void},
+    ffi::{CStr, CString, c_char, c_int, c_void},
     sync::{
         Mutex, OnceLock,
         atomic::{AtomicU64, Ordering},
@@ -9,32 +9,36 @@ use std::{
 };
 
 use crustacean_core::{address::NOWHERE, error::ErrorCode};
-use crustacean_native_network::{
-    rules::USUAL,
-    station::{Native, NativeNetwork},
-};
+use crustacean_knobs::table;
+use crustacean_native_database::client_log::RELEASE;
+use crustacean_native_network::station::{Native, NativeNetwork};
 use crustacean_reactor::reactor::{Bell, Errand, Pace, Reactor};
-use crustacean_runtime::{fault::Fault, host::Host, priority::Priority, tasks::TaskId};
+use crustacean_runtime::{
+    event::Event, fault::Fault, host::Host, priority::Priority, tasks::TaskId,
+};
+use crustacean_tls::settings::Settings;
 use crustacean_transport::station::Role;
+use crustacean_wire::greeting::ProtocolVersion;
 
 use crate::{
+    clients,
     convert::{lock, optional, status},
     errors::{
         API_VERSION_ALREADY_SET, API_VERSION_INVALID, API_VERSION_NOT_SUPPORTED, API_VERSION_UNSET,
         NETWORK_ALREADY_SETUP, NETWORK_CANNOT_BE_RESTARTED, NETWORK_NOT_SETUP,
     },
-    external::{self, Selected},
     options, seats,
-    trace::Diary,
+    trace::{self, Diary},
 };
 
 pub const MAX_API_VERSION: c_int = 730;
 const MIN_API_VERSION: c_int = 23;
-const LOAD_WINDOW: f64 = 1.0;
-const CLIENT_VERSION: &CStr = c"7.3.63,crustacean,fdb00b073000000";
+const SOURCE: &str = "crustacean";
 
 static API_VERSION: OnceLock<c_int> = OnceLock::new();
-static NETWORK: OnceLock<Network> = OnceLock::new();
+static SECURITY: OnceLock<Settings> = OnceLock::new();
+static CLIENT_VERSION: OnceLock<CString> = OnceLock::new();
+static PROTOCOL: OnceLock<ProtocolVersion> = OnceLock::new();
 static CLIENT_MODE: OnceLock<ClientMode> = OnceLock::new();
 static HOOKS: Mutex<Vec<Hook>> = Mutex::new(Vec::new());
 static LINE: Mutex<Line> = Mutex::new(Line::Waiting(Vec::new()));
@@ -69,17 +73,22 @@ pub enum ThreadRole {
     Network,
 }
 
-struct Hook {
+#[derive(Clone, Copy)]
+pub struct Hook {
     run: unsafe extern "C" fn(*mut c_void),
     parameter: *mut c_void,
 }
 
 unsafe impl Send for Hook {}
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Network {
-    Local,
-    External,
+impl Hook {
+    pub fn run(self) {
+        unsafe { (self.run)(self.parameter) };
+    }
+}
+
+pub fn hooks() -> Vec<Hook> {
+    lock(&HOOKS).clone()
 }
 
 fn ring(bell: &Bell, errand: Errand) {
@@ -126,9 +135,12 @@ fn spent() -> f64 {
 }
 
 async fn measure_load(reactor: Reactor) -> Result<(), Fault> {
+    let window = options::book()
+        .knobs()
+        .get(&table::NETWORK_BUSYNESS_MONITOR_INTERVAL);
     loop {
         let (began, busy) = (Instant::now(), spent());
-        reactor.pause(LOAD_WINDOW, Priority::DEFAULT_DELAY).await?;
+        reactor.pause(window, Priority::DEFAULT_DELAY).await?;
         let share = (spent() - busy) / began.elapsed().as_secs_f64();
         LOAD.store(share.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
     }
@@ -138,11 +150,19 @@ fn serve() -> Result<(), ErrorCode> {
     is_unused()
         .then_some(())
         .ok_or(NETWORK_CANNOT_BE_RESTARTED)?;
-    let diary = Diary::default();
+    let diary = Diary::taken_over();
     let reactor =
         Reactor::new(Pace::default(), diary.clone()).map_err(|_| ErrorCode::INTERNAL_ERROR)?;
-    let security = options::security();
-    let network = Native::open(reactor.clone(), Role::Client, NOWHERE, USUAL, security);
+    let security = SECURITY.get().cloned().unwrap_or_default();
+    let book = options::book();
+    let network = Native::open(
+        reactor.clone(),
+        Role::Client,
+        NOWHERE,
+        book.knobs(),
+        security,
+    );
+    network.station().speak(protocol());
     ROLE.set(ThreadRole::Network);
     STAGE.set(Some(Stage {
         reactor: reactor.clone(),
@@ -187,6 +207,14 @@ pub fn serve_multiple_versions() -> Result<(), ErrorCode> {
     Ok(())
 }
 
+pub fn protocol() -> ProtocolVersion {
+    *PROTOCOL.get_or_init(|| ProtocolVersion::PLAIN)
+}
+
+pub fn client_version() -> String {
+    format!("{RELEASE},{SOURCE},{:x}", protocol().0)
+}
+
 pub fn thread_role() -> ThreadRole {
     ROLE.get()
 }
@@ -196,57 +224,56 @@ pub fn busyness() -> f64 {
 }
 
 pub fn demand() -> Result<(), ErrorCode> {
-    NETWORK.get().map(|_| ()).ok_or(NETWORK_NOT_SETUP)
+    SECURITY.get().map(|_| ()).ok_or(NETWORK_NOT_SETUP)
+}
+
+pub fn tell(event: Event) {
+    post(move || {
+        if let Some(network) = seat() {
+            network.station().report(event);
+        }
+    });
 }
 
 fn set_up() -> Result<(), ErrorCode> {
-    let version = API_VERSION.get().ok_or(API_VERSION_UNSET)?;
-    let network = match NETWORK.get() {
-        Some(_) => Err(NETWORK_ALREADY_SETUP),
-        None => external::select(*version).map(|selected| match selected {
-            Selected::Local => Network::Local,
-            Selected::External => Network::External,
-        }),
-    }?;
-    NETWORK.set(network).map_err(|_| NETWORK_ALREADY_SETUP)
+    API_VERSION.get().ok_or(API_VERSION_UNSET)?;
+    clients::set_up().inspect_err(|_| trace::give_up())?;
+    SECURITY
+        .set(options::security())
+        .map_err(|_| NETWORK_ALREADY_SETUP)
 }
 
 fn run() -> Result<(), ErrorCode> {
-    match NETWORK.get().ok_or(NETWORK_NOT_SETUP)? {
-        Network::Local => serve(),
-        Network::External => external::run_network(),
-    }?;
-    let hooks = std::mem::take(&mut *lock(&HOOKS));
-    hooks
-        .into_iter()
-        .for_each(|hook| unsafe { (hook.run)(hook.parameter) });
+    demand()?;
+    let others = clients::start();
+    let served = serve();
+    hooks().into_iter().for_each(Hook::run);
     ROLE.set(ThreadRole::Application);
-    Ok(())
+    others
+        .into_iter()
+        .for_each(|thread| thread.join().unwrap_or_default());
+    served
 }
 
 fn stop() -> Result<(), ErrorCode> {
-    match NETWORK.get().ok_or(NETWORK_NOT_SETUP)? {
-        Network::Local => {
-            post(leave);
-            Ok(())
-        }
-        Network::External => external::stop_network(),
-    }
+    demand()?;
+    post(leave);
+    clients::stop()
 }
 
-fn stay_loaded() {
+fn own_library() -> Option<&'static CStr> {
     let mut place = std::mem::MaybeUninit::<libc::Dl_info>::zeroed();
     let own = fdb_select_api_version_impl as *const c_void;
     let found = unsafe { libc::dladdr(own, place.as_mut_ptr()) };
     let path = unsafe { place.assume_init() }.dli_fname;
-    if found != 0 && !path.is_null() {
-        unsafe {
-            libc::dlopen(
-                path,
-                libc::RTLD_LAZY | libc::RTLD_NOLOAD | libc::RTLD_NODELETE,
-            )
-        };
-    }
+    (found != 0 && !path.is_null()).then(|| unsafe { CStr::from_ptr(path) })
+}
+
+fn stay_loaded() {
+    let flags = libc::RTLD_LAZY | libc::RTLD_NOLOAD | libc::RTLD_NODELETE;
+    own_library().into_iter().for_each(|path| {
+        unsafe { libc::dlopen(path.as_ptr(), flags) };
+    });
 }
 
 fn select(runtime_version: c_int, header_version: c_int) -> Result<(), ErrorCode> {
@@ -268,13 +295,19 @@ pub extern "C" fn fdb_select_api_version_impl(runtime: c_int, header: c_int) -> 
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn fdb_use_future_protocol_version() {
+    PROTOCOL.get_or_init(|| ProtocolVersion::FUTURE);
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn fdb_get_max_api_version() -> c_int {
     MAX_API_VERSION
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn fdb_get_client_version() -> *const c_char {
-    CLIENT_VERSION.as_ptr()
+    let version = CLIENT_VERSION.get_or_init(|| CString::new(client_version()).unwrap_or_default());
+    version.as_ptr()
 }
 
 #[unsafe(no_mangle)]
@@ -283,8 +316,7 @@ pub unsafe extern "C" fn fdb_network_set_option(
     value: *const u8,
     len: c_int,
 ) -> c_int {
-    let value = unsafe { optional(value, len) }.unwrap_or_default();
-    status(options::network(option, &value))
+    status(clients::configure(option, unsafe { optional(value, len) }))
 }
 
 #[unsafe(no_mangle)]

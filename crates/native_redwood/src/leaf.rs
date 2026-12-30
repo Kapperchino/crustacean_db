@@ -9,7 +9,10 @@ use crustacean_redwood_pager::{
     ids::PageId,
     page::{Dimensions, Page, XorKey},
 };
-use crustacean_redwood_tree::decoded::DecodeCache;
+use crustacean_redwood_tree::{
+    decoded::DecodeCache,
+    pager::{Decoding, Domain, Page as Leaf},
+};
 use crustacean_runtime::fault::Fault;
 
 #[derive(Clone, Default)]
@@ -112,5 +115,31 @@ impl Page for NativePage {
 
     fn decrypt(&self, _id: PageId) -> Result<(), Fault> {
         Err(keyless())
+    }
+}
+
+impl Leaf for NativePage {
+    fn bytes(&self) -> &[u8] {
+        self.payload()
+    }
+
+    fn domain(&self) -> Option<Domain> {
+        None
+    }
+
+    fn decoding(&self) -> Decoding {
+        match self.insight() {
+            Insight::Unchecked => Decoding::Unchecked,
+            Insight::Checked => Decoding::Checked,
+            Insight::Kept(cache) => Decoding::Kept(cache),
+        }
+    }
+
+    fn keep_checked(&self) {
+        self.learn(Insight::Checked);
+    }
+
+    fn keep_decoding(&self, cache: &Rc<DecodeCache>) {
+        self.learn(Insight::Kept(cache.clone()));
     }
 }

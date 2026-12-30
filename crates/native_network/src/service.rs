@@ -1,8 +1,15 @@
-use std::{cell::RefCell, collections::VecDeque, marker::PhantomData, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    collections::VecDeque,
+    marker::PhantomData,
+    rc::Rc,
+};
 
 use bytes::Bytes;
+use crustacean_authorization::cache::Verdict;
 use crustacean_core::{address::Contact, error::ErrorCode};
 use crustacean_runtime::{
+    event::{Event, Severity},
     fault::Fault,
     host::Host,
     priority::Priority,
@@ -17,9 +24,12 @@ use crustacean_transport::{
 };
 use crustacean_wire::{
     identity::Identified,
-    interface::common::{PingRequest, Void},
+    interface::{
+        common::{PingRequest, TenantInfo, Void},
+        stream::Acknowledgement,
+    },
     packet::{decode, encode},
-    reply::{Audience, ReplyPromise, Request},
+    reply::{Audience, ReplyPromise, Request, Streamed},
     uid::Uid,
     value::{Member, Value},
 };
@@ -30,11 +40,25 @@ use crate::station::{NativeNetwork, ReceiverId};
 const LOST: Fault = Fault::genuine(ErrorCode::REQUEST_MAYBE_DELIVERED);
 const UNAUTHORIZED: Fault = Fault::genuine(ErrorCode::UNAUTHORIZED_ATTEMPT);
 const REPETITION: f64 = 0.05;
+
+fn admission(network: &NativeNetwork, mail: &Mail, tenant: Option<&TenantInfo>) -> Verdict {
+    let station = network.station();
+    let verdict = tenant.map(|tenant| {
+        let access = station.access();
+        access.judge(station, mail.sender.primary, tenant)
+    });
+    match (mail.trust, verdict) {
+        (Trust::Trusted, _) | (Trust::Untrusted, None) => Verdict::Granted,
+        (Trust::Untrusted, Some(verdict)) => verdict,
+    }
+}
+
 const UNREADABLE: Fault = Fault::genuine(ErrorCode::SERIALIZATION_FAILED);
 
 pub struct Mail {
     pub message: Bytes,
     pub sender: Contact,
+    pub trust: Trust,
     pub departure: Option<Promised<()>>,
 }
 
@@ -353,6 +377,7 @@ where
 pub struct Caller<T: Identified + Value> {
     network: NativeNetwork,
     place: Option<Place>,
+    departure: Option<Promised<()>>,
     reply: PhantomData<fn(T)>,
 }
 
@@ -391,6 +416,112 @@ impl<T: Identified + Value> Drop for Caller<T> {
     }
 }
 
+#[derive(Default)]
+struct Receipts {
+    acknowledged: Cell<i64>,
+    refused: Cell<Option<Fault>>,
+    changed: Trigger,
+}
+
+struct ReceiptDesk(Rc<Receipts>);
+
+impl Receiver for ReceiptDesk {
+    fn receive(&self, mail: Mail) -> Result<(), Fault> {
+        let receipt: Result<Acknowledgement, ErrorCode> = read(mail.message)?;
+        match receipt {
+            Ok(Acknowledgement { bytes }) => self.0.acknowledged.set(bytes),
+            Err(code) => self.0.refused.set(Some(Fault::genuine(code))),
+        }
+        self.0.changed.fire();
+        Ok(())
+    }
+
+    fn name(&self) -> &'static str {
+        std::any::type_name::<Acknowledgement>()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Consignment {
+    pub acknowledge: Option<Uid>,
+    pub sequence: u16,
+}
+
+pub struct Outflow<T: Identified + Value + Streamed> {
+    caller: RefCell<Option<Caller<T>>>,
+    network: NativeNetwork,
+    place: Place,
+    departure: Option<Promised<()>>,
+    post: Post,
+    receipts: Rc<Receipts>,
+    limit: i64,
+    sent: Cell<i64>,
+    sequence: Cell<u16>,
+}
+
+impl<T: Identified + Value + Streamed> Outflow<T> {
+    const OBSOLETE: Fault = Fault::genuine(ErrorCode::OPERATION_OBSOLETE);
+
+    pub fn open(caller: Caller<T>, limit: i64) -> Option<Self> {
+        let place = caller.place?;
+        let receipts = Rc::<Receipts>::default();
+        let desk = ReceiptDesk(receipts.clone());
+        let token = caller.network.station().random_id().as_reply();
+        Some(Self {
+            network: caller.network.clone(),
+            place,
+            departure: caller.departure.clone(),
+            post: Post::open(&caller.network, token, desk, Priority::READ_SOCKET),
+            caller: RefCell::new(Some(caller)),
+            receipts,
+            limit,
+            sent: Cell::default(),
+            sequence: Cell::default(),
+        })
+    }
+
+    fn health(&self) -> Result<(), Fault> {
+        let departed = self.departure.as_ref().and_then(Promised::outcome);
+        match (departed, self.receipts.refused.get()) {
+            (Some(_), _) => Err(Self::OBSOLETE),
+            (None, Some(refused)) => Err(refused),
+            (None, None) => Ok(()),
+        }
+    }
+
+    pub fn send(&self, seal: impl FnOnce(Consignment) -> T) -> Result<(), Fault> {
+        self.health()?;
+        let sequence = self.sequence.get();
+        let message = seal(Consignment {
+            acknowledge: (sequence == 0 && self.sent.get() == 0).then_some(self.post.token),
+            sequence,
+        });
+        self.sequence.set(sequence.wrapping_add(1));
+        self.sent.update(|sent| sent + message.expected_bytes());
+        let outcome: Result<T, ErrorCode> = Ok(message);
+        self.place.send(&self.network, &outcome, Manner::Connected)
+    }
+
+    pub async fn ready(&self) -> Result<(), Fault> {
+        while self.sent.get() - self.receipts.acknowledged.get() >= self.limit {
+            self.health()?;
+            let changed = self.receipts.changed.next();
+            match self.departure.clone() {
+                Some(departure) => drop(select(changed, departure).await),
+                None => changed.await?,
+            }
+        }
+        self.health()
+    }
+
+    pub fn end(&self, code: ErrorCode) {
+        let caller = self.caller.take();
+        caller
+            .into_iter()
+            .for_each(|caller| caller.answer(Err(code)));
+    }
+}
+
 pub struct Asked<Q: Request> {
     pub request: Q,
     pub caller: Caller<Q::Reply>,
@@ -412,7 +543,8 @@ impl<Q: Request + 'static> Receiver for RequestDesk<Q> {
     }
 
     fn receive(&self, mail: Mail) -> Result<(), Fault> {
-        let request: Q = read(mail.message)?;
+        let request: Q = read(mail.message.clone())?;
+        let admitted = admission(&self.network, &mail, request.tenant());
         let place = Place {
             contact: mail.sender,
             token: request.reply().token(),
@@ -420,12 +552,26 @@ impl<Q: Request + 'static> Receiver for RequestDesk<Q> {
         let caller = Caller {
             network: self.network.clone(),
             place: Some(place),
+            departure: mail.departure,
             reply: PhantomData,
         };
-        let mut waiting = self.queue.waiting.borrow_mut();
-        waiting.push_back(Asked { request, caller });
-        drop(waiting);
-        self.queue.arrived.fire();
+        match admitted {
+            Verdict::Granted => {
+                let mut waiting = self.queue.waiting.borrow_mut();
+                waiting.push_back(Asked { request, caller });
+                drop(waiting);
+                self.queue.arrived.fire();
+            }
+            Verdict::Refused => {
+                let event = Event::new(Severity::Alarm, c"UnauthorizedAccessPrevented").unnamed();
+                self.network.station().report(
+                    event
+                        .detail(c"RequestType", std::any::type_name::<Q>())
+                        .detail(c"ClientIP", mail.sender.primary.to_string()),
+                );
+                caller.answer(Err(ErrorCode::PERMISSION_DENIED));
+            }
+        }
         Ok(())
     }
 
@@ -477,6 +623,14 @@ impl<Q: Request + 'static> Inbox<Q> {
         self.post.token
     }
 
+    pub fn has_mail(&self) -> bool {
+        !self.queue.waiting.borrow().is_empty()
+    }
+
+    pub fn take(&self) -> Option<Asked<Q>> {
+        self.queue.waiting.borrow_mut().pop_front()
+    }
+
     pub async fn next(&self) -> Result<Asked<Q>, Fault> {
         let mut asked = self.queue.waiting.borrow_mut().pop_front();
         while asked.is_none() {
@@ -520,17 +674,27 @@ struct Pile<M> {
     arrived: Trigger,
 }
 
-struct NoticeDesk<M>(Rc<Pile<M>>);
+type TenantOf<M> = fn(&M) -> Option<&TenantInfo>;
+
+struct NoticeDesk<M> {
+    network: NativeNetwork,
+    pile: Rc<Pile<M>>,
+    audience: Audience,
+    tenant: TenantOf<M>,
+}
 
 impl<M: Identified + Member + 'static> Receiver for NoticeDesk<M> {
     fn audience(&self) -> Audience {
-        Audience::Trusted
+        self.audience
     }
 
     fn receive(&self, mail: Mail) -> Result<(), Fault> {
-        let notice = read(mail.message)?;
-        self.0.waiting.borrow_mut().push_back(notice);
-        self.0.arrived.fire();
+        let notice = read(mail.message.clone())?;
+        let admitted = admission(&self.network, &mail, (self.tenant)(&notice));
+        if admitted == Verdict::Granted {
+            self.pile.waiting.borrow_mut().push_back(notice);
+            self.pile.arrived.fire();
+        }
         Ok(())
     }
 
@@ -556,8 +720,26 @@ pub struct NoticeVacancy<M> {
 
 impl<M: Identified + Member + 'static> NoticeVacancy<M> {
     pub fn new(network: &NativeNetwork, priority: Priority) -> Self {
+        Self::received(network, priority, Audience::Trusted, |_| None)
+    }
+
+    pub fn public(network: &NativeNetwork, priority: Priority, tenant: TenantOf<M>) -> Self {
+        Self::received(network, priority, Audience::Everyone, tenant)
+    }
+
+    fn received(
+        network: &NativeNetwork,
+        priority: Priority,
+        audience: Audience,
+        tenant: TenantOf<M>,
+    ) -> Self {
         let pile: Rc<Pile<M>> = Rc::default();
-        let desk = NoticeDesk(pile.clone());
+        let desk = NoticeDesk {
+            network: network.clone(),
+            pile: pile.clone(),
+            audience,
+            tenant,
+        };
         Self {
             stream: network.station().employ(desk, priority),
             network: network.clone(),
@@ -586,14 +768,24 @@ impl<M: Identified + Member + 'static> Notices<M> {
     pub fn open(network: &NativeNetwork, priority: Priority) -> Self {
         let pile: Rc<Pile<M>> = Rc::default();
         let token = network.station().random_id().as_stream();
+        let desk = NoticeDesk {
+            network: network.clone(),
+            pile: pile.clone(),
+            audience: Audience::Trusted,
+            tenant: |_| None,
+        };
         Self {
-            post: Post::open(network, token, NoticeDesk(pile.clone()), priority),
+            post: Post::open(network, token, desk, priority),
             pile,
         }
     }
 
     pub fn token(&self) -> Uid {
         self.post.token
+    }
+
+    pub fn has_mail(&self) -> bool {
+        !self.pile.waiting.borrow().is_empty()
     }
 
     pub async fn next(&self) -> Result<M, Fault> {

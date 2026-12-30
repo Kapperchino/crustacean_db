@@ -7,10 +7,13 @@ edition = "2024"
 bytes.workspace = true
 crustacean-core.workspace = true
 crustacean-native-network.workspace = true
+crustacean-native-vitals.workspace = true
 crustacean-reactor.workspace = true
 crustacean-runtime.workspace = true
 crustacean-transport.workspace = true
 crustacean-web.workspace = true
+crustacean-wire.workspace = true
+fastrand = "2"
 futures.workspace = true
 
 [dev-dependencies]

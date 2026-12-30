@@ -14,6 +14,8 @@ use crustacean_runtime::{
 use crustacean_storage::{location::Location, log::Log};
 use futures::FutureExt;
 
+use crate::controller::recital::StateReader;
+
 const BLOCK: usize = 100_000;
 const FIRST_COMMIT: i64 = 1;
 
@@ -24,6 +26,7 @@ pub struct StateCommit {
 }
 
 pub struct StateLog {
+    past: Option<Rc<StateReader>>,
     pushed: RefCell<Vec<BytesMut>>,
     next_commit: Cell<i64>,
     popped: Cell<i64>,
@@ -33,6 +36,7 @@ pub struct StateLog {
 impl Default for StateLog {
     fn default() -> Self {
         Self {
+            past: None,
             pushed: RefCell::default(),
             next_commit: Cell::new(FIRST_COMMIT),
             popped: Cell::default(),
@@ -42,6 +46,13 @@ impl Default for StateLog {
 }
 
 impl StateLog {
+    pub fn recovering(past: Rc<StateReader>) -> Self {
+        Self {
+            past: Some(past),
+            ..Self::default()
+        }
+    }
+
     pub fn next_message(&self) -> Promised<Rc<StateCommit>> {
         let promise = Promise::default();
         let promised = promise.promised();
@@ -55,12 +66,16 @@ impl StateLog {
 }
 
 impl Log for StateLog {
-    fn read_next(self: Rc<Self>, _bytes: usize) -> Operation<Vec<u8>> {
-        async { Ok(Vec::new()) }.boxed_local()
+    fn read_next(self: Rc<Self>, bytes: usize) -> Operation<Vec<u8>> {
+        match self.past.clone() {
+            Some(past) => past.read_next(bytes).boxed_local(),
+            None => async { Ok(Vec::new()) }.boxed_local(),
+        }
     }
 
     fn next_read(&self) -> Location {
-        Location(FIRST_COMMIT)
+        let past = self.past.as_ref();
+        Location(past.map_or(FIRST_COMMIT, |past| past.next_read().0))
     }
 
     fn push(&self, contents: &[u8]) -> Location {

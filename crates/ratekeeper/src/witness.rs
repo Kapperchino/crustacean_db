@@ -1,4 +1,9 @@
-use crustacean_runtime::{assertion::asserting, event::Event, fault::Fault, host::Host};
+use crustacean_runtime::{
+    assertion::asserting,
+    event::Event,
+    fault::Fault,
+    host::{Host, Operation},
+};
 
 enum Ending {
     Interrupted,
@@ -41,5 +46,37 @@ pub async fn witnessed<T>(
         Ok(_) => Ending::Finished,
         Err(fault) => Ending::Failed(*fault),
     };
+    outcome
+}
+
+enum Stage {
+    Running,
+    Over,
+}
+
+struct Attempt<F: Fn(Fault) -> Operation<()>> {
+    recover: F,
+    stage: Stage,
+}
+
+impl<F: Fn(Fault) -> Operation<()>> Drop for Attempt<F> {
+    fn drop(&mut self) {
+        match self.stage {
+            Stage::Running => drop((self.recover)(Fault::CANCELLED)),
+            Stage::Over => {}
+        }
+    }
+}
+
+pub async fn attempted<T>(
+    recover: impl Fn(Fault) -> Operation<()>,
+    work: impl Future<Output = Result<T, Fault>>,
+) -> Result<T, Fault> {
+    let mut attempt = Attempt {
+        recover,
+        stage: Stage::Running,
+    };
+    let outcome = asserting(work).await;
+    attempt.stage = Stage::Over;
     outcome
 }

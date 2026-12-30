@@ -18,7 +18,6 @@ use crustacean_core::{
 use crustacean_native_client::{
     admission::{Addressing, Writer},
     chart::Direction as Heading,
-    cost::Tariff,
     departure::{Afterlife, Committing, Departure, Watches, commit},
     entrance::{
         Anchor as Side, Answer, Bound, Caller, Claim, Extent, Isolation as Regard, KeyErrand,
@@ -62,21 +61,24 @@ use futures::{
 };
 
 use crate::{
+    chronicle::{Chronicle, Happening},
     database::NativeDatabase,
     drafts::Drafts,
     granules::{Haul, Summary, Window, collect, granules, summaries},
     harvest::{MappedPage, Plain, Through, bytes_of, page_of},
     holdings::holders,
-    knobs::{LIMITS, REPLY_BYTES},
+    inspection::commit_and_check,
+    knobs::CHECKED_COMMITS,
     legacy,
     listing::server_contact,
     message::fresh_span,
-    options::{CommitGuard, Lock, Options, Port, Reach, SpecialKeys},
+    options::{Cache, CommitGuard, Inspection, Lock, Options, Port, Reach, SpecialKeys},
     order::{MUTATION_SIZE, Order, RANGE_SIZE},
     special::Sitting,
     submission::Submission,
     surveying::{estimated_bytes, split_points},
     tenant::{Domain, NativeTenant, domain_of},
+    trail::Trail,
     transaction::NativeTransaction,
     vantage::Vantage,
     versions::{Answer as Reply, CAUSAL_READ_RISKY},
@@ -84,12 +86,6 @@ use crate::{
 };
 
 const UNLIMITED: i32 = -1;
-const TARIFF: Tariff = Tariff {
-    page: 4_096,
-    writes_per_read: 4.0,
-    sample: 0,
-    partial_shard: 0,
-};
 const CANCELLED: Fault = Fault::genuine(ErrorCode::TRANSACTION_CANCELLED);
 const THROTTLED: Fault = Fault::genuine(ErrorCode::TAG_THROTTLED);
 const MISUSED: Fault = Fault::genuine(ErrorCode::USED_DURING_COMMIT);
@@ -114,6 +110,7 @@ struct Freight {
     cost: Cell<i64>,
     span: RefCell<SpanContext>,
     held_back: Cell<f64>,
+    chronicle: Rc<Chronicle>,
 }
 
 const FEWEST_READS: usize = 64;
@@ -160,6 +157,7 @@ pub struct Attempt {
 struct Landing {
     attempt: Rc<Attempt>,
     answer: Promised<Reply>,
+    began: f64,
     lock: Lock,
     reply: Rc<RefCell<Option<Reply>>>,
 }
@@ -187,6 +185,17 @@ impl Arrival for Landing {
         let seconds = reply.iter().map(|reply| reply.tag_throttled_duration);
         let held_back = &self.attempt.freight.held_back;
         held_back.set(held_back.get() + seconds.sum::<f64>());
+        let (began, urgency) = (self.began, self.attempt.options().urgency);
+        reply.iter().for_each(|reply| {
+            let happening = Happening::Version {
+                latency: self.now() - began,
+                urgency,
+                version: reply.version,
+            };
+            let database = &self.attempt.database;
+            database.memory().learn(reply, began, self.now());
+            self.attempt.chronicle().record(database, began, happening);
+        });
     }
 
     fn is_locked_out(&self) -> bool {
@@ -346,10 +355,13 @@ impl Attempt {
         tenant: Option<NativeTenant>,
         options: Options,
     ) -> Rc<Self> {
+        let name = tenant.as_ref().map(|tenant| tenant.name().clone());
+        let sample = database.statistics().sample(database);
         let freight = Freight {
+            chronicle: Rc::new(Chronicle::new(name, sample)),
             options: RefCell::new(options),
             version: RefCell::default(),
-            order: RefCell::default(),
+            order: RefCell::new(Order::within(database.tuning().limits)),
             cost: Cell::default(),
             span: RefCell::new(fresh_span()),
             held_back: Cell::default(),
@@ -394,6 +406,25 @@ impl Attempt {
 
     pub fn trace_as(&self, span: SpanContext) {
         self.freight.span.replace(span);
+    }
+
+    pub fn chronicle(&self) -> &Chronicle {
+        &self.freight.chronicle
+    }
+
+    pub fn sent_at(&self, version: Version) -> Rc<Self> {
+        let settled = Shared::launch(async move { Ok(version) });
+        let freight = Freight {
+            options: RefCell::new(self.freight.options.borrow().clone()),
+            version: RefCell::new(Some(settled)),
+            order: RefCell::new(self.freight.order.borrow().clone()),
+            cost: Cell::default(),
+            span: RefCell::new(self.span()),
+            held_back: Cell::default(),
+            chronicle: Rc::new(Chronicle::new(None, None)),
+        };
+        let (database, tenant) = (&self.database, self.tenant.clone());
+        Self::carrying(database, Dialect::Native, tenant, Rc::new(freight))
     }
 
     pub fn beneath(&self) -> Rc<Self> {
@@ -463,13 +494,32 @@ impl Attempt {
             let options = self.options();
             let (tags, now) = (options.tag_names(), self.database.host().now());
             let restraint = self.database.restraint();
-            match restraint.before_request(options.urgency, &tags, now) {
-                Gate::Throttled => Shared::launch(ready(Err(THROTTLED))),
-                Gate::Open => {
+            let tuning = self.database.tuning();
+            let is_lucky = self.database.host().uniform() <= tuning.cache_chance;
+            let remembered = match (options.cache, is_lucky) {
+                (Cache::Preferred, _) | (Cache::Unused, true) => {
+                    let memory = self.database.memory();
+                    memory.recall(&self.database, options.urgency)
+                }
+                (Cache::Unused, false) | (Cache::Refused, _) => None,
+            };
+            let gate = remembered.map_or_else(
+                || Err(restraint.before_request(options.urgency, &tags, now)),
+                Ok,
+            );
+            match gate {
+                Ok(version) => Shared::launch(ready(Ok(version))),
+                Err(Gate::Throttled) => Shared::launch(ready(Err(THROTTLED))),
+                Err(Gate::Open) => {
                     let terms = options.terms().with(risks);
                     let landing = Landing {
                         attempt: self.clone(),
-                        answer: self.database.ask_version(terms, tags.clone()),
+                        answer: self.database.ask_version(
+                            terms,
+                            tags.clone(),
+                            Trail::from(&options.read),
+                        ),
+                        began: now,
                         lock: options.lock,
                         reply: Rc::default(),
                     };
@@ -514,7 +564,10 @@ impl Attempt {
         self.database.admit(self.tenant.as_ref(), addressing)?;
         match addressing {
             Addressing::Raw => Ok(Domain::Cluster),
-            Addressing::Plain => domain_of(self.tenant.as_ref()).await,
+            Addressing::Plain => {
+                let domain = domain_of(self.tenant.as_ref()).await?;
+                Ok(domain.authorized(self.options().token))
+            }
         }
     }
 
@@ -531,6 +584,7 @@ impl Attempt {
             generation: options.generation,
             domain,
             span: self.span(),
+            chronicle: self.freight.chronicle.clone(),
         })
     }
 
@@ -579,7 +633,7 @@ impl Attempt {
                 api_version: self.database.api_version(),
                 addressing: options.addressing,
                 first_forbidden_key: options.first_forbidden_key(),
-                limits: LIMITS,
+                limits: self.database.tuning().limits,
             },
             end_of_reads: options.end_of_reads(),
             sizes: SIZES,
@@ -697,12 +751,12 @@ impl Attempt {
     }
 
     fn count_read(&self, bytes: usize) {
-        let cost = TARIFF.read(bytes as u64) as i64;
+        let cost = self.database.tuning().tariff.read(bytes as u64) as i64;
         self.freight.cost.set(self.freight.cost.get() + cost);
     }
 
     fn count_write(&self, bytes: usize) {
-        let cost = TARIFF.write(bytes as u64) as i64;
+        let cost = self.database.tuning().tariff.write(bytes as u64) as i64;
         self.freight.cost.set(self.freight.cost.get() + cost);
     }
 
@@ -773,11 +827,11 @@ impl Attempt {
             source: Origin(self.clone()),
             host: self.database.host().clone(),
             limits: KeyLimits {
-                ordinary: LIMITS.key,
-                system: LIMITS.system_key,
+                ordinary: self.database.tuning().limits.key,
+                system: self.database.tuning().limits.system_key,
                 last: self.last_key(),
             },
-            most_bytes: REPLY_BYTES,
+            most_bytes: self.database.tuning().reply_bytes,
             outlook: match (isolation, self.snapshots.get() > 0) {
                 (Isolation::Snapshot, false) => Outlook::Database,
                 _ => Outlook::Merged { sight, isolation },
@@ -990,7 +1044,9 @@ impl Attempt {
             judged => {
                 let claim = self.take_claim();
                 judged?;
-                LIMITS
+                self.database
+                    .tuning()
+                    .limits
                     .admit(&key, &value, self.options().addressing)
                     .map_err(Fault::genuine)?;
                 self.alter(key, Change::Set(Some(value)), claim)
@@ -1167,6 +1223,10 @@ impl Attempt {
                 async move { keeping.promised().await }.boxed_local()
             }
         }
+    }
+
+    pub fn admits_commit(self: &Rc<Self>) -> Result<(), Fault> {
+        self.judge(|caller| caller.call()).map(drop)
     }
 
     pub fn commits(&self) {
@@ -1389,8 +1449,12 @@ impl Committing for Voyage {
                 ready(Err(Fault::genuine(ErrorCode::TRANSACTION_TOO_LARGE))).boxed_local()
             }
             Departure::Leaving => {
-                let submission = Submission::new(attempt, order);
-                async move { submission.submit().await }.boxed_local()
+                let is_checked =
+                    options.inspection == Inspection::Sampled && self.uniform() < CHECKED_COMMITS;
+                match is_checked {
+                    true => commit_and_check(attempt, order.depending_on_its_writes()),
+                    false => Submission::new(attempt, order).submit().boxed_local(),
+                }
             }
         }
     }

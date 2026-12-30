@@ -2,7 +2,7 @@ use std::{
     cmp::Ordering,
     collections::BTreeSet,
     fmt::{Display, Formatter, Result},
-    net::{Ipv4Addr, Ipv6Addr},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr},
     str::FromStr,
 };
 
@@ -17,6 +17,15 @@ const HOSTNAME_ENDING: &str = "(fromHostname)";
 pub enum Ip {
     Four(u32),
     Six([u8; 16]),
+}
+
+impl From<IpAddr> for Ip {
+    fn from(ip: IpAddr) -> Self {
+        match ip {
+            IpAddr::V4(ip) => Self::Four(ip.to_bits()),
+            IpAddr::V6(ip) => Self::Six(ip.octets()),
+        }
+    }
 }
 
 impl Display for Ip {
@@ -153,6 +162,11 @@ pub const NOWHERE: Contact = Contact {
 };
 
 impl Contact {
+    pub fn stable(&self) -> Address {
+        let mut places = [Some(self.primary), self.secondary].into_iter().flatten();
+        places.find(Address::is_encrypted).unwrap_or(self.primary)
+    }
+
     pub fn facing(self, own: &Self) -> Self {
         let is_encrypted = self.primary.is_encrypted();
         let is_awkward = match own.secondary {

@@ -25,6 +25,7 @@ pub async fn finish<M: Mover>(mover: M, order: Booking) -> Result<(), Fault> {
 
 pub async fn transfer<M: Mover>(mover: M, order: Booking) -> Result<(), Fault> {
     assert!(!order.shipment.team.is_empty(), "a move has destinations");
+    let order = order.with_sorted_team();
     start(mover.clone(), order.clone()).await?;
     let announcing = Job::start(announce_fetching(mover.clone(), order.shipment.clone()));
     finish(mover.clone(), order).await?;

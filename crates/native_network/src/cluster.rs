@@ -1,5 +1,7 @@
 use std::{
     fmt::{self, Display, Formatter},
+    io,
+    net::{IpAddr, SocketAddr, ToSocketAddrs, UdpSocket},
     str::FromStr,
 };
 
@@ -12,7 +14,10 @@ use crustacean_wire::{
     address::NetworkAddress, domain::Flag, interface::coordination::Hostname as WireHostname,
 };
 
-use crate::socket::wire::{address, network_address};
+use crate::socket::{
+    socket,
+    wire::{address, network_address},
+};
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Coordinator {
@@ -70,6 +75,16 @@ pub struct Cluster {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Malformed;
+
+fn source_towards(target: SocketAddr) -> io::Result<IpAddr> {
+    let own = match target {
+        SocketAddr::V4(_) => "0.0.0.0:0",
+        SocketAddr::V6(_) => "[::]:0",
+    };
+    let probe = UdpSocket::bind(own)?;
+    probe.connect(target)?;
+    probe.local_addr().map(|address| address.ip())
+}
 
 fn has_twins<T: Ord>(places: &[T]) -> bool {
     let mut places: Vec<&T> = places.iter().collect();
@@ -142,6 +157,20 @@ impl Cluster {
 
     pub fn names(&self) -> &[Hostname] {
         &self.names
+    }
+
+    pub fn located(&self) -> impl Iterator<Item = SocketAddr> {
+        let addresses = self.addresses.iter().map(|address| socket(*address));
+        let names = self.names.iter().filter_map(|name| {
+            let place = format!("{}:{}", name.host, name.service);
+            place.to_socket_addrs().ok()?.next()
+        });
+        addresses.chain(names)
+    }
+
+    pub fn source_ip(&self) -> Option<IpAddr> {
+        self.located()
+            .find_map(|target| source_towards(target).ok())
     }
 
     pub fn coordinators(&self) -> Vec<Coordinator> {

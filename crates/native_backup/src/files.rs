@@ -8,7 +8,6 @@ use crustacean_backup::tool::{
     files::{
         assignment::{FileAssignment, FileErrand},
         conversion::Conversion,
-        converting::ConvertKnobs,
         inspection::Search,
     },
     front::Exit,
@@ -23,12 +22,6 @@ use crate::{
 
 const SUCCESS: i32 = 0;
 const FAILURE: i32 = 1;
-const KNOBS: ConvertKnobs = ConvertKnobs {
-    protocol: 0x0FDB_00B0_7300_0000,
-    chunk_bytes: 10_000,
-    versions_per_hash: 1_000_000,
-    block_bytes: 1 << 20,
-};
 const CONVERTED: Volume = Volume {
     base: "convert",
     most_bytes: 10 << 20,
@@ -40,29 +33,25 @@ const DECODED: Volume = Volume {
 
 fn perform(errand: FileErrand, command_line: &str) -> io::Result<i32> {
     let settings = errand.settings().clone();
-    match (settings.knobs.first(), security(&settings)) {
-        (Some(knob), _) => {
-            let name = &knob.name;
-            eprintln!("ERROR: --knob-{name} is not available in this program yet");
-            Ok(FAILURE)
-        }
-        (None, Err(_)) => Ok(FAILURE),
-        (None, Ok(security)) => {
+    match security(&settings) {
+        Err(_) => Ok(FAILURE),
+        Ok(security) => {
             let volume = match &errand {
                 FileErrand::Convert(_) => CONVERTED,
                 FileErrand::Inspect(_) => DECODED,
             };
-            let stage = Stage::open(&settings, security, None)?;
-            stage.journal.start(&settings, volume)?;
+            let stage = Stage::open(&settings, security, None, Some(volume.of(&settings)))?;
+            stage.journal.open()?;
             stage.host.report(Stage::started(command_line));
             let prepared = FileAssignment::prepare(stage.office.clone(), errand);
-            Ok(match prepared {
+            let code = match prepared {
                 Err(fault) => {
                     eprintln!("ERROR: {}", fault.code.description());
                     FAILURE
                 }
                 Ok(assignment) => {
-                    let work = async move { assignment.run(KNOBS).await };
+                    let knobs = stage.office.conversion();
+                    let work = async move { assignment.run(knobs).await };
                     let outcome = stage.reactor.block_on(work)?;
                     outcome.unwrap_or_else(|fault| {
                         let event = Event::error(c"StopAfterError").unnamed();
@@ -71,7 +60,9 @@ fn perform(errand: FileErrand, command_line: &str) -> io::Result<i32> {
                     });
                     SUCCESS
                 }
-            })
+            };
+            stage.journal.close();
+            Ok(code)
         }
     }
 }

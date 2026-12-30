@@ -30,15 +30,11 @@ use crustacean_runtime::{
 };
 use futures::FutureExt;
 
-const PLATFORM: Fault = Fault::genuine(ErrorCode(1500));
-const WRITTEN_BLOCK: i64 = 1 << 20;
-const VERSIONS_PER_SECOND: i64 = 1_000_000;
-pub const KNOBS: Knobs = Knobs {
-    longest_log: 21 * VERSIONS_PER_SECOND,
-    concurrent_deletions: 100,
-};
+use crate::settings::Tuning;
 
-fn file_fault(error: io::Error) -> Fault {
+const PLATFORM: Fault = Fault::genuine(ErrorCode(1500));
+
+pub fn file_fault(error: io::Error) -> Fault {
     match error.kind() {
         io::ErrorKind::NotFound => Fault::MISSING,
         _ => Fault::IO,
@@ -230,19 +226,22 @@ impl Sheet for FolderSheet {
 }
 
 #[derive(Clone)]
-pub struct Workplace<H>(H);
+pub struct Workplace<H> {
+    host: H,
+    tuning: Rc<Tuning>,
+}
 
 impl<H: Host> Hosted for Workplace<H> {
     type Host = H;
 
     fn host(&self) -> &H {
-        &self.0
+        &self.host
     }
 }
 
 impl<H: Host> Folder for Workplace<H> {
     fn block_bytes(&self) -> i64 {
-        WRITTEN_BLOCK
+        self.tuning.written_block
     }
 
     fn sabotage(&self, _context: &'static CStr) -> Result<(), Fault> {
@@ -288,13 +287,15 @@ pub struct FolderShelf<H> {
     host: H,
     hands: Hands,
     root: Rc<str>,
+    tuning: Rc<Tuning>,
 }
 
 impl<H: Host> FolderShelf<H> {
-    pub fn at(host: H, offload: Offload, root: &str) -> Self {
+    pub fn at(host: H, offload: Offload, tuning: Rc<Tuning>, root: &str) -> Self {
         Self {
             hands: Hands(offload),
             root: root.into(),
+            tuning,
             host,
         }
     }
@@ -319,7 +320,7 @@ impl<H: Host> Shelf for FolderShelf<H> {
     }
 
     fn knobs(&self) -> &Knobs {
-        &KNOBS
+        &self.tuning.shelf
     }
 
     fn unique_id(&self) -> Uid {
@@ -367,7 +368,10 @@ impl<H: Host> Shelf for FolderShelf<H> {
         let (hands, name) = (self.hands.clone(), path.to_owned());
         let place = PathBuf::from(self.place(path));
         let draft = PathBuf::from(format!("{}.{}.temp", place.display(), self.unique_id()));
-        let folder = Workplace(self.host.clone());
+        let folder = Workplace {
+            host: self.host.clone(),
+            tuning: self.tuning.clone(),
+        };
         let fresh = draft.clone();
         let made = hands.run(file_fault, move || {
             fresh.parent().map_or(Ok(()), fs::create_dir_all)?;

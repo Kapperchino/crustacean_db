@@ -1,7 +1,4 @@
-use std::{
-    cell::{Cell, RefCell},
-    rc::Rc,
-};
+use std::{cell::RefCell, rc::Rc};
 
 use bytes::Bytes;
 use crustacean_backup::database::{
@@ -21,34 +18,39 @@ use crustacean_native_client::{
         submit,
     },
 };
-use crustacean_native_network::station::Native;
+use crustacean_native_network::{service::Interface, station::Native};
 use crustacean_runtime::{
     event::{Event, Severity},
     fault::Fault,
     host::{Host, Hosted, Operation},
 };
+use crustacean_transport::network::Manner;
 use crustacean_wire::{
     interface::proxy::{
-        CommitCostEstimate, CommitId, CommitTransactionRequest, ExpiredIdempotencyIds,
+        CommitCostEstimate, CommitId, CommitTransaction, CommitTransactionRequest,
+        ExpireIdempotencyId, ExpiredIdempotencyIds,
     },
     packet::decode,
     reply::ReplyPromise,
+    uid::Uid,
 };
 use futures::{FutureExt, TryFutureExt, future::pending};
 
 use crate::{
     attempt::Attempt,
+    chronicle::{Happening, change_of},
     costing::commit_cost,
-    options::{Lock, Options, Place, Quota, Risk, Route},
+    mischief::Spot,
+    options::{Dump, Keeper, Lock, Options, Place, Quota, Risk, Route},
     order::Order,
     proxies::commit,
     tenant::Domain,
+    trail::{self, Trail},
     transaction::NativeTransaction,
     versions::Urgency,
 };
 
 const EXPIRED: &[u8] = b"\xff\x02/idmpExpiredVersion";
-const MOST_RECORDS: i32 = 1_000_000;
 
 const LOCK_AWARE: u32 = 1;
 const FIRST_IN_BATCH: u32 = 2;
@@ -59,10 +61,13 @@ struct Desk {
     order: Order,
     placed: RefCell<Order>,
     cost: RefCell<Option<CommitCostEstimate>>,
-    domain: Cell<Domain>,
+    domain: RefCell<Domain>,
     options: Options,
     snapshot: RefCell<Version>,
     reply: RefCell<Option<Rc<CommitId>>>,
+    began: f64,
+    served_by: RefCell<Option<Rc<Interface>>>,
+    trail: Trail,
 }
 
 #[derive(Clone)]
@@ -71,20 +76,68 @@ pub struct Submission(Rc<Desk>);
 impl Submission {
     pub fn new(attempt: &Rc<Attempt>, order: Order) -> Self {
         let options = attempt.options();
+        let order = match &options.identity {
+            Some(id) => order.identified(id),
+            None => order,
+        };
         let order = match options.writes {
             Risk::Avoided => order.conflicting_with_itself(),
             Risk::Taken => order,
         };
-        Self(Rc::new(Desk {
+        let host = attempt.database().host();
+        let trail = Trail::from(&options.read).branch(host, c"CommitAttachID");
+        let submission = Self(Rc::new(Desk {
             attempt: attempt.clone(),
             placed: RefCell::new(order.clone()),
-            domain: Cell::default(),
+            domain: RefCell::default(),
             cost: RefCell::default(),
             order,
             options,
             snapshot: RefCell::new(Version::NONE),
             reply: RefCell::default(),
-        }))
+            began: attempt.database().host().now(),
+            served_by: RefCell::default(),
+            trail,
+        }));
+        if submission.0.options.dump == Dump::Written {
+            submission.dump();
+        }
+        submission
+    }
+
+    fn dump(&self) {
+        let Uid { first, second } = Uid::random();
+        self.report(Event::info(c"TransactionDump").about([first, second]));
+        self.0.order.mutations.iter().for_each(|mutation| {
+            let event = Event::info(c"TransactionMutation").about([first, second]);
+            let change = change_of(mutation);
+            self.report(
+                event
+                    .detail(c"T", i64::from(change.kind.0))
+                    .detail(c"P1", &change.first)
+                    .detail(c"P2", &change.second),
+            );
+        });
+    }
+
+    fn expire_identity(&self, reply: &CommitId) {
+        let desk = &self.0;
+        let is_ours = desk.options.keeper == Keeper::Client;
+        let served_by = desk.served_by.borrow();
+        served_by
+            .iter()
+            .filter(|_| is_ours)
+            .for_each(|proxy: &Rc<Interface>| {
+                let expired = ExpireIdempotencyId {
+                    commit_version: reply.version,
+                    batch_high_byte: (reply.batch >> 8) as u8,
+                    tenant: desk.domain.borrow().info(),
+                };
+                let place = proxy.place().adjusted(commit::EXPIRE_ID);
+                place
+                    .send(proxy.network(), &expired, Manner::Connecting)
+                    .unwrap_or_default();
+            });
     }
 
     pub async fn submit(self) -> Result<(), Fault> {
@@ -108,23 +161,35 @@ impl Submission {
         lock | place | quota
     }
 
+    fn transaction(&self) -> CommitTransaction {
+        let desk = &self.0;
+        let placed = desk.placed.borrow().clone();
+        placed.transaction(*desk.snapshot.borrow(), desk.options.conflicts)
+    }
+
+    fn record(&self, happening: Happening<'_>) {
+        let attempt = &self.0.attempt;
+        let database = attempt.database();
+        attempt
+            .chronicle()
+            .record(database, self.0.began, happening);
+    }
+
     fn request(&self) -> impl Fn(ReplyPromise<CommitId>) -> CommitTransactionRequest + 'static {
         let desk = &self.0;
-        let transaction = desk
-            .placed
-            .borrow()
-            .clone()
-            .transaction(*desk.snapshot.borrow(), desk.options.conflicts);
+        let transaction = self.transaction();
         let flags = self.flags();
-        let tenant = desk.domain.get().info();
+        let tenant = desk.domain.borrow().info();
         let identity = desk.options.identity.clone().unwrap_or_default();
-        let span = desk.attempt.span();
+        let (span, Trail(debug_id)) = (desk.attempt.span(), desk.trail);
+        desk.trail
+            .mark(self.host(), trail::COMMIT, "NativeAPI.commit.Before");
         let (cost, tags) = (desk.cost.borrow().clone(), desk.options.packed_tags());
         move |reply| CommitTransactionRequest {
             transaction: transaction.clone(),
             reply,
             flags,
-            debug_id: None,
+            debug_id,
             cost: cost.clone(),
             tags: tags.clone(),
             span: span.clone(),
@@ -152,8 +217,8 @@ impl Submitter for Submission {
         async move {
             desk.snapshot.replace(version.await?);
             let domain = desk.attempt.domain().await?;
-            desk.domain.set(domain);
-            desk.placed.replace(desk.order.clone().placed(domain)?);
+            desk.placed.replace(desk.order.clone().placed(&domain)?);
+            desk.domain.replace(domain);
             Ok(())
         }
         .boxed_local()
@@ -178,7 +243,8 @@ impl Submitter for Submission {
     }
 
     fn prepare(&self) -> Result<(), Fault> {
-        Ok(())
+        let mischief = self.0.attempt.database().mischief();
+        mischief.disturb_commit(self.host())
     }
 
     fn send(&self) -> Operation<i64> {
@@ -197,11 +263,24 @@ impl Submitter for Submission {
                 (Route::FirstProxy, None) => pending().await,
                 (Route::AnyProxy, _) => {
                     let delivery = Delivery::AtMostOnce;
-                    let asked = proxies.commit.ask(commit::COMMIT, delivery, request);
-                    asked.await?
+                    let asked = proxies
+                        .commit
+                        .ask_someone(commit::COMMIT, delivery, request);
+                    let served = asked.await?;
+                    desk.served_by.replace(Some(served.by));
+                    served.reply
                 }
             };
             let version = reply.version.0;
+            let (host, mischief) = {
+                let database = desk.attempt.database();
+                (database.host(), database.mischief())
+            };
+            if reply.version != Version::NONE && mischief.strikes(Spot::AfterCommit, host) {
+                Err(Fault::genuine(ErrorCode::COMMIT_UNKNOWN_RESULT))?;
+            }
+            desk.trail
+                .mark(host, trail::COMMIT, "NativeAPI.commit.After");
             desk.reply.replace(Some(reply));
             Ok(version)
         }
@@ -216,10 +295,20 @@ impl Submitter for Submission {
         let reply = self.0.reply.borrow();
         if let Some(reply) = reply.as_ref() {
             self.0.attempt.note_commit(reply.version);
+            let database = self.0.attempt.database();
+            database.memory().confirm(reply.version, self.0.began);
+            self.expire_identity(reply);
             self.stamp(CommitRecord {
                 version: reply.version.0,
                 batch: reply.batch,
             });
+            if self.0.attempt.chronicle().is_open() {
+                self.record(Happening::Commit {
+                    latency: self.now() - self.0.began,
+                    version: reply.version,
+                    transaction: &self.transaction(),
+                });
+            }
         }
     }
 
@@ -239,6 +328,12 @@ impl Submitter for Submission {
         {
             let failed = Event::new(Severity::Error, c"TryCommitError").unnamed();
             self.report(failed.because(fault));
+        }
+        if self.0.attempt.chronicle().is_open() {
+            self.record(Happening::CommitFailed {
+                code: fault.code,
+                transaction: &self.transaction(),
+            });
         }
     }
 
@@ -299,6 +394,11 @@ impl Hosted for Distraction {
 impl Distraction {
     fn arrange(&self) -> Result<(), Fault> {
         let range = KeyRange::single(self.key.clone());
+        self.transaction.attempt().choose(Options {
+            identity: None,
+            read: None,
+            ..self.attempt.options()
+        });
         [
             Privilege::RawAccess,
             Privilege::RiskyWrites,
@@ -382,9 +482,10 @@ impl Inquest for Investigation {
     fn rows(&self, keys: &Shard) -> Operation<Rows> {
         let range = KeyRange::new(keys.begin.clone(), keys.end.clone());
         let transaction = self.transaction.clone();
+        let most = transaction.database().tuning().most_rows;
         async move {
             let selection = Selection {
-                rows: Some(MOST_RECORDS),
+                rows: Some(most),
                 ..Selection::from(&range.map_err(Fault::genuine)?)
             };
             let found = transaction.select(&selection).await?;

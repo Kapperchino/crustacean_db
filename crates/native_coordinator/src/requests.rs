@@ -42,12 +42,12 @@ use crate::{
 
 const NOMINEE: u64 = 3;
 const VISIT: u64 = 4;
-const CANDIDACY: u64 = 5;
+pub const CANDIDACY: u64 = 5;
 const ELECTION: u64 = 6;
-const HEARTBEAT: u64 = 7;
-const FORWARD: u64 = 8;
-const REGISTER_READ: u64 = 9;
-const REGISTER_WRITE: u64 = 11;
+pub const HEARTBEAT: u64 = 7;
+pub const FORWARD: u64 = 8;
+pub const REGISTER_READ: u64 = 9;
+pub const REGISTER_WRITE: u64 = 11;
 const MUTABILITY: u64 = 12;
 
 pub type Calls<T> = LocalBoxStream<'static, Result<T, Fault>>;

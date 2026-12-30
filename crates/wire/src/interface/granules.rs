@@ -81,6 +81,6 @@ table!(BlobGranuleLocationsRequest = 2508597 => {
 });
 
 requests! {
-    BlobGranuleFileRequest -> BlobGranuleFileReply as Everyone,
-    BlobGranuleLocationsRequest -> BlobGranuleLocationsReply as Everyone,
+    BlobGranuleFileRequest -> BlobGranuleFileReply as Everyone where tenant,
+    BlobGranuleLocationsRequest -> BlobGranuleLocationsReply as Everyone where tenant,
 }

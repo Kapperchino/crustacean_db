@@ -1,4 +1,4 @@
-use std::ffi::CStr;
+use std::{ffi::CStr, rc::Rc};
 
 use bytes::Bytes;
 use crustacean_core::{
@@ -23,7 +23,7 @@ use crate::wire::NativeWire;
 
 const UNKNOWN_NAME: Fault = Fault::genuine(ErrorCode::LOOKUP_FAILED);
 
-static WIRE_KNOBS: WireKnobs = WireKnobs {
+pub static WIRE_KNOBS: WireKnobs = WireKnobs {
     read_bytes: 128 * 1024,
     send_bytes: 32 * 1024,
     connect_tries: 10,
@@ -73,7 +73,10 @@ fn hostname(destination: &Destination, security: Security) -> Hostname {
 }
 
 #[derive(Clone)]
-pub struct NativeWeb(pub Native);
+pub struct NativeWeb {
+    pub host: Native,
+    pub knobs: Rc<WireKnobs>,
+}
 
 impl Network for NativeWeb {
     type Host = Native;
@@ -82,11 +85,11 @@ impl Network for NativeWeb {
     type Note = NativeNote;
 
     fn host(&self) -> &Native {
-        &self.0
+        &self.host
     }
 
     fn knobs(&self) -> &WireKnobs {
-        &WIRE_KNOBS
+        &self.knobs
     }
 
     fn pace(&self) -> Pace {
@@ -94,19 +97,19 @@ impl Network for NativeWeb {
     }
 
     fn unique_id(&self) -> String {
-        let id = self.0.random_id();
+        let id = self.host.random_id();
         WireId([id.first, id.second]).to_string()
     }
 
     fn begin_note(&self, kind: &'static CStr) -> NativeNote {
         NativeNote {
-            host: self.0.clone(),
+            host: self.host.clone(),
             event: Some(Event::new(Severity::Debug, kind)),
         }
     }
 
     fn connect(&self, to: &Destination, security: Security) -> Operation<NativeWire> {
-        let (host, name) = (self.0.clone(), hostname(to, security));
+        let (host, name) = (self.host.clone(), hostname(to, security));
         async move {
             let found = addresses(&host, &name).await?;
             let chosen = match found.len() {
@@ -119,12 +122,15 @@ impl Network for NativeWeb {
     }
 
     fn resolve(&self, destination: &Destination) -> Operation<Vec<Address>> {
-        let (host, name) = (self.0.clone(), hostname(destination, Security::Encrypted));
+        let (host, name) = (
+            self.host.clone(),
+            hostname(destination, Security::Encrypted),
+        );
         async move { addresses(&host, &name).await }.boxed_local()
     }
 
     fn secure(&self, tunnel: NativeWire, address: Address) -> Operation<NativeWire> {
-        let (host, NativeWire(link)) = (self.0.clone(), tunnel);
+        let (host, NativeWire(link)) = (self.host.clone(), tunnel);
         async move { host.seal(&link, address).map(NativeWire) }.boxed_local()
     }
 }

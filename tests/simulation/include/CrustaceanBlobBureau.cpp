@@ -183,6 +183,10 @@ CrustaceanOperation* crustacean_blob_bureau_call(const CrustaceanBlobBureau* bur
 	return nextLetter<CrustaceanBureauCall>(
 	    interf.haltBlobManager, interf.haltBlobGranules, interf.blobManagerExclCheckReq, interf.blobManagerBlockedReq);
 }
+void crustacean_blob_bureau_close(CrustaceanBlobBureau* bureau) {
+	const BlobManagerInterface& former = bureau->interf;
+	bureau->interf = BlobManagerInterface(former.locality, former.id(), former.epoch);
+}
 uint32_t crustacean_bureau_call_kind(const CrustaceanBureauCall* call) {
 	return call->request.index();
 }

@@ -6,13 +6,21 @@ use std::{
     },
 };
 
+use bytes::Bytes;
 use crustacean_backup::database::Transaction;
-use crustacean_core::{error::ErrorCode, key::KeyRange, version::Version};
+use crustacean_configuration::client::ConfigTransaction;
+use crustacean_core::{
+    error::ErrorCode,
+    key::KeyRange,
+    protocol::{Direction, Row},
+    version::Version,
+};
 use crustacean_native_client::entrance::RangeErrand;
 use crustacean_native_database::{
-    attempt::Attempt, deferral::Deferral, transaction::NativeTransaction,
+    attempt::Attempt, configuring::NativeConfiguration, deferral::Deferral,
+    transaction::NativeTransaction,
 };
-use crustacean_read_your_writes::page::{Limits, Query};
+use crustacean_read_your_writes::page::{Limits, Page, Query};
 use crustacean_runtime::{fault::Fault, host::Operation};
 use futures::{FutureExt, TryFutureExt, future::ready};
 
@@ -25,6 +33,7 @@ use crate::{
     seats::Remote,
 };
 
+const NOT_FOR_SETTINGS: Fault = Fault::genuine(ErrorCode::CLIENT_INVALID_OPERATION);
 const SMALL_PAGE: i32 = 256;
 const MEDIUM_PAGE: i32 = 1_000;
 const LARGE_PAGE: i32 = 4_096;
@@ -33,8 +42,17 @@ const ITERATOR_PAGES: [i32; 10] = [
     4_096, 6_144, 9_216, 13_824, 20_736, 31_104, 46_656, 69_984, 80_000, 120_000,
 ];
 
+enum Dealing {
+    Keys(NativeTransaction),
+    Settings {
+        transaction: NativeConfiguration,
+        flaw: Option<Fault>,
+    },
+    Nothing(Fault),
+}
+
 pub struct Table {
-    transaction: Result<NativeTransaction, Fault>,
+    dealing: Dealing,
     deferral: Deferral,
 }
 
@@ -45,48 +63,74 @@ impl From<Result<NativeTransaction, Fault>> for Table {
             Err(fault) => Some(*fault),
         };
         Self {
-            transaction,
+            dealing: transaction.map_or_else(Dealing::Nothing, Dealing::Keys),
             deferral: flaw.into(),
         }
     }
 }
 
 impl Table {
-    fn note(&self, change: impl FnOnce(&NativeTransaction) -> Result<(), Fault>) {
-        if let Ok(transaction) = &self.transaction {
-            self.deferral.note(|| change(transaction));
+    pub fn of_settings(transaction: NativeConfiguration, flaw: Option<Fault>) -> Self {
+        Self {
+            dealing: Dealing::Settings { transaction, flaw },
+            deferral: Deferral::default(),
         }
     }
 
-    fn ask(
+    fn note_in(
+        &self,
+        change: impl FnOnce(&NativeTransaction) -> Result<(), Fault>,
+        change_settings: impl FnOnce(&NativeConfiguration) -> Result<(), Fault>,
+    ) {
+        match &self.dealing {
+            Dealing::Keys(transaction) => self.deferral.note(|| change(transaction)),
+            Dealing::Settings { transaction, .. } => {
+                self.deferral.note(|| change_settings(transaction));
+            }
+            Dealing::Nothing(_) => {}
+        }
+    }
+
+    fn ask_in(
         &self,
         question: impl FnOnce(&NativeTransaction) -> Operation<Value>,
+        question_about_settings: impl FnOnce(NativeConfiguration) -> Operation<Value>,
     ) -> Operation<Value> {
-        match &self.transaction {
-            Ok(transaction) => self.deferral.ask(|| question(transaction)),
-            Err(fault) => ready(Err(*fault)).boxed_local(),
+        match &self.dealing {
+            Dealing::Keys(transaction) => self.deferral.ask(|| question(transaction)),
+            Dealing::Settings { transaction, flaw } => self.deferral.ask(|| match flaw {
+                Some(flaw) => ready(Err(*flaw)).boxed_local(),
+                None => question_about_settings(transaction.clone()),
+            }),
+            Dealing::Nothing(fault) => ready(Err(*fault)).boxed_local(),
         }
-    }
-
-    fn examine(&self, question: impl FnOnce(&Attempt) -> Value) -> Operation<Value> {
-        self.ask(|transaction| ready(Ok(question(&transaction.attempt()))).boxed_local())
     }
 
     fn renew(&self) {
-        if let Ok(transaction) = &self.transaction {
-            let outcome = transaction.reset();
-            self.deferral.renew(outcome.err().or(transaction.flaw()));
+        match &self.dealing {
+            Dealing::Keys(transaction) => {
+                let outcome = transaction.reset();
+                self.deferral.renew(outcome.err().or(transaction.flaw()));
+            }
+            Dealing::Settings { transaction, .. } => transaction.reset(),
+            Dealing::Nothing(_) => {}
         }
     }
 
     fn cancel(&self) {
-        self.transaction.iter().for_each(NativeTransaction::cancel);
+        if let Dealing::Keys(transaction) = &self.dealing {
+            transaction.cancel();
+        }
     }
 
     fn recover(&self, fault: Fault) -> Operation<Value> {
-        match &self.transaction {
-            Err(fault) => ready(Err(*fault)).boxed_local(),
-            Ok(transaction) => {
+        match &self.dealing {
+            Dealing::Nothing(fault) => ready(Err(*fault)).boxed_local(),
+            Dealing::Settings { transaction, .. } => {
+                let recovering = transaction.clone().recover(fault);
+                recovering.map_ok(|()| Value::Nothing).boxed_local()
+            }
+            Dealing::Keys(transaction) => {
                 let (deferral, recovering) = (self.deferral.clone(), transaction.recover(fault));
                 async move {
                     recovering.await?;
@@ -120,19 +164,56 @@ impl FdbTransaction {
         }
     }
 
+    fn note_in(
+        &self,
+        change: impl FnOnce(&NativeTransaction) -> Result<(), Fault> + Send + 'static,
+        change_settings: impl FnOnce(&NativeConfiguration) -> Result<(), Fault> + Send + 'static,
+    ) {
+        self.table
+            .visit(move |table| table.note_in(change, change_settings));
+    }
+
     fn note(&self, change: impl FnOnce(&NativeTransaction) -> Result<(), Fault> + Send + 'static) {
-        self.table.visit(move |table| table.note(change));
+        self.note_in(change, |_| Err(NOT_FOR_SETTINGS));
+    }
+
+    fn ask_in(
+        &self,
+        question: impl FnOnce(&NativeTransaction) -> Operation<Value> + Send + 'static,
+        about_settings: impl FnOnce(NativeConfiguration) -> Operation<Value> + Send + 'static,
+    ) -> *mut FdbFuture {
+        launch(&self.table, move |table| {
+            table.ask_in(question, about_settings)
+        })
     }
 
     pub fn ask(
         &self,
         question: impl FnOnce(&NativeTransaction) -> Operation<Value> + Send + 'static,
     ) -> *mut FdbFuture {
-        launch(&self.table, move |table| table.ask(question))
+        self.ask_in(question, |_| ready(Err(NOT_FOR_SETTINGS)).boxed_local())
     }
 
-    fn examine(&self, question: impl FnOnce(&Attempt) -> Value + Send + 'static) -> *mut FdbFuture {
-        launch(&self.table, move |table| table.examine(question))
+    fn examine(
+        &self,
+        question: impl FnOnce(&Attempt) -> Value + Send + 'static,
+        about_settings: impl FnOnce(&NativeConfiguration) -> Value + Send + 'static,
+    ) -> *mut FdbFuture {
+        self.ask_in(
+            |transaction| ready(Ok(question(&transaction.attempt()))).boxed_local(),
+            |settings| ready(Ok(about_settings(&settings))).boxed_local(),
+        )
+    }
+}
+
+fn named(names: Vec<Bytes>) -> Page {
+    let rows = names.into_iter().map(|key| Row {
+        key,
+        value: Bytes::new(),
+    });
+    Page {
+        rows: rows.collect::<Vec<_>>().into(),
+        ..Page::default()
     }
 }
 
@@ -202,8 +283,10 @@ pub unsafe extern "C" fn fdb_transaction_set_option(
 ) -> c_int {
     let value = unsafe { optional(value, len) };
     status(options::known(TRANSACTION_OPTIONS, option).map(|()| {
-        unsafe { &*transaction }
-            .note(move |transaction| transaction.option(option, value.as_deref()));
+        unsafe { &*transaction }.note_in(
+            move |transaction| transaction.option(option, value.as_deref()),
+            |_| Ok(()),
+        );
     }))
 }
 
@@ -218,12 +301,11 @@ pub unsafe extern "C" fn fdb_transaction_set_read_version(
 pub unsafe extern "C" fn fdb_transaction_get_read_version(
     transaction: *mut FdbTransaction,
 ) -> *mut FdbFuture {
-    unsafe { &*transaction }.ask(|transaction| {
-        let version = transaction.read_version();
-        version
-            .map_ok(|version| Value::Int64(version.0))
-            .boxed_local()
-    })
+    let told = |version: Version| Value::Int64(version.0);
+    unsafe { &*transaction }.ask_in(
+        move |transaction| transaction.read_version().map_ok(told).boxed_local(),
+        move |settings| settings.read_version().map_ok(told).boxed_local(),
+    )
 }
 
 pub unsafe extern "C" fn fdb_transaction_get(
@@ -233,10 +315,14 @@ pub unsafe extern "C" fn fdb_transaction_get(
     snapshot: c_int,
 ) -> *mut FdbFuture {
     let (key, isolation) = (unsafe { bytes(key, len) }, isolation(snapshot));
-    unsafe { &*transaction }.ask(move |transaction| {
-        let value = transaction.attempt().get(key, isolation);
-        value.map_ok(Value::Optional).boxed_local()
-    })
+    let name = key.clone();
+    unsafe { &*transaction }.ask_in(
+        move |transaction| {
+            let value = transaction.attempt().get(key, isolation);
+            value.map_ok(Value::Optional).boxed_local()
+        },
+        move |settings| settings.value(name).map_ok(Value::Optional).boxed_local(),
+    )
 }
 
 pub unsafe extern "C" fn fdb_transaction_get_key(
@@ -279,10 +365,20 @@ pub unsafe extern "C" fn fdb_transaction_get_range(
         Ok(limits) => {
             let query = Query { begin, end, limits };
             let (direction, isolation) = (direction(reverse), isolation(snapshot));
-            unsafe { &*transaction }.ask(move |transaction| {
-                let page = transaction.attempt().scan(query, direction, isolation);
-                page.map_ok(Value::from).boxed_local()
-            })
+            let (from, to) = (query.begin.key.clone(), query.end.key.clone());
+            unsafe { &*transaction }.ask_in(
+                move |transaction| {
+                    let page = transaction.attempt().scan(query, direction, isolation);
+                    page.map_ok(Value::from).boxed_local()
+                },
+                move |settings| match direction {
+                    Direction::Forward => {
+                        let names = settings.names(from, to);
+                        names.map_ok(|names| named(names).into()).boxed_local()
+                    }
+                    Direction::Reverse => ready(Err(NOT_FOR_SETTINGS)).boxed_local(),
+                },
+            )
         }
     }
 }
@@ -350,7 +446,11 @@ pub unsafe extern "C" fn fdb_transaction_set(
     value_len: c_int,
 ) {
     let (key, value) = unsafe { (bytes(key, key_len), bytes(value, value_len)) };
-    unsafe { &*transaction }.note(move |transaction| transaction.attempt().set(key, value));
+    let setting = (key.clone(), value.clone());
+    unsafe { &*transaction }.note_in(
+        move |transaction| transaction.attempt().set(key, value),
+        move |settings| settings.set(&setting.0, &setting.1),
+    );
 }
 
 pub unsafe extern "C" fn fdb_transaction_atomic_op(
@@ -373,7 +473,11 @@ pub unsafe extern "C" fn fdb_transaction_clear(
     len: c_int,
 ) {
     let key = unsafe { bytes(key, len) };
-    unsafe { &*transaction }.note(move |transaction| transaction.attempt().erase(key));
+    let name = key.clone();
+    unsafe { &*transaction }.note_in(
+        move |transaction| transaction.attempt().erase(key),
+        move |settings| settings.clear(&name),
+    );
 }
 
 pub unsafe extern "C" fn fdb_transaction_clear_range(
@@ -404,17 +508,31 @@ pub unsafe extern "C" fn fdb_transaction_commit(
     transaction: *mut FdbTransaction,
 ) -> *mut FdbFuture {
     let transaction = unsafe { &*transaction };
-    let committed = transaction.committed.clone();
-    transaction.ask(move |transaction| {
-        let (transaction, committing) = (transaction.clone(), transaction.commit());
-        async move {
-            committing.await?;
-            let version = transaction.committed_version().0;
-            committed.store(version, Ordering::Release);
-            Ok(Value::Nothing)
-        }
-        .boxed_local()
-    })
+    let (committed, committed_settings) = {
+        let committed = &transaction.committed;
+        (committed.clone(), committed.clone())
+    };
+    transaction.ask_in(
+        move |transaction| {
+            let (transaction, committing) = (transaction.clone(), transaction.commit());
+            async move {
+                committing.await?;
+                let version = transaction.committed_version().0;
+                committed.store(version, Ordering::Release);
+                Ok(Value::Nothing)
+            }
+            .boxed_local()
+        },
+        move |settings| {
+            async move {
+                settings.clone().commit().await?;
+                let version = settings.committed_version().unwrap_or(Version::NONE);
+                committed_settings.store(version.0, Ordering::Release);
+                Ok(Value::Nothing)
+            }
+            .boxed_local()
+        },
+    )
 }
 
 pub unsafe extern "C" fn fdb_transaction_get_committed_version(
@@ -428,19 +546,25 @@ pub unsafe extern "C" fn fdb_transaction_get_committed_version(
 pub unsafe extern "C" fn fdb_transaction_get_approximate_size(
     transaction: *mut FdbTransaction,
 ) -> *mut FdbFuture {
-    unsafe { &*transaction }.examine(|attempt| Value::Int64(attempt.size()))
+    unsafe { &*transaction }.examine(
+        |attempt| Value::Int64(attempt.size()),
+        |settings| Value::Int64(settings.size()),
+    )
 }
 
 pub unsafe extern "C" fn fdb_transaction_get_total_cost(
     transaction: *mut FdbTransaction,
 ) -> *mut FdbFuture {
-    unsafe { &*transaction }.examine(|attempt| Value::Int64(attempt.cost()))
+    unsafe { &*transaction }.examine(|attempt| Value::Int64(attempt.cost()), |_| Value::Int64(0))
 }
 
 pub unsafe extern "C" fn fdb_transaction_get_tag_throttled_duration(
     transaction: *mut FdbTransaction,
 ) -> *mut FdbFuture {
-    unsafe { &*transaction }.examine(|attempt| Value::Double(attempt.held_back()))
+    unsafe { &*transaction }.examine(
+        |attempt| Value::Double(attempt.held_back()),
+        |_| Value::Double(0.0),
+    )
 }
 
 pub unsafe extern "C" fn fdb_transaction_get_versionstamp(

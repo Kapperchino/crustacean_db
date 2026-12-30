@@ -1,6 +1,8 @@
+pub mod access;
 pub mod block;
 pub mod cluster;
 pub mod draft;
+pub mod insistence;
 pub mod link;
 pub mod peer;
 pub mod rules;

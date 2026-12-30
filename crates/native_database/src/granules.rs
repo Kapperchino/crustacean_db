@@ -43,7 +43,6 @@ use crate::{
 };
 
 const GRANULE_FILES: u32 = 1;
-const MOST_GRANULES: usize = 20_000;
 
 impl Weighed for BlobGranuleLocationsReply {}
 impl Weighed for BlobGranuleFileReply {}
@@ -128,7 +127,7 @@ impl Directory for Search {
     }
 
     fn listed(&self) -> Listed {
-        let (reply, domain) = (self.0.reply.borrow(), self.0.domain);
+        let (reply, domain) = (self.0.reply.borrow(), &self.0.domain);
         let granules = reply.iter().flat_map(|reply| &reply.granules);
         Listed {
             granules: granules
@@ -214,7 +213,13 @@ impl Lister for Surveyor {
 
     fn locate(&self, keys: &Shard, limit: i32) -> Operation<Listed> {
         let (attempt, keys) = (self.attempt.clone(), keys.clone());
-        let map = Map::draw(attempt, self.domain, keys, limit, Listing::JustGranules);
+        let map = Map::draw(
+            attempt,
+            self.domain.clone(),
+            keys,
+            limit,
+            Listing::JustGranules,
+        );
         map.map_ok(|map| map.listed()).boxed_local()
     }
 }
@@ -282,7 +287,7 @@ impl Reader for Collector {
     }
 
     fn tenant_prefix(&self) -> Option<Bytes> {
-        match self.0.domain {
+        match &self.0.domain {
             Domain::Cluster => None,
             tenant => Some(tenant.prefix()),
         }
@@ -292,8 +297,9 @@ impl Reader for Collector {
         let round = self.0.clone();
         async move {
             let (attempt, keys) = (round.attempt.clone(), round.keys.clone());
-            let (limit, listing) = (MOST_GRANULES as i32, Listing::WithWorkers);
-            let map = Map::draw(attempt, round.domain, keys, limit, listing).await?;
+            let most = round.attempt.database().tuning().most_granules;
+            let (limit, listing) = (most as i32, Listing::WithWorkers);
+            let map = Map::draw(attempt, round.domain.clone(), keys, limit, listing).await?;
             let listed = map.listed();
             let workers = map.workers.into_iter().map(|worker| (worker.id, worker));
             round.workers.replace(workers.collect());
@@ -305,7 +311,10 @@ impl Reader for Collector {
 
     fn refuse_mapping(&self) {
         let event = Event::new(Severity::Warning, c"BGMappingTooLarge").unnamed();
-        self.report(event.detail(c"Max", MOST_GRANULES as i64));
+        self.report(event.detail(
+            c"Max",
+            self.0.attempt.database().tuning().most_granules as i64,
+        ));
     }
 
     fn select_worker(&self, granule: usize) -> Result<(), Fault> {
@@ -320,7 +329,12 @@ impl Reader for Collector {
             interface: Rc::new(Interface::at(network, place)),
             distance: Distance::Distant,
         };
-        let circle = Circle::of(self.host(), vec![member], Freshness::AlwaysFresh);
+        let circle = Circle::of(
+            self.host(),
+            vec![member],
+            Freshness::AlwaysFresh,
+            round.attempt.database().tuning().balancing,
+        );
         round.circle.replace(Some(Rc::new(circle)));
         Ok(())
     }
@@ -396,6 +410,7 @@ pub async fn collect(
     extent: Extent,
 ) -> Result<Haul, Fault> {
     let domain = attempt.domain().await?;
+    let most = attempt.database().tuning().most_granules;
     let collector = Collector(Rc::new(Round {
         attempt,
         domain,
@@ -413,7 +428,7 @@ pub async fn collect(
         keys: shard(&keys),
         version: window.end.map(|version| version.0),
         extent,
-        most_granules: MOST_GRANULES,
+        most_granules: most,
     };
     read_granules(collector.clone(), sought).await?;
     Ok(Haul {
@@ -432,7 +447,7 @@ pub struct Summary {
 }
 
 impl Summary {
-    fn of(domain: Domain, chunk: &BlobGranuleChunk) -> Result<Self, Fault> {
+    fn of(domain: &Domain, chunk: &BlobGranuleChunk) -> Result<Self, Fault> {
         let snapshot = chunk.snapshot_file.as_ref();
         let snapshot = snapshot.ok_or_else(|| Fault::violated("a summary has a snapshot file"))?;
         let bare = |key: &Bytes| key.slice(domain.prefix().len().min(key.len())..);
@@ -459,6 +474,6 @@ pub async fn summaries(
         end: version,
     };
     let haul = collect(attempt, keys, window, Extent::Summaries(limit)).await?;
-    let summaries = haul.chunks.iter().map(|chunk| Summary::of(domain, chunk));
+    let summaries = haul.chunks.iter().map(|chunk| Summary::of(&domain, chunk));
     summaries.collect()
 }

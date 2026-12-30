@@ -8,10 +8,12 @@ name = "fdb_c"
 crate-type = ["cdylib"]
 
 [dependencies]
+crustacean-knobs.workspace = true
 bytes.workspace = true
 crustacean-backup.workspace = true
 crustacean-blob.workspace = true
 crustacean-cipher.workspace = true
+crustacean-configuration.workspace = true
 crustacean-core.workspace = true
 crustacean-encryption.workspace = true
 crustacean-event-log.workspace = true
@@ -28,4 +30,3 @@ crustacean-wire.workspace = true
 fastrand = "2"
 futures.workspace = true
 libc = "0.2"
-libloading = "0.8"

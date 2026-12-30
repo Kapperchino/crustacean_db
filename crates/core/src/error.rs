@@ -162,6 +162,8 @@ impl ErrorCode {
     pub const UNSUPPORTED_OPERATION: Self = Self(2108);
     pub const TOO_MANY_TAGS: Self = Self(2109);
     pub const TAG_TOO_LONG: Self = Self(2110);
+    pub const PERMISSION_DENIED: Self = Self(6000);
+    pub const PKEY_DECODE_ERROR: Self = Self(6004);
     pub const TOO_MANY_TAG_THROTTLES: Self = Self(2111);
     pub const SPECIAL_KEYS_CROSS_MODULE_READ: Self = Self(2112);
     pub const SPECIAL_KEYS_NO_MODULE_FOUND: Self = Self(2113);
@@ -215,7 +217,7 @@ impl ErrorCode {
     pub const ENCRYPT_MODE_MISMATCH: Self = Self(2710);
     pub const ENCRYPT_KEY_CHECK_VALUE_MISMATCH: Self = Self(2711);
     pub const ENCRYPT_MAX_BASE_CIPHER_LEN: Self = Self(2712);
-    pub const UNAUTHORIZED_ATTEMPT: Self = Self(6000);
+    pub const UNAUTHORIZED_ATTEMPT: Self = Self(6001);
     pub const UNKNOWN_ERROR: Self = Self(4000);
     pub const INTERNAL_ERROR: Self = Self(4100);
     pub const NOT_IMPLEMENTED: Self = Self(4200);

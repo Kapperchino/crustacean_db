@@ -1,3 +1,5 @@
+use crustacean_core::error::ErrorCode;
+
 use crate::wishes::{Parameter, Refusal};
 
 const LIMIT_TIME: i32 = 500;
@@ -46,6 +48,15 @@ impl From<OwnRight> for OwnGrant {
 pub enum Denial {
     BadValue,
     AlreadyUsed,
+}
+
+impl From<Denial> for ErrorCode {
+    fn from(denial: Denial) -> Self {
+        match denial {
+            Denial::BadValue => Self::INVALID_OPTION_VALUE,
+            Denial::AlreadyUsed => Self::INVALID_OPTION,
+        }
+    }
 }
 
 impl From<Refusal> for Denial {

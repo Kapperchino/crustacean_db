@@ -47,6 +47,7 @@ const REMOVED: u64 = 6;
 const TWIN: u64 = 7;
 const STRANGER: u64 = 50;
 const KEPT: i32 = 3;
+const LONGEST_COMMIT: f64 = 0.1;
 const WANTED: Engine = Engine(2);
 const OTHER: Engine = Engine(1);
 
@@ -508,6 +509,29 @@ fn a_cancelled_audit_stops_asking() {
             assert_eq!(office.0.mover.rows_under(AUDIT_RANGES), []);
             assert_eq!(office.0.mover.rows_under(AUDIT_SERVERS), []);
             assert_eq!(cancel(id), Ok(id));
+        });
+    });
+}
+
+#[test]
+fn a_dismissed_desk_stops_asking_and_its_successor_finishes() {
+    (0..200).for_each(|seed| {
+        Kind::ALL.into_iter().for_each(|kind| {
+            let trial = Trial::begin(seed);
+            trial.clock.calm();
+            let office = FakeOffice::new(&trial, Flaw::Absent, Ruin::Absent);
+            let (desk, id) = launched(&trial.clock, &office, &order(&trial, kind));
+            desk.dismiss();
+            assert_eq!(office.0.examining.get(), 0);
+            let examined = office.0.examined.get();
+            trial.clock.run_for(LONGEST_COMMIT);
+            let phase = office.phase(id);
+            trial.clock.run_for(1000.0);
+            assert_eq!(office.0.examined.get(), examined);
+            assert_eq!(office.phase(id), phase);
+            let _successor = opened(&trial.clock, &office);
+            trial.clock.run_for(1000.0);
+            assert_eq!(office.phase(id), Phase::Complete);
         });
     });
 }

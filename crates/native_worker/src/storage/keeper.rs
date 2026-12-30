@@ -1,4 +1,4 @@
-use std::rc::Rc;
+use std::{ffi::CStr, rc::Rc};
 
 use bytes::Bytes;
 use crustacean_core::{key::KeyRange, mutation::Mutation, tag::Locality, version::Version};
@@ -11,16 +11,18 @@ use crustacean_storage_server::{
     delivery::{Delivery, Origin, Recipient, Scope},
     estate::{Lot, Tenancy},
     feed_change::{FeedKeeper, FeedOrder, Known},
-    feed_copy::Custody,
+    feed_copy::{Custody, Extent},
     foresight::{Backing, Foresight},
     shard_assignment::{Cause, Reassignment},
     tenant_span::first_tenant_from,
     updater::{Assignment, Contents, Epochs, Keeper, Method, Role, TagOwner},
 };
 use crustacean_tenancy::{entry::TenantEntry, stored::stored};
-use crustacean_wire::uid::Uid;
+use crustacean_wire::{interface::proxy::MutationRecord, uid::Uid};
 
 use super::{
+    feed_service::FIRST,
+    feed_store::{Announced, Entry, Feed, Origin as FeedOrigin},
     ledger::Count,
     letters::Letter,
     rows::{self, Book, Flag},
@@ -32,6 +34,7 @@ use super::{
 
 const BOUNDARIES: &[u8] = b"\xff\xff/serverKeys/";
 const SERVER_TAGS: &[u8] = b"\xff\xff/serverTag/";
+const FEEDS: &[u8] = b"\xff\xff\x02/feed/";
 const TENANTS: &[u8] = b"\xff\xff/tenant/map/";
 const ANONYMOUS_SHARD: Uid = Uid {
     first: 0x666666,
@@ -105,8 +108,12 @@ impl<H: Host> Amendment<'_, H> {
         match (&plot.shard.tenancy, delivery) {
             (Tenancy::Arriving(arriving), Delivery::Save) => {
                 self.count_overhead();
+                let letter = match &mutation {
+                    Mutation::ClearRange(part) => Letter::clearing(part),
+                    Mutation::Set { .. } | Mutation::Atomic { .. } => self.letter.clone(),
+                };
                 arriving.withhold(version, Default::default, |update| {
-                    update.borrow_mut().push(mutation);
+                    update.borrow_mut().push(letter);
                 })
             }
             (Tenancy::Arriving(_), Delivery::Apply) => {
@@ -133,6 +140,10 @@ impl<H: Host> Amendment<'_, H> {
         memory.open(version);
         let end = plot.shard.range.end();
         let effect = self.foresight.effect(mutation, &memory.window(), end)?;
+        match self.origin {
+            Origin::Log => state.follow_feeds(version, &effect),
+            Origin::Fetch => {}
+        }
         state.apply(version, effect);
         Ok(())
     }
@@ -262,6 +273,22 @@ impl<H: Host> Keeper for Amendment<'_, H> {
     }
 
     fn end_epoch(&self, epochs: &Epochs) {
+        let feeds = &self.server.state.feeds;
+        feeds.every().iter().for_each(|feed| {
+            if feed.custody() == Custody::Kept && epochs.at < feed.stopped() {
+                let change = self.letter.change.clone();
+                feed.append(Entry {
+                    version: epochs.at,
+                    committed: epochs.to,
+                    mutations: vec![MutationRecord {
+                        kind: change.kind.0,
+                        first: change.first,
+                        second: change.second,
+                    }],
+                });
+                feeds.note(&feed.id);
+            }
+        });
         self.server.reading.skips.borrow_mut().push_back(Skip {
             at: epochs.to,
             versions: epochs.at.0 - epochs.to.0,
@@ -373,25 +400,120 @@ impl<H: Host> Keeper for Amendment<'_, H> {
     }
 }
 
+impl<H: Host> Amendment<'_, H> {
+    fn feed_id(&self) -> Bytes {
+        self.letter.change.first.slice(FEEDS.len()..)
+    }
+
+    fn known_feed(&self) -> Rc<Feed<H>> {
+        let known = self.server.state.feeds.find(&self.feed_id());
+        known.expect("a changed feed is known")
+    }
+
+    fn describe_feed(&self, name: &'static CStr, version: Version) {
+        let feed = self.known_feed();
+        self.host().report(
+            Event::new(Severity::Debug, name)
+                .detail(c"FeedID", &feed.id)
+                .detail(c"Range", &feed.range)
+                .detail(c"Version", version.0),
+        );
+    }
+}
+
 impl<H: Host> FeedKeeper for Amendment<'_, H> {
-    fn feed_order(&self, _: Version) -> Result<FeedOrder, Fault> {
-        Err(self.server.unsupported("a change feed"))
+    fn feed_order(&self, version: Version) -> Result<FeedOrder, Fault> {
+        let Announced { range, order } = Announced::decode(&self.letter.change.second)?;
+        self.host().report(
+            Event::new(Severity::Debug, c"ChangeFeedPrivateMutation")
+                .detail(c"FeedID", self.feed_id())
+                .detail(c"Range", &range)
+                .detail(c"Version", version.0)
+                .detail(c"PopVersion", order.popped.map_or(0, |popped| popped.0))
+                .detail(c"Status", i64::from(order.status as u32)),
+        );
+        Ok(order)
     }
 
     fn feed(&self) -> Option<Known> {
-        None
+        let feed = self.server.state.feeds.find(&self.feed_id());
+        feed.map(|feed| Known {
+            emptied: feed.emptied(),
+            stored: Some(feed.progress().stored).filter(|stored| *stored != Version::NONE),
+            stopped: feed.stopped(),
+            standing: feed.standing(),
+        })
     }
 
-    fn create_feed(&self, _: Version, _: Version) {}
-    fn revive_feed(&self, _: Version) {}
-    fn date_feed(&self, _: Version) {}
-    fn pop_feed(&self, _: Version) {}
-    fn forget_stored_feed(&self) {}
-    fn report_created_feed(&self, _: Version) {}
-    fn stop_feed(&self, _: Version) {}
-    fn destroy_feed(&self, _: Version) {}
-    fn announce_destroyed_feed(&self) {}
-    fn record_feed(&self, _: Option<Version>) {}
+    fn create_feed(&self, emptied: Version, version: Version) {
+        let announced = Announced::decode(&self.letter.change.second);
+        let Announced { range, .. } = announced.expect("the order of the feed was read");
+        self.host().report(
+            Event::new(Severity::Debug, c"AddingChangeFeed")
+                .detail(c"FeedID", self.feed_id())
+                .detail(c"Range", &range)
+                .detail(c"EmptyVersion", emptied.0),
+        );
+        self.server.state.feeds.add(FeedOrigin {
+            id: self.feed_id(),
+            range,
+            emptied,
+            stopped: Version::LAST,
+            created: version,
+        });
+    }
+
+    fn revive_feed(&self, version: Version) {
+        self.describe_feed(c"ResetChangeFeedInfoFromPrivateMutation", version);
+        self.known_feed().revive();
+    }
+
+    fn date_feed(&self, version: Version) {
+        self.known_feed().date(version);
+    }
+
+    fn pop_feed(&self, popped: Version) {
+        let feed = self.known_feed();
+        feed.empty(popped.previous());
+        if feed.progress().stored != Version::NONE {
+            let ledger = &self.server.state.vault.ledger;
+            ledger.count(Count::KvSystemClearRanges);
+        }
+    }
+
+    fn forget_stored_feed(&self) {
+        self.known_feed().forget_stored();
+    }
+
+    fn report_created_feed(&self, version: Version) {
+        self.describe_feed(c"CreatingChangeFeed", version);
+    }
+
+    fn stop_feed(&self, version: Version) {
+        self.describe_feed(c"StoppingChangeFeed", version);
+        self.known_feed().stop(version);
+    }
+
+    fn destroy_feed(&self, version: Version) {
+        self.describe_feed(c"DestroyingChangeFeed", version);
+        let feed = self.known_feed();
+        let cleanup = self.server.state.forget_feed(&feed.id, version);
+        feed.destroy(version);
+        self.server.state.feeds.clean_up_at(&feed.id, cleanup);
+    }
+
+    fn announce_destroyed_feed(&self) {
+        self.server.state.feeds.announce_destroyed(&self.feed_id());
+    }
+
+    fn record_feed(&self, cleared: Option<Version>) {
+        let feed = self.known_feed();
+        let version = self.server.state.record_feed(&feed);
+        cleared.into_iter().for_each(|end| {
+            let extent = Extent { begin: FIRST, end };
+            self.server.state.clear_feed(version, &feed.id, extent);
+        });
+    }
 }
 
 pub fn assigns(value: &[u8]) -> bool {

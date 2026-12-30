@@ -53,7 +53,8 @@ async fn wanted(database: &NativeDatabase, trial: StorageTrial) -> Result<Standi
 }
 
 pub async fn offer_again(household: Rc<Household>) -> Result<(), Fault> {
-    let database = NativeDatabase::open(&household.network, household.cluster_file.clone())?;
+    let database =
+        NativeDatabase::open_for_server(&household.network, household.cluster_file.clone())?;
     let trial = household.company.storage;
     loop {
         household.storage.next_change().await?;

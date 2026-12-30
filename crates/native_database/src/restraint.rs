@@ -6,13 +6,10 @@ use crustacean_wire::interface::proxy::{GetReadVersionReply, TagCount};
 
 use crate::versions::Urgency;
 
-const POLICY: ThrottlePolicy = ThrottlePolicy {
-    window: 2.0,
-    recheck_interval: 5.0,
-};
-
-#[derive(Default)]
-pub struct Restraint(RefCell<Throttles>);
+pub struct Restraint {
+    throttles: RefCell<Throttles>,
+    policy: ThrottlePolicy,
+}
 
 fn priority(urgency: Urgency) -> Priority {
     match urgency {
@@ -23,6 +20,13 @@ fn priority(urgency: Urgency) -> Priority {
 }
 
 impl Restraint {
+    pub fn new(policy: ThrottlePolicy) -> Self {
+        Self {
+            throttles: RefCell::default(),
+            policy,
+        }
+    }
+
     pub fn learn(
         &self,
         urgency: Urgency,
@@ -30,7 +34,7 @@ impl Restraint {
         reply: &GetReadVersionReply,
         now: f64,
     ) {
-        let mut throttles = self.0.borrow_mut();
+        let mut throttles = self.throttles.borrow_mut();
         asked.iter().for_each(|TagCount { tag, .. }| {
             let mut known = reply.tag_throttles.iter();
             let limit = known
@@ -39,23 +43,23 @@ impl Restraint {
                     rate: throttle.limits.tps_rate,
                     expiration: now + throttle.limits.expiration,
                 });
-            throttles.learn(priority(urgency), tag.clone(), limit, &POLICY, now);
+            throttles.learn(priority(urgency), tag.clone(), limit, &self.policy, now);
         });
     }
 
     pub fn before_request(&self, urgency: Urgency, tags: &[Bytes], now: f64) -> Gate {
-        let mut throttles = self.0.borrow_mut();
-        throttles.before_request(priority(urgency), tags, &POLICY, now)
+        let mut throttles = self.throttles.borrow_mut();
+        throttles.before_request(priority(urgency), tags, &self.policy, now)
     }
 
     pub fn after_reply(&self, urgency: Urgency, tags: &[Bytes], now: f64) -> Gate {
-        let mut throttles = self.0.borrow_mut();
-        throttles.after_reply(priority(urgency), tags, &POLICY, now)
+        let mut throttles = self.throttles.borrow_mut();
+        throttles.after_reply(priority(urgency), tags, &self.policy, now)
     }
 
     pub fn pause(&self, urgency: Urgency, tags: &[Bytes], shortest: f64, now: f64) -> f64 {
-        let throttles = self.0.borrow();
-        throttles.pause(priority(urgency), tags, shortest, &POLICY, now)
+        let throttles = self.throttles.borrow();
+        throttles.pause(priority(urgency), tags, shortest, &self.policy, now)
     }
 }
 
@@ -72,6 +76,7 @@ mod tests {
     };
 
     use super::*;
+    use crate::tuning::Tuning;
 
     fn reply(tag_throttles: Vec<TagThrottle>) -> GetReadVersionReply {
         GetReadVersionReply {
@@ -91,7 +96,7 @@ mod tests {
 
     #[test]
     fn a_throttle_holds_until_it_expires_or_is_lifted() {
-        let restraint = Restraint::default();
+        let restraint = Restraint::new(Tuning::default().throttling);
         let tag = Bytes::from("slow");
         let asked = [TagCount {
             tag: tag.clone(),

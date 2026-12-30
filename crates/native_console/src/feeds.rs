@@ -7,7 +7,10 @@ use crustacean_native_database::{
     feeds::{Following, Subject},
 };
 use crustacean_runtime::host::Operation;
-use crustacean_wire::interface::{feeds::VersionedMutations, proxy::MutationRecord};
+use crustacean_wire::{
+    domain::Flag,
+    interface::{feeds::VersionedMutations, proxy::MutationRecord},
+};
 use futures::{FutureExt, TryFutureExt};
 
 const EVERYTHING: &[u8] = b"\xff\xff";
@@ -22,6 +25,8 @@ impl NativeFeed {
             begin,
             end,
             range: KeyRange::until_key(Bytes::from_static(EVERYTHING)),
+            buffer: database.tuning().feeds.unlimited(),
+            popped_data: Flag::On,
         };
         Self(Following::start(database, subject))
     }

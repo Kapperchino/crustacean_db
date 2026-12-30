@@ -1,6 +1,6 @@
 use crustacean_core::protocol::Row;
 
-use crate::{codes, table};
+use crate::{codes, domain::Flag, table};
 
 codes!(StoreKind: u32 => {
     SsdBtreeV1 = 0,
@@ -45,3 +45,5 @@ codes!(EncryptionKind: u32 => {
 table!(EncryptionMode => { kind: EncryptionKind });
 
 table!(RawConfiguration => { rows: Vec<Row> });
+
+table!(SealOptions = 3152016 => { configurable: Flag });

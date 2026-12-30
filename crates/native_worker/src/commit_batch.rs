@@ -1,6 +1,6 @@
 use std::{
     cell::{Cell, RefCell},
-    collections::VecDeque,
+    collections::{BTreeMap, BTreeSet, VecDeque},
     future::ready,
     rc::Rc,
 };
@@ -29,6 +29,7 @@ use crustacean_commit_proxy::{
     pops::Recorded,
     restoration::{DatabaseLock, Restored},
     ruling::Ruling,
+    scope::{Domain as Owner, Keyring},
     system::{
         COORDINATORS, DATABASE_LOCKED, METADATA_VERSION, MUST_CONTAIN_SYSTEM_MUTATIONS,
         SYSTEM_BEGIN, SYSTEM_KEYS, Subspace,
@@ -38,6 +39,8 @@ use crustacean_commit_proxy::{
 use crustacean_core::{
     error::ErrorCode, interval::Interval, key::KeyRange, tag::Locality, version::Version,
 };
+use crustacean_encryption::key::DomainId;
+use crustacean_knobs::table;
 use crustacean_native_database::message::{NO_SPAN, fresh_span};
 use crustacean_native_network::service::Place;
 use crustacean_runtime::{
@@ -58,6 +61,7 @@ use crustacean_wire::{
         },
         proxy::{CommitId, MutationRecord},
         resolver::{ResolveBatchReply, StateTransaction},
+        settings::EncryptionKind,
     },
     uid::Uid,
 };
@@ -69,32 +73,19 @@ use crate::{
     copies::{BackupLog, Copies, Identity, identities},
     envoy::Envoy,
     insistence::{insist, unless_gone},
+    key_ring::{CipherOf, KeyRing, Usage, ring},
     log_adapter::StateCommit,
     log_sets::{LogSystem, Order},
     outgoing::Outgoing,
-    proxy_data::{Dispatched, ProxyData, SMOOTHING},
+    proxy_data::{Dispatched, ProxyData},
     proxy_stats::Count,
     resolution::{Partition, Terms},
     traces::{attach, trace},
     voice::Voice,
 };
 
-const BUCKETS: usize = 20_000;
-const LONGEST_PAIR: usize = 110_000;
-const VERSIONS_PER_SECOND: f64 = 1e6;
-const RESET: ResetRule = ResetRule {
-    most_batches: 200,
-    pause: 300.0,
-};
-const SPIN: f64 = 0.01;
-const LONGEST_UNREPORTED: f64 = 0.05;
-const LONGEST_OPERATION: f64 = 0.1;
-const LONGEST_BREATH: i64 = 150_000;
-const MOST_POPS: usize = 100_000;
-const COALESCE_INTERVAL: f64 = 1.0;
 const PAGE: usize = 256;
 const TENANTS_REQUIRED: u32 = 2;
-const SEALED: &str = "a native proxy writes without encryption";
 
 #[derive(Clone, Copy, Default)]
 struct Versions {
@@ -140,6 +131,10 @@ struct Work {
     tail: Cell<Tail>,
     message: RefCell<Option<Rc<StateCommit>>>,
     logged: RefCell<Option<Eventual<Version>>>,
+    asked_ciphers: RefCell<Eventual<Vec<CipherOf>>>,
+    ciphers: RefCell<Ciphers>,
+    writers: RefCell<BTreeSet<i64>>,
+    written: RefCell<Option<MutationRecord>>,
 }
 
 #[derive(Clone)]
@@ -170,8 +165,23 @@ fn recovery(outcome: Outcome) -> Recovery {
     }
 }
 
-fn unencrypted() -> Fault {
-    Fault::violated(SEALED)
+fn unsealed() -> Fault {
+    Fault::violated("clients send their mutations open")
+}
+
+fn number(domain: Owner) -> DomainId {
+    match domain {
+        Owner::System => DomainId::SYSTEM,
+        Owner::Default => DomainId::DEFAULT,
+        Owner::Tenant(id) => DomainId(id),
+    }
+}
+
+type Ciphers = BTreeMap<i64, CipherOf>;
+
+fn by_domain(ciphers: Vec<CipherOf>) -> Ciphers {
+    let ciphers = ciphers.into_iter();
+    ciphers.map(|cipher| (cipher.domain().0, cipher)).collect()
 }
 
 fn holds(keys: &Subspace, key: &[u8]) -> bool {
@@ -189,7 +199,12 @@ impl NativeBatch {
         let bytes: usize = commits.iter().map(Commit::mutation_bytes).sum();
         let bucket = match operations {
             0 => 0,
-            operations => (BUCKETS * bytes / (operations * LONGEST_PAIR)).min(BUCKETS - 1),
+            operations => {
+                let buckets = data.knob(&table::PROXY_COMPUTE_BUCKETS) as usize;
+                let longest_pair =
+                    data.knob(&table::VALUE_SIZE_LIMIT) + data.knob(&table::KEY_SIZE_LIMIT);
+                (buckets * bytes / (operations * longest_pair as usize)).min(buckets - 1)
+            }
         };
         let number = data.batches_started.get() + 1;
         data.batches_started.set(number);
@@ -229,6 +244,10 @@ impl NativeBatch {
             tail: Cell::new(Tail::Finished),
             message: RefCell::default(),
             logged: RefCell::default(),
+            asked_ciphers: RefCell::new(Eventual::ready(Vec::new())),
+            ciphers: RefCell::default(),
+            writers: RefCell::default(),
+            written: RefCell::default(),
             data: data.clone(),
             commits,
         }))
@@ -300,14 +319,51 @@ impl Work {
         self.resolution.borrow()[0].state_mutations[seat.version][seat.transaction].clone()
     }
 
-    fn write(&self, mutation: MutationRecord) {
+    fn encryption(&self) -> Encryption {
+        match self.data.terms.encryption.kind {
+            EncryptionKind::Disabled => Encryption::Disabled,
+            EncryptionKind::DomainAware => Encryption::DomainAware,
+            EncryptionKind::ClusterAware => Encryption::ClusterAware,
+        }
+    }
+
+    fn key_ring(&self, usage: Usage) -> KeyRing {
+        ring(&self.data.household, usage)
+    }
+
+    fn domain_of(&self, mutation: &MutationRecord) -> DomainId {
+        let keyring = match self.encryption() {
+            Encryption::ClusterAware => Keyring::Shared,
+            Encryption::DomainAware | Encryption::Disabled => Keyring::PerTenant,
+        };
+        let catalog = self.data.catalog.borrow();
+        number(Owner::of(change_of(mutation), &catalog.tenants, keyring))
+    }
+
+    fn sealed(&self, mutation: MutationRecord, domain: DomainId) -> Result<MutationRecord, Fault> {
+        match self.encryption() {
+            Encryption::Disabled => Ok(mutation),
+            Encryption::DomainAware | Encryption::ClusterAware => {
+                let ciphers = self.ciphers.borrow();
+                let cipher = ciphers.get(&domain.0);
+                let missing = || Fault::violated("a key is fetched before it seals");
+                cipher.ok_or_else(missing)?.sealed(mutation)
+            }
+        }
+    }
+
+    fn system_cipher(&self) -> Option<CipherOf> {
+        self.ciphers.borrow().get(&DomainId::SYSTEM.0).cloned()
+    }
+
+    fn write(&self, mutation: MutationRecord, written: MutationRecord) {
         let tags = {
             let catalog = self.data.catalog.borrow();
             catalog.shards.tags_at(&mutation.first)
         };
         let mut outgoing = self.outgoing.borrow_mut();
         outgoing.address(tags.iter().copied());
-        outgoing.write_mutation(mutation);
+        outgoing.write_mutation(written);
     }
 
     fn current(&self) -> Result<MutationRecord, Fault> {
@@ -360,7 +416,7 @@ impl BatchDesk for NativeBatch {
     }
 
     fn encryption(&self) -> Encryption {
-        Encryption::Disabled
+        self.0.encryption()
     }
 
     fn tenant(&self, transaction: usize) -> Option<Domain> {
@@ -426,9 +482,16 @@ impl Batch for NativeBatch {
 impl Queueing for NativeBatch {
     fn queue_rule(&self) -> QueueRule {
         QueueRule {
-            reset: RESET,
-            longest_wait: self.0.read_window() as f64 / VERSIONS_PER_SECOND,
-            refusals: Refusals::Allowed,
+            reset: ResetRule {
+                most_batches: self.0.data.knob(&table::RESET_MASTER_BATCHES),
+                pause: self.0.data.knob(&table::RESET_MASTER_DELAY),
+            },
+            longest_wait: self.0.read_window() as f64
+                / self.0.data.knob(&table::SERVER_VERSIONS_PER_SECOND) as f64,
+            refusals: match self.0.data.knob(&table::PROXY_REJECT_BATCH_QUEUED_TOO_LONG) {
+                true => Refusals::Allowed,
+                false => Refusals::Forbidden,
+            },
         }
     }
 
@@ -533,7 +596,10 @@ impl Queueing for NativeBatch {
 
 impl Resolving for NativeBatch {
     fn resolver_reset_rule(&self) -> ResetRule {
-        RESET
+        ResetRule {
+            most_batches: self.0.data.knob(&table::RESET_RESOLVER_BATCHES),
+            pause: self.0.data.knob(&table::RESET_RESOLVER_DELAY),
+        }
     }
 
     fn last_resolver_reset(&self) -> f64 {
@@ -591,7 +657,12 @@ impl Resolving for NativeBatch {
         Headers::Plain
     }
 
-    fn ask_ciphers(&self, _domains: &[Domain]) {}
+    fn ask_ciphers(&self, domains: &[Domain]) {
+        let domains: Vec<DomainId> = domains.iter().map(|Domain(id)| DomainId(*id)).collect();
+        let ring = self.0.key_ring(Usage::Log);
+        let asked = Eventual::launch(async move { ring.latest(&domains).await });
+        self.0.asked_ciphers.replace(asked);
+    }
 
     fn release_versions_later(&self) {
         let (rest, data) = (self.0.rest.borrow().clone(), self.0.data.clone());
@@ -617,7 +688,13 @@ impl Resolving for NativeBatch {
     }
 
     fn ciphers(&self) -> Operation<()> {
-        at_once(Ok(()))
+        let work = self.0.clone();
+        let asked = work.asked_ciphers.borrow().clone();
+        async move {
+            work.ciphers.replace(by_domain(asked.await?));
+            Ok(())
+        }
+        .boxed_local()
     }
 }
 
@@ -755,7 +832,9 @@ impl Effects for NativeBatch {
         self.0.report(unknown);
     }
 
-    fn note_writer(&self, _tenant: Domain) {}
+    fn note_writer(&self, Domain(tenant): Domain) {
+        self.0.writers.borrow_mut().insert(tenant);
+    }
 
     fn split_raw_access(&self, transaction: usize) -> Result<(), Fault> {
         let catalog = self.0.data.catalog.borrow();
@@ -797,6 +876,7 @@ impl Effects for NativeBatch {
                     voice: &work.voice,
                     span: &commit.span,
                     mutations,
+                    cipher: work.system_cipher(),
                 };
                 let occasion = Occasion::Commit {
                     retiring_at: Some(version.next()),
@@ -867,17 +947,29 @@ impl Effects for NativeBatch {
     }
 
     fn missing_domains(&self) -> Vec<Domain> {
-        Vec::new()
+        let (writers, ciphers) = (self.0.writers.borrow(), self.0.ciphers.borrow());
+        let missing = writers
+            .iter()
+            .filter(|tenant| !ciphers.contains_key(*tenant));
+        missing.copied().map(Domain).collect()
     }
 
-    fn ask_missing_ciphers(&self, _domains: &[Domain]) -> Operation<()> {
-        at_once(Ok(()))
+    fn ask_missing_ciphers(&self, domains: &[Domain]) -> Operation<()> {
+        let domains: Vec<DomainId> = domains.iter().map(|Domain(id)| DomainId(*id)).collect();
+        let work = self.0.clone();
+        async move {
+            let ring = work.key_ring(Usage::LogAfterResolution);
+            let found = by_domain(ring.latest(&domains).await?);
+            work.ciphers.borrow_mut().extend(found);
+            Ok(())
+        }
+        .boxed_local()
     }
 }
 
 impl Writing for NativeBatch {
     fn longest_breath(&self) -> i64 {
-        LONGEST_BREATH
+        self.0.data.knob(&table::DESIRED_TOTAL_BYTES)
     }
 
     fn mutations(&self, transaction: usize) -> usize {
@@ -929,6 +1021,7 @@ impl Writing for NativeBatch {
 
     fn write_open(&self) {
         let current = self.0.current.borrow().clone();
+        self.0.written.replace(current.clone());
         let mut outgoing = self.0.outgoing.borrow_mut();
         current
             .into_iter()
@@ -936,17 +1029,24 @@ impl Writing for NativeBatch {
     }
 
     fn check_sealed(&self) -> Operation<()> {
-        at_once(Err(unencrypted()))
+        at_once(Err(unsealed()))
     }
 
     fn write_sealed(&self) {}
 
     fn domain(&self) -> Domain {
-        Domain::DEFAULT
+        let current = self.0.current.borrow();
+        let DomainId(domain) = current
+            .as_ref()
+            .map_or(DomainId::DEFAULT, |mutation| self.0.domain_of(mutation));
+        Domain(domain)
     }
 
-    fn seal(&self, _domain: Domain) -> Result<(), Fault> {
-        Err(unencrypted())
+    fn seal(&self, Domain(domain): Domain) -> Result<(), Fault> {
+        let sealed = self.0.sealed(self.0.current()?, DomainId(domain))?;
+        self.0.written.replace(Some(sealed.clone()));
+        self.0.outgoing.borrow_mut().write_mutation(sealed);
+        Ok(())
     }
 
     fn backup(&self) -> Backup {
@@ -980,7 +1080,9 @@ impl Writing for NativeBatch {
         let mutation = self.0.current()?;
         let catalog = self.0.data.catalog.borrow();
         let destinations = catalog.backups.at(&mutation.first).iter().cloned();
-        self.0.copies.borrow_mut().record(destinations, &mutation);
+        let written = self.0.written.borrow().clone();
+        let written = written.ok_or_else(|| Fault::violated("a copy follows its original"))?;
+        self.0.copies.borrow_mut().record(destinations, &written);
         Ok(())
     }
 
@@ -993,6 +1095,8 @@ impl Writing for NativeBatch {
             let [begin, end] = [clip.keys.begin(), clip.keys.end()].map(Bytes::copy_from_slice);
             let range = KeyRange::new(begin, end).map_err(Fault::genuine)?;
             let clipped = MutationRecord::clear(&range).expanded();
+            let domain = self.0.domain_of(&clipped);
+            let clipped = self.0.sealed(clipped, domain)?;
             copies.record(clip.value.iter().cloned(), &clipped);
             Ok(())
         })
@@ -1026,7 +1130,7 @@ impl Writing for NativeBatch {
         let log = self.0.logs.borrow_mut().pop_front();
         log.into_iter()
             .flat_map(|log| log.records(version))
-            .for_each(|record| self.0.write(record));
+            .for_each(|record| self.0.write(record.clone(), record));
     }
 
     fn add_idempotency_ids(&self) -> Result<(), Fault> {
@@ -1052,8 +1156,11 @@ impl Writing for NativeBatch {
                 });
                 identities(version, page as u8, work.voice.now(), known)
             })
-            .for_each(|record| work.write(record));
-        Ok(())
+            .try_for_each(|record| {
+                let sealed = work.sealed(record.clone(), work.domain_of(&record))?;
+                work.write(record, sealed);
+                Ok(())
+            })
     }
 
     fn expired_ids(&self) -> usize {
@@ -1156,7 +1263,7 @@ impl Processing for NativeBatch {
     }
 
     fn spin_delay(&self) -> f64 {
-        SPIN
+        self.0.data.knob(&table::PROXY_SPIN_DELAY)
     }
 
     fn take_state_messages(&self) -> Result<(), Fault> {
@@ -1211,7 +1318,7 @@ impl Processing for NativeBatch {
             operations: self.0.operations as i64,
             estimate: self.0.release_estimate(),
             spent,
-            longest_unreported: LONGEST_UNREPORTED,
+            longest_unreported: self.0.data.knob(&table::MAX_COMPUTE_DURATION_LOG_CUTOFF),
         }
     }
 
@@ -1231,7 +1338,10 @@ impl Processing for NativeBatch {
             .detail(c"ComputeDuration", pace.spent)
             .detail(
                 c"ComputePerOperation",
-                LONGEST_OPERATION.min(pace.spent / operations),
+                self.0
+                    .data
+                    .knob(&table::MAX_COMPUTE_PER_OPERATION)
+                    .min(pace.spent / operations),
             )
             .detail(c"LatencyBucket", self.0.bucket)
             .detail(c"UpdatedComputePerOperationEstimate", learned)
@@ -1275,7 +1385,8 @@ impl Logging for NativeBatch {
         message.iter().for_each(|message| {
             let version = work.versions.get().version;
             let mut pops = work.data.books.pops.borrow_mut();
-            match pops.record(version, message.popped, MOST_POPS) {
+            let most_pops = work.data.knob(&table::MAX_TXS_POP_VERSION_HISTORY) as usize;
+            match pops.record(version, message.popped, most_pops) {
                 Recorded::Nothing | Recorded::Kept => {}
                 Recorded::OldestDiscarded => work.report(
                     Event::new(Severity::Alarm, c"DiscardingTxsPopHistory")
@@ -1446,7 +1557,7 @@ impl Answering for NativeBatch {
     }
 
     fn coalesce_interval(&self) -> f64 {
-        COALESCE_INTERVAL
+        self.0.data.knob(&table::RESOLVER_COALESCE_TIME)
     }
 
     fn regions(&self) -> usize {
@@ -1469,7 +1580,7 @@ impl Answering for NativeBatch {
     fn adapt_interval(&self) {
         let data = &self.0.data;
         let latency = self.0.voice.now() - self.0.started_at;
-        let interval = SMOOTHING.interval(data.interval.get(), latency);
+        let interval = data.smoothing().interval(data.interval.get(), latency);
         data.interval.set(interval);
         data.stats.window.add(interval);
     }

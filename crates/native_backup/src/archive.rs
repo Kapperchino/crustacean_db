@@ -25,7 +25,6 @@ use crustacean_runtime::{fault::Fault, host::Operation};
 use futures::{FutureExt, TryFutureExt};
 
 use crate::{
-    settings::OFFICE,
     shelves::{Book, NativeShelf, Page},
     storeroom::Storeroom,
     terminal::WallCalendar,
@@ -68,14 +67,15 @@ pub struct NativeAccount {
     host: Native,
     description: Description,
     times: Rc<RefCell<Times>>,
+    calendar: WallCalendar,
 }
 
 impl Account<NativeDatabase> for NativeAccount {
     fn date(&self, database: &NativeDatabase) -> Operation<()> {
         let (host, database) = (self.host.clone(), database.clone());
         let (description, times) = (self.description.clone(), self.times.clone());
+        let speed = self.calendar.versions_per_second;
         async move {
-            let speed = OFFICE.versions_per_second;
             let found = find_times(&host, &database, &description, speed).await?;
             times.replace(found);
             Ok(())
@@ -88,7 +88,7 @@ impl Account<NativeDatabase> for NativeAccount {
             description: &self.description,
             detail: "",
             times: &self.times.borrow(),
-            calendar: &WallCalendar,
+            calendar: &self.calendar,
         }
         .text()
     }
@@ -139,7 +139,6 @@ fn readable(name: &Bytes) -> String {
 #[derive(Clone)]
 pub struct NativeArchive {
     shelf: NativeShelf,
-    place: Place,
     storeroom: Storeroom,
 }
 
@@ -148,7 +147,6 @@ impl NativeArchive {
         Ok(Self {
             shelf: storeroom.shelf(&place)?,
             storeroom,
-            place,
         })
     }
 }
@@ -162,12 +160,12 @@ impl Archive for NativeArchive {
     fn place(&self) -> Place {
         Place {
             key_file: None,
-            ..self.place.clone()
+            ..self.shelf.lease.place.clone()
         }
     }
 
     fn description(&self) -> Bytes {
-        Bytes::from(&StoredPlace(self.place.clone()))
+        Bytes::from(&StoredPlace(self.shelf.lease.place.clone()))
     }
 
     fn create(&self) -> Operation<()> {
@@ -176,8 +174,10 @@ impl Archive for NativeArchive {
 
     fn describe(&self, depth: Depth) -> Operation<NativeAccount> {
         let shelf = self.shelf.clone();
+        let calendar = self.storeroom.calendar();
         async move {
             Ok(NativeAccount {
+                calendar,
                 description: describe(&shelf, depth, NONE).await?,
                 times: Rc::default(),
                 host: shelf.host().clone(),
@@ -188,7 +188,7 @@ impl Archive for NativeArchive {
 
     fn through_proxy(&self) -> Result<Self, Fault> {
         let place = Place {
-            url: self.place.url.clone(),
+            url: self.shelf.lease.place.url.clone(),
             key_file: None,
             proxy: self.storeroom.agent_proxy(),
         };

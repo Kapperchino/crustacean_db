@@ -3,6 +3,7 @@ use std::{cell::RefCell, convert::Infallible, ffi::CStr, rc::Rc};
 use bytes::Bytes;
 use crustacean_commit_proxy::{assembly::Place, restoration::StatePart, world::Row};
 use crustacean_core::key::KeyRange;
+use crustacean_knobs::{book::Knobs, table};
 use crustacean_native_coordinator::requests::arrivals;
 use crustacean_native_network::{
     service::{Asked, Inbox},
@@ -34,7 +35,6 @@ use crustacean_wire::{
             ResolutionSplitRequest, ResolveBatchRequest, ResolverInterface,
             TransactionStateRequest,
         },
-        settings::EncryptionKind,
     },
     reply::ReplyPromise,
     uid::Uid,
@@ -47,6 +47,7 @@ use crate::{
     doors::Doors,
     employment::{Post, await_failure, refresh},
     household::Household,
+    key_ring::mode_name,
     resolving::{BatchCall, Loyal, Stopwatches, Tally},
     tuning::Tuning,
     voice::Voice,
@@ -69,10 +70,6 @@ const COUNTERS: [&CStr; 15] = [
     c"MetricsRequests",
     c"SplitRequests",
 ];
-const REST: f64 = 0.0001;
-const LONGEST_SPLIT_KEY: usize = 5_000;
-const COST_PER_KEY: i64 = 100;
-const SAMPLE_INTERVAL: f64 = 0.1;
 const ALL_KEYS_END: &[u8] = b"\xff\xff";
 
 type Resolving = Resolver<Voice, Tally, Loyal, BatchCall>;
@@ -131,30 +128,22 @@ pub struct NativeResolver {
     crew: Crew,
 }
 
-fn settings(terms: &InitializeResolverRequest, tuning: &Tuning) -> Settings {
+fn settings(terms: &InitializeResolverRequest, tuning: &Tuning, knobs: &Knobs) -> Settings {
     Settings {
         proxies: terms.commit_proxy_count as usize,
         window: tuning.conflict_window,
         state_limit: tuning.resolver_state_limit,
-        rest: REST,
+        rest: knobs.get(&table::COMMIT_SLEEP_TIME),
         keys: KeyRange::until_key(Bytes::from_static(ALL_KEYS_END)),
         sampling: Sampling {
             unit: tuning.sample_unit,
-            longest_key: LONGEST_SPLIT_KEY,
+            longest_key: knobs.get(&table::SPLIT_KEY_SIZE_LIMIT) as usize,
         },
         balancing: (terms.resolver_count > 1).then_some(Balancing {
-            cost_per_key: COST_PER_KEY,
+            cost_per_key: knobs.get(&table::SAMPLE_OFFSET_PER_KEY),
             memory: tuning.sample_memory,
-            interval: SAMPLE_INTERVAL,
+            interval: knobs.get(&table::SAMPLE_POLL_TIME),
         }),
-    }
-}
-
-fn described(kind: EncryptionKind) -> &'static str {
-    match kind {
-        EncryptionKind::Disabled => "disabled",
-        EncryptionKind::DomainAware => "domain_aware",
-        EncryptionKind::ClusterAware => "cluster_aware",
     }
 }
 
@@ -215,7 +204,7 @@ impl NativeResolver {
                 Voice { host, id },
                 tally.clone(),
                 Loyal,
-                settings(&terms, &household.tuning),
+                settings(&terms, &household.tuning, &household.knobs),
             ),
             desks: RefCell::new(Some(desks)),
             crew: Crew::default(),
@@ -289,7 +278,7 @@ impl ResolverOffice for NativeResolver {
         let entered = Event::info(c"ResolverInit")
             .about(entity(id))
             .detail(c"RecoveryCount", self.terms.recovery_count as i64)
-            .detail(c"EncryptMode", described(self.terms.encryption.kind));
+            .detail(c"EncryptMode", mode_name(self.terms.encryption.kind));
         host.report(entered);
     }
 

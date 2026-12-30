@@ -22,6 +22,8 @@ use crustacean_storage::{
 };
 use futures::FutureExt;
 
+use crate::mount::Mount;
+
 const THREADS: usize = 16;
 const PARTIAL: &str = ".part";
 const ZEROS: i64 = 1 << 20;
@@ -53,12 +55,21 @@ enum Naming {
 pub struct Disk {
     reactor: Reactor,
     offload: Offload,
+    mount: Mount,
 }
 
 impl Disk {
     pub fn new(reactor: Reactor) -> io::Result<Self> {
         let offload = Offload::with_threads(THREADS, reactor.bell())?;
-        Ok(Self { reactor, offload })
+        Ok(Self {
+            reactor,
+            offload,
+            mount: Mount::Any,
+        })
+    }
+
+    pub fn on(self, mount: Mount) -> Self {
+        Self { mount, ..self }
     }
 
     fn run<T: Clone + Send + 'static>(
@@ -128,11 +139,8 @@ fn read_pages(file: &fs::File, offset: i64, count: usize) -> io::Result<Vec<Page
 }
 
 fn write_pages(file: &fs::File, offset: i64, pages: &[Page]) -> io::Result<()> {
-    let places = (offset as u64..).step_by(PAGE_SIZE);
-    pages
-        .iter()
-        .zip(places)
-        .try_for_each(|(page, place)| file.write_all_at(page.as_bytes(), place))
+    let bytes: Vec<&[u8]> = pages.iter().map(|page| &page.as_bytes()[..]).collect();
+    file.write_all_at(&bytes.concat(), offset as u64)
 }
 
 fn write_zeros(file: &fs::File, offset: i64, length: i64) -> io::Result<()> {
@@ -195,7 +203,7 @@ impl Volume for Disk {
             Opening::Existing => Naming::Final,
             Opening::Creating | Opening::Replacing => Naming::Partial,
         };
-        let place = path.clone();
+        let (place, mount) = (path.clone(), self.mount);
         let opened = self.run(move || {
             let mut options = OpenOptions::new();
             options.read(true).write(true);
@@ -203,6 +211,7 @@ impl Volume for Disk {
                 Naming::Final => options.open(place),
                 Naming::Partial => options.create(true).truncate(true).open(partial(&place)),
             }?;
+            let file = mount.admit(file)?;
             file.try_lock().map_err(io::Error::from)?;
             Ok(Arc::new(file))
         });

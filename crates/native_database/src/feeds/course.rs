@@ -4,6 +4,7 @@ use std::{
 };
 
 use crustacean_core::version::Version;
+use crustacean_native_client::feed::route::Follower;
 use crustacean_native_network::streaming::Streaming;
 use crustacean_runtime::{
     conveyor::Conveyor,
@@ -25,7 +26,8 @@ struct Supply {
 }
 
 pub struct Course {
-    pub end: Version,
+    end: Cell<Version>,
+    created: Cell<f64>,
     pub batches: Conveyor<Vec<VersionedMutations>>,
     pub returned: Notified<Version>,
     pub behind: Watched<usize>,
@@ -38,7 +40,8 @@ pub struct Course {
 impl Course {
     pub fn until(end: Version) -> Self {
         Self {
-            end,
+            end: Cell::new(end),
+            created: Cell::default(),
             batches: Conveyor::default(),
             returned: Notified::new(Version(0)),
             behind: Watched::new(1),
@@ -47,6 +50,26 @@ impl Course {
             supply: RefCell::default(),
             replaced: RefCell::default(),
         }
+    }
+
+    pub fn end(&self) -> Version {
+        self.end.get()
+    }
+
+    pub fn begin(&self, now: f64, end: Version) {
+        self.created.set(now);
+        self.end.set(end);
+    }
+
+    pub fn popped(&self) -> Version {
+        self.popped.get()
+    }
+
+    pub fn follower(&self) -> Option<Follower> {
+        (self.behind.get() > 0).then(|| Follower {
+            created: self.created.get(),
+            version: self.returned.get(),
+        })
     }
 
     pub fn begin_round(&self, sources: Vec<Source>, servers: Vec<Rc<Server>>) -> Promise<()> {

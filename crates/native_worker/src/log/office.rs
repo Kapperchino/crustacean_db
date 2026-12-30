@@ -98,7 +98,14 @@ impl Requests {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stage {
+    Opening,
+    Working,
+}
+
 pub struct Office {
+    pub stage: Cell<Stage>,
     pub house: Rc<House>,
     pub doors: Doors,
     pub cellar: Rc<Cellar<Disk>>,
@@ -374,6 +381,7 @@ impl SharedLogOffice for Bureau {
     }
 
     fn begin_work(&self) {
+        self.office.stage.set(Stage::Working);
         let house = &self.office.house;
         house.crew.add(Committing::new(house.shared.clone()).run());
         house.crew.add(Upkeep(house.shared.clone()).run());

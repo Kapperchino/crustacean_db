@@ -1,17 +1,28 @@
 use std::{
     cell::{Cell, OnceCell, RefCell},
+    collections::BTreeMap,
     path::PathBuf,
-    rc::Rc,
+    rc::{Rc, Weak},
 };
 
 use crustacean_event_log::log::EventLog;
+use crustacean_knobs::book::Knobs;
+use crustacean_native_backup::storeroom::Storeroom;
 use crustacean_native_coordinator::audience::{Elected, Foyer};
 use crustacean_native_network::station::{Native, NativeNetwork};
-use crustacean_runtime::{crew::Crew, promise::Promise, trigger::Watched};
+use crustacean_native_web::store::Books;
+use crustacean_runtime::{crew::Crew, fault::Fault, promise::Promise, trigger::Watched};
 use crustacean_wire::{
+    domain::Flag,
     interface::{
-        common::LocalityData, consistency_scan::ConsistencyScanInterface,
-        database_info::ServerDbInfo, ratekeeper::RatekeeperInterface, worker::ControllerInterface,
+        blob_manager::{BlobManagerInterface, BlobMigratorInterface},
+        common::LocalityData,
+        consistency_scan::ConsistencyScanInterface,
+        coordination::EncryptKeyProxyInterface,
+        database_info::ServerDbInfo,
+        distributor::DataDistributorInterface,
+        ratekeeper::RatekeeperInterface,
+        worker::{ControllerInterface, PriorityInfo},
     },
     packet::decode,
     uid::Uid,
@@ -22,11 +33,17 @@ use crustacean_worker::{
 };
 
 use crate::{
-    class::Class, folder::DataFolder, histograms::Histograms, log::standing::Standing,
-    suitability::Company, trade::Trade, tuning::Tuning,
+    blob_worker::settings::BlobSettings, class::Class, folder::DataFolder, histograms::Histograms,
+    key_proxy::settings::KeySettings, key_ring::KeyCache, log::standing::Standing,
+    storage::server::Server, suitability::Company, tuning::Tuning, voice::Voice,
 };
 
 const VERSION: usize = 8;
+pub const UNRANKED: PriorityInfo = PriorityInfo {
+    class_fitness: 2,
+    is_excluded: Flag::Off,
+    datacenter_fitness: 3,
+};
 
 #[derive(Clone, Debug)]
 pub struct News(pub Rc<ServerDbInfo>);
@@ -70,13 +87,32 @@ pub struct Household {
     pub logging_interval: Cell<f64>,
     pub worker: OnceCell<Uid>,
     pub tuning: Tuning,
+    pub knobs: Rc<Knobs>,
+    pub keys: KeySettings,
+    pub blobs: BlobSettings,
+    pub blob_worker: Cell<Vacancy>,
+    pub blob_manager: Watched<Option<BlobManagerInterface>>,
+    pub latest_blob_manager: Cell<Option<Uid>>,
+    pub blob_migrator: Watched<Option<BlobMigratorInterface>>,
+    pub key_cache: KeyCache,
+    pub blob_credentials: Vec<String>,
+    pub books: Rc<Books>,
     pub histograms: Rc<Histograms>,
     pub busyness: Rc<Cell<f64>>,
     pub ratekeeper: Watched<Option<RatekeeperInterface>>,
     pub consistency_scan: Watched<Option<ConsistencyScanInterface>>,
+    pub key_proxy: Watched<Option<EncryptKeyProxyInterface>>,
+    pub distributor: Watched<Option<DataDistributorInterface>>,
+    pub priority: Watched<PriorityInfo>,
     pub logs: Watched<Standing>,
     pub storage: Watched<Standing>,
-    pub trade: Watched<Trade>,
+    pub storages: RefCell<BTreeMap<Uid, Weak<Server<Voice>>>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Vacancy {
+    Open,
+    Taken,
 }
 
 fn identity(controller: &ControllerInterface) -> Uid {
@@ -112,6 +148,13 @@ fn abbreviation(role: Role) -> Option<&'static str> {
 impl Household {
     pub fn host(&self) -> &Native {
         self.network.station()
+    }
+
+    pub fn storeroom(&self) -> Result<Storeroom, Fault> {
+        let (host, credentials) = (self.host().clone(), self.blob_credentials.clone());
+        let clerk = host.clerk()?;
+        let storeroom = Storeroom::open(host, clerk, None, credentials, Rc::default());
+        Ok(storeroom.sharing(self.books.clone()))
     }
 
     pub fn controller(&self) -> Option<ControllerInterface> {

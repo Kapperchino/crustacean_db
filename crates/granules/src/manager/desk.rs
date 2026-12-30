@@ -28,6 +28,7 @@ use crustacean_runtime::{
     permits::Permits,
     priority::Priority,
     promise::Promise,
+    tasks::TaskId,
     trigger::{Trigger, Watched},
 };
 use futures::future::{Either, select};
@@ -259,6 +260,15 @@ impl<W: World> Desk<W> {
                 _ => Activity::Idle,
             })
             .collect()
+    }
+
+    pub fn rely_on(&self, work: impl Future<Output = Result<(), Fault>> + 'static) {
+        match self.crew.failure().outcome() {
+            None => self.crew.rely_on(work),
+            Some(_) => {
+                TaskId::spawn(work, |_| {});
+            }
+        }
     }
 
     pub fn abandon_endeavours(&self) {

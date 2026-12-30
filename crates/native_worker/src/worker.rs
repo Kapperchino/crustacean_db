@@ -1,17 +1,16 @@
 use std::{
     cell::{Cell, OnceCell, RefCell},
-    fs,
     rc::Rc,
 };
 
 use bytes::Bytes;
-use crustacean_core::{address::Address, error::ErrorCode};
+use crustacean_core::error::ErrorCode;
 use crustacean_event_log::log::EventLog;
 use crustacean_native_coordinator::{
     audience::Foyer, knobs::Broadcasts, presence::stream, watch::Nominees,
 };
 use crustacean_native_files::disk::Disk;
-use crustacean_native_network::{cluster::Cluster, station::NativeNetwork};
+use crustacean_native_network::station::NativeNetwork;
 use crustacean_native_vitals::monitor::{Monitor, Subject};
 use crustacean_runtime::{
     crew::Crew,
@@ -30,31 +29,35 @@ use crustacean_worker::{
     role::{Beginning, Role, Trait},
 };
 use futures::{
-    future::{Either, select},
+    FutureExt,
+    future::{Either, select, try_join, try_join_all},
     try_join,
 };
 
 use crate::{
-    class::Candidacy,
+    addressing::Seats,
+    class::{Candidacy, Class},
+    controller::candidate::stand,
     council::Council,
     doors::Doors,
+    fast_restore::{self, Enlisting},
     folder::DataFolder,
-    household::{Household, Reboot},
+    household::{Household, Reboot, UNRANKED, Vacancy},
+    key_ring::KeyCache,
     knobs,
     log::hiring::NativeLogs,
     machine::MachineId,
     order::Order,
     registration::Introduction,
     storage::hiring::NativeStorage,
-    suitability::LogTrial,
+    suitability::ControllerTrial,
+    whereabouts::Whereabouts,
 };
 
 const UNKNOWN_CONTROLLER_TIMEOUT: f64 = 600.0;
-const VERSION: &str = "7.3.63";
+pub const VERSION: &str = "7.3.63";
 const LOGGING_INTERVAL: f64 = 5.0;
 const LONGEST_START: i32 = 12_000;
-const HEADING: &str =
-    "# DO NOT EDIT!\n# This file is auto-generated, it is not to be edited by hand";
 
 pub struct Worker {
     pub order: Order,
@@ -64,36 +67,43 @@ pub struct Worker {
     pub disk: Disk,
 }
 
-async fn listen(network: NativeNetwork, address: Address) -> Result<(), Fault> {
-    Entrance(network).listen(address).await
+async fn listen(network: NativeNetwork, seats: Seats) -> Result<(), Fault> {
+    let listening = seats.all().map(|seat| {
+        let binding = Event::info(c"Binding").unnamed();
+        network.station().report(
+            binding
+                .detail(c"PublicAddress", seat.public.to_string())
+                .detail(c"ListenAddress", seat.listened.to_string()),
+        );
+        Entrance(network.clone()).listen(seat.listened)
+    });
+    let station = network.station().clone();
+    let fresh = station.access().keep_fresh(station);
+    try_join(try_join_all(listening), fresh).await.map(drop)
 }
 
-async fn follow_elections(
-    household: Rc<Household>,
-    connection: Rc<RefCell<Cluster>>,
-) -> Result<(), Fault> {
+async fn take_part(household: Rc<Household>, whereabouts: Whereabouts) -> Result<(), Fault> {
+    match (household.class, household.company.controller) {
+        (Class::ClusterController, ControllerTrial::Elections | ControllerTrial::Everything) => {
+            stand(household, whereabouts).await
+        }
+        _ => follow_elections(household, whereabouts).await,
+    }
+}
+
+async fn follow_elections(household: Rc<Household>, whereabouts: Whereabouts) -> Result<(), Fault> {
     if household.class.candidacy() == Candidacy::Late {
         let patience = household.tuning.late_candidacy;
         let host = household.host();
         host.pause(patience, Priority::DEFAULT_DELAY).await?;
     }
     loop {
-        let cluster = connection.borrow().clone();
-        Nominees::of(&cluster, &household.foyer).watch().await?;
+        Nominees::of(&whereabouts.current(), &household.foyer)
+            .watch()
+            .await?;
         let redirection = household.foyer.notice.get();
         let text = redirection.and_then(|notice| notice.redirection);
-        let moved: Cluster = String::from_utf8_lossy(&text.unwrap_or_default())
-            .parse()
-            .map_err(|_| Fault::genuine(ErrorCode::CONNECTION_STRING_INVALID))?;
-        let contents = format!("{HEADING}\n{moved}\n");
-        let written = fs::write(&household.cluster_file, contents);
-        written.iter().for_each(|()| {
-            let updated = Event::info(c"ClusterFileUpdated")
-                .unnamed()
-                .detail(c"ConnectionString", moved.to_string());
-            household.host().report(updated);
-        });
-        connection.replace(moved);
+        whereabouts.move_to(&text.unwrap_or_default())?;
     }
 }
 
@@ -125,15 +135,41 @@ fn described(places: &[LocalityEntry]) -> String {
 
 impl Worker {
     pub async fn run(self) -> Result<Reboot, Fault> {
+        self.introduce();
+        match self.order.class {
+            Class::FastRestore => self.restore().await,
+            _ => self.work().await,
+        }
+    }
+
+    async fn restore(self) -> Result<Reboot, Fault> {
+        let Self { order, network, .. } = self;
+        let listening = listen(network.clone(), order.seats).boxed_local();
+        let restoring = fast_restore::serve(Enlisting {
+            network: network.clone(),
+            cluster_file: order.cluster_file,
+            credentials: order.blob_credentials,
+            settings: order.tuned.restoring,
+        });
+        let ended = match select(restoring.boxed_local(), listening).await {
+            Either::Left((ended, _)) | Either::Right((ended, _)) => ended,
+        };
+        ended.map(|()| Reboot { seconds: 0 }).inspect_err(|fault| {
+            let failed = Event::info(c"FastRestoreWorker").unnamed();
+            let failed = failed.detail(c"Error", fault.code.description());
+            network.station().report(failed);
+        })
+    }
+
+    fn introduce(&self) {
         let Self {
             order,
             network,
-            log,
             folder,
-            disk,
+            ..
         } = self;
-        let host = network.station().clone();
-        host.report(started(&order, &folder));
+        let host = network.station();
+        host.report(started(order, folder));
         if let MachineId::Invented(id) = order.machine {
             let invented = Event::new(Severity::Alarm, c"MachineIdInvented")
                 .unnamed()
@@ -147,24 +183,33 @@ impl Worker {
                 .detail(c"Value", step.value.clone());
             host.report(ignored);
         });
-        order.tuned.ignored.iter().for_each(|knob| {
-            let ignored = Event::new(Severity::Alarm, c"KnobIgnored")
-                .unnamed()
-                .detail(c"Name", knob.name.clone())
-                .detail(c"Value", knob.value.clone());
-            host.report(ignored);
+        let remarks = order.tuned.remarks.iter();
+        remarks.for_each(|remark| {
+            eprint!("{remark}");
+            host.report(remark.event());
         });
+    }
+
+    async fn work(self) -> Result<Reboot, Fault> {
+        let Self {
+            order,
+            network,
+            log,
+            folder,
+            disk,
+        } = self;
+        let host = network.station().clone();
         let stores = folder.stores(&host)?;
         let (kept, others): (Vec<_>, Vec<_>) = stores
             .iter()
             .cloned()
             .partition(|store| NativeStorage::keeps(order.company.storage, store));
-        if !others.is_empty() && order.company.logs == LogTrial::Refused {
+        if let Some(first) = others.iter().find(|store| !NativeLogs::keeps(store)) {
             let foreign = Event::error(c"DataFolderHoldsStores")
                 .unnamed()
                 .detail(c"DataFolder", folder.path())
                 .detail(c"Stores", stores.len())
-                .detail(c"First", others[0].file.clone());
+                .detail(c"First", first.file.clone());
             host.report(foreign);
             Err(Fault::genuine(ErrorCode::UNSUPPORTED_OPERATION))?;
         }
@@ -200,13 +245,26 @@ impl Worker {
             logging_interval: Cell::new(LOGGING_INTERVAL),
             worker: OnceCell::new(),
             tuning: order.tuned.tuning,
+            knobs: order.tuned.knobs.clone(),
+            keys: order.tuned.keys,
+            blobs: order.tuned.blobs,
+            blob_worker: Cell::new(Vacancy::Open),
+            blob_manager: Watched::new(None),
+            latest_blob_manager: Cell::default(),
+            blob_migrator: Watched::new(None),
+            key_cache: KeyCache::default(),
+            blob_credentials: order.blob_credentials,
+            books: Rc::default(),
             histograms: Rc::default(),
             busyness: Rc::default(),
             ratekeeper: Watched::new(None),
             consistency_scan: Watched::new(None),
+            key_proxy: Watched::new(None),
+            distributor: Watched::new(None),
+            priority: Watched::new(UNRANKED),
             logs: Watched::default(),
             storage: Watched::default(),
-            trade: Watched::default(),
+            storages: RefCell::default(),
         });
         let histograms = household.histograms.clone();
         let interval = household.tuning.histogram_interval;
@@ -249,6 +307,7 @@ impl Worker {
         let connection = Rc::new(RefCell::new(order.cluster));
         let introduction =
             Introduction::new(household.clone(), worker, interface, connection.clone());
+        let whereabouts = Whereabouts::new(household.clone(), connection);
         let registration = Registration::new(introduction, UNKNOWN_CONTROLLER_TIMEOUT);
         let rebooted = household.reboot.promised();
         let failure = household.crew.failure();
@@ -262,8 +321,8 @@ impl Worker {
         let living = async {
             try_join!(
                 council.sit(),
-                listen(network, order.address),
-                follow_elections(household.clone(), connection),
+                listen(network, order.seats),
+                take_part(household.clone(), whereabouts),
                 registration.run(),
                 monitor.repeat(move || paced.logging_interval.get()),
                 failure,

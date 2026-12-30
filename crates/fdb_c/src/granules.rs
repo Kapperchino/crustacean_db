@@ -22,6 +22,7 @@ use crustacean_core::{
 };
 use crustacean_encryption::key::{CheckValue, DomainId, KeyId};
 use crustacean_granules::cipher::{CipherKey, CipherKeys, Unlocked};
+use crustacean_knobs::table;
 use crustacean_native_client::blob_ranges::{Verdict, Wish};
 use crustacean_native_database::{
     blob_ranges, database::NativeDatabase, granules::Summary, tenant::NativeTenant,
@@ -39,12 +40,12 @@ use crate::{
     future::{FdbFuture, FdbKey, FdbKeyValue, RowArray, Value, owned, ready},
     network::{ClientMode, client_mode},
     offstage::Offstage,
+    options,
     tenant::FdbTenant,
     transaction::{FdbTransaction, range},
 };
 
 const LATEST: i64 = -2;
-const MOST_PARALLEL: usize = 10;
 
 #[repr(C, packed(4))]
 #[derive(Clone, Copy)]
@@ -360,6 +361,21 @@ pub struct GranuleContext {
     parallelism: c_int,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stage {
+    Planned,
+    Read,
+}
+
+impl GranuleContext {
+    pub fn stage(&self) -> Stage {
+        match self.skip_materialization {
+            0 => Stage::Read,
+            _ => Stage::Planned,
+        }
+    }
+}
+
 impl Loader for GranuleContext {
     fn start(&self, stored: &Stored<'_>) -> i64 {
         let name = [stored.name, b"\0"].concat();
@@ -516,7 +532,10 @@ fn materialized(
     let portions = portions.map(|(prepared, chunk)| prepared.portion(chunk));
     let portions: Vec<Portion> = portions.collect::<Result<_, _>>()?;
     let mut prefixes = prepared.iter().map(|prepared| prepared.prefix);
-    let parallelism = (context.parallelism.max(1) as usize).min(MOST_PARALLEL);
+    let most = options::book()
+        .knobs()
+        .get(&table::BG_MAX_GRANULE_PARALLELISM) as usize;
+    let parallelism = (context.parallelism.max(1) as usize).min(most);
     let mut rows = Vec::new();
     load_all(
         &portions,
@@ -850,9 +869,9 @@ pub unsafe extern "C" fn fdb_transaction_read_blob_granules(
     read_version: i64,
     context: GranuleContext,
 ) -> *mut FdbResult {
-    match (client_mode(), context.skip_materialization) {
+    match (client_mode(), context.stage()) {
         (ClientMode::Direct, _) => resulting(Err(ErrorCode::UNSUPPORTED_OPERATION)),
-        (ClientMode::MultiVersion, skip) => {
+        (ClientMode::MultiVersion, stage) => {
             let mut version = 0;
             let future = unsafe {
                 fdb_transaction_read_blob_granules_start(
@@ -868,9 +887,9 @@ pub unsafe extern "C" fn fdb_transaction_read_blob_granules(
             };
             let future = unsafe { owned(future) };
             let outcome = future.outcome();
-            resulting(match (outcome, skip) {
+            resulting(match (outcome, stage) {
                 (Err(error), _) => Err(error),
-                (Ok(()), 0) => {
+                (Ok(()), Stage::Read) => {
                     let window = Window {
                         since: Version(begin_version),
                         until: Version(version),
@@ -878,7 +897,7 @@ pub unsafe extern "C" fn fdb_transaction_read_blob_granules(
                     let keys = unsafe { range(begin, begin_len, end, end_len) };
                     finished(&future, keys, window, &context)
                 }
-                (Ok(()), _) => Err(ErrorCode::BLOB_GRANULE_NOT_MATERIALIZED),
+                (Ok(()), Stage::Planned) => Err(ErrorCode::BLOB_GRANULE_NOT_MATERIALIZED),
             })
         }
     }

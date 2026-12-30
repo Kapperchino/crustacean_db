@@ -42,6 +42,14 @@ pub fn register(register: Register) -> RegisterReadReply {
     }
 }
 
+pub fn known_register(reply: RegisterReadReply) -> Register {
+    Register {
+        value: reply.value,
+        written: generation(reply.written),
+        promised: generation(reply.promised),
+    }
+}
+
 pub fn leader(info: LeaderInfo) -> Leader {
     Leader {
         change: identity(info.change_id),

@@ -338,7 +338,7 @@ impl Core for Duty {
             cpu_usage: 0.0,
             disk_usage: 0.0,
             local_rate_limit: home.server.rate(),
-            busiest_tags: Vec::new(),
+            busiest_tags: home.server.tagging.busiest(),
         }));
         Ok(())
     }

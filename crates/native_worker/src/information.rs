@@ -89,6 +89,24 @@ impl Post for Messenger {
     }
 }
 
+pub async fn broadcast(
+    network: NativeNetwork,
+    information: Bytes,
+    readers: Vec<Endpoint>,
+) -> Result<Vec<Endpoint>, Fault> {
+    let relay = Relay {
+        post: Messenger {
+            network,
+            information,
+        },
+        recipients: readers.into_iter().map(recipient).collect(),
+        behind: None,
+        amount: SEND_AMOUNT,
+    };
+    let missed = relay.run().await?;
+    Ok(missed.iter().map(endpoint).collect())
+}
+
 fn roll(information: &ServerDbInfo) -> Roll {
     let id = |id: Option<Uid>| id.unwrap_or_default();
     Roll {

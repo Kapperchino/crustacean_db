@@ -1,7 +1,10 @@
 pub mod archive;
+pub mod ciphers;
 pub mod depot;
 pub mod files;
 pub mod journal;
+pub mod knobs;
+pub mod lock;
 pub mod mirror;
 pub mod office;
 pub mod place;

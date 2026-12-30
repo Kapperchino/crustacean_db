@@ -7,9 +7,9 @@ use bytes::Bytes;
 use crustacean_core::{key::KeyRange, version::Version};
 use crustacean_redwood_pager::{
     disk::Storage,
+    journal::Operations,
     pager::{Disposal, Pager},
     settings::{Eviction, Settings},
-    shelf::Shelf,
 };
 use crustacean_redwood_tree::{
     btree::BTree,
@@ -34,9 +34,10 @@ use futures::{FutureExt, TryFutureExt, future::select};
 
 use crate::{
     ground::{Ground, Site},
-    leaf::NativePage,
     tree::{NativePager, NativeTree},
 };
+
+pub use crate::pantry::Pantry;
 
 const PAGE_SIZE: usize = 8192;
 const EXTENT_SIZE: usize = 32 << 20;
@@ -61,15 +62,6 @@ const MANNERS: Manners = Manners {
         most_pages: 1_000_000,
     },
 };
-
-#[derive(Clone, Copy)]
-pub struct Pantry(&'static Rc<Shelf<NativePage>>);
-
-impl Pantry {
-    pub fn for_the_process(bytes: i64) -> Self {
-        Self(Box::leak(Box::new(Shelf::new(bytes))))
-    }
-}
 
 #[derive(Clone, Copy, Debug)]
 pub struct Sizes {
@@ -143,8 +135,8 @@ impl<P: TreePager> Sink<P> for Basket {
 
 impl<G: Ground> NativeStore<G> {
     pub fn open(ground: G, path: String, pantry: Pantry, sizes: Sizes, wishes: Wishes) -> Self {
-        let Pantry(shelf) = pantry;
-        let site = Site::new(ground.clone(), path.clone());
+        let shelf = pantry.shelf();
+        let site = Site::new(ground.clone(), path.clone(), pantry);
         let pager = Pager::new(site.clone(), sizes.settings(path.clone()), shelf.clone());
         site.employ(&pager);
         pager.start();
@@ -197,8 +189,17 @@ impl<G: Ground> NativeStore<G> {
             .boxed_local()
     }
 
+    fn count(&self, change: impl FnOnce(&mut Operations)) {
+        self.0.site.change(|tally| change(&mut tally.operations));
+    }
+
     pub fn set(&self, key: &[u8], value: &[u8]) {
         if let Ok(tree) = self.tree() {
+            self.count(|work| {
+                work.sets += 1;
+                work.set_key_bytes += key.len() as u32;
+                work.set_value_bytes += value.len() as u32;
+            });
             tree.set(key, value);
         }
     }
@@ -208,6 +209,10 @@ impl<G: Ground> NativeStore<G> {
         let is_one_key =
             end.len() == begin.len() + 1 && end.starts_with(begin) && end.ends_with(&[0]);
         if let Ok(tree) = self.tree() {
+            self.count(|work| {
+                work.clears += 1;
+                work.key_clears += u32::from(is_one_key);
+            });
             match is_one_key {
                 true => tree.clear_key(begin),
                 false => tree.clear(begin, end),

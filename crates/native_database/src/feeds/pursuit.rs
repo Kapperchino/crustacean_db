@@ -6,11 +6,7 @@ use std::{
 use crustacean_core::{error::ErrorCode, key::KeyRange, version::Version};
 use crustacean_native_client::{
     chart::{Direction, Located},
-    feed::{
-        follow::Follow,
-        relay::relay,
-        route::{Headway, ReplyBuffer},
-    },
+    feed::{follow::Follow, relay::relay, route::Headway},
     streaming::Condition,
 };
 use crustacean_native_network::{service::Interface, station::Native, streaming::Streaming};
@@ -45,14 +41,10 @@ use crate::{
     options::USUAL_READ,
     proxies::Generation,
     tenant::Domain,
+    trail::Trail,
 };
 
-const MOST_PLACES: i32 = 10_000;
 const UNLOCATED: Fault = Fault::genuine(ErrorCode::UNKNOWN_CHANGE_FEED);
-const BUFFER: ReplyBuffer = ReplyBuffer {
-    bytes: -1,
-    smallest: 10_000,
-};
 
 struct Place {
     located: Located<Keepers>,
@@ -110,7 +102,9 @@ impl Pursuer {
     }
 
     fn source(&self, interface: &Rc<Interface>, range: KeyRange, sources: usize) -> Source {
-        let Subject { id, end, .. } = &self.0.subject;
+        let Subject {
+            id, end, buffer, ..
+        } = &self.0.subject;
         let request = |reply: ReplyPromise<ChangeFeedStreamReply>| ChangeFeedStreamRequest {
             feed: id.clone(),
             begin: self.0.begin.get(),
@@ -119,10 +113,10 @@ impl Pursuer {
             reply,
             span: NO_SPAN,
             reply_buffer_size: match sources {
-                1 => BUFFER.bytes,
-                several => BUFFER.share(several),
+                1 => buffer.bytes,
+                several => buffer.share(several),
             },
-            can_read_popped: Flag::On,
+            can_read_popped: self.0.subject.popped_data,
             id: Uid::random(),
             options: Some(USUAL_READ),
             encrypted: Flag::Off,
@@ -183,6 +177,7 @@ impl Follow for Pursuer {
             version: LATEST,
             generation: Generation::Regular,
             domain: Domain::default(),
+            trail: Trail::default(),
         };
         async move {
             let keys = pursuit.keys.borrow().clone();
@@ -191,7 +186,7 @@ impl Follow for Pursuer {
                 keys.begin(),
                 keys.end(),
                 Direction::Forward,
-                MOST_PLACES,
+                pursuit.database.tuning().feeds.most_places,
                 bearing,
             );
             let located = located.await?.into_iter();
@@ -204,7 +199,7 @@ impl Follow for Pursuer {
 
     fn settle_places(&self) -> Result<usize, Fault> {
         let places = self.0.places.borrow().len();
-        (places < MOST_PLACES as usize)
+        (places < self.0.database.tuning().feeds.most_places as usize)
             .then_some(places)
             .ok_or(UNLOCATED)
     }

@@ -144,21 +144,20 @@ impl Keeper {
     }
 }
 
-fn flag(is_on: bool) -> Flag {
-    match is_on {
-        true => Flag::On,
-        false => Flag::Off,
-    }
-}
-
 fn asked(
     request: Request,
 ) -> impl Fn(crustacean_wire::reply::ReplyPromise<Answer>) -> TLogPeekRequest {
     move |reply| TLogPeekRequest {
         begin: request.begin,
         tag: request.tag,
-        return_if_blocked: flag(request.emptiness == Emptiness::Reported),
-        only_spilled: flag(request.spill == Spill::Only),
+        return_if_blocked: match request.emptiness {
+            Emptiness::Reported => Flag::On,
+            Emptiness::Awaited => Flag::Off,
+        },
+        only_spilled: match request.spill {
+            Spill::Only => Flag::On,
+            Spill::Partial => Flag::Off,
+        },
         sequence: request.turn.map(|Turn { cursor, sequence }| PeekSequence {
             peeker: Uid {
                 first: cursor.0[0],

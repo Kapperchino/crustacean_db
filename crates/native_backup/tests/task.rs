@@ -1,7 +1,7 @@
 use crustacean_backup::task_bucket::task::Task;
 use crustacean_core::version::Version;
 use crustacean_native_backup::{
-    settings::{file_bucket, file_milestones},
+    settings::{Space, Tuning},
     task::NativeTask,
 };
 use crustacean_reactor::{
@@ -50,12 +50,12 @@ fn a_task_is_extended_by_one_at_a_time() {
 
 #[test]
 fn tasks_live_where_upstream_keeps_them() {
-    let bucket = file_bucket();
+    let bucket = Space::Files.bucket(&Tuning::default());
     assert_eq!(
         &**bucket.space.key(),
         b"\xff\x02/backup-agent/\x01tasks\x00"
     );
-    let milestones = file_milestones();
+    let milestones = Space::Files.milestones();
     let futures = b"\xff\x02/backup-agent/\x01futures\x00";
     assert_eq!(&**milestones.space.key(), futures);
 }

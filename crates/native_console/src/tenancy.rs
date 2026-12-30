@@ -36,7 +36,7 @@ use crustacean_runtime::{
 use crustacean_tenancy::{
     book::{Book, Handle, Local, Span},
     configuration::change_lock,
-    creation::{IdPrefix, Limits},
+    creation::IdPrefix,
     entry::{Latch, LockWish, TenantEntry},
     lookup::find_tenant,
     registration::{ClusterKind as Kind, Registration as Known, RegistrationEntry},
@@ -48,20 +48,8 @@ use futures::FutureExt;
 
 use crate::{estate::Estate, portraits};
 
-const LIMITS: Limits = Limits {
-    tenants: 1_000_000,
-    tombstone_versions: 60 * 1_000_000,
-};
-const TERMS: Terms = Terms {
-    limits: LIMITS,
-    candidates: 5,
-    first_choice_delay: 1.0,
-    availability_timeout: 10.0,
-};
 const REMOVAL_BATCH: usize = 10_000;
-const RESTORE_BATCH: usize = 1_000;
 const REMOVAL_PATIENCE: f64 = 15.0;
-const MOST_CLUSTERS: usize = 100_000;
 const UNASSIGNED: i64 = -1;
 const CLUSTER: &[u8] = b"assigned_cluster";
 const LAST_NAME: &[u8] = b"\xff";
@@ -133,19 +121,27 @@ fn creating(estate: Estate, name: &[u8], wanted: &Settings) -> Result<Creating<E
         .try_fold(newcomer(name), |entry, setting| {
             entry.configured(&host, setting)
         })?;
-    Ok(Creating::new(estate, entry, placement, TERMS))
+    let tuning = estate.tuning();
+    let terms = Terms {
+        limits: tuning.tenant_limits(),
+        candidates: tuning.clusters.candidates,
+        first_choice_delay: tuning.clusters.first_choice_delay,
+        availability_timeout: tuning.clusters.availability_timeout,
+    };
+    Ok(Creating::new(estate, entry, placement, terms))
 }
 
 pub fn order(estate: Estate, order: &TenantOrder<'_>) -> Operation<()> {
+    let limits = estate.tuning().tenant_limits();
     match *order {
         TenantOrder::Create { name, settings } => {
             let creating = creating(estate, name, settings);
             async move { creating?.run().await }.boxed_local()
         }
         TenantOrder::Delete { name } => {
-            remove(estate, Handle::Name(text(name)), LIMITS).boxed_local()
+            remove(estate, Handle::Name(text(name)), limits).boxed_local()
         }
-        TenantOrder::DeleteId(id) => remove(estate, Handle::Id(id), LIMITS).boxed_local(),
+        TenantOrder::DeleteId(id) => remove(estate, Handle::Id(id), limits).boxed_local(),
         TenantOrder::Configure {
             name,
             settings: wanted,
@@ -165,7 +161,7 @@ pub fn order(estate: Estate, order: &TenantOrder<'_>) -> Operation<()> {
                 from: text(name),
                 to: text(new),
             };
-            rename(estate, renaming, LIMITS).boxed_local()
+            rename(estate, renaming, limits).boxed_local()
         }
         TenantOrder::Lock { name, access, id } => {
             let wish = LockWish {
@@ -382,8 +378,8 @@ pub fn restore(estate: Estate, wanted: &metaclusters::Restoration<'_>) -> Operat
             Force::Never => PrefixReuse::Refused,
             Force::Always => PrefixReuse::Forced,
         },
-        batch: RESTORE_BATCH,
-        limits: LIMITS,
+        batch: estate.tuning().clusters.restored_at_once,
+        limits: estate.tuning().tenant_limits(),
     };
     let told = messages.clone();
     let tell = move |message: &str| told.borrow_mut().push(text(message.as_bytes()));
@@ -440,7 +436,7 @@ pub async fn capacity(transaction: NativeTransaction) -> Result<Capacity, Fault>
     let span = Span {
         begin: Bytes::new(),
         end: Bytes::from_static(LAST_NAME),
-        rows: MOST_CLUSTERS,
+        rows: transaction.database().tuning().clusters.most,
     };
     let known: Room = clusters(transaction, span).await?.into_iter().collect();
     Ok(Capacity {

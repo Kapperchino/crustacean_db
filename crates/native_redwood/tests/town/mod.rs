@@ -4,6 +4,7 @@ use std::{
     cell::RefCell,
     collections::BTreeMap,
     env, fs,
+    io::Read,
     net::TcpListener,
     path::{Path, PathBuf},
     process::{Child, Command, Output, Stdio},
@@ -17,18 +18,20 @@ use crustacean_core::{
     address::{Address, Contact},
     key::KeyRange,
 };
+use crustacean_knobs::book::Knobs;
 use crustacean_native_database::database::NativeDatabase;
 use crustacean_native_files::disk::Disk;
-use crustacean_native_network::{
-    rules::USUAL,
-    station::{Native, NativeNetwork},
-};
+use crustacean_native_network::station::{Native, NativeNetwork};
 use crustacean_native_redwood::store::{NativeStore, Pantry, Sizes};
 use crustacean_reactor::{
     journal::Journal,
     reactor::{Pace, Reactor},
 };
-use crustacean_redwood_pager::pager::Disposal;
+use crustacean_redwood_pager::{
+    envelope::Envelope,
+    header::{CommitHeader, Edition},
+    pager::Disposal,
+};
 use crustacean_redwood_tree::foundation::{Authentication, Mode, Wishes, World};
 use crustacean_runtime::{
     event::{Event, Severity},
@@ -68,6 +71,7 @@ pub enum Parting {
 pub struct Town {
     pub folder: PathBuf,
     pub port: u16,
+    pub page_size: usize,
     server: Option<Child>,
 }
 
@@ -89,12 +93,27 @@ impl Journal for Alarms {
     fn flush(&self, _time: f64) {}
 }
 
+pub fn page_size_of(path: &str) -> u32 {
+    let mut page = vec![0; 4096];
+    let mut file = fs::File::open(path).unwrap();
+    file.read_exact(&mut page).unwrap();
+    let envelope = Envelope::of(&page).unwrap();
+    match CommitHeader::decode(envelope.payload()).unwrap() {
+        Edition::Current(header) => header.page_size,
+        foreign => panic!("{foreign:?}"),
+    }
+}
+
 pub fn program(name: &str) -> String {
     env::var(name).unwrap()
 }
 
 impl Town {
     pub fn found() -> Self {
+        Self::found_with_pages(Sizes::USUAL.page)
+    }
+
+    pub fn found_with_pages(page_size: usize) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         drop(listener);
@@ -108,6 +127,7 @@ impl Town {
         let mut town = Self {
             folder,
             port,
+            page_size,
             server: None,
         };
         town.start();
@@ -124,6 +144,10 @@ impl Town {
             .args(["-p", &format!("127.0.0.1:{}", self.port)])
             .args(["-C", "fdb.cluster", "-d", "data", "-L", "."])
             .args(SCARCE_DISK)
+            .args([
+                "--knob_redwood_default_page_size",
+                &self.page_size.to_string(),
+            ])
             .stdin(Stdio::null())
             .stdout(output.try_clone().unwrap())
             .stderr(output)
@@ -177,7 +201,7 @@ impl Town {
             reactor.clone(),
             Role::Client,
             nowhere,
-            USUAL,
+            &Knobs::default(),
             Settings::default(),
         );
         let database = NativeDatabase::open(&network, self.folder.join("fdb.cluster")).unwrap();

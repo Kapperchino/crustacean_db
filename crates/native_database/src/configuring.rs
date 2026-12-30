@@ -12,6 +12,10 @@ use crustacean_configuration::{
     key::ConfigKey,
 };
 use crustacean_core::{error::ErrorCode, tuple, version::Version};
+use crustacean_knobs::{
+    book::kind_of,
+    knob::{Kind, Value},
+};
 use crustacean_native_client::race::first;
 use crustacean_native_network::{
     cluster::{Cluster, Coordinator},
@@ -43,14 +47,16 @@ mod token {
     pub const COMMIT: u64 = 17;
 }
 
-const KINDS: &str = include_str!("knob_kinds.txt");
-const PATIENCE: Patience = Patience {
-    opening: 3.0,
-    longest_pause: 20.0,
-};
-const ANSWER_PATIENCE: f64 = 3.0;
+const TEST_KINDS: [(&str, Kind); 5] = [
+    ("bool", Kind::Bool),
+    ("double", Kind::Double),
+    ("int", Kind::Int),
+    ("long", Kind::Long),
+    ("string", Kind::Text),
+];
 const CHANGE_PAUSE: f64 = 0.1;
 const NO_CLASS: &[u8] = &[0];
+const BYTE_STRING: u8 = 1;
 const YES: &[u8] = &[0x27];
 const NO: &[u8] = &[0x26];
 const ANY_KNOB: &[u8] = b"test";
@@ -92,52 +98,28 @@ fn wire_key(key: &ConfigKey) -> KnobKey {
     }
 }
 
-fn whole(text: &str) -> Option<i64> {
-    let (sign, digits) = match text.strip_prefix('-') {
-        Some(digits) => (-1, digits),
-        None => (1, text.strip_prefix('+').unwrap_or(text)),
-    };
-    let hexadecimal = digits
-        .strip_prefix("0x")
-        .or_else(|| digits.strip_prefix("0X"));
-    let number = match (hexadecimal, digits.strip_prefix('0')) {
-        (Some(digits), _) => i128::from_str_radix(digits, 16),
-        (None, Some(digits)) if !digits.is_empty() => i128::from_str_radix(digits, 8),
-        (None, _) => digits.parse(),
-    };
-    number
-        .ok()
-        .and_then(|number| (sign * number).try_into().ok())
+fn kind_for(name: &str) -> Option<Kind> {
+    let known = TEST_KINDS.into_iter().find(|(known, _)| {
+        let plain = name.strip_prefix("test_atomic_");
+        plain.or(name.strip_prefix("test_")) == Some(known)
+    });
+    kind_of(name).or(known.map(|(_, kind)| kind))
 }
 
-fn switch(text: &str) -> Option<Flag> {
-    match text.to_ascii_lowercase().as_str() {
-        "true" => Some(Flag::On),
-        "false" => Some(Flag::Off),
-        text => whole(text).map(|number| match number {
-            0 => Flag::Off,
-            _ => Flag::On,
-        }),
+pub fn knob_value(name: &[u8], value: &Bytes) -> Result<KnobValue, Fault> {
+    let name = std::str::from_utf8(name).unwrap_or_default();
+    let kind = kind_for(name).ok_or(Fault::genuine(ErrorCode::INVALID_OPTION))?;
+    let read = kind.read(&String::from_utf8_lossy(value));
+    match (kind, read.ok_or(MISFORMED)?) {
+        (_, Value::Real(number)) => Ok(KnobValue::Double(number)),
+        (Kind::Int, Value::Whole(number)) => {
+            let number = number.try_into().map_err(|_| MISFORMED)?;
+            Ok(KnobValue::Int(number))
+        }
+        (_, Value::Whole(number)) => Ok(KnobValue::Long(number)),
+        (_, Value::Switch(switch)) => Ok(KnobValue::Bool(switch.into())),
+        (_, Value::Text(_)) => Ok(KnobValue::Text(value.clone())),
     }
-}
-
-fn knob(name: &[u8], value: &Bytes) -> Result<KnobValue, Fault> {
-    let kinds = KINDS.lines().filter_map(|line| line.split_once(' '));
-    let mut kinds = kinds.filter(|(known, _)| known.as_bytes() == name);
-    let (_, kind) = kinds
-        .next()
-        .ok_or(Fault::genuine(ErrorCode::INVALID_OPTION))?;
-    let text = String::from_utf8_lossy(value);
-    let read = match kind {
-        "int" => whole(&text)
-            .and_then(|number| number.try_into().ok())
-            .map(KnobValue::Int),
-        "long" => whole(&text).map(KnobValue::Long),
-        "double" => text.parse().ok().map(KnobValue::Double),
-        "bool" => switch(&text).map(KnobValue::Bool),
-        _ => Some(KnobValue::Text(value.clone())),
-    };
-    read.ok_or(MISFORMED)
 }
 
 fn setting(value: &KnobValue) -> Setting {
@@ -167,24 +149,30 @@ impl Assembly {
     fn ask<Q: Request + 'static>(
         &self,
         coordinator: &Coordinator,
-        token: u64,
+        asked: u64,
         request: impl Fn(ReplyPromise<Q::Reply>) -> Q + 'static,
     ) -> Operation<Q::Reply>
     where
         Q::Reply: Clone + 'static,
     {
         let coordinator = coordinator.clone();
+        let tuning = self.database.tuning();
+        let patience = match asked {
+            token::GENERATION => tuning.generation_patience,
+            token::COMMIT => tuning.commit_patience,
+            _ => tuning.answer_patience,
+        };
         let (network, host) = (
             self.database.network().clone(),
             self.database.host().clone(),
         );
         let asked = async move {
-            Seat::at(&network, &coordinator, token)
+            Seat::at(&network, &coordinator, asked)
                 .insist(request)
                 .await
         };
         let expired = async move {
-            let elapsed = host.pause(ANSWER_PATIENCE, Priority::DEFAULT_DELAY).await;
+            let elapsed = host.pause(patience, Priority::DEFAULT_DELAY).await;
             elapsed.and(Err(Fault::genuine(ErrorCode::TIMED_OUT)))
         };
         async move { first(asked, expired).await }.boxed_local()
@@ -312,20 +300,27 @@ impl Dictionary for NativeDirectory {
     }
 
     fn patience(&self) -> Patience {
-        PATIENCE
+        let tuning = self.0.tuning();
+        Patience {
+            opening: tuning.generation_patience,
+            longest_pause: tuning.longest_rest,
+        }
     }
 
     fn key(&self, name: &Bytes) -> Result<ConfigKey, Fault> {
         let elements = tuple::parsed(name).unwrap_or_default();
         let text = |element: &Bytes| tuple::text(element).map(Bytes::from);
+        let is_plain = |element: &Bytes| element.first() == Some(&BYTE_STRING);
         let key = match &elements[..] {
             [class, knob] if class == NO_CLASS => {
                 text(knob).map(|knob| ConfigKey { class: None, knob })
             }
-            [class, knob] => text(class).zip(text(knob)).map(|(class, knob)| ConfigKey {
-                class: Some(class),
-                knob,
-            }),
+            [class, knob] if is_plain(class) && is_plain(knob) => {
+                text(class).zip(text(knob)).map(|(class, knob)| ConfigKey {
+                    class: Some(class),
+                    knob,
+                })
+            }
             _ => None,
         };
         key.ok_or(Fault::genuine(ErrorCode::INVALID_CONFIG_DB_KEY))
@@ -333,7 +328,7 @@ impl Dictionary for NativeDirectory {
 
     fn setting(&self, name: &Bytes, value: &Bytes) -> Result<Amendment, Fault> {
         let key = self.key(name)?;
-        let knob = knob(&key.knob, value)?;
+        let knob = knob_value(&key.knob, value)?;
         Ok(amendment(&key, Some(StoredKnob { value: knob })))
     }
 
@@ -391,7 +386,7 @@ mod tests {
 
     #[test]
     fn a_value_is_read_as_the_kind_of_its_knob() {
-        let read = |name: &str, value: &'static str| knob(name.as_bytes(), &value.into());
+        let read = |name: &str, value: &'static str| knob_value(name.as_bytes(), &value.into());
         assert_eq!(read("test_int", "0x10"), Ok(KnobValue::Int(16)));
         assert_eq!(read("test_int", "-010"), Ok(KnobValue::Int(-8)));
         assert_eq!(read("test_int", "4294967296"), Err(MISFORMED));

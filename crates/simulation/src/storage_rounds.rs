@@ -6,9 +6,12 @@ use std::{
 use crustacean_core::version::Version;
 use crustacean_exported::exported;
 use crustacean_runtime::{fault::Fault, host::Operation};
-use crustacean_storage_server::durability::{
-    Amount, Budget, Custody, Errand, Feed, Progress, Reporting, Rest, Sharing, Store, Tuning,
-    Written, make_durable,
+use crustacean_storage_server::{
+    durability::{
+        Amount, Budget, Errand, Feed, Progress, Reporting, Rest, Sharing, Store, Tuning, Written,
+        make_durable,
+    },
+    feed_copy::Custody,
 };
 
 use crate::{

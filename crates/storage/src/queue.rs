@@ -410,6 +410,12 @@ impl<H: Volume> DiskQueue<H> {
         let offset = start.within_page().max(HEADER_SIZE) - HEADER_SIZE;
         let next_read = start.page_start().plus((HEADER_SIZE + offset) as i64);
         let retained = self.ring.first_pages().into_iter().flatten().min();
+        retained
+            .filter(|oldest| popped.page_start() < *oldest)
+            .map_or(Ok(()), |oldest| {
+                self.report_misplaced(c"DQRecReleasedPageMissing", oldest, popped);
+                Err(Fault::IO)
+            })?;
         self.ring.start_reading(place);
         self.report(
             Event::info(c"DQRecStart")

@@ -7,7 +7,7 @@ use crate::{
     domain::Flag,
     endpoints,
     interface::common::{LocalityData, Void},
-    reply::ReplyPromise,
+    reply::{ReplyPromise, Streamed},
     requests, table,
     uid::Uid,
 };
@@ -103,7 +103,26 @@ table!(FlushGranuleRequest = 5855784 => {
     reply: ReplyPromise<Void>,
 });
 
+const STATUS_BYTES: usize = 176;
+
+impl Streamed for GranuleStatusReply {
+    fn acknowledgements(&self) -> Option<Uid> {
+        self.acknowledge
+    }
+
+    fn sequence(&self) -> u16 {
+        self.sequence
+    }
+
+    fn expected_bytes(&self) -> i64 {
+        let range = self.range.begin().len() + self.range.end().len();
+        let proposed = self.proposed_split_key.as_ref().map_or(0, Bytes::len);
+        (STATUS_BYTES + range + proposed) as i64
+    }
+}
+
 requests! {
+    GranuleStatusStreamRequest -> GranuleStatusReply,
     RevokeBlobRangeRequest -> Void,
     AssignBlobRangeRequest -> Void,
     MinimumBlobVersionRequest -> MinimumBlobVersionReply,

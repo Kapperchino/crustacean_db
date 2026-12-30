@@ -8,8 +8,8 @@ use std::{
 };
 
 use crustacean_core::address::{Address, Contact};
+use crustacean_knobs::book::Knobs;
 use crustacean_native_network::{
-    rules::USUAL,
     service::{Place, Remote},
     station::Native,
 };
@@ -75,7 +75,7 @@ fn an_original_server_answers() {
         reactor.clone(),
         Role::Client,
         contact(1),
-        USUAL,
+        &Knobs::default(),
         Settings::default(),
     );
     let host = reactor.clone();

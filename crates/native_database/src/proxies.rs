@@ -1,6 +1,7 @@
 use std::rc::Rc;
 
 use crustacean_balancing::{
+    rules::Rules,
     shares::{Basis, Shares},
     team::{Delivery, Distance, Freshness},
 };
@@ -18,12 +19,9 @@ use crustacean_wire::{
 };
 
 use crate::{
-    circle::{Circle, Council, Member, Weighed},
-    knobs::BALANCING,
+    circle::{Circle, Council, Member, Served, Weighed},
+    tuning::Tuning,
 };
-
-const MOST_COMMIT_PROXIES: usize = 5;
-const MOST_GRV_PROXIES: usize = 3;
 
 pub mod commit {
     pub const COMMIT: u32 = 0;
@@ -61,6 +59,7 @@ impl Bench {
         channels: &[RequestStream],
         basis: Basis,
         most: usize,
+        rules: Rules,
     ) -> Self {
         let host = network.station();
         let known: [Place; 0] = [];
@@ -76,9 +75,9 @@ impl Bench {
                 distance: Distance::Distant,
             })
             .collect();
-        let shares = Shares::new(host.clone(), BALANCING, basis, members.len());
+        let shares = Shares::new(host.clone(), rules, basis, members.len());
         Self {
-            circle: Rc::new(Circle::of(host, members, Freshness::AlwaysFresh)),
+            circle: Rc::new(Circle::of(host, members, Freshness::AlwaysFresh, rules)),
             shares: Rc::new(shares),
         }
     }
@@ -93,6 +92,21 @@ impl Bench {
         delivery: Delivery,
         draft: impl Fn(ReplyPromise<Q::Reply>) -> Q + 'static,
     ) -> Result<Rc<Q::Reply>, Fault>
+    where
+        Q: Request + 'static,
+        Q::Reply: Weighed + Clone + 'static,
+    {
+        let council = Council::new(self.circle.clone(), channel, draft);
+        let served = council.shared(self.shares.clone(), delivery).await?;
+        Ok(served.reply)
+    }
+
+    pub async fn ask_someone<Q>(
+        &self,
+        channel: u32,
+        delivery: Delivery,
+        draft: impl Fn(ReplyPromise<Q::Reply>) -> Q + 'static,
+    ) -> Result<Served<Q::Reply>, Fault>
     where
         Q: Request + 'static,
         Q::Reply: Weighed + Clone + 'static,
@@ -119,7 +133,8 @@ pub struct Proxies {
 }
 
 impl Proxies {
-    pub fn of(network: &NativeNetwork, info: Option<&ClientDbInfo>) -> Self {
+    pub fn of(network: &NativeNetwork, info: Option<&ClientDbInfo>, tuning: &Tuning) -> Self {
+        let rules = tuning.balancing;
         let commit = info.map_or(&[][..], |info| &info.commit_proxies);
         let grv = info.map_or(&[][..], |info| &info.grv_proxies);
         let is_provisional = commit.iter().any(|proxy| proxy.provisional == Flag::On)
@@ -132,8 +147,20 @@ impl Proxies {
         let first = commits.first().map(|it| network.station().place(it));
         Self {
             first_commit: first.map(|place| Rc::new(Interface::at(network, place))),
-            commit: Bench::seated(network, &commits, Basis::Processor, MOST_COMMIT_PROXIES),
-            grv: Bench::seated(network, &grvs, Basis::Requests, MOST_GRV_PROXIES),
+            commit: Bench::seated(
+                network,
+                &commits,
+                Basis::Processor,
+                tuning.most_commit_proxies,
+                rules,
+            ),
+            grv: Bench::seated(
+                network,
+                &grvs,
+                Basis::Requests,
+                tuning.most_version_proxies,
+                rules,
+            ),
             generation: match is_provisional {
                 true => Generation::Provisional,
                 false => Generation::Regular,

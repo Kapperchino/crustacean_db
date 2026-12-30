@@ -142,6 +142,7 @@ pub trait World: Directory + Zstd + LogShelf {
     fn database(&self) -> &Self::Database;
     fn beneath(&self, transaction: &Work<Self>) -> Work<Self>;
     fn next_call(&self) -> Operation<Call<Self>>;
+    fn close(&self);
     fn count(&self, counter: Counter, amount: i64);
     fn gauge(&self, gauge: Gauge, amount: i64);
     fn load(&self, range: &KeyRange) -> Operation<Load>;

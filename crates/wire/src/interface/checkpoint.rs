@@ -31,6 +31,18 @@ table!(CheckpointMetadata = 13804342 => {
     folder: Bytes,
 });
 
+table!(DataMoveMetadata = 13804362 => {
+    id: Uid,
+    version: Version,
+    ranges: Vec<KeyRange>,
+    priority: i32,
+    sources: Vec<Uid>,
+    destinations: Vec<Uid>,
+    checkpoints: Vec<Uid>,
+    phase: i16,
+    mode: i8,
+});
+
 table!(GetCheckpointRequest = 13804343 => {
     version: Version,
     ranges: Vec<KeyRange>,

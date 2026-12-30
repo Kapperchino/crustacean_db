@@ -9,6 +9,7 @@ use crustacean_grv_proxy::{
     rhythm::Tempo,
     tenure::{Ending, Listing, Standing},
 };
+use crustacean_knobs::{book::Knobs, table};
 use crustacean_native_coordinator::requests::arrivals;
 use crustacean_native_database::database::NativeDatabase;
 use crustacean_native_network::service::{Asked, Inbox, Place, Vacancy};
@@ -54,38 +55,43 @@ use crate::{
     voice::Voice,
 };
 
-const SETTINGS: Settings = Settings {
-    queue_limit: 1_000_000,
-    most_requests: 10_000,
-    recheck: 0.001,
-    tempo: Tempo {
-        shortest: 1e-6,
-        longest: 0.010,
-        latency_fraction: 0.5,
-        smoothing: 0.1,
-    },
-    lease: LeasePolicy {
-        duration: 0.080,
-        shortest_interval: 0.05,
-        most_pending: 2_000,
-    },
-    causality: CausalityPolicy::AsRequested,
-    tag_throttling: TagThrottling::ByProxy,
-    release: Release {
-        window: 2.0,
-        most_started: 100_000.0,
-        most_idle_budget: 10.0,
-    },
-    longest_throttling: 5.0,
-    tolerated_strain: 0.1,
-    detail_interval: 5.0,
-    recent: Span {
-        seconds: 10.0,
-        buckets: 40,
-    },
-    busyness_scale: 10_000,
-};
-const MIDDLE_INTERVAL: f64 = 10.0;
+fn settings(knobs: &Knobs, tag_throttling: TagThrottling) -> Settings {
+    Settings {
+        queue_limit: knobs.get(&table::START_TRANSACTION_MAX_QUEUE_SIZE),
+        most_requests: knobs.get(&table::START_TRANSACTION_MAX_REQUESTS_TO_START) as usize,
+        recheck: knobs.get(&table::START_TRANSACTION_BATCH_QUEUE_CHECK_INTERVAL),
+        tempo: Tempo {
+            shortest: knobs.get(&table::START_TRANSACTION_BATCH_INTERVAL_MIN),
+            longest: knobs.get(&table::START_TRANSACTION_BATCH_INTERVAL_MAX),
+            latency_fraction: knobs.get(&table::START_TRANSACTION_BATCH_INTERVAL_LATENCY_FRACTION),
+            smoothing: knobs.get(&table::START_TRANSACTION_BATCH_INTERVAL_SMOOTHER_ALPHA),
+        },
+        lease: LeasePolicy {
+            duration: knobs.get(&table::REQUIRED_MIN_RECOVERY_DURATION),
+            shortest_interval: knobs.get(&table::MIN_CONFIRM_INTERVAL),
+            most_pending: knobs.get(&table::MAX_COMMIT_UPDATES) as usize,
+        },
+        causality: match knobs.get(&table::ALWAYS_CAUSAL_READ_RISKY) {
+            true => CausalityPolicy::AlwaysRisky,
+            false => CausalityPolicy::AsRequested,
+        },
+        tag_throttling,
+        release: Release {
+            window: knobs.get(&table::START_TRANSACTION_RATE_WINDOW),
+            most_started: knobs.get(&table::START_TRANSACTION_MAX_TRANSACTIONS_TO_START),
+            most_idle_budget: knobs.get(&table::START_TRANSACTION_MAX_EMPTY_QUEUE_BUDGET),
+        },
+        longest_throttling: knobs.get(&table::PROXY_MAX_TAG_THROTTLE_DURATION),
+        tolerated_strain: knobs.get(&table::GRV_SUSTAINED_THROTTLING_THRESHOLD),
+        detail_interval: knobs.get(&table::DETAILED_METRIC_UPDATE_RATE),
+        recent: Span {
+            seconds: knobs.get(&table::BASIC_LOAD_BALANCE_UPDATE_RATE),
+            buckets: knobs.get(&table::BASIC_LOAD_BALANCE_BUCKETS) as usize,
+        },
+        busyness_scale: knobs.get(&table::BASIC_LOAD_BALANCE_COMPUTE_PRECISION) as i32,
+    }
+}
+
 const MOST_SHARDS: i32 = 1_000_000;
 
 type Selling = Proxy<Voice, Counterpart, Counterpart>;
@@ -279,10 +285,7 @@ impl NativeGrvProxy {
             self.voice.clone(),
             counterpart.clone(),
             counterpart,
-            Settings {
-                tag_throttling: self.household.tuning.tag_throttling,
-                ..SETTINGS
-            },
+            settings(&self.household.knobs, self.household.tuning.tag_throttling),
         );
         self.log(&booth, &selling);
         let news = self.await_logs().await?;
@@ -294,8 +297,10 @@ impl NativeGrvProxy {
         booth.crew.add(selling.clone().keep_lease());
         booth.crew.add(watch_shards(booth.clone()));
         booth.crew.add(tell_health(booth.clone(), desks.health));
-        let database =
-            NativeDatabase::open(&self.household.network, self.household.cluster_file.clone())?;
+        let database = NativeDatabase::open_for_server(
+            &self.household.network,
+            self.household.cluster_file.clone(),
+        )?;
         let shelf = Shelf::over(self.voice.clone(), database);
         booth.crew.add(shelf.serve(desks.settings));
         let following = Box::pin(self.follow(&booth));
@@ -445,7 +450,12 @@ impl Survey {
             Move::Ask => (Fuse::terminated(), self.ask()),
             Move::AskLater => {
                 let host = &self.booth.voice;
-                let rest = host.pause(MIDDLE_INTERVAL, Priority::DEFAULT_DELAY);
+                let staleness = self
+                    .booth
+                    .household
+                    .knobs
+                    .get(&table::MID_SHARD_SIZE_MAX_STALENESS);
+                let rest = host.pause(staleness, Priority::DEFAULT_DELAY);
                 (rest.fuse(), Fuse::terminated())
             }
             Move::Fail => Err(cause.unwrap_or(Fault::INTERNAL))?,

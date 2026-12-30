@@ -38,6 +38,16 @@ PREFIXES = {
     "ConflictRangeType": ("FDBConflictRangeType", "FDB_CONFLICT_RANGE_TYPE"),
     "ErrorPredicate": ("FDBErrorPredicate", "FDB_ERROR_PREDICATE"),
 }
+OPTION_NAMES = """#pragma once
+#include <map>
+#include <string>
+struct FDBNetworkOptions {
+	struct Info {
+		std::string name;
+	};
+	static inline const std::map<int, Info> optionInfo = { %s };
+};
+"""
 UNIT = "bindings/c/test/unit"
 TUPLE = ["fdbclient/Tuple.cpp", "fdbclient/TupleVersionstamp.cpp"]
 PROGRAMS = {
@@ -51,6 +61,7 @@ PROGRAMS = {
     "txn-size": ["bindings/c/test/txn_size_test.c"],
     "ryw-benchmark": ["bindings/c/test/ryw_benchmark.c"],
     "performance": ["bindings/c/test/performance_test.c"],
+    "config-tester": ["bindings/c/test/client_config_tester.cpp", "contrib/fmt-8.1.1/src/*.cc"],
     "api-tester": ["bindings/c/test/apitester/*.cpp", "contrib/fmt-8.1.1/src/*.cc"],
 }
 WORKLOADS = "bindings/c/test/apitester/tests"
@@ -96,7 +107,12 @@ def generate_headers(source, directory):
     ]
     versions = dict(re.findall(r'set\((\w+)\s+"(\d+)"\)', (source / "flow/ApiVersions.cmake").read_text()))
     template = (source / "bindings/c/foundationdb/fdb_c_apiversion.h.cmake").read_text()
+    names = ", ".join(
+        f'{{ {option.get("code")}, {{ "{option.get("name").upper()}" }} }}'
+        for option in scopes.find("Scope[@name='NetworkOption']").findall("Option")
+    )
     contents = {
+        "FDBOptions.g.h": OPTION_NAMES % names,
         "fdb_c_options.g.h": "#pragma once\n\n" + "\n".join(enums),
         "fdb_c_apiversion.g.h": re.sub(r"@(\w+)@", lambda name: versions[name.group(1)], template),
     }

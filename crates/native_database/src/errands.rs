@@ -35,6 +35,7 @@ use crustacean_transport::{network::Manner, station::Station};
 use crustacean_wire::{
     address::Host as HostAddress,
     domain::Flag,
+    greeting::ProtocolVersion,
     interface::{
         cluster::{ClientWorkerInterface, ClientWorkersRequest, RebootRequest},
         common::Void,
@@ -44,8 +45,8 @@ use crustacean_wire::{
             ShardMetricsReply, ShardMetricsRequest, SnapshotRequest,
         },
     },
-    packet::{decode, encode},
     reply::{ReplyPromise, Request},
+    streaming::Streamed,
     uid::Uid,
 };
 use futures::{FutureExt, TryFutureExt, future::pending, future::try_join_all};
@@ -57,9 +58,8 @@ use crate::{
     proxies::{Generation, commit},
 };
 
-const MOST_SHARDS: i32 = 1_000_000;
-const MOST_CONNECTIONS: i64 = 400;
-const KNOCK_PATIENCE: f64 = 10.0;
+const UNREADABLE: Fault = Fault::genuine(ErrorCode::SERIALIZATION_FAILED);
+const INCOMPATIBLE: Fault = Fault::genuine(ErrorCode::INCOMPATIBLE_PROTOCOL_VERSION);
 const SMART_FACTOR: f64 = 1.0;
 
 impl Weighed for ShardMetricsReply {}
@@ -158,9 +158,10 @@ where
 }
 
 pub async fn shards(database: NativeDatabase, range: KeyRange) -> Result<Vec<Shard>, Fault> {
+    let most = database.tuning().most_rows;
     let request = move |reply| ShardMetricsRequest {
         range: range.clone(),
-        limit: MOST_SHARDS,
+        limit: most,
         reply,
     };
     let reply = ask_proxy(&database, Counter::Commits, commit::SHARD_METRICS, request).await?;
@@ -385,7 +386,8 @@ impl Workman {
 
     pub fn listing(&self) -> Bytes {
         let Self(interface) = self;
-        encode(interface).finish()
+        let version = ProtocolVersion::PLAIN.0.to_le_bytes();
+        [&version[..], &interface.streamed()].concat().into()
     }
 
     pub fn restart(&self, database: &NativeDatabase, restart: Restart) {
@@ -403,10 +405,14 @@ impl Workman {
     }
 
     pub fn read(listing: &[u8]) -> Result<Self, Fault> {
-        let interface = decode(Bytes::copy_from_slice(listing));
-        interface
+        let (version, interface) = listing.split_first_chunk().ok_or(UNREADABLE)?;
+        ProtocolVersion(u64::from_le_bytes(*version))
+            .is_readable()
+            .then_some(())
+            .ok_or(INCOMPATIBLE)?;
+        ClientWorkerInterface::parse(Bytes::copy_from_slice(interface))
             .map(Self)
-            .map_err(|_| Fault::genuine(ErrorCode::SERIALIZATION_FAILED))
+            .map_err(|_| UNREADABLE)
     }
 }
 
@@ -504,6 +510,7 @@ async fn visit(
     turns: Rc<Permits<Native>>,
     address: Address,
 ) -> Result<bool, Fault> {
+    let patience = database.tuning().knocks.patience;
     let visit = Visit(Rc::new(Door {
         database,
         turns,
@@ -511,13 +518,13 @@ async fn visit(
         address,
         is_open: RefCell::default(),
     }));
-    upheaval::knock(visit.clone(), KNOCK_PATIENCE).await?;
+    upheaval::knock(visit.clone(), patience).await?;
     let is_open = *visit.0.is_open.borrow();
     Ok(is_open)
 }
 
 pub async fn knock(database: NativeDatabase, listings: Vec<Bytes>) -> Result<Vec<Reply>, Fault> {
-    let turns = Permits::new(database.host().clone(), MOST_CONNECTIONS);
+    let turns = Permits::new(database.host().clone(), database.tuning().knocks.most);
     let visits = listings.iter().map(|listing| {
         let (database, turns) = (database.clone(), turns.clone());
         let worker = Workman::read(listing);
@@ -637,7 +644,7 @@ pub async fn reboot(
     addresses: &[u8],
     restart: Restart,
 ) -> Result<bool, Fault> {
-    let turns = Permits::new(database.host().clone(), MOST_CONNECTIONS);
+    let turns = Permits::new(database.host().clone(), database.tuning().knocks.most);
     let wanted = String::from_utf8_lossy(addresses);
     let rebooting = Rebooting(Rc::new(Restarting {
         database,

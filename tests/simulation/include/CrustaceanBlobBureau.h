@@ -38,7 +38,7 @@ struct CrustaceanBlobBureau : NonCopyable {
 	                     const Reference<AsyncVar<ServerDBInfo> const>& db,
 	                     int64_t epoch);
 
-	const BlobManagerInterface interf;
+	BlobManagerInterface interf;
 	const Reference<AsyncVar<ServerDBInfo> const> db;
 	const Database database;
 	int64_t gauges[10] = {};

@@ -8,8 +8,8 @@ use crustacean_core::{
     address::{Address, Contact, NOWHERE},
     error::ErrorCode,
 };
+use crustacean_knobs::book::Knobs;
 use crustacean_native_network::{
-    rules::USUAL,
     service::{Inbox, Place, Remote},
     station::{Native, NativeNetwork},
 };
@@ -78,7 +78,13 @@ fn free(ending: &str) -> Address {
 }
 
 fn server(reactor: &Reactor, own: Contact, settings: Settings) -> NativeNetwork {
-    let network = Native::open(reactor.clone(), Role::Server, own, USUAL, settings);
+    let network = Native::open(
+        reactor.clone(),
+        Role::Server,
+        own,
+        &Knobs::default(),
+        settings,
+    );
     [Some(own.primary), own.secondary]
         .into_iter()
         .flatten()
@@ -97,7 +103,13 @@ fn sealed(reactor: &Reactor, settings: Settings) -> NativeNetwork {
 }
 
 fn client(reactor: &Reactor, settings: Settings) -> NativeNetwork {
-    Native::open(reactor.clone(), Role::Client, NOWHERE, USUAL, settings)
+    Native::open(
+        reactor.clone(),
+        Role::Client,
+        NOWHERE,
+        &Knobs::default(),
+        settings,
+    )
 }
 
 fn leader(information: Bytes) -> LeaderInfo {

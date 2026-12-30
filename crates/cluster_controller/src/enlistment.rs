@@ -36,7 +36,7 @@ pub struct Assignment {
 }
 
 impl Assignment {
-    fn source(self) -> ClassSource {
+    pub fn source(self) -> ClassSource {
         match self.source {
             DATABASE => ClassSource::Database,
             _ => ClassSource::Process,

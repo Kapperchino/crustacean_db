@@ -52,6 +52,15 @@ pub enum Tracer {
     LogFile = 3,
 }
 
+impl From<i64> for Tracer {
+    fn from(number: i64) -> Self {
+        [Self::Unreliable, Self::LogFile]
+            .into_iter()
+            .find(|tracer| *tracer as i64 == number)
+            .unwrap_or(Self::Disabled)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Setting<'a> {
     pub aspect: Aspect,

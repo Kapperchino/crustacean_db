@@ -4,9 +4,9 @@ use crustacean_core::{
     address::{Address, Contact, NOWHERE, Origin},
     error::ErrorCode,
 };
+use crustacean_knobs::book::Knobs;
 use crustacean_native_network::{
     cluster::Coordinator,
-    rules::USUAL,
     seat::{Seat, resolve},
     service::Inbox,
     station::{Native, NativeNetwork},
@@ -38,7 +38,13 @@ fn free_port() -> u16 {
 
 fn client(reactor: &Reactor) -> NativeNetwork {
     let settings = Settings::default();
-    Native::open(reactor.clone(), Role::Client, NOWHERE, USUAL, settings)
+    Native::open(
+        reactor.clone(),
+        Role::Client,
+        NOWHERE,
+        &Knobs::default(),
+        settings,
+    )
 }
 
 fn serve(reactor: &Reactor, port: u16) {
@@ -48,7 +54,13 @@ fn serve(reactor: &Reactor, port: u16) {
         secondary: None,
     };
     let settings = Settings::default();
-    let network = Native::open(reactor.clone(), Role::Server, own, USUAL, settings);
+    let network = Native::open(
+        reactor.clone(),
+        Role::Server,
+        own,
+        &Knobs::default(),
+        settings,
+    );
     let token = Uid::well_known(TOKEN);
     let inbox: Inbox<PingRequest> =
         Inbox::well_known(&network, token, Priority::DEFAULT_ENDPOINT).unwrap();

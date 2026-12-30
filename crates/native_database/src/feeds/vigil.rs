@@ -37,7 +37,7 @@ impl Hosted for Vigil {
 
 impl Progress for Vigil {
     fn end(&self) -> Version {
-        self.course.end
+        self.course.end()
     }
 
     fn returned(&self) -> Version {

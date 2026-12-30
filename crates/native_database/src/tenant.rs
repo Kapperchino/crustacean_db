@@ -4,7 +4,7 @@ use bytes::Bytes;
 use crustacean_core::key::KeyRange;
 use crustacean_runtime::{fault::Fault, shared::Shared};
 use crustacean_wire::interface::{
-    common::{NO_TENANT, TenantInfo},
+    common::{AuthorizationToken, NO_TENANT, TenantInfo},
     proxy::{TenantIdReply, TenantIdRequest},
 };
 
@@ -20,60 +20,83 @@ const EVERY_KEY: &[u8] = b"\xff\xff";
 
 impl Weighed for TenantIdReply {}
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Membership {
+    pub id: i64,
+    pub token: Option<Bytes>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Domain {
     #[default]
     Cluster,
-    Tenant(i64),
+    Tenant(Membership),
+}
+
+impl From<i64> for Domain {
+    fn from(id: i64) -> Self {
+        Self::Tenant(Membership { id, token: None })
+    }
 }
 
 impl Domain {
-    pub fn id(self) -> i64 {
+    pub fn authorized(self, token: Option<Bytes>) -> Self {
+        match self {
+            Self::Cluster => Self::Cluster,
+            Self::Tenant(Membership { id, .. }) => Self::Tenant(Membership { id, token }),
+        }
+    }
+
+    pub fn id(&self) -> i64 {
         match self {
             Self::Cluster => NO_TENANT,
-            Self::Tenant(id) => id,
+            Self::Tenant(tenant) => tenant.id,
         }
     }
 
-    pub fn info(self) -> TenantInfo {
+    pub fn info(&self) -> TenantInfo {
+        let token = match self {
+            Self::Cluster => None,
+            Self::Tenant(tenant) => tenant.token.clone(),
+        };
         TenantInfo {
             id: self.id(),
-            token: None,
+            token: token.map(|signed| AuthorizationToken { signed }),
         }
     }
 
-    pub fn prefix(self) -> Bytes {
+    pub fn prefix(&self) -> Bytes {
         match self {
             Self::Cluster => Bytes::new(),
-            Self::Tenant(id) => Bytes::copy_from_slice(&id.to_be_bytes()),
+            Self::Tenant(tenant) => Bytes::copy_from_slice(&tenant.id.to_be_bytes()),
         }
     }
 
-    pub fn key(self, key: &Bytes) -> Bytes {
+    pub fn key(&self, key: &Bytes) -> Bytes {
         match self {
             Self::Cluster => key.clone(),
-            Self::Tenant(id) => [&id.to_be_bytes()[..], key].concat().into(),
+            Self::Tenant(tenant) => [&tenant.id.to_be_bytes()[..], key].concat().into(),
         }
     }
 
-    pub fn range(self, range: &KeyRange) -> Result<KeyRange, Fault> {
+    pub fn range(&self, range: &KeyRange) -> Result<KeyRange, Fault> {
         let (begin, end) = (self.key(range.begin()), self.key(range.end()));
         KeyRange::new(begin, end).map_err(Fault::genuine)
     }
 
-    pub fn first_within(self, key: Bytes) -> Bytes {
+    pub fn first_within(&self, key: Bytes) -> Bytes {
         self.bare(key, b"")
     }
 
-    pub fn end_within(self, key: Bytes) -> Bytes {
+    pub fn end_within(&self, key: Bytes) -> Bytes {
         self.bare(key, EVERY_KEY)
     }
 
-    fn bare(self, key: Bytes, outside: &'static [u8]) -> Bytes {
+    fn bare(&self, key: Bytes, outside: &'static [u8]) -> Bytes {
         match self {
             Self::Cluster => key,
-            Self::Tenant(id) => {
-                let prefix = id.to_be_bytes();
+            Self::Tenant(tenant) => {
+                let prefix = tenant.id.to_be_bytes();
                 match key.starts_with(&prefix) {
                     true => key.slice(prefix.len()..),
                     false => Bytes::from_static(outside),
@@ -112,6 +135,14 @@ impl NativeTenant {
         }))
     }
 
+    pub fn known(database: &NativeDatabase, id: i64) -> Self {
+        Self(Rc::new(Registration {
+            database: database.clone(),
+            name: Bytes::new(),
+            id: Shared::launch(async move { Ok(id) }),
+        }))
+    }
+
     pub fn database(&self) -> &NativeDatabase {
         &self.0.database
     }
@@ -125,7 +156,7 @@ impl NativeTenant {
     }
 
     pub async fn domain(&self) -> Result<Domain, Fault> {
-        self.id().await.map(Domain::Tenant)
+        self.id().await.map(Domain::from)
     }
 }
 
@@ -142,7 +173,7 @@ mod tests {
 
     #[test]
     fn keys_move_into_a_tenant_and_back() {
-        let domain = Domain::Tenant(258);
+        let domain = Domain::from(258);
         let inside = domain.key(&"a".into());
         assert_eq!(&inside[..], b"\0\0\0\0\0\0\x01\x02a");
         assert_eq!(&domain.first_within(inside.clone())[..], b"a");
@@ -150,5 +181,13 @@ mod tests {
         assert_eq!(&domain.first_within("before".into())[..], b"");
         assert_eq!(&domain.end_within("\u{ff}".into())[..], EVERY_KEY);
         assert_eq!(&Domain::Cluster.end_within("k".into())[..], b"k");
+    }
+
+    #[test]
+    fn a_token_is_shown_for_a_tenant_only() {
+        let shown = |domain: Domain| domain.authorized(Some("signed".into())).info().token;
+        assert_eq!(shown(Domain::Cluster), None);
+        let signed = "signed".into();
+        assert_eq!(shown(Domain::from(7)), Some(AuthorizationToken { signed }));
     }
 }

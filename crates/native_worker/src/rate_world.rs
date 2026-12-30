@@ -5,6 +5,7 @@ use crustacean_backup::database::{
     Database, Dialect, Privilege, Transaction as Transacting, transact,
 };
 use crustacean_core::{key::KeyRange, version::Version};
+use crustacean_knobs::table;
 use crustacean_native_database::{
     database::NativeDatabase,
     listing::{server, server_attribute, server_locality},
@@ -89,7 +90,6 @@ const BLOB_WORKERS: Section = Section {
 };
 const MOST_ROWS: usize = 1_000_000;
 const PROTOCOL: usize = 8;
-const BLOB_PATIENCE: f64 = 10.0;
 
 fn id(Uid { first, second }: Uid) -> Id {
     Id([first, second])
@@ -280,9 +280,10 @@ impl LogServer for NativeLog {
 
 async fn within<T>(
     voice: Voice,
+    patience: f64,
     work: impl Future<Output = Result<T, Fault>>,
 ) -> Result<Option<T>, Fault> {
-    let late = voice.pause(BLOB_PATIENCE, Priority::DEFAULT_DELAY);
+    let late = voice.pause(patience, Priority::DEFAULT_DELAY);
     match select(Box::pin(work), late).await {
         Either::Left((answer, _)) => answer.map(Some),
         Either::Right((late, _)) => late.map(|()| None),
@@ -291,6 +292,7 @@ async fn within<T>(
 
 pub struct NativeBlobWorker {
     voice: Voice,
+    patience: f64,
     network: NativeNetwork,
     interface: BlobWorkerInterface,
 }
@@ -306,6 +308,7 @@ impl BlobWorker for NativeBlobWorker {
             .station()
             .place(&self.interface.get_minimum_version());
         let (network, voice) = (self.network.clone(), self.voice.clone());
+        let patience = self.patience;
         async move {
             let asked = async {
                 let reply = insist(network, place, |reply| MinimumBlobVersionRequest {
@@ -314,7 +317,7 @@ impl BlobWorker for NativeBlobWorker {
                 });
                 unless_gone(reply.await).await.map(|reply| reply.version.0)
             };
-            within(voice, asked).await
+            within(voice, patience, asked).await
         }
         .boxed_local()
     }
@@ -763,6 +766,7 @@ impl World for NativeWorld {
     fn blob_fleet(&self) -> Operation<Fleet<NativeBlobWorker>> {
         let (database, voice) = (self.database.clone(), self.voice.clone());
         let network = self.household.network.clone();
+        let patience = self.household.knobs.get(&table::BLOB_WORKER_TIMEOUT);
         async move {
             let read = transact(&database, async |transaction| {
                 transaction.claim(Privilege::FirstInLine)?;
@@ -778,6 +782,7 @@ impl World for NativeWorld {
                     .map_err(|_| Fault::violated("a listed blob worker can be read"))?;
                 Ok(NativeBlobWorker {
                     voice: voice.clone(),
+                    patience,
                     network: network.clone(),
                     interface,
                 })
@@ -795,6 +800,7 @@ impl World for NativeWorld {
         let manager = news.0.blob_manager.as_ref()?;
         let place = self.household.network.station().place(&manager.get_blocked);
         let (network, voice) = (self.household.network.clone(), self.voice.clone());
+        let patience = self.household.knobs.get(&table::BLOB_WORKER_TIMEOUT);
         let asked = async move {
             let asked = async {
                 let reply = insist(network, place, |reply| BlobManagerBlockedRequest { reply });
@@ -802,7 +808,7 @@ impl World for NativeWorld {
                     .await
                     .map(|reply| reply.assignments)
             };
-            within(voice, asked).await
+            within(voice, patience, asked).await
         };
         Some(asked.boxed_local())
     }

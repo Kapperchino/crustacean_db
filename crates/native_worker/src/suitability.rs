@@ -9,19 +9,27 @@ use crustacean_worker::engine::Engine;
 
 use crate::class::Class;
 
-pub const PLAYABLE: [Class; 7] = [
+pub const PLAYABLE: [Class; 14] = [
     Class::Resolution,
     Class::Master,
     Class::CommitProxy,
     Class::GrvProxy,
     Class::Ratekeeper,
     Class::ConsistencyScan,
+    Class::EncryptKeyProxy,
+    Class::Backup,
+    Class::BlobWorker,
+    Class::BlobManager,
+    Class::FastRestore,
     Class::Coordinator,
+    Class::Log,
+    Class::Transaction,
 ];
 
 const ELSEWHERE: &str = "--elsewhere";
-const UNPROVEN_LOG: &str = "--unproven-log";
 const UNPROVEN_STORAGE: &str = "--unproven-storage";
+const UNPROVEN_DISTRIBUTOR: &str = "--unproven-distributor";
+const UNPROVEN_CONTROLLER: &str = "--unproven-controller";
 
 type Alternatives = &'static [Class];
 
@@ -30,26 +38,6 @@ pub enum Suitability {
     Suitable,
     Unplayable,
     Lonely(Alternatives),
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum LogTrial {
-    #[default]
-    Refused,
-    Redwood,
-    MemoryToo,
-}
-
-impl FromStr for LogTrial {
-    type Err = String;
-
-    fn from_str(text: &str) -> Result<Self, String> {
-        match text {
-            "redwood" => Ok(Self::Redwood),
-            "memory" => Ok(Self::MemoryToo),
-            _ => Err(format!("{UNPROVEN_LOG} takes `redwood', not `{text}'")),
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -74,8 +62,8 @@ impl StorageTrial {
             Self::Redwood | Self::MemoryToo => Some(
                 "WARNING: this process stores data on trial. Use it only for data you can lose. It \
                  needs a database with `configure ssd-redwood-1' and refuses any other engine; the \
-                 default engine of a new database, ssd, is one of those. It serves neither change \
-                 feeds nor encryption at rest.\n",
+                 default engine of a new database, ssd, is one of those. It does not serve \
+                 encryption at rest.\n",
             ),
         }
     }
@@ -93,11 +81,85 @@ impl FromStr for StorageTrial {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DistributorTrial {
+    #[default]
+    Refused,
+    Moving,
+}
+
+impl DistributorTrial {
+    pub fn notice(self) -> Option<&'static str> {
+        match self {
+            Self::Refused => None,
+            Self::Moving => Some(
+                "WARNING: this process distributes data on trial. Use it only for data you can \
+                 lose. It moves shards between storage servers, hires and dismisses these, and \
+                 audits storage.\n",
+            ),
+        }
+    }
+}
+
+impl FromStr for DistributorTrial {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, String> {
+        match text {
+            "move" => Ok(Self::Moving),
+            _ => Err(format!("{UNPROVEN_DISTRIBUTOR} takes `move', not `{text}'")),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ControllerTrial {
+    #[default]
+    Refused,
+    Elections,
+    Everything,
+}
+
+impl ControllerTrial {
+    pub fn notice(self) -> Option<&'static str> {
+        match self {
+            Self::Refused => None,
+            Self::Elections => Some(
+                "WARNING: this process stands for election as cluster controller on trial. It \
+                 refuses to lead a database with regions, backup workers or encryption at rest: \
+                 such a database is not available while this process leads it. It recruits \
+                 nothing for blob granules.\n",
+            ),
+            Self::Everything => Some(
+                "WARNING: this process stands for election as cluster controller on trial, with \
+                 parts that were never tried in a cluster: encryption at rest and blob granules. \
+                 Use it only for data you can lose. It refuses to lead a database with regions \
+                 or backup workers.\n",
+            ),
+        }
+    }
+}
+
+impl FromStr for ControllerTrial {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, String> {
+        match text {
+            "elections" => Ok(Self::Elections),
+            "everything" => Ok(Self::Everything),
+            _ => Err(format!(
+                "{UNPROVEN_CONTROLLER} takes `elections' or `everything', not `{text}'"
+            )),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Company {
     elsewhere: Vec<Class>,
-    pub logs: LogTrial,
     pub storage: StorageTrial,
+    pub distributor: DistributorTrial,
+    pub controller: ControllerTrial,
 }
 
 impl Company {
@@ -108,7 +170,13 @@ impl Company {
             | Class::CommitProxy
             | Class::GrvProxy
             | Class::Ratekeeper
-            | Class::ConsistencyScan => &[&[Class::Stateless, Class::Unset]],
+            | Class::DataDistributor
+            | Class::ConsistencyScan
+            | Class::EncryptKeyProxy
+            | Class::Backup
+            | Class::BlobWorker
+            | Class::BlobManager
+            | Class::ClusterController => &[&[Class::Stateless, Class::Unset]],
             Class::Log | Class::Transaction => &[
                 &[Class::Stateless, Class::Unset],
                 &[Class::Storage, Class::Unset],
@@ -122,10 +190,10 @@ impl Company {
     }
 
     fn plays(&self, class: Class) -> bool {
-        let is_log = matches!(class, Class::Log | Class::Transaction);
         PLAYABLE.contains(&class)
-            || (is_log && self.logs != LogTrial::Refused)
             || (class == Class::Storage && self.storage != StorageTrial::Refused)
+            || (class == Class::DataDistributor && self.distributor != DistributorTrial::Refused)
+            || (class == Class::ClusterController && self.controller != ControllerTrial::Refused)
     }
 
     pub fn suits(&self, class: Class) -> Suitability {
@@ -142,8 +210,9 @@ impl Company {
     fn objection(&self, class: Class) -> Option<String> {
         match (self.suits(class), class) {
             (Suitability::Suitable, _) => None,
-            (Suitability::Unplayable, Class::Log | Class::Transaction) => Some(unproven(class)),
             (Suitability::Unplayable, Class::Storage) => Some(unproven_storage()),
+            (Suitability::Unplayable, Class::DataDistributor) => Some(unproven_distributor()),
+            (Suitability::Unplayable, Class::ClusterController) => Some(unproven_controller()),
             (Suitability::Unplayable, _) => Some(unplayable(class)),
             (Suitability::Lonely(_), _) => Some(lonely(class)),
         }
@@ -188,17 +257,20 @@ pub struct Spoken {
 impl Spoken {
     pub fn heard(words: &[String]) -> Result<Self, String> {
         let company = extracted(words, ELSEWHERE)?;
-        let logs = extracted(&company.words, UNPROVEN_LOG)?;
-        let storage = extracted(&logs.words, UNPROVEN_STORAGE)?;
+        let storage = extracted(&company.words, UNPROVEN_STORAGE)?;
+        let distributor = extracted(&storage.words, UNPROVEN_DISTRIBUTOR)?;
+        let controller = extracted(&distributor.words, UNPROVEN_CONTROLLER)?;
         let elsewhere = company.value.as_deref().map(others);
-        let trial = logs.value.as_deref().map(str::parse);
         let storage_trial = storage.value.as_deref().map(str::parse);
+        let distributor_trial = distributor.value.as_deref().map(str::parse);
+        let controller_trial = controller.value.as_deref().map(str::parse);
         Ok(Self {
-            words: storage.words,
+            words: controller.words,
             company: Company {
                 elsewhere: elsewhere.transpose()?.unwrap_or_default(),
-                logs: trial.transpose()?.unwrap_or_default(),
                 storage: storage_trial.transpose()?.unwrap_or_default(),
+                distributor: distributor_trial.transpose()?.unwrap_or_default(),
+                controller: controller_trial.transpose()?.unwrap_or_default(),
             },
         })
     }
@@ -211,13 +283,9 @@ pub enum Support {
     Refused(&'static str),
 }
 
-const NO_AUTHORIZATION: &str = "it cannot check who connects";
-const NO_KEY_SERVICE: &str = "it cannot use encryption keys";
 const NO_TESTS: &str = "it runs no tests and tools";
-const NO_PARENT: &str = "it does not watch its parent process";
 const NO_LOCAL_SETTINGS: &str = "it reads no local configuration folder";
 const NO_METRICS_CLUSTER: &str = "it writes no metrics into a cluster";
-const NO_MOUNT_CHECK: &str = "it does not check the file system of its data folder";
 const NO_FUTURE: &str = "it speaks only its own protocol version";
 
 pub fn support(step: &Step) -> Support {
@@ -243,17 +311,20 @@ pub fn support(step: &Step) -> Support {
         | Topic::TlsPeers
         | Topic::TlsPassword
         | Topic::TlsAuthorities
-        | Topic::ProfilerReady => Support::Honoured,
+        | Topic::BlobCredentials
+        | Topic::ProfilerReady
+        | Topic::FileSystem
+        | Topic::Parent
+        | Topic::InsecureKms
+        | Topic::TrustedSubnet
+        | Topic::PublicKeyFile => Support::Honoured,
         Topic::Tracer
         | Topic::Crash
         | Topic::Unbuffered
         | Topic::Buffered
         | Topic::TraceClock
-        | Topic::BlobCredentials
         | Topic::UntestedCredentials
         | Topic::Profiler => Support::Ignored,
-        Topic::FileSystem => Support::Refused(NO_MOUNT_CHECK),
-        Topic::Parent => Support::Refused(NO_PARENT),
         Topic::StoreFile
         | Topic::TestFile
         | Topic::Key
@@ -264,8 +335,6 @@ pub fn support(step: &Step) -> Support {
         | Topic::FlowProcessEndpoint => Support::Refused(NO_TESTS),
         Topic::MetricsFile | Topic::MetricsPrefix => Support::Refused(NO_METRICS_CLUSTER),
         Topic::ConfigurationFolder => Support::Refused(NO_LOCAL_SETTINGS),
-        Topic::TrustedSubnet | Topic::PublicKeyFile => Support::Refused(NO_AUTHORIZATION),
-        Topic::InsecureKms => Support::Refused(NO_KEY_SERVICE),
         Topic::FutureProtocol => Support::Refused(NO_FUTURE),
     }
 }
@@ -279,29 +348,16 @@ fn unplayable(class: Class) -> String {
     )
 }
 
-impl LogTrial {
-    pub fn notice(self) -> Option<&'static str> {
-        match self {
-            Self::Refused => None,
-            Self::Redwood | Self::MemoryToo => Some(
-                "WARNING: this process keeps transaction logs on trial. It needs a cluster with \
-                 `configure log_engine=ssd-redwood-1' and takes no log otherwise; a later \
-                 `configure ssd' sets the log engine back to ssd-2. It cannot open encrypted \
-                 Redwood files.\n",
-            ),
-        }
-    }
-}
+const LOG_NOTICE: &str = "NOTE: this process keeps transaction logs in Redwood only. The cluster needs \
+                          `configure log_engine=ssd-redwood-1' for that; otherwise it refuses and \
+                          takes no log. A later `configure ssd' sets the log engine back to \
+                          ssd-2. It cannot open encrypted Redwood files.\n";
 
-fn unproven(class: Class) -> String {
-    format!(
-        "this program does not serve as a process of class `{}' yet: its transaction log is still \
-         being tested. To try it on data you can lose, add {UNPROVEN_LOG} redwood; the cluster \
-         must keep its logs in Redwood then (`configure log_engine=ssd-redwood-1'). A later \
-         `configure ssd' sets the log engine back to ssd-2, which this program cannot use. \
-         Encrypted Redwood files are refused",
-        class.name()
-    )
+pub fn log_notice(class: Class) -> Option<&'static str> {
+    match class {
+        Class::Log | Class::Transaction => Some(LOG_NOTICE),
+        _ => None,
+    }
 }
 
 fn unproven_storage() -> String {
@@ -310,6 +366,21 @@ fn unproven_storage() -> String {
          is still being tested. To try it on data you can lose, add {UNPROVEN_STORAGE} redwood; \
          the database must use Redwood then (`configure ssd-redwood-1'), the default engine of a \
          new database does not work"
+    )
+}
+
+fn unproven_distributor() -> String {
+    format!(
+        "this program distributes data as a process of class `data_distributor' only on trial. To \
+         try it on data you can lose, add {UNPROVEN_DISTRIBUTOR} move"
+    )
+}
+
+fn unproven_controller() -> String {
+    format!(
+        "this program does not lead a cluster as a process of class `cluster_controller' yet: it \
+         can be elected, but it cannot recover a database. To try the election on data you can \
+         lose, add {UNPROVEN_CONTROLLER} elections"
     )
 }
 
@@ -329,26 +400,10 @@ fn lonely(class: Class) -> String {
     )
 }
 
-fn unplaceable(settings: &Settings) -> Option<String> {
-    let [public] = settings.public.as_slice() else {
-        None?
-    };
-    let listened = settings.listened.iter();
-    let elsewhere = listened.filter(|listened| *listened != "public" && *listened != public);
-    let mut elsewhere = elsewhere.map(|listened| {
-        format!("this program listens only on its public address, not on `{listened}'")
-    });
-    elsewhere.next()
-}
-
 pub fn objection(settings: &Settings, class: Class, company: &Company) -> Option<String> {
     let role = settings.figures.role;
     let wrong_role = (role != Role::Server)
         .then(|| "this program is only a server process (role fdbd)".to_owned());
-    let addresses = match settings.public.len() {
-        0 | 1 => None,
-        _ => Some("this program has only one public address".to_owned()),
-    };
     let refused = settings.steps.iter().find_map(|step| match support(step) {
         Support::Refused(reason) => Some(format!(
             "this program cannot follow the option for {:?}: {reason}",
@@ -356,11 +411,7 @@ pub fn objection(settings: &Settings, class: Class, company: &Company) -> Option
         )),
         Support::Honoured | Support::Ignored => None,
     });
-    wrong_role
-        .or(addresses)
-        .or_else(|| unplaceable(settings))
-        .or(refused)
-        .or_else(|| company.objection(class))
+    wrong_role.or(refused).or_else(|| company.objection(class))
 }
 
 pub fn ignored(steps: &[Step]) -> Vec<Step> {

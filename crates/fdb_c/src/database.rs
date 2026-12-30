@@ -2,6 +2,7 @@ use std::{
     cell::Cell,
     env,
     ffi::{c_char, c_int},
+    fmt::{self, Display, Formatter},
     path::{Path, PathBuf},
     rc::Rc,
 };
@@ -10,33 +11,32 @@ use crustacean_backup::database::{Database, Dialect};
 use crustacean_core::error::ErrorCode;
 use crustacean_encryption::json::Json;
 use crustacean_native_database::{
-    database::{NativeDatabase, Preferences, Sharing},
-    record::{Origin, Record, parsed},
-    report::{client_report, protocol_text},
+    configuring,
+    database::{NativeDatabase, Preferences},
+    record::{Record, parsed},
+    report::client_report,
+    tuning::Tuning,
 };
 use crustacean_runtime::{
     event::{Event, Severity},
     fault::Fault,
     host::{Host, Operation},
 };
-use crustacean_wire::greeting::ProtocolVersion;
 use futures::{FutureExt, future::ready};
 
 use crate::{
     convert::{optional, status, text},
     errors::NETWORK_NOT_SETUP,
-    external,
     future::{FdbFuture, Value, launch},
-    network::{self, ClientMode, api_version, client_mode},
+    network::{self, api_version},
     options::{self, DATABASE_OPTIONS},
     seats::Remote,
-    trace::Diary,
     transaction::{FdbTransaction, Table},
 };
 
-pub const RELEASE: &str = "7.3.63";
 const LOCAL_CLUSTER_FILE: &str = "fdb.cluster";
 const DEFAULT_CLUSTER_FILE: &str = "/usr/local/etc/foundationdb/fdb.cluster";
+const USE_CONFIGURATION: c_int = 800;
 const FILE_VARIABLE: &str = "FDB_CLUSTER_FILE";
 
 fn cluster_file(requested: Option<String>) -> PathBuf {
@@ -57,6 +57,16 @@ pub enum Location {
     ConnectionString(String),
 }
 
+impl Display for Location {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ConnectionString(text) => write!(formatter, "connection string: {text}"),
+            Self::File(None) => write!(formatter, "default file"),
+            Self::File(Some(path)) => write!(formatter, "file: {path}"),
+        }
+    }
+}
+
 impl Location {
     fn record(self) -> Result<Record, Fault> {
         match self {
@@ -66,9 +76,16 @@ impl Location {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Contents {
+    Keys,
+    Settings,
+}
+
 pub struct Hall {
     database: Result<NativeDatabase, Fault>,
     deferred: Cell<Option<Fault>>,
+    contents: Cell<Contents>,
 }
 
 impl Drop for Hall {
@@ -81,54 +98,26 @@ fn start(location: Location) -> Result<NativeDatabase, Fault> {
     let network = network::seat().ok_or(Fault::genuine(NETWORK_NOT_SETUP))?;
     let record = location.record()?;
     let cluster = record.cluster();
-    network::diary()
-        .iter()
-        .for_each(|diary| diary.begin(&cluster));
-    network.station().report(Diary::started(&cluster));
-    external::unused().into_iter().for_each(|path| {
-        let unused = Event::new(Severity::Alarm, c"ExternalClientNotUsed").unnamed();
-        let reason = "the local client serves every database, whatever its version";
-        let unused = unused.detail(c"LibraryPath", path.to_string_lossy().into_owned());
-        network.station().report(unused.detail(c"Reason", reason));
+    let started = network::diary().and_then(|diary| diary.begin(&cluster));
+    let book = options::book();
+    let idle = book.idle().map(|name| {
+        let idle = Event::new(Severity::Warning, c"KnobWithoutEffect").unnamed();
+        idle.detail(c"Knob", name.clone())
     });
+    started
+        .into_iter()
+        .chain(idle)
+        .for_each(|event| network.station().report(event));
     let preferences = Preferences {
         api_version: api_version(),
-        sharing: match client_mode() {
-            ClientMode::Direct => Sharing::Alone,
-            ClientMode::MultiVersion => Sharing::WithOtherClients,
-        },
+        introduction: options::introduction(),
+        statistics: options::statistics(),
+        tracer: options::tracer(),
+        mischief: options::mischief(),
+        tuning: Tuning::from(book.knobs()),
         ..Preferences::default()
     };
     Ok(NativeDatabase::with(&network, Rc::new(record), preferences))
-}
-
-fn as_one_of_many(database: &NativeDatabase, direct: Json) -> Json {
-    let text = |text: &str| Json::Text(text.as_bytes().to_vec());
-    let is_healthy = direct.member("Healthy") == Some(&Json::Boolean(true));
-    let is_connected = database.directory().is_some();
-    let state = match is_connected {
-        true => "created",
-        false => "initializing",
-    };
-    let protocol = text(&protocol_text(ProtocolVersion::PLAIN.0));
-    let client = Json::object([
-        ("ProtocolVersion", protocol.clone()),
-        ("ReleaseVersion", text(RELEASE)),
-        ("ThreadIndex", Json::Integer(0)),
-    ]);
-    let record = database.record();
-    let connection = match record.origin() {
-        Origin::File(path) => format!("file: {}", path.display()),
-        Origin::Memory => format!("connection string: {}", record.cluster()),
-    };
-    Json::object([
-        ("AvailableClients", Json::Array(vec![client])),
-        ("ConnectionRecord", text(&connection)),
-        ("DatabaseStatus", direct),
-        ("Healthy", Json::Boolean(is_healthy && is_connected)),
-        ("InitializationState", text(state)),
-    ])
-    .with("ProtocolVersion", is_connected.then_some(protocol))
 }
 
 impl Hall {
@@ -136,6 +125,7 @@ impl Hall {
         Self {
             database: start(location),
             deferred: Cell::default(),
+            contents: Cell::new(Contents::Keys),
         }
     }
 
@@ -153,20 +143,19 @@ impl Hall {
     }
 
     fn report(&self) -> Json {
-        let direct = match self.admitted() {
+        match self.admitted() {
             Ok(database) => client_report(database),
             Err(fault) => {
                 let code = Json::Integer(fault.code.0.into());
                 Json::object([("InitializationError", code)])
             }
-        };
-        match (client_mode(), self.admitted()) {
-            (ClientMode::MultiVersion, Ok(database)) => as_one_of_many(database, direct),
-            _ => direct,
         }
     }
 
     fn choose(&self, code: c_int, value: Option<&[u8]>) {
+        if code == USE_CONFIGURATION {
+            self.contents.set(Contents::Settings);
+        }
         let chosen = self
             .admitted()
             .and_then(|database| database.option(code, value));
@@ -174,8 +163,15 @@ impl Hall {
     }
 
     pub fn table(&self) -> Table {
-        let begin = |database: &NativeDatabase| database.begin(Dialect::ReadsItsWrites);
-        Table::from(self.admitted().map(begin))
+        match (self.contents.get(), &self.database) {
+            (Contents::Settings, Ok(database)) => {
+                Table::of_settings(configuring::begin(database), self.deferred.get())
+            }
+            _ => {
+                let begin = |database: &NativeDatabase| database.begin(Dialect::ReadsItsWrites);
+                Table::from(self.admitted().map(begin))
+            }
+        }
     }
 }
 

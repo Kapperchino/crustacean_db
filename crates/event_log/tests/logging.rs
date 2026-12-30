@@ -108,6 +108,40 @@ fn an_event_is_written_like_upstream_writes_it() {
 }
 
 #[test]
+fn a_log_that_was_opened_early_learns_its_address_and_group() {
+    let scratch = Scratch::new("early");
+    let log = EventLog::open(Settings {
+        address: None,
+        ..settings(&scratch.0)
+    })
+    .unwrap();
+    log.annotate_all("ClientDescription", "primary".to_owned());
+    log.write(1.0, Event::info(c"First"));
+    log.locate(settings(&scratch.0).address.unwrap());
+    log.join("web");
+    log.write(2.0, Event::info(c"Second"));
+    drop(log);
+    let files = scratch.files();
+    assert!(files[0].starts_with("trace.0.0.0.0."));
+    let text = scratch.text(&files[0]);
+    let lines: Vec<&str> = text.lines().collect();
+    assert!(!lines[2].contains("Machine=") && lines[2].contains("LogGroup=\"default\""));
+    assert!(lines[3].contains("Machine=\"127.0.0.1:4500\" LogGroup=\"web\""));
+    assert!(lines[3].contains("ClientDescription=\"primary\""));
+}
+
+#[test]
+fn a_log_without_a_folder_can_be_closed() {
+    let log = EventLog::open(Settings {
+        directory: "/no/such/folder".into(),
+        ..settings(std::path::Path::new("/"))
+    })
+    .unwrap();
+    log.write(1.0, Event::info(c"Lost"));
+    drop(log);
+}
+
+#[test]
 fn repeated_events_are_counted_instead_of_written() {
     let scratch = Scratch::new("repeated");
     let log = EventLog::open(settings(&scratch.0)).unwrap();

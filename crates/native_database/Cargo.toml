@@ -4,18 +4,23 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+crustacean-reactor.workspace = true
+crustacean-event-log.workspace = true
 bytes.workspace = true
 crustacean-backup.workspace = true
 crustacean-balancing.workspace = true
 crustacean-blob.workspace = true
+crustacean-cipher.workspace = true
 crustacean-configuration.workspace = true
 crustacean-coordination.workspace = true
 crustacean-core.workspace = true
 crustacean-encryption.workspace = true
 crustacean-granules.workspace = true
+crustacean-knobs.workspace = true
 crustacean-management.workspace = true
 crustacean-native-client.workspace = true
 crustacean-native-network.workspace = true
+crustacean-native-vitals.workspace = true
 crustacean-read-your-writes.workspace = true
 crustacean-runtime.workspace = true
 crustacean-special-keys.workspace = true
@@ -23,9 +28,9 @@ crustacean-status.workspace = true
 crustacean-tenancy.workspace = true
 crustacean-transport.workspace = true
 crustacean-wire.workspace = true
+fastrand = "2"
 futures.workspace = true
+libc = "0.2"
 
 [dev-dependencies]
 crustacean-tls.workspace = true
-crustacean-event-log.workspace = true
-crustacean-reactor.workspace = true

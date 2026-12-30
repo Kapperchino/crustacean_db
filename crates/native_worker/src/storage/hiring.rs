@@ -47,11 +47,11 @@ use crate::{
 
 use super::{
     desks::{Desks, Opened},
-    fetching::NoFetch,
     gauges::Gauges,
     ledger::Ledger,
     life::{Home, Newcomer, Returner},
     memory::Memory,
+    moving::Courier,
     offering::offer_again,
     server::Server,
     state::{Purse, State},
@@ -99,7 +99,6 @@ enum Objection {
     Engine,
     Encryption,
     Testing,
-    Joining,
 }
 
 impl Objection {
@@ -108,7 +107,6 @@ impl Objection {
             Self::Engine => "this program keeps data in the engine ssd-redwood-1 only",
             Self::Encryption => "this program cannot encrypt data at rest",
             Self::Testing => "this program cannot test another storage server",
-            Self::Joining => "this program cannot join a database that already has data",
         }
     }
 
@@ -117,7 +115,6 @@ impl Objection {
             Self::Engine => REMEDY,
             Self::Encryption => "configure encryption_at_rest_mode=disabled",
             Self::Testing => "configure tss_count=0",
-            Self::Joining => "run a storage process of another program",
         }
     }
 }
@@ -129,7 +126,6 @@ fn objection(trial: StorageTrial, request: &InitializeStorageRequest) -> Option<
         (false, _) => Some(Objection::Engine),
         (true, true) => Some(Objection::Encryption),
         (true, false) if request.tested_server.is_some() => Some(Objection::Testing),
-        (true, false) if request.seed_tag == Tag::INVALID => Some(Objection::Joining),
         (true, false) => None,
     }
 }
@@ -172,7 +168,7 @@ impl NativeStorage {
                     Objection::Engine | Objection::Encryption => {
                         self.doors.0.storage.set(Standing::Withdrawn);
                     }
-                    Objection::Testing | Objection::Joining => {}
+                    Objection::Testing => {}
                 }
                 asked
                     .caller
@@ -219,6 +215,7 @@ impl NativeStorage {
                     home,
                     seed: request.seed_tag,
                     recruiter: RefCell::new(Some(caller)),
+                    membership: Rc::default(),
                 };
                 run_new_server(newcomer).boxed_local()
             }
@@ -320,15 +317,20 @@ impl NativeStorage {
         let ledger = Rc::new(Ledger::new(voice.clone(), store.id));
         let gauges = Rc::new(Gauges::new(SCALES, SAMPLING, MOST_SAMPLE_CLEARS));
         let memory = Memory::new(drawn, ledger.clone());
-        let vault = Vault::new(voice, memory, gauges, ledger, engine);
+        let vault = Vault::new(voice.clone(), memory, gauges, ledger, engine);
         let state = State::new(vault, Purse::new(FETCH_BYTES))?;
+        let database =
+            NativeDatabase::open_for_server(&household.network, household.cluster_file.clone())?;
         let reeve = Reeve {
             state,
-            fetcher: Rc::new(NoFetch),
+            fetcher: Courier::new(&database),
         };
-        let database = NativeDatabase::open(&household.network, household.cluster_file.clone())?;
+        let server = Server::new(store.id, reeve);
+        let mut storages = household.storages.borrow_mut();
+        storages.insert(store.id, Rc::downgrade(&server));
+        drop(storages);
         Ok(Rc::new(Home {
-            server: Server::new(store.id, reeve),
+            server,
             interface: RefCell::new(interface),
             desks,
             database,

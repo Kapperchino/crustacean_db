@@ -26,29 +26,21 @@ use crustacean_tls::{
 };
 use rustls::Connection;
 
-use crate::socket::socket;
+use crate::{
+    rules::{HandshakeRules, SecurityRules},
+    socket::socket,
+};
 
 const FAILED: Fault = Fault::genuine(ErrorCode::CONNECTION_FAILED);
 const TLS_ERROR: Fault = Fault::genuine(ErrorCode::TLS_ERROR);
-const HANDSHAKE_LIMIT: i64 = 1_000;
-const MOST_HELPERS: usize = 64;
-const STRIKES_ALLOWED: u32 = 1;
-pub const PATIENCE: f64 = 2.0;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Side {
     Caller,
     Host,
 }
 
 impl Side {
-    fn memory(self) -> f64 {
-        match self {
-            Self::Caller => 11.0,
-            Self::Host => 9.0,
-        }
-    }
-
     fn suspect(self, far_end: Address) -> Suspect {
         Suspect {
             ip: far_end.ip,
@@ -68,15 +60,16 @@ struct Suspect {
 
 #[derive(Clone, Copy, Debug)]
 struct Strikes {
-    count: u32,
+    count: i64,
     until: f64,
 }
 
 struct Office {
     reactor: Reactor,
+    rules: SecurityRules,
     settings: Settings,
     context: RefCell<Option<Context>>,
-    helpers: RefCell<Option<Offload>>,
+    helpers: RefCell<BTreeMap<Side, Offload>>,
     permits: Rc<Permits<Reactor>>,
     strikes: RefCell<BTreeMap<Suspect, Strikes>>,
     refusals: Cell<i64>,
@@ -89,10 +82,11 @@ pub struct Security(Rc<Office>);
 type Ages = [Option<SystemTime>; 3];
 
 impl Security {
-    pub fn new(reactor: &Reactor, settings: Settings) -> Self {
+    pub fn new(reactor: &Reactor, rules: SecurityRules, settings: Settings) -> Self {
         let security = Self(Rc::new(Office {
-            permits: Permits::new(reactor.clone(), HANDSHAKE_LIMIT),
+            permits: Permits::new(reactor.clone(), rules.handshakes),
             reactor: reactor.clone(),
+            rules,
             settings,
             context: RefCell::default(),
             helpers: RefCell::default(),
@@ -224,18 +218,27 @@ impl Security {
     }
 
     pub fn helpers(&self, side: Side) -> Option<Offload> {
+        let most = self.rules(side).helpers;
         let hire = || {
             let count = available_parallelism().map_or(1, usize::from);
-            Offload::with_threads(count.min(MOST_HELPERS), self.0.reactor.bell()).ok()
+            let hired = Offload::with_threads(count.min(most), self.0.reactor.bell()).ok()?;
+            let mut helpers = self.0.helpers.borrow_mut();
+            helpers.insert(side, hired.clone());
+            Some(hired)
         };
+        let known = self.0.helpers.borrow().get(&side).cloned();
+        (most > 0).then(|| known.or_else(hire)).flatten()
+    }
+
+    fn rules(&self, side: Side) -> &HandshakeRules {
         match side {
-            Side::Caller => None,
-            Side::Host => {
-                let mut helpers = self.0.helpers.borrow_mut();
-                *helpers = helpers.take().or_else(hire);
-                helpers.clone()
-            }
+            Side::Caller => &self.0.rules.calling,
+            Side::Host => &self.0.rules.answering,
         }
+    }
+
+    pub fn patience(&self) -> f64 {
+        self.0.rules.patience
     }
 
     pub async fn permit(&self) -> Result<Permit<Reactor>, Fault> {
@@ -249,7 +252,7 @@ impl Security {
         strikes.retain(|_, strikes| now < strikes.until);
         let count = strikes.get(&suspect).map_or(0, |strikes| strikes.count);
         drop(strikes);
-        match count >= STRIKES_ALLOWED {
+        match count >= self.rules(side).strikes {
             false => Ok(()),
             true => {
                 let event = match side {
@@ -262,14 +265,16 @@ impl Security {
                 };
                 self.report(event.once_per_second().detail(c"PeerIP", text));
                 let reactor = &self.0.reactor;
-                reactor.pause(PATIENCE, Priority::DEFAULT_DELAY).await?;
+                reactor
+                    .pause(self.patience(), Priority::DEFAULT_DELAY)
+                    .await?;
                 Err(FAILED)
             }
         }
     }
 
     pub fn strike(&self, side: Side, far_end: Address) {
-        let until = self.0.reactor.now() + side.memory();
+        let until = self.0.reactor.now() + self.rules(side).memory;
         let mut strikes = self.0.strikes.borrow_mut();
         strikes
             .entry(side.suspect(far_end))

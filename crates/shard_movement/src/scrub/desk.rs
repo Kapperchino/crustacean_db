@@ -155,6 +155,12 @@ impl<O: Office> Desk<O> {
         &self.0.office
     }
 
+    pub fn dismiss(&self) {
+        let ongoing = self.0.ongoing.take();
+        let audits = ongoing.values().flat_map(BTreeMap::values);
+        audits.for_each(|audit| audit.cancel());
+    }
+
     pub fn open(&self) -> Opening {
         self.0.opening.replace(Opening::Opened)
     }

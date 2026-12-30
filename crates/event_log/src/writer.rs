@@ -3,7 +3,10 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{self, ErrorKind, Write},
     path::{Path, PathBuf},
-    sync::mpsc::{Receiver, Sender, channel},
+    sync::{
+        Arc, Weak,
+        mpsc::{Receiver, Sender, channel},
+    },
     thread::{self, JoinHandle},
     time::Duration,
 };
@@ -93,10 +96,12 @@ impl Place {
         created.open(self.path(index, extension))
     }
 
-    fn open(&self, last: u32, extension: &str) -> (u32, File) {
+    fn open(&self, last: u32, extension: &str, owner: &Owner) -> Option<(u32, File)> {
         let mut index = last + 1;
         let mut created = self.create(index, extension);
-        while let Err(error) = &created {
+        while let Err(error) = &created
+            && owner.waits()
+        {
             match error.kind() {
                 ErrorKind::AlreadyExists => index += 1,
                 _ => {
@@ -110,16 +115,16 @@ impl Place {
             }
             created = self.create(index, extension);
         }
-        (index, created.expect("the file was created"))
+        created.ok().map(|file| (index, file))
     }
 }
 
 impl Rolling {
-    fn open(place: Place, format: Format, last: u32) -> Self {
+    fn open(place: Place, format: Format, last: u32, owner: &Owner) -> Option<Self> {
         if place.most_bytes > 0 {
             place.tidy(format.extension()).unwrap_or_default();
         }
-        let (index, file) = place.open(last, format.extension());
+        let (index, file) = place.open(last, format.extension(), owner)?;
         let mut rolling = Self {
             path: place.path(index, format.extension()),
             place,
@@ -128,7 +133,7 @@ impl Rolling {
             file,
         };
         rolling.write(format.header());
-        rolling
+        Some(rolling)
     }
 
     fn write(&mut self, text: &str) {
@@ -151,25 +156,44 @@ impl Rolling {
         (self.place, self.format, self.index)
     }
 
-    fn roll(self) -> Self {
+    fn roll(self, owner: &Owner) -> Option<Self> {
         let (place, format, index) = self.close();
-        Self::open(place, format, index)
+        Self::open(place, format, index, owner)
     }
 
-    fn serve(commands: Receiver<Command>, place: Place, format: Format) {
-        let mut rolling = Self::open(place, format, 0);
-        for command in commands {
-            match command {
-                Command::Write(text) => rolling.write(&text),
-                Command::Roll => rolling = rolling.roll(),
-                Command::Report(listener) => listener.send(()).unwrap_or_default(),
+    fn obey(mut self, command: Command, owner: &Owner) -> Option<Self> {
+        match command {
+            Command::Write(text) => {
+                self.write(&text);
+                Some(self)
+            }
+            Command::Roll => self.roll(owner),
+            Command::Report(listener) => {
+                listener.send(()).unwrap_or_default();
+                Some(self)
             }
         }
-        rolling.close();
+    }
+
+    fn serve(commands: Receiver<Command>, place: Place, format: Format, owner: Owner) {
+        let opened = Self::open(place, format, 0, &owner);
+        let last = commands.into_iter().fold(opened, |rolling, command| {
+            rolling.and_then(|rolling| rolling.obey(command, &owner))
+        });
+        last.into_iter().for_each(|rolling| drop(rolling.close()));
+    }
+}
+
+struct Owner(Weak<()>);
+
+impl Owner {
+    fn waits(&self) -> bool {
+        self.0.strong_count() > 0
     }
 }
 
 pub struct Writer {
+    interest: Cell<Option<Arc<()>>>,
     commands: RefCell<Option<Sender<Command>>>,
     thread: Cell<Option<JoinHandle<()>>>,
 }
@@ -177,9 +201,12 @@ pub struct Writer {
 impl Writer {
     pub fn start(place: Place, format: Format) -> io::Result<Self> {
         let (commands, received) = channel();
+        let interest = Arc::new(());
+        let owner = Owner(Arc::downgrade(&interest));
         let builder = thread::Builder::new().name("fdb-trace-log".to_owned());
-        let thread = builder.spawn(move || Rolling::serve(received, place, format))?;
+        let thread = builder.spawn(move || Rolling::serve(received, place, format, owner))?;
         Ok(Self {
+            interest: Cell::new(Some(interest)),
             commands: RefCell::new(Some(commands)),
             thread: Cell::new(Some(thread)),
         })
@@ -207,6 +234,7 @@ impl Writer {
 
     pub fn close(&self) {
         drop(self.commands.take());
+        drop(self.interest.take());
         self.thread
             .take()
             .into_iter()

@@ -1,14 +1,13 @@
 use std::cell::{Ref, RefCell, RefMut};
 
-use crustacean_runtime::{
-    assertion::asserting, event::Event, fault::Fault, host::Host, priority::Priority,
-};
+use crustacean_runtime::{event::Event, fault::Fault, host::Host, priority::Priority};
 
 use crate::{
     cluster::{Cluster, Transaction},
     ledger::{QUOTAS, QuotaRow, TagQuota},
     quotas::Quotas,
     tag::Tag,
+    witness::attempted,
 };
 
 const REFRESH_INTERVAL: f64 = 5.0;
@@ -40,7 +39,12 @@ impl<H: Host, C: Cluster> QuotaThrottler<H, C> {
         let transaction = self.cluster.transaction();
         loop {
             transaction.restart();
-            while let Err(fault) = asserting(self.follow(&transaction)).await {
+            while let Err(fault) = attempted(
+                |fault| transaction.recover(fault),
+                self.follow(&transaction),
+            )
+            .await
+            {
                 self.host.report(
                     Event::info(c"GlobalTagThrottler_MonitoringChangesError").because(fault),
                 );

@@ -6,6 +6,7 @@ edition = "2024"
 [dependencies]
 bytes.workspace = true
 crustacean-core.workspace = true
+crustacean-event-log.workspace = true
 crustacean-native-network.workspace = true
 crustacean-runtime.workspace = true
 crustacean-transport.workspace = true

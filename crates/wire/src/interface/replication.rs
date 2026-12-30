@@ -51,7 +51,7 @@ impl ReplicationPolicy {
         }
     }
 
-    fn read_present(encoded: &mut Bytes) -> Result<Self> {
+    pub fn read_present(encoded: &mut Bytes) -> Result<Self> {
         Ok(match Bytes::read(encoded)?.as_ref() {
             b"None" => Self::Unset,
             b"One" => Self::One,

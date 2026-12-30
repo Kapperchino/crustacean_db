@@ -2,6 +2,11 @@
 #[path = "../../storage/tests/machine/mod.rs"]
 mod machine;
 
+use crustacean_log::storage::{Deadline, Storage};
+use crustacean_runtime::{host::Operation, promise::Promise};
+use crustacean_storage::table::{Row, Scan};
+use futures::FutureExt;
+
 use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,
@@ -36,6 +41,7 @@ use crustacean_native_redwood::{
 };
 use crustacean_native_worker::{
     log::{
+        deadline::{Limit, within},
         engine::{Engine, Memory as MemoryEngine, Redwood},
         keeper::Sheet,
     },
@@ -138,12 +144,18 @@ impl Ground for Machine {
 enum Kind {
     Memory,
     Redwood(Pantry),
+    Held,
 }
 
 struct Nothing;
 
 impl<H: Host> Fetcher<H> for Nothing {
-    fn fetch(&self, _: &Rc<State<H>>, _: &KeyRange, _: Weak<Arriving<Update>>) -> Eventual<()> {
+    fn fetch(
+        self: Rc<Self>,
+        _: &Rc<State<H>>,
+        _: &KeyRange,
+        _: Weak<Arriving<Update>>,
+    ) -> Eventual<()> {
         Eventual::ready(())
     }
 }
@@ -178,9 +190,13 @@ impl Tape {
     }
 
     fn record(&self, version: Version, changes: &[Change]) {
+        let bodies = changes.iter().map(|change| Bytes::from(change).to_vec());
+        self.record_bodies(version, bodies);
+    }
+
+    fn record_bodies(&self, version: Version, bodies: impl Iterator<Item = Vec<u8>>) {
         let mut messages = self.messages.borrow_mut();
         let protocol = [&[11][..], &0x0FDB00B073000000_u64.to_le_bytes()].concat();
-        let bodies = changes.iter().map(|change| Bytes::from(change).to_vec());
         let bodies = [protocol].into_iter().chain(bodies);
         bodies.zip(1..).for_each(|(body, sub)| {
             let place = LogVersion { version, sub };
@@ -304,6 +320,7 @@ struct World {
     server: Rc<Server<Machine>>,
     tape: Rc<Tape>,
     history: BTreeMap<Version, Snapshot>,
+    gate: Rc<RefCell<Promise<()>>>,
 }
 
 fn boundary(key: &[u8], value: &'static [u8]) -> Change {
@@ -378,6 +395,8 @@ fn logged(mutation: &Mutation) -> Change {
 
 impl World {
     fn new(machine: Machine, kind: Kind, tape: Rc<Tape>) -> Self {
+        let gate = Rc::new(RefCell::new(Promise::default()));
+        gate.borrow().settle(Ok(()));
         let engine: Rc<dyn Engine> = match kind {
             Kind::Memory => Rc::new(MemoryEngine::open(
                 machine.clone(),
@@ -385,6 +404,16 @@ impl World {
                 FILES,
                 1 << 30,
             )),
+            Kind::Held => Rc::new(Held {
+                machine: machine.clone(),
+                gate: gate.clone(),
+                engine: Rc::new(MemoryEngine::open(
+                    machine.clone(),
+                    "storage-".into(),
+                    FILES,
+                    1 << 30,
+                )),
+            }),
             Kind::Redwood(pantry) => Rc::new(Redwood::open(
                 machine.clone(),
                 "storage.redwood-v1".into(),
@@ -407,6 +436,7 @@ impl World {
             server: Server::new(ID, reeve),
             tape,
             history: BTreeMap::new(),
+            gate,
         }
     }
 
@@ -861,4 +891,200 @@ fn a_redwood_store_survives_power_cuts() {
         survive(seed, Kind::Redwood(pantry), &census);
     });
     census.check();
+}
+
+const WHOLE: Version = Version(2_000);
+const DAMAGED: Version = Version(3_000);
+const LATER: Version = Version(4_000);
+const DAMAGES: [&[u8]; 4] = [b"", b"\0", b"\0\x01\0\0\0a", b"\0\xff\xff\xff\x7fa"];
+
+#[derive(Debug, PartialEq)]
+struct Ending {
+    failure: Option<ErrorCode>,
+    reached: Version,
+    alarms: usize,
+    is_kept: bool,
+}
+
+fn setting(key: &'static str) -> Vec<u8> {
+    let change = Change {
+        kind: Kinds::SET,
+        first: key.into(),
+        second: "value".into(),
+    };
+    Bytes::from(&change).to_vec()
+}
+
+impl World {
+    fn ended(&self) -> Ending {
+        let versions = &self.state().versions;
+        let failure = || self.state().crew.failure().outcome();
+        while failure().is_none() && versions.current.get() < LATER {
+            assert!(self.machine.step(), "the server neither goes on nor ends");
+        }
+        let events = self.machine.errors();
+        let alarms = events.iter().map(|event| format!("{event:?}"));
+        let messages = self.tape.messages.borrow();
+        Ending {
+            failure: failure().and_then(|outcome| outcome.err().map(|fault| fault.code)),
+            reached: versions.current.get(),
+            alarms: alarms
+                .filter(|event| event.contains("SSUpdateError"))
+                .count(),
+            is_kept: messages.keys().any(|place| place.version == DAMAGED),
+        }
+    }
+
+    fn restarted(self) -> Self {
+        self.state().crew.dismiss();
+        let machine = self.machine.crash();
+        let tape = self.tape.moved_to(machine.clone());
+        let survivor = Self::new(machine, self.kind, tape);
+        let engine = survivor.state().vault.engine().clone();
+        survivor.machine.wait_for(engine.opened()).unwrap();
+        let facts = Rc::new(RefCell::new(Facts::default()));
+        let shelves = Shelves::new(survivor.server.reeve.clone(), facts);
+        let found = survivor.machine.wait_for(Box::pin(recollect(shelves)));
+        assert_eq!(found, Ok(Recollection::Server));
+        survivor
+    }
+}
+
+fn endings(body: &[u8]) -> [Ending; 2] {
+    let dice = Dice::seeded(1);
+    let mut world = World::found(Machine::new(dice.clone()), Kind::Memory);
+    world.write(FIRST, &dice);
+    world.pass(WHOLE);
+    let bodies = [setting("before"), body.to_vec(), setting("behind")];
+    world.tape.record_bodies(DAMAGED, bodies.into_iter());
+    world.tape.record(LATER, &[]);
+    world.begin();
+    let first = world.ended();
+    let world = world.restarted();
+    world.begin();
+    [first, world.ended()]
+}
+
+#[test]
+fn a_damaged_message_ends_the_server_loudly_and_is_never_skipped() {
+    for damage in DAMAGES {
+        for ending in endings(damage) {
+            println!("{damage:?}: {ending:?}");
+            assert!(ending.failure.is_some());
+            assert!(ending.reached < DAMAGED);
+            assert_eq!(ending.alarms, 1);
+            assert!(ending.is_kept);
+        }
+    }
+    let [whole, _] = endings(&setting("between"));
+    assert_eq!((whole.failure, whole.reached), (None, LATER));
+}
+
+struct Held {
+    machine: Machine,
+    gate: Rc<RefCell<Promise<()>>>,
+    engine: Rc<dyn Engine>,
+}
+
+impl Storage for Held {
+    fn set(&self, key: &[u8], value: &[u8]) {
+        self.engine.set(key, value);
+    }
+
+    fn clear(&self, range: &KeyRange) {
+        self.engine.clear(range);
+    }
+
+    fn commit(&self) -> Operation<()> {
+        let (opened, engine) = (self.gate.borrow().promised(), self.engine.clone());
+        async move {
+            opened.await?;
+            engine.commit().await
+        }
+        .boxed_local()
+    }
+
+    fn commit_within(&self, deadline: Deadline) -> Operation<()> {
+        let limit = Limit {
+            seconds: deadline.seconds,
+            activity: deadline.activity,
+        };
+        within(self.machine.clone(), limit, self.commit()).boxed_local()
+    }
+
+    fn read(&self, key: &[u8]) -> Operation<Option<Bytes>> {
+        self.engine.read(key)
+    }
+
+    fn scan(&self, range: &KeyRange, limits: Limits) -> Operation<Vec<Row>> {
+        self.engine.scan(range, limits)
+    }
+}
+
+impl Engine for Held {
+    fn opened(&self) -> Operation<()> {
+        self.engine.opened()
+    }
+
+    fn failure(&self) -> Operation<()> {
+        self.engine.failure()
+    }
+
+    fn close(&self, disposal: ring::Disposal) -> Operation<()> {
+        self.engine.close(disposal)
+    }
+
+    fn bytes(&self) -> i64 {
+        self.engine.bytes()
+    }
+
+    fn page(&self, range: &KeyRange, limits: Limits, order: Order) -> Operation<Scan> {
+        self.engine.page(range, limits, order)
+    }
+}
+
+const SETTLED: Version = Version(20_000_000);
+const HELD: Version = Version(30_000_000);
+const LAST: Version = Version(50_000_000);
+const TEN_MINUTES: f64 = 600.0;
+
+impl World {
+    fn stored(&self, version: Version) {
+        let stored = self.state().versions.durable.at_least(version);
+        self.machine.wait_for(Box::pin(stored)).unwrap();
+    }
+}
+
+fn holding() -> World {
+    let dice = Dice::seeded(1);
+    let mut world = World::found(Machine::new(dice.clone()), Kind::Held);
+    world.write(FIRST, &dice);
+    world.pass(SETTLED);
+    world.begin();
+    world.stored(FIRST);
+    world.gate.replace(Promise::default());
+    world.write(HELD, &dice);
+    world.pass(LAST);
+    let pause = world.machine.pause(TEN_MINUTES, Priority::DEFAULT_DELAY);
+    world.machine.wait_for(pause).unwrap();
+    assert_eq!(world.state().versions.current.get(), LAST);
+    assert!(world.state().versions.durable.get() < HELD);
+    assert!(world.tape.popped.get() <= HELD);
+    world
+}
+
+#[test]
+fn a_commit_is_not_called_stored_before_it_ends() {
+    let world = holding();
+    world.gate.borrow().settle(Ok(()));
+    world.stored(HELD);
+    world.cut();
+}
+
+#[test]
+fn a_power_cut_during_a_long_commit_loses_nothing() {
+    let world = holding().cut();
+    world.begin();
+    world.stored(HELD);
+    world.cut();
 }

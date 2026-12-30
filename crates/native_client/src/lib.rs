@@ -19,7 +19,7 @@ pub mod granules;
 pub mod greeting;
 pub mod journey;
 pub mod libraries;
-mod library_symbols;
+pub mod library_symbols;
 pub mod lifetime;
 pub mod limits;
 pub mod locating;

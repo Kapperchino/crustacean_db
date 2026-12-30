@@ -41,9 +41,12 @@ pub struct Town {
 
 pub type Event = BTreeMap<String, String>;
 
+const PORTS: std::ops::Range<u16> = 12_000..47_000;
+
 pub fn free_port() -> u16 {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.local_addr().unwrap().port()
+    let mut candidates = std::iter::repeat_with(|| fastrand::u16(PORTS));
+    let is_free = |port: &u16| TcpListener::bind(("127.0.0.1", *port)).is_ok();
+    candidates.find(is_free).unwrap()
 }
 
 fn program(name: &str) -> String {
@@ -51,7 +54,11 @@ fn program(name: &str) -> String {
 }
 
 pub fn place(port: u16) -> String {
-    format!("127.0.0.1:{port}")
+    let manner = match env::var("FDB_TLS_CERTIFICATE_FILE") {
+        Ok(_) => ":tls",
+        Err(_) => "",
+    };
+    format!("127.0.0.1:{port}{manner}")
 }
 
 fn unescaped(text: &str) -> String {
@@ -106,8 +113,11 @@ impl Program {
         match self {
             Self::Native => match class {
                 "coordinator" => &[],
+                "cluster_controller" => {
+                    &["--elsewhere", "unset", "--unproven-controller", "elections"]
+                }
                 "master" => &["--elsewhere", "data_distributor"],
-                "log" => &["--elsewhere", "unset", "--unproven-log", "redwood"],
+                "data_distributor" => &["--elsewhere", "unset", "--unproven-distributor", "move"],
                 "storage" => &[
                     "--elsewhere",
                     "stateless,log,unset",
@@ -198,6 +208,17 @@ impl Town {
         self.members.len() - 1
     }
 
+    pub fn join_at_with(
+        &mut self,
+        program: Program,
+        class: &'static str,
+        port: u16,
+        knobs: &[&str],
+    ) -> usize {
+        self.settle(program, class, port, knobs);
+        self.members.len() - 1
+    }
+
     pub fn join(&mut self, program: Program, class: &'static str) -> usize {
         self.join_with(program, class, &[])
     }
@@ -268,6 +289,21 @@ impl Town {
         Self { folder, members }
     }
 
+    pub fn keep_copy(&self) -> PathBuf {
+        let copy = self.folder.with_extension("copy");
+        let copied = Command::new("cp")
+            .args(["-Rc", &format!("{}/", self.folder.display())])
+            .arg(&copy)
+            .status();
+        assert!(copied.unwrap().success());
+        copy
+    }
+
+    pub fn go_back_to(&self, copy: &Path) {
+        fs::remove_dir_all(&self.folder).unwrap();
+        fs::rename(copy, &self.folder).unwrap();
+    }
+
     pub fn strike(&mut self, members: &[usize]) {
         let processes = members
             .iter()
@@ -305,6 +341,16 @@ impl Town {
 
     pub fn process_id(&self, member: usize) -> u32 {
         self.members[member].process.id()
+    }
+
+    pub fn resident_bytes(&self, member: usize) -> usize {
+        let process = self.process_id(member).to_string();
+        let told = Command::new("ps")
+            .args(["-o", "rss=", "-p", &process])
+            .output();
+        let told = told.unwrap().stdout;
+        let kilobytes: usize = String::from_utf8(told).unwrap().trim().parse().unwrap();
+        kilobytes << 10
     }
 
     pub fn ended(&mut self, member: usize) -> Option<ExitStatus> {
@@ -351,6 +397,21 @@ impl Town {
         String::from_utf8_lossy(&texts.collect::<Vec<_>>().concat()).into_owned()
     }
 
+    pub fn mood(&self) -> String {
+        let told = ["RkUpdate", "RkSSListFetchTimeout", "MasterRecoveryState"].map(|kind| {
+            let members = 0..self.members.len();
+            let latest = members.filter_map(|member| self.events_of(member, kind).pop());
+            let latest = latest.max_by(|left, right| left["Time"].cmp(&right["Time"]));
+            let details = ["Time", "TPSLimit", "Reason", "Status"].iter();
+            let details = details.filter_map(|name| {
+                let value = latest.as_ref()?.get(*name)?;
+                Some(format!("{name}={value}"))
+            });
+            format!("{kind} {}", details.collect::<Vec<_>>().join(" "))
+        });
+        format!("{}, files in {}", told.join("; "), self.folder.display())
+    }
+
     pub fn portrait(&mut self, member: usize) -> String {
         let ended = self.ended(member);
         let status = self.status();
@@ -377,7 +438,7 @@ impl Drop for Town {
             member.process.kill().unwrap_or_default();
             member.process.wait().map(drop).unwrap_or_default();
         });
-        if env::var("CRUSTACEAN_KEEP").is_err() {
+        if env::var("CRUSTACEAN_KEEP").is_err() && !thread::panicking() {
             fs::remove_dir_all(&self.folder).unwrap_or_default();
         }
     }

@@ -34,7 +34,7 @@ use crustacean_web::{
 };
 use futures::FutureExt;
 
-use crate::shelf::{KNOBS, random_id};
+use crate::{settings::Tuning, shelf::random_id};
 
 type Desk = crustacean_backup::container::shelf::Knobs;
 
@@ -191,15 +191,27 @@ impl LogFile for StorePage {
 pub struct StoreShelf {
     vault: Vault<NativeStore>,
     url: Rc<str>,
+    tuning: Rc<Tuning>,
 }
 
 impl StoreShelf {
-    pub fn at(store: NativeStore, shelfmark: Shelfmark, url: &str) -> Self {
+    pub fn at(store: NativeStore, shelfmark: Shelfmark, tuning: Rc<Tuning>, url: &str) -> Self {
+        Self::arranged(store, shelfmark, tuning, url, Purpose::Backup)
+    }
+
+    pub fn arranged(
+        store: NativeStore,
+        shelfmark: Shelfmark,
+        tuning: Rc<Tuning>,
+        url: &str,
+        purpose: Purpose,
+    ) -> Self {
         let name = shelfmark.name.clone();
         let bucket = Self::bucket(store, shelfmark);
         Self {
-            vault: Vault::new(bucket, name, Purpose::Backup),
+            vault: Vault::new(bucket, name, purpose),
             url: url.into(),
+            tuning,
         }
     }
 
@@ -232,7 +244,7 @@ impl Shelf for StoreShelf {
     }
 
     fn knobs(&self) -> &Desk {
-        &KNOBS
+        &self.tuning.shelf
     }
 
     fn unique_id(&self) -> Uid {

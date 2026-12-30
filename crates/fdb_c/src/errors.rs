@@ -24,8 +24,9 @@ pub const SNAPSHOT_COMMAND_NOT_ALLOWED: ErrorCode = ErrorCode(2505);
 pub const SNAPSHOT_IDENTIFIER_INVALID: ErrorCode = ErrorCode(2509);
 
 pub const FILE_NOT_FOUND: ErrorCode = ErrorCode(1511);
-pub const NO_EXTERNAL_CLIENT_PROVIDED: ErrorCode = ErrorCode(2123);
 pub const ALL_EXTERNAL_CLIENTS_FAILED: ErrorCode = ErrorCode(2124);
+pub const INCOMPATIBLE_CLIENT: ErrorCode = ErrorCode(2125);
+pub const ENVIRONMENT_OPTION_FAILED: ErrorCode = ErrorCode(2022);
 
 const RETRYABLE: c_int = 50_000;
 const MAYBE_COMMITTED: c_int = 50_001;

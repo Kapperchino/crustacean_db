@@ -65,6 +65,7 @@ impl<W: World> Drop for Tenure<W> {
     fn drop(&mut self) {
         self.desk.abandon_endeavours();
         self.desk.crew.dismiss();
+        self.desk.world.close();
     }
 }
 
@@ -150,23 +151,22 @@ where
     <W::Opener as Opener>::Store: Shelf,
 {
     fn enlist_crew(self: &Rc<Self>) {
-        let crew = &self.crew;
-        crew.rely_on(check_locks(self.clone()));
-        crew.rely_on(watch_ranges(self.clone()));
-        crew.rely_on(watch_tenants(self.clone()));
-        crew.rely_on(watch_purges(self.clone()));
+        self.rely_on(check_locks(self.clone()));
+        self.rely_on(watch_ranges(self.clone()));
+        self.rely_on(watch_tenants(self.clone()));
+        self.rely_on(watch_purges(self.clone()));
         if self.knobs.checking == Switch::On {
-            crew.rely_on(check_consistency(self.clone()));
+            self.rely_on(check_consistency(self.clone()));
         }
         if self.knobs.merging == Switch::On {
-            crew.rely_on(seek_merges(self.clone()));
+            self.rely_on(seek_merges(self.clone()));
         }
         if self.world.dumping() == Switch::On {
-            crew.rely_on(dump_manifests(self.clone()));
-            crew.rely_on(truncate_logs(self.clone()));
+            self.rely_on(dump_manifests(self.clone()));
+            self.rely_on(truncate_logs(self.clone()));
         }
         if self.stumbles(23, Odds::Usual) && self.mode.get() != Mode::Restoring {
-            crew.rely_on(move_granules(self.clone()));
+            self.rely_on(move_granules(self.clone()));
         }
     }
 
@@ -246,8 +246,8 @@ where
 
     async fn preside(self: &Rc<Self>, epoch: i64) -> Result<(), Fault> {
         self.world.open_recruitment();
-        self.crew.rely_on(self.clone().recruit());
-        self.crew.rely_on(watch_epoch(self.clone(), epoch));
+        self.rely_on(self.clone().recruit());
+        self.rely_on(watch_epoch(self.clone(), epoch));
         let recovered = {
             let mut recovery = self.recover().boxed_local().fuse();
             let mut failure = self.crew.failure().fuse();

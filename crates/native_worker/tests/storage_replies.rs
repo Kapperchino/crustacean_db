@@ -1,8 +1,17 @@
+#[allow(dead_code)]
+mod index;
 mod load;
 mod team;
 #[allow(dead_code)]
 mod town;
-use std::{collections::BTreeMap, fmt::Debug, process::Command, thread, time::Duration};
+use std::{
+    collections::BTreeMap,
+    fmt::Debug,
+    process::Command,
+    rc::Rc,
+    thread,
+    time::{Duration, Instant},
+};
 
 use bytes::Bytes;
 use crustacean_backup::database::{Database, Dialect, Privilege, Transaction, transact};
@@ -11,6 +20,7 @@ use crustacean_core::{
     key::KeyRange,
     protocol::Continuation,
     selector::{Anchor, KeySelector},
+    tuple::string,
     version::Version,
 };
 use crustacean_native_database::{
@@ -18,17 +28,22 @@ use crustacean_native_database::{
     listing::server,
     message::{NO_COMMITS, NO_SPAN, NOBODY},
 };
-use crustacean_native_network::service::Remote;
+use crustacean_native_network::{
+    service::{Interface, Remote},
+    streaming::Streaming,
+};
 use crustacean_runtime::{fault::Fault, host::Host, priority::Priority};
 use crustacean_wire::{
     address::RequestStream,
     domain::Flag,
     interface::{
+        common::Rows,
         settings::StoreType,
         storage::{
-            GetKeyReply, GetKeyRequest, GetKeyValuesReply, GetKeyValuesRequest, GetValueReply,
-            GetValueRequest, SplitRangeRequest, StorageMetrics, StorageServerInterface,
-            WaitMetricsRequest,
+            GetKeyReply, GetKeyRequest, GetKeyValuesReply, GetKeyValuesRequest,
+            GetMappedKeyValuesReply, GetValueReply, GetValueRequest, KeyValuesStreamReply,
+            KeyValuesStreamRequest, Mapped, MappedRange, MappedValue, SplitRangeRequest,
+            StorageMetrics, StorageServerInterface, WaitMetricsRequest,
         },
         storage_state::{GetShardStateRequest, ShardWait},
     },
@@ -36,23 +51,39 @@ use crustacean_wire::{
 };
 use fastrand::Rng;
 use futures::future::{join, join_all};
+use index::Survey;
 use load::{LIGHT, Load, progress, verified, visit};
 use team::{alone, paired};
 use town::Program;
 
+const LEEWAY: usize = 20;
+const PATIENCE: usize = 60;
+const RECENT: Duration = Duration::from_secs(1);
 const RAW: Dialect = Dialect::Native;
 const LATER: i64 = 1_000_000_000;
 const EARLIER: i64 = 20_000_000;
 
 type Told<Q> = Result<<Q as Request>::Reply, ErrorCode>;
 
+fn one_is_too_old(codes: [Option<ErrorCode>; 2]) -> bool {
+    codes.contains(&Some(ErrorCode::TRANSACTION_TOO_OLD))
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Found {
+    points: usize,
+    ranges: usize,
+}
+
 struct Duel {
     database: NativeDatabase,
     servers: Vec<StorageServerInterface>,
     keys: Vec<Bytes>,
     version: Version,
+    caught_up: Instant,
     chance: Rng,
     census: BTreeMap<String, usize>,
+    found: Found,
 }
 
 async fn interfaces(database: &NativeDatabase) -> Vec<StorageServerInterface> {
@@ -86,14 +117,23 @@ impl Duel {
             servers,
             database,
             version: Version(0),
+            caught_up: Instant::now(),
             chance: Rng::with_seed(seed),
             census: BTreeMap::new(),
+            found: Found::default(),
         };
         duel.catch_up().await;
         duel
     }
 
+    async fn stay_recent(&mut self) {
+        if self.caught_up.elapsed() > RECENT {
+            self.catch_up().await;
+        }
+    }
+
     async fn catch_up(&mut self) {
+        self.caught_up = Instant::now();
         let transaction = self.database.begin(RAW);
         self.version = transaction.read_version().await.unwrap();
     }
@@ -111,6 +151,31 @@ impl Duel {
         let [first, second] = places.map(|place| Remote::<Q>::at(network, place));
         let (first, second) = join(first.ask(&draft), second.ask(&draft)).await;
         [first, second].map(|told| told.map_err(|fault: Fault| fault.code))
+    }
+
+    async fn ask_until_alike<Q: Request + 'static>(
+        &self,
+        door: impl Fn(&StorageServerInterface) -> RequestStream,
+        draft: impl Fn(ReplyPromise<Q::Reply>) -> Q,
+        error: impl Fn(&Q::Reply) -> Option<ErrorCode>,
+    ) -> [Told<Q>; 2]
+    where
+        Q::Reply: Clone + PartialEq + 'static,
+    {
+        let code = |told: &Told<Q>| told.as_ref().map_or_else(|code| Some(*code), &error);
+        let mut told = self.ask(&door, &draft).await;
+        let mut patience = PATIENCE;
+        while patience > 0 && told[0] != told[1] && one_is_too_old(told.each_ref().map(code)) {
+            self.rest().await;
+            told = self.ask(&door, &draft).await;
+            patience -= 1;
+        }
+        told
+    }
+
+    async fn rest(&self) {
+        let rest = self.database.host().pause(0.5, Priority::DEFAULT_DELAY);
+        rest.await.unwrap();
     }
 
     fn note(&mut self, kind: &str, outcome: Option<ErrorCode>) {
@@ -171,7 +236,8 @@ impl Duel {
 
     async fn compare_values(&mut self, version: Version) {
         let key = self.key();
-        let told = self.ask(
+        let error = |reply: &GetValueReply| reply.error;
+        let told = self.ask_until_alike(
             |server| server.get_value.clone(),
             |reply| GetValueRequest {
                 key: key.clone(),
@@ -183,19 +249,16 @@ impl Duel {
                 options: None,
                 commit_versions: NO_COMMITS,
             },
+            error,
         );
         let told = told.await;
-        self.judge(
-            "value",
-            told,
-            |reply: &GetValueReply| reply.error,
-            (key, version),
-        );
+        self.judge("value", told, error, (key, version));
     }
 
     async fn compare_keys(&mut self, version: Version) {
         let selector = self.selector();
-        let told = self.ask(StorageServerInterface::get_key, |reply| GetKeyRequest {
+        let error = |reply: &GetKeyReply| reply.error;
+        let draft = |reply| GetKeyRequest {
             selector: selector.clone(),
             version,
             tags: None,
@@ -204,9 +267,9 @@ impl Duel {
             tenant: NOBODY,
             options: None,
             commit_versions: NO_COMMITS,
-        });
+        };
+        let told = self.ask_until_alike(StorageServerInterface::get_key, draft, error);
         let told = told.await;
-        let error = |reply: &GetKeyReply| reply.error;
         self.judge("key", told, error, (selector, version));
     }
 
@@ -218,36 +281,154 @@ impl Duel {
             false => -rows,
         };
         let byte_limit = self.chance.i32(1..100_000);
-        let told = self.ask(StorageServerInterface::get_key_values, |reply| {
-            GetKeyValuesRequest {
-                begin: begin.clone(),
-                end: end.clone(),
-                version,
-                limit,
-                byte_limit,
-                tags: None,
-                reply,
-                span: NO_SPAN,
-                tenant: NOBODY,
-                options: None,
-                commit_versions: NO_COMMITS,
-            }
-        });
-        let told = told.await;
         let error = |reply: &GetKeyValuesReply| reply.error;
+        let draft = |reply| GetKeyValuesRequest {
+            begin: begin.clone(),
+            end: end.clone(),
+            version,
+            limit,
+            byte_limit,
+            tags: None,
+            reply,
+            span: NO_SPAN,
+            tenant: NOBODY,
+            options: None,
+            commit_versions: NO_COMMITS,
+        };
+        let told = self.ask_until_alike(StorageServerInterface::get_key_values, draft, error);
+        let told = told.await;
         let question = (begin, end, version, limit, byte_limit);
         self.judge("range", told, error, question);
     }
 
-    async fn compare_reads(&mut self, rounds: usize) {
-        for round in 0..rounds {
-            if round % 50 == 0 {
-                self.catch_up().await;
+    fn stretch(&mut self) -> [KeySelector; 2] {
+        let begin = self.chance.usize(LEEWAY..self.keys.len() - 4 * LEEWAY);
+        let end = self
+            .chance
+            .usize(begin + 3 * LEEWAY..self.keys.len() - LEEWAY);
+        [begin, end].map(|place| KeySelector {
+            offset: self.chance.i32(-(LEEWAY as i32)..LEEWAY as i32),
+            ..KeySelector::first_at_or_after(self.keys[place].clone())
+        })
+    }
+
+    fn survey(&mut self, version: Version) -> Survey {
+        let [first, second] = [0, 1].map(|_| self.chance.i64(0..index::RECORDS));
+        let entries = [first.min(second), first.max(second)]
+            .map(|record| KeySelector::first_at_or_after(index::entry(record)));
+        let bare = |element: &'static [u8]| index::packed(&[string(b"record"), string(element)]);
+        let (mapper, [begin, end]) = match self.chance.u8(..12) {
+            0..4 => (index::to_parts(), entries),
+            4..8 => (index::to_one_part(), entries),
+            8 => (Bytes::from_static(b"no tuple"), entries),
+            9 => (bare(b"{K[7]}"), entries),
+            10 => (bare(b"{K[0]}"), self.stretch()),
+            _ => (bare(b"{V[0]}"), self.stretch()),
+        };
+        let rows = self.chance.i32(1..300);
+        Survey {
+            begin,
+            end,
+            mapper,
+            version,
+            limit: match self.chance.bool() {
+                true => rows,
+                false => -rows,
+            },
+            byte_limit: self.chance.i32(1..300_000),
+        }
+    }
+
+    async fn compare_mapped(&mut self, version: Version) {
+        let survey = self.survey(version);
+        let error = |reply: &GetMappedKeyValuesReply| reply.error;
+        let door = StorageServerInterface::get_mapped_key_values;
+        let told = self.ask_until_alike(door, |reply| survey.asked(reply), error);
+        let told = told.await;
+        let rows = told[0].iter().flat_map(|reply| &reply.rows);
+        rows.for_each(|row| match &row.mapped {
+            Mapped::Value(MappedValue { result, .. }) => {
+                self.found.points += usize::from(result.is_some());
             }
+            Mapped::Range(MappedRange { result, .. }) => {
+                self.found.ranges += usize::from(!result.rows.is_empty());
+            }
+        });
+        self.judge("mapped", told, error, survey);
+    }
+
+    async fn stream(
+        &self,
+        server: usize,
+        draft: impl Fn(ReplyPromise<KeyValuesStreamReply>) -> KeyValuesStreamRequest,
+    ) -> Streamed {
+        let network = self.database.network();
+        let door = self.servers[server].get_key_values_stream();
+        let place = network.station().place(&door);
+        let interface = Rc::new(Interface::at(network, place));
+        let pages = Streaming::open(&interface, 0, draft);
+        let mut told = Streamed::default();
+        while told.end.is_none() {
+            match pages.next().await {
+                Err(fault) => told.end = Some(fault.code),
+                Ok(page) => {
+                    told.sequence.push(page.sequence);
+                    told.pages.push((page.rows, page.version, page.more));
+                }
+            }
+        }
+        told
+    }
+
+    async fn compare_streams(&mut self, version: Version) {
+        let (begin, end) = (self.selector(), self.selector());
+        let limit = match self.chance.bool() {
+            true => i32::MAX,
+            false => -i32::MAX,
+        };
+        let draft = |reply| KeyValuesStreamRequest {
+            begin: begin.clone(),
+            end: end.clone(),
+            version,
+            limit,
+            byte_limit: i32::MAX,
+            tags: None,
+            reply,
+            span: NO_SPAN,
+            tenant: NOBODY,
+            options: None,
+            commit_versions: NO_COMMITS,
+        };
+        let mut told = join(self.stream(0, draft), self.stream(1, draft)).await;
+        let mut patience = PATIENCE;
+        while patience > 0 && told.0 != told.1 && one_is_too_old([told.0.end, told.1.end]) {
+            self.rest().await;
+            told = join(self.stream(0, draft), self.stream(1, draft)).await;
+            patience -= 1;
+        }
+        let (one, other) = told;
+        assert_eq!(one, other, "{begin:?} {end:?} {version:?} {limit}");
+        let pages = one.pages.len();
+        assert!(one.sequence.iter().copied().eq(0..pages as u16));
+        self.note("stream", one.end);
+        self.note(
+            match pages {
+                ..=30 => "short stream",
+                _ => "long stream",
+            },
+            None,
+        );
+    }
+
+    async fn compare_reads(&mut self, rounds: usize) {
+        for _ in 0..rounds {
+            self.stay_recent().await;
             let version = self.moment();
-            match self.chance.u8(..3) {
-                0 => self.compare_values(version).await,
-                1 => self.compare_keys(version).await,
+            match self.chance.u8(..16) {
+                0..4 => self.compare_values(version).await,
+                4..8 => self.compare_keys(version).await,
+                12 => self.compare_streams(version).await,
+                13..16 => self.compare_mapped(version).await,
                 _ => self.compare_ranges(version).await,
             }
         }
@@ -255,6 +436,7 @@ impl Duel {
         self.compare_values(later).await;
         self.compare_keys(later).await;
         self.compare_ranges(later).await;
+        self.compare_mapped(later).await;
     }
 
     async fn compare_everything(&mut self) -> usize {
@@ -356,7 +538,8 @@ fn dueled(second: Program) {
     progress(&mut town, &storage, &load, 0, 1_500);
     verified(&mut town, &storage, &load);
     load.finish();
-    let (rows, census) = visit(&town.folder, async |database| {
+    index::stow(&town);
+    let (rows, found, census) = visit(&town.folder, async |database| {
         let mut duel = Duel::between(database, 7).await;
         let rows = duel.compare_everything().await;
         duel.compare_reads(3_000).await;
@@ -368,11 +551,23 @@ fn dueled(second: Program) {
         pause.await.unwrap();
         duel.compare_everything().await;
         duel.compare_reads(3_000).await;
-        (rows, duel.census)
+        (rows, duel.found, duel.census)
     });
-    println!("{second:?}: {rows} rows equal at one version, {census:#?}");
+    println!("{second:?}: {rows} rows equal at one version, {found:?} by mappers, {census:#?}");
     assert!(rows > 1_000);
-    ["value", "key", "range"].iter().for_each(|kind| {
+    assert!(found.points > 1_000 && found.ranges > 1_000, "{found:?}");
+    [
+        "mapper_not_tuple",
+        "mapper_bad_index",
+        "key_not_tuple",
+        "value_not_tuple",
+    ]
+    .iter()
+    .for_each(|outcome| {
+        let seen = census.get(&format!("mapped: {outcome}"));
+        assert!(seen.is_some(), "nothing mapped was {outcome}");
+    });
+    ["value", "key", "range", "mapped"].iter().for_each(|kind| {
         ["answered", "transaction_too_old", "future_version"]
             .iter()
             .for_each(|outcome| {
@@ -392,6 +587,83 @@ fn two_originals_reply_alike() {
 #[ignore = "needs CRUSTACEAN_REFERENCE_SERVER and CRUSTACEAN_REFERENCE_CONSOLE"]
 fn a_native_server_replies_as_the_original() {
     dueled(Program::Native);
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Fate {
+    Alive,
+    Dead,
+}
+
+impl Duel {
+    async fn strike(&self, survey: &Survey) -> [Fate; 2] {
+        let door = StorageServerInterface::get_mapped_key_values;
+        let told = self.ask(door, |reply| survey.asked(reply)).await;
+        println!("{survey:?} {told:?}");
+        let pause = self.database.host().pause(2.0, Priority::DEFAULT_DELAY);
+        pause.await.unwrap();
+        let told = self.ask(
+            StorageServerInterface::get_store_type,
+            |reply: ReplyPromise<StoreType>| reply,
+        );
+        told.await.map(|told| match told {
+            Ok(_) => Fate::Alive,
+            Err(_) => Fate::Dead,
+        })
+    }
+}
+
+fn struck(second: Program, deadly: impl Fn(Version) -> Survey + Send + 'static) -> [Fate; 2] {
+    let (mut town, storage) = paired([Program::Original, second]);
+    let mut load = Load::begin(&town.folder, LIGHT);
+    progress(&mut town, &storage, &load, 0, 200);
+    verified(&mut town, &storage, &load);
+    load.finish();
+    index::stow(&town);
+    let original = town.members[storage[0]].port;
+    visit(&town.folder, async move |database| {
+        let mut duel = Duel::between(database, 5).await;
+        let station = duel.database.network().station().clone();
+        duel.servers.sort_by_key(|server| {
+            let place = station.place(&server.get_value);
+            place.contact.primary.port != original
+        });
+        duel.strike(&deadly(duel.version)).await
+    })
+}
+
+fn inverted(version: Version) -> Survey {
+    Survey {
+        begin: KeySelector::first_at_or_after(index::entry(9)),
+        end: KeySelector::first_at_or_after(index::entry(1)),
+        mapper: index::to_parts(),
+        version,
+        limit: 100,
+        byte_limit: 100_000,
+    }
+}
+
+fn boundless(version: Version) -> Survey {
+    Survey {
+        begin: KeySelector::first_at_or_after(index::entry(1)),
+        end: KeySelector::first_at_or_after(index::entry(9)),
+        mapper: string(b"{...}"),
+        ..inverted(version)
+    }
+}
+
+#[test]
+#[ignore = "needs CRUSTACEAN_REFERENCE_SERVER and CRUSTACEAN_REFERENCE_CONSOLE"]
+fn a_native_server_survives_an_inverted_mapped_range() {
+    let fates = struck(Program::Native, inverted);
+    assert_eq!(fates, [Fate::Dead, Fate::Alive]);
+}
+
+#[test]
+#[ignore = "needs CRUSTACEAN_REFERENCE_SERVER and CRUSTACEAN_REFERENCE_CONSOLE"]
+fn a_native_server_survives_a_mapped_range_without_a_prefix() {
+    let fates = struck(Program::Native, boundless);
+    assert_eq!(fates, [Fate::Dead, Fate::Alive]);
 }
 
 const EARLY_BRAKE: [&str; 4] = [
@@ -417,6 +689,13 @@ const QUIET: Duration = Duration::from_secs(8);
 fn signal(processes: &[String], signal: &str) {
     let sent = Command::new("kill").arg(signal).args(processes).status();
     assert!(sent.unwrap().success());
+}
+
+#[derive(Debug, Default, PartialEq)]
+struct Streamed {
+    pages: Vec<(Rows, Version, Continuation)>,
+    sequence: Vec<u16>,
+    end: Option<ErrorCode>,
 }
 
 type Codes = BTreeMap<&'static str, usize>;

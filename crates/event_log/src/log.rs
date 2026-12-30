@@ -10,7 +10,7 @@ use std::{
 use crustacean_core::{address::Address, error::ErrorCode};
 use crustacean_reactor::journal::Journal;
 use crustacean_runtime::{
-    event::{Event, Length, Repetition, Reporter, Severity},
+    event::{Detail, Event, Length, Repetition, Reporter, Severity},
     fault::{Fault, Origin},
 };
 
@@ -87,6 +87,13 @@ impl From<Length> for Limits {
                 field: limit(field),
                 event: LONGEST_EVENT,
             },
+            Length::AnyWithDetailsUpTo(field) => Self {
+                field: match field {
+                    0 => LONGEST_FIELD,
+                    field => limit(field),
+                },
+                event: usize::MAX,
+            },
             Length::LongDetails => Self {
                 field: usize::MAX,
                 event: LONGEST_EVENT,
@@ -150,6 +157,9 @@ impl Moment {
 
 pub struct EventLog {
     settings: Settings,
+    address: Cell<Option<Address>>,
+    group: RefCell<String>,
+    common: RefCell<BTreeMap<String, String>>,
     writer: Writer,
     thread: u64,
     waiting: RefCell<Vec<Fields>>,
@@ -166,6 +176,9 @@ impl EventLog {
         let place = settings.place(Moment::at(0.0).unix_seconds);
         Ok(Self {
             writer: Writer::start(place, settings.format)?,
+            address: Cell::new(settings.address),
+            group: RefCell::new(settings.group.clone()),
+            common: RefCell::default(),
             settings,
             thread: fastrand::u64(1..),
             waiting: RefCell::default(),
@@ -176,6 +189,22 @@ impl EventLog {
             latest_error: RefCell::default(),
             roles: RefCell::default(),
         })
+    }
+
+    pub fn address(&self) -> Option<Address> {
+        self.address.get()
+    }
+
+    pub fn locate(&self, address: Address) {
+        self.address.set(Some(address));
+    }
+
+    pub fn join(&self, group: &str) {
+        self.group.replace(group.to_owned());
+    }
+
+    pub fn annotate_all(&self, name: &str, value: String) {
+        self.common.borrow_mut().insert(name.to_owned(), value);
     }
 
     pub fn add_role(&self, role: &str) {
@@ -244,20 +273,25 @@ impl EventLog {
             severity => severity,
         };
         let limits = Limits::from(event.length);
-        let detail = |detail: &crustacean_runtime::event::Detail| {
+        let detail = |(place, detail): (usize, &Detail)| {
             let value = spelled(&detail.value);
+            let longest = match place < event.limited_from {
+                true => LONGEST_FIELD,
+                false => limits.field,
+            };
             Field {
                 name: detail.name.to_string_lossy().into_owned(),
-                value: match value.len() > limits.field {
-                    true => format!("{}...", &value[..limits.field]),
+                value: match value.len() > longest {
+                    true => format!("{}...", &value[..longest]),
                     false => value,
                 },
             }
         };
-        let (before, after) = event.details.split_at(event.preceding);
+        let details: Vec<Field> = event.details.iter().enumerate().map(detail).collect();
+        let (before, after) = details.split_at(event.preceding);
         let mut fields = self.head(moment, event, severity);
         let mut add = |field: Field| fields.add(field.name, field.value);
-        before.iter().map(detail).for_each(&mut add);
+        before.iter().cloned().for_each(&mut add);
         event.fault.iter().for_each(|fault| {
             if is_injected {
                 fields.add("ErrorIsInjectedFault", "1");
@@ -270,22 +304,26 @@ impl EventLog {
             fields.add("SuppressedEventCount", skipped.to_string());
         }
         let mut add = |field: Field| fields.add(field.name, field.value);
-        after.iter().map(detail).for_each(&mut add);
+        after.iter().cloned().for_each(&mut add);
         fields.add("ThreadID", self.thread.to_string());
         fields
     }
 
     fn annotate(&self, mut fields: Fields) -> Fields {
-        if let Some(address) = self.settings.address {
+        if let Some(address) = self.address.get() {
             let machine = format!("{}:{}", address.ip, address.port);
             fields.add("Machine", machine);
         }
-        fields.add("LogGroup", self.settings.group.clone());
+        fields.add("LogGroup", self.group.borrow().clone());
         let roles = self.roles.borrow();
         if !roles.is_empty() {
             let roles: Vec<&str> = roles.keys().map(String::as_str).collect();
             fields.add("Roles", roles.join(","));
         }
+        let common = self.common.borrow();
+        common
+            .iter()
+            .for_each(|(name, value)| fields.add(name, value.clone()));
         fields
     }
 

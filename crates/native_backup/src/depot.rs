@@ -5,15 +5,14 @@ use crustacean_backup::{
     database::{Database, Dialect, Privilege, Transaction, persevere},
     file::{
         craft::FileCraft,
-        decoding::{SealedBlock, Unsealer},
         depot::{
             Configuration, Depot, Encryption, Keeper, Knobs, Order, Registry, Shop, Tenancy,
             Tenants, Workers,
         },
-        encrypted::{CipherKeys, Frame, Freshness, Sealed, VECTOR_BYTES, Vault},
         submission::Place,
     },
     local_time::LocalTime,
+    restore::order::RestoreOrder,
     task_bucket::{
         chore::{Chore, Premises},
         milestone::Milestones,
@@ -21,7 +20,7 @@ use crustacean_backup::{
     },
     uid::Uid,
 };
-use crustacean_core::{error::ErrorCode, key::KeyRange};
+use crustacean_core::key::KeyRange;
 use crustacean_management::change::{Caution, change_to};
 use crustacean_native_database::{
     database::NativeDatabase, office::NativeOffice, transaction::NativeTransaction,
@@ -37,7 +36,8 @@ use futures::{FutureExt, TryFutureExt, future::ready};
 
 use crate::{
     archive::{NativeArchive, StoredPlace},
-    settings::{FILES, READ_LIMIT, ROW_LIMIT, file_bucket, file_milestones},
+    ciphers::NativeVault,
+    settings::{Space, Tuning},
     shelf::random_id,
     storeroom::Storeroom,
     task::NativeTask,
@@ -54,7 +54,6 @@ const MOST_TENANTS: usize = 1_000_000;
 const TENANT_BYTES: usize = 8;
 const SYSTEM: u8 = 0xff;
 const NO_TENANT: i64 = -1;
-const UNSUPPORTED: Fault = Fault::genuine(ErrorCode(2108));
 const COPIED_RANGES: [(&[u8], &[u8]); 5] = [
     (b"", b"\xff"),
     (b"\xff/tenant/", b"\xff/tenant0"),
@@ -169,54 +168,6 @@ impl Tenants for NativeTenants {
     }
 }
 
-pub struct SealedVault;
-
-impl Vault for SealedVault {
-    type Key = ();
-
-    fn latest(&self, _domain: i64) -> Operation<CipherKeys<()>> {
-        ready(Err(UNSUPPORTED)).boxed_local()
-    }
-
-    fn freshness(&self, _key: &()) -> Freshness {
-        Freshness::Stale
-    }
-
-    fn domain(&self, _key: &()) -> i64 {
-        NO_TENANT
-    }
-
-    fn vector(&self) -> [u8; VECTOR_BYTES] {
-        [0; VECTOR_BYTES]
-    }
-
-    fn frame(&self) -> Frame {
-        Frame {
-            options: Bytes::new(),
-            header_bytes: 0,
-        }
-    }
-
-    fn seal(
-        &self,
-        _keys: &CipherKeys<()>,
-        _vector: &[u8; VECTOR_BYTES],
-        _payload: &[u8],
-    ) -> Result<Sealed, Fault> {
-        Err(UNSUPPORTED)
-    }
-}
-
-impl Unsealer for SealedVault {
-    fn domain(&self, _sealed: &SealedBlock) -> Result<i64, Fault> {
-        Err(UNSUPPORTED)
-    }
-
-    fn unseal(&self, _sealed: SealedBlock) -> Operation<Bytes> {
-        ready(Err(UNSUPPORTED)).boxed_local()
-    }
-}
-
 fn number(value: Option<Bytes>) -> i32 {
     let text = value
         .as_deref()
@@ -324,13 +275,17 @@ pub struct NativeDepot {
 impl NativeDepot {
     pub fn open(host: Native, storeroom: Storeroom) -> Shop<Self> {
         Shop {
-            bucket: Rc::new(file_bucket()),
+            bucket: Rc::new(Space::Files.bucket(&storeroom.tuning)),
             depot: Self {
-                milestones: Rc::new(file_milestones()),
+                milestones: Rc::new(Space::Files.milestones()),
                 room: Room::new(host),
                 storeroom,
             },
         }
+    }
+
+    fn tuning(&self) -> &Tuning {
+        &self.storeroom.tuning
     }
 }
 
@@ -349,7 +304,7 @@ impl Workshop for NativeDepot {
     }
 
     fn row_limit(&self) -> usize {
-        ROW_LIMIT
+        self.tuning().row_limit
     }
 
     fn blank_task(&self) -> NativeTask<Native> {
@@ -362,15 +317,15 @@ impl Workshop for NativeDepot {
         Ok(match (craft, chore) {
             (Some(craft), _) => Some(DepotCraft::File(FileWork {
                 shop: Shop {
-                    bucket: Rc::new(file_bucket()),
+                    bucket: Rc::new(Space::Files.bucket(self.tuning())),
                     depot: self.clone(),
                 },
                 craft,
             })),
             (None, Some(chore)) => Some(DepotCraft::Own(OwnWork {
                 premises: Premises {
-                    bucket: file_bucket(),
-                    milestones: file_milestones(),
+                    bucket: Space::Files.bucket(self.tuning()),
+                    milestones: Space::Files.milestones(),
                     workshop: self.clone(),
                 },
                 chore,
@@ -390,11 +345,11 @@ impl Workshop for NativeDepot {
 
 impl Keeper for NativeDepot {
     fn read_limit(&self) -> i32 {
-        READ_LIMIT
+        self.tuning().read_limit
     }
 
     fn row_bytes(&self) -> i64 {
-        FILES.row_bytes
+        self.tuning().files.row_bytes
     }
 
     fn milestones(&self) -> &Milestones {
@@ -416,7 +371,7 @@ impl Keeper for NativeDepot {
 
 impl Registry<NativeDatabase> for NativeDepot {
     type Tenants = NativeTenants;
-    type Vault = SealedVault;
+    type Vault = NativeVault;
 
     fn configuration(&self, database: &NativeDatabase) -> Operation<Configuration> {
         configuration(database.clone()).boxed_local()
@@ -428,8 +383,8 @@ impl Registry<NativeDatabase> for NativeDepot {
             .boxed_local()
     }
 
-    fn vault(&self, _database: &NativeDatabase) -> SealedVault {
-        SealedVault
+    fn vault(&self, database: &NativeDatabase) -> NativeVault {
+        NativeVault(database.clone())
     }
 }
 
@@ -437,7 +392,7 @@ impl Depot for NativeDepot {
     type Archive = NativeArchive;
 
     fn knobs(&self) -> &Knobs {
-        &FILES
+        &self.tuning().files
     }
 
     fn meet_agent(&self) {}
@@ -451,8 +406,19 @@ impl Depot for NativeDepot {
         NativeArchive::open(self.storeroom.clone(), place.clone())
     }
 
-    fn order_text(&self, _order: &Order<'_>) -> Bytes {
-        Bytes::new()
+    fn order_text(&self, order: &Order<'_>) -> Bytes {
+        Bytes::from(&RestoreOrder {
+            index: order.index,
+            tag: order.tag.clone(),
+            url: order.place.url.clone(),
+            proxy: order.place.proxy.clone(),
+            target: order.version,
+            range: order.range.clone(),
+            id: self.unique_id(),
+            added: order.moving.added.clone(),
+            removed: order.moving.removed.clone(),
+            reply: self.unique_id(),
+        })
     }
 
     fn standard_ranges(&self) -> Vec<KeyRange> {

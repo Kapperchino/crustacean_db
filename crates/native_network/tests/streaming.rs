@@ -6,8 +6,8 @@ use crustacean_core::{
     key::KeyRange,
     version::Version,
 };
+use crustacean_knobs::book::Knobs;
 use crustacean_native_network::{
-    rules::USUAL,
     service::{Interface, Notices, Place},
     station::{Native, NativeNetwork},
     streaming::Streaming,
@@ -60,7 +60,7 @@ fn station(reactor: &Reactor) -> NativeNetwork {
         reactor.clone(),
         Role::Server,
         own,
-        USUAL,
+        &Knobs::default(),
         Settings::default(),
     );
     let listening = Entrance(network.clone()).listen(own.primary);

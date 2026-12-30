@@ -8,6 +8,7 @@ name = "fdbcli"
 path = "src/bin/fdbcli.rs"
 
 [dependencies]
+crustacean-knobs.workspace = true
 bytes.workspace = true
 crustacean-backup.workspace = true
 crustacean-blob.workspace = true

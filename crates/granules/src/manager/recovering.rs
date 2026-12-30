@@ -182,7 +182,7 @@ where
             Switch::Off => 0.0,
         };
         let rejoined = Eventual::launch(world.pause(rejoining, Priority::DEFAULT_DELAY));
-        self.crew.rely_on(self.clone().survey_peers(listed.clone()));
+        self.rely_on(self.clone().survey_peers(listed.clone()));
         listed.promised().await?;
         let starting: Vec<W::Peer> = self
             .peers

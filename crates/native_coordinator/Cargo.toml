@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+crustacean-knobs.workspace = true
 bytes.workspace = true
 crustacean-configuration.workspace = true
 crustacean-coordination.workspace = true

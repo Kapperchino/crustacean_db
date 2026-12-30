@@ -59,6 +59,7 @@ extern "C" {
 
 CrustaceanRestConnector* crustacean_rest_open(CrustaceanRestPort*, CrustaceanCipherId);
 void crustacean_rest_close(CrustaceanRestConnector*);
+void crustacean_rest_forget_urls(CrustaceanRestConnector*);
 uint64_t crustacean_rest_serve(CrustaceanRestPort*, CrustaceanCipherId, CrustaceanCompletion);
 uint64_t crustacean_rest_discover(CrustaceanRestConnector*, CrustaceanKey path, CrustaceanCompletion);
 uint64_t crustacean_rest_procure(CrustaceanRestConnector*, CrustaceanKey details, CrustaceanCompletion);
@@ -173,9 +174,13 @@ StringRef letter(const RESTKmsConnectorCtx& context, CrustaceanCipherInquiry::Re
 } // namespace
 
 Future<Void> parseDiscoverKmsUrlFile(Reference<RESTKmsConnectorCtx> context, std::string filename) {
-	return observed(context, CrustaceanActor<Void>::run([&](CrustaceanCompletion completion) {
+	Future<Void> discovered = CrustaceanActor<Void>::run([&](CrustaceanCompletion completion) {
 		return crustacean_rest_discover(context->connector, toBytes(filename), completion);
-	}));
+	});
+	return map(observed(context, discovered), [context](Void) {
+		crustacean_rest_forget_urls(context->connector);
+		return Void();
+	});
 }
 
 Future<Void> procureValidationTokensFromFiles(Reference<RESTKmsConnectorCtx> context, std::string details) {

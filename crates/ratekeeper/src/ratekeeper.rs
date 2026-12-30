@@ -33,7 +33,7 @@ use crate::{
     throttler::{StorageLoad, Throttler},
     tracker::{Standing, StorageTracker},
     uid::Uid,
-    witness::witnessed,
+    witness::{attempted, witnessed},
     world::{
         Access, BlobRanges, BlobWorker, CostReport, Detail, Fleet, HaltRequest, LogServer,
         RateGrant, RateRequest, Role, StorageServer, Survey, Throttling, View, World,
@@ -495,7 +495,12 @@ impl<H: Host, W: World> Ratekeeper<H, W> {
         let transaction = self.world.transaction();
         loop {
             transaction.restart();
-            while let Err(fault) = asserting(self.follow_configuration(&transaction)).await {
+            while let Err(fault) = attempted(
+                |fault| transaction.recover(fault),
+                self.follow_configuration(&transaction),
+            )
+            .await
+            {
                 transaction.recover(fault).await?;
             }
         }
@@ -518,7 +523,12 @@ impl<H: Host, W: World> Ratekeeper<H, W> {
         let survey = self.world.survey();
         let mut known = BTreeMap::new();
         loop {
-            if let Err(fault) = asserting(self.list_servers(&survey, &mut known)).await {
+            if let Err(fault) = attempted(
+                |fault| survey.recover(fault),
+                self.list_servers(&survey, &mut known),
+            )
+            .await
+            {
                 self.host.report(
                     Event::info(c"RatekeeperGetSSListError")
                         .because(fault)
@@ -705,7 +715,12 @@ impl<H: Host, W: World> Ratekeeper<H, W> {
                 let unread = |_| Event::info(c"RateKeeperFailedToReadSSList").by(Reporter::Nobody);
                 loop {
                     let audit = self.audit(&survey, &mut excesses);
-                    if let Err(fault) = witnessed(&self.host, unread, audit).await {
+                    if let Err(fault) = attempted(
+                        |fault| survey.recover(fault),
+                        witnessed(&self.host, unread, audit),
+                    )
+                    .await
+                    {
                         survey.recover(fault).await?;
                     }
                 }
@@ -813,10 +828,16 @@ impl<H: Host, W: World> Ratekeeper<H, W> {
 
     async fn find_blob_ranges(&self) -> Result<BlobRanges, Fault> {
         let survey = self.world.survey();
-        let mut found = self.read_blob_ranges(&survey).await;
+        let read = || {
+            attempted(
+                |fault| survey.recover(fault),
+                self.read_blob_ranges(&survey),
+            )
+        };
+        let mut found = read().await;
         while let Err(fault) = found {
             survey.recover(fault).await?;
-            found = self.read_blob_ranges(&survey).await;
+            found = read().await;
         }
         found
     }

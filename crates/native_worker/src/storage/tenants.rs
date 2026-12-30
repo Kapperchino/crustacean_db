@@ -1,4 +1,4 @@
-use std::{cell::RefCell, collections::BTreeMap};
+use std::{cell::RefCell, collections::BTreeMap, ops::RangeInclusive};
 
 use bytes::Bytes;
 use crustacean_core::version::Version;
@@ -55,6 +55,14 @@ impl Tenants {
         let editions = tenants.get(&tenant)?.iter();
         let mut known = editions.rev().filter(|edition| edition.version <= version);
         known.next()?.latch
+    }
+
+    pub fn any_within(&self, ids: RangeInclusive<i64>, version: Version) -> bool {
+        let tenants = self.editions.borrow();
+        let within: Vec<i64> = tenants.range(ids).map(|(tenant, _)| *tenant).collect();
+        within
+            .into_iter()
+            .any(|tenant| self.latch(tenant, version).is_some())
     }
 
     pub fn next_removal(&self) -> Promised<()> {

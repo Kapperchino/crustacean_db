@@ -52,7 +52,8 @@ fn open(doors: &Doors, id: Uid) -> (ConsistencyScanInterface, ScanDesk) {
 
 async fn compare(household: Rc<Household>, desk: ScanDesk) -> Result<(), Fault> {
     let _seat = Seat(household.clone());
-    let database = NativeDatabase::open(&household.network, household.cluster_file.clone())?;
+    let database =
+        NativeDatabase::open_for_server(&household.network, household.cluster_file.clone())?;
     let voice = desk.voice.clone();
     let cluster = NativeCluster {
         voice: voice.clone(),

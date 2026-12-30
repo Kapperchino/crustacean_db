@@ -12,6 +12,10 @@ crustacean-encryption.workspace = true
 crustacean-runtime.workspace = true
 ctr = "0.10"
 futures.workspace = true
+ghash = "0.6"
 hmac = "0.13"
 sha2 = "0.11"
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
+
+[dev-dependencies]
+aes-gcm = "0.11"

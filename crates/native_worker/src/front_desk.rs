@@ -22,9 +22,12 @@ use crustacean_commit_proxy::{
     world::Row,
 };
 use crustacean_core::{key::KeyRange, tag::Locality, version::Version};
+use crustacean_encryption::key::DomainId;
+use crustacean_knobs::table;
 use crustacean_native_network::{service::Remote, station::NativeNetwork};
 use crustacean_runtime::{fault::Fault, host::Operation};
 use crustacean_storage::table::Limits;
+use crustacean_wire::interface::settings::EncryptionKind;
 use crustacean_wire::{
     domain::Flag,
     interface::{
@@ -43,6 +46,7 @@ use crate::{
     copies::identity_key,
     granule_map::NativeGranuleMap,
     insistence::{begun, insist, unless_gone},
+    key_ring::{Usage, ring},
     proxy_data::{Dispatched, ProxyData},
     proxy_queries::{
         GranuleCall, LocationCall, MetricsCall, Query, RejoinCall, Relayed, StatePiece, over_quota,
@@ -54,25 +58,6 @@ use crate::{
 
 const PROTOCOL: usize = 8;
 const STATE_END: &[u8] = b"\xff\xff";
-const FANOUT: usize = 4;
-const TUNING: Tuning = Tuning {
-    tenants_waiting: 1_000_000,
-    locations_waiting: 1_000_000,
-    granules_waiting: 100_000,
-    longest_wait: 1.0,
-    remote_log_interval: 2.0,
-    cost_report_interval: 0.1,
-    quota_interval: 5.0,
-    idempotency_lifetime: 10.0,
-    burstiness_interval: 0.1,
-    snapshot_backoff: 0.01,
-    distribution_limit: 100,
-    granule_limit: 20_000,
-    snapshot_retries: 10,
-    restored_rows: 1_000_000,
-    restored_bytes: 1_000_000,
-    burstiness: Burstiness::Ignored,
-};
 
 #[derive(Clone)]
 pub struct FrontDesk(pub Rc<ProxyData>);
@@ -86,7 +71,28 @@ impl Proxy for FrontDesk {
     }
 
     fn tuning(&self) -> Tuning {
-        TUNING
+        let knobs = &self.0.household.knobs;
+        Tuning {
+            tenants_waiting: knobs.get(&table::TENANT_ID_REQUEST_MAX_QUEUE_SIZE),
+            locations_waiting: knobs.get(&table::KEY_LOCATION_MAX_QUEUE_SIZE),
+            granules_waiting: knobs.get(&table::BLOB_GRANULE_LOCATION_MAX_QUEUE_SIZE),
+            longest_wait: knobs.get(&table::FUTURE_VERSION_DELAY),
+            remote_log_interval: knobs.get(&table::UPDATE_REMOTE_LOG_VERSION_INTERVAL),
+            cost_report_interval: knobs.get(&table::REPORT_TRANSACTION_COST_ESTIMATION_DELAY),
+            quota_interval: knobs.get(&table::CP_FETCH_TENANTS_OVER_STORAGE_QUOTA_INTERVAL) as f64,
+            idempotency_lifetime: knobs.get(&table::IDEMPOTENCY_ID_IN_MEMORY_LIFETIME),
+            burstiness_interval: knobs.get(&table::BURSTINESS_METRICS_LOG_INTERVAL),
+            snapshot_backoff: knobs.get(&table::PREVENT_FAST_SPIN_DELAY),
+            distribution_limit: knobs.get(&table::STORAGE_METRICS_SHARD_LIMIT) as i32,
+            granule_limit: knobs.get(&table::BG_TOO_MANY_GRANULES) as i32,
+            snapshot_retries: knobs.get(&table::SNAP_NETWORK_FAILURE_RETRY_LIMIT) as i32,
+            restored_rows: knobs.get(&table::BUGGIFIED_ROW_LIMIT) as i32,
+            restored_bytes: knobs.get(&table::APPLY_MUTATION_BYTES) as i32,
+            burstiness: match knobs.get(&table::BURSTINESS_METRICS_ENABLED) {
+                true => Burstiness::Logged,
+                false => Burstiness::Ignored,
+            },
+        }
     }
 
     fn pace(&self) -> Pace {
@@ -443,18 +449,25 @@ impl StateDesk for FrontDesk {
 
     fn pass_on(&self, part: StatePiece) {
         let relayed = Relayed::new(self.0.network(), part);
-        let passed = broadcast(relayed, FANOUT, Receipt::Expected);
+        let fanout = self.0.knob(&table::TXN_STATE_SEND_AMOUNT) as usize;
+        let passed = broadcast(relayed, fanout, Receipt::Expected);
         self.0.crew.add(passed);
     }
 
     fn system_ciphers(&self) -> Option<Operation<()>> {
-        None
+        let ring = ring(&self.0.household, Usage::Log);
+        match self.0.terms.encryption.kind {
+            EncryptionKind::Disabled => None,
+            EncryptionKind::DomainAware | EncryptionKind::ClusterAware => {
+                Some(async move { ring.latest(&[DomainId::SYSTEM]).await.map(drop) }.boxed_local())
+            }
+        }
     }
 
     fn rows_from(&self, begin: &[u8]) -> Vec<Row> {
         let limits = Limits {
-            rows: TUNING.restored_rows as usize,
-            bytes: i64::from(TUNING.restored_bytes),
+            rows: self.0.knob(&table::BUGGIFIED_ROW_LIMIT) as usize,
+            bytes: self.0.knob(&table::APPLY_MUTATION_BYTES),
         };
         let keys = KeyRange::new(Bytes::copy_from_slice(begin), Bytes::from_static(STATE_END));
         let keys = keys.unwrap_or_else(|_| KeyRange::until_key(Bytes::new()));

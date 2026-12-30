@@ -394,6 +394,7 @@ impl FlowHost {
             Length::Usual => (0, 0),
             Length::UpTo(length) => (length, 0),
             Length::DetailsUpTo(length) => (0, length),
+            Length::AnyWithDetailsUpTo(length) => (UNLIMITED, length),
             Length::LongDetails => (0, UNLIMITED),
             Length::Unlimited => (UNLIMITED, UNLIMITED),
         };

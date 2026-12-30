@@ -15,7 +15,13 @@ struct Layout {
 
 const NATIVE: [Program; 1] = [Program::Native];
 
-const SAFE: [Layout; 8] = [
+const SAFE: [Layout; 9] = [
+    Layout {
+        programs: &PROGRAMS,
+        others: &["storage", "log", "stateless"],
+        own: "data_distributor",
+        given: &["DataDistributor", "Worker"],
+    },
     Layout {
         programs: &PROGRAMS,
         others: &["unset", "data_distributor"],
@@ -69,7 +75,7 @@ const SAFE: [Layout; 8] = [
 const UNSAFE: [(&[&str], &str); 6] = [
     (&["unset"], "master"),
     (&["unset", "stateless", "stateless"], "master"),
-    (&["storage", "log"], "commit_proxy"),
+    (&["storage", "log", "cluster_controller"], "commit_proxy"),
     (&["storage", "log"], "grv_proxy"),
     (&["storage", "log"], "ratekeeper"),
     (&["storage", "log"], "consistency_scan"),
@@ -88,6 +94,12 @@ const HARMLESS: [&str; 8] = [
 
 fn try_out(others: &[&'static str], program: Program, own: &'static str) -> BTreeSet<String> {
     let mut town = Town::found(others);
+    eventually(60, "every other process", || {
+        let status = town.status();
+        let mut members = 0..town.members.len();
+        let is_missing = |member| town.listed(&status, member).is_none();
+        (!members.any(is_missing)).then_some(())
+    });
     let member = town.join(program, own);
     eventually(60, "the first status", || {
         town.listed(&town.status(), member).map(drop)

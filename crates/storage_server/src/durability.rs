@@ -8,6 +8,8 @@ use crustacean_runtime::{
     priority::Priority,
 };
 
+use crate::feed_copy::Custody;
+
 const LONG_COMMIT: f64 = 60.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,12 +94,6 @@ pub struct Written {
     pub reached: Version,
     pub left: i64,
     pub progress: Progress,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Custody {
-    Kept,
-    Leaving,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

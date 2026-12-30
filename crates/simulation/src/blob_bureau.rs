@@ -135,6 +135,7 @@ struct RawDelta {
 unsafe extern "C-unwind" {
     fn crustacean_blob_bureau_drop(bureau: *mut RawBureau);
     fn crustacean_blob_bureau_call(bureau: *mut RawBureau) -> *mut RawOperation;
+    fn crustacean_blob_bureau_close(bureau: *mut RawBureau);
     fn crustacean_bureau_call_kind(call: *const RawCall) -> u32;
     fn crustacean_bureau_call_requester(call: *const RawCall) -> Uid;
     fn crustacean_bureau_call_exclusions(call: *const RawCall) -> usize;
@@ -693,6 +694,10 @@ impl World for FlowBlobBureau {
         started(unsafe { crustacean_blob_bureau_call(self.raw()) })
             .map_ok(opened)
             .boxed_local()
+    }
+
+    fn close(&self) {
+        unsafe { crustacean_blob_bureau_close(self.raw()) };
     }
 
     fn count(&self, counter: Counter, amount: i64) {

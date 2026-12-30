@@ -1,13 +1,27 @@
 use std::{
     fmt::{self, Display, Formatter},
-    str::FromStr,
+    path::PathBuf,
+    rc::Rc,
     time::Duration,
 };
 
+use crustacean_authorization::cache::Auditing;
 use crustacean_grv_proxy::proxy::TagThrottling;
+use crustacean_knobs::{
+    book::{Knobs, Refusal},
+    knob::Reading,
+    table,
+};
+use crustacean_native_network::access::{AccessRules, Subnet, Tokens};
 use crustacean_ratekeeper::backlog::Buffer;
+use crustacean_runtime::event::{Event, Severity};
 use crustacean_storage_server::intake::Limits;
 use crustacean_tls::settings::{REFRESH_KNOB, Settings as Security};
+
+use crate::{
+    blob_worker::settings::BlobSettings, fast_restore::settings::RestoreSettings,
+    honoured::HONOURED, key_proxy::settings::KeySettings,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Knob {
@@ -15,82 +29,57 @@ pub struct Knob {
     pub value: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Refusal {
-    Unsupported,
-    Unreadable,
-    Common(&'static str),
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Rejected {
-    pub knob: Knob,
-    pub refusal: Refusal,
+pub struct Common {
+    pub name: &'static str,
+    pub usual: String,
+    pub wished: String,
 }
 
-impl Display for Rejected {
+impl Display for Common {
     fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
-        let Knob { name, value } = &self.knob;
-        match self.refusal {
-            Refusal::Common(usual) => write!(
-                formatter,
-                "knob `{name}' must stay at {usual}, not `{value}': every process of a cluster \
-                 needs the same value, and this program knows no other"
-            ),
-            Refusal::Unsupported | Refusal::Unreadable => {
-                write!(formatter, "invalid value `{value}' for knob `{name}'")
-            }
-        }
-    }
-}
-
-struct Common {
-    name: &'static str,
-    usual: &'static str,
-    number: f64,
-}
-
-impl Common {
-    const fn on(name: &'static str) -> Self {
-        Self {
+        let Self {
             name,
-            usual: "true",
-            number: 1.0,
-        }
-    }
-
-    const fn off(name: &'static str) -> Self {
-        Self {
-            name,
-            usual: "false",
-            number: 0.0,
-        }
-    }
-
-    fn admits(&self, value: &str) -> bool {
-        let number = match value {
-            "true" => Some(1.0),
-            "false" => Some(0.0),
-            value => value.parse().ok(),
-        };
-        number == Some(self.number)
+            usual,
+            wished,
+        } = self;
+        write!(
+            formatter,
+            "knob `{name}' must stay at {usual}, not `{wished}': every process of a cluster needs \
+             the same value, and this program knows no other"
+        )
     }
 }
 
-const COMMON: [Common; 8] = [
-    Common::on("prefix_compress_kvs_mem_snapshots"),
-    Common {
-        name: "replace_contents_bytes",
-        usual: "100000",
-        number: 1e5,
-    },
-    Common::off("enable_version_vector"),
-    Common::off("enable_version_vector_tlog_unicast"),
-    Common::off("enable_version_vector_ha_optimization"),
-    Common::off("proxy_use_resolver_private_mutations"),
-    Common::off("enable_mutation_checksum"),
-    Common::off("enable_accumulative_checksum"),
+const COMMON: [Reading; 11] = [
+    Reading::Switch(&table::PREFIX_COMPRESS_KVS_MEM_SNAPSHOTS),
+    Reading::Whole(&table::REPLACE_CONTENTS_BYTES),
+    Reading::Switch(&table::ENABLE_VERSION_VECTOR),
+    Reading::Switch(&table::ENABLE_VERSION_VECTOR_TLOG_UNICAST),
+    Reading::Switch(&table::ENABLE_VERSION_VECTOR_HA_OPTIMIZATION),
+    Reading::Switch(&table::PROXY_USE_RESOLVER_PRIVATE_MUTATIONS),
+    Reading::Switch(&table::ENABLE_MUTATION_CHECKSUM),
+    Reading::Switch(&table::ENABLE_ACCUMULATIVE_CHECKSUM),
+    Reading::Switch(&table::SHARD_ENCODE_LOCATION_METADATA),
+    Reading::Switch(&table::TAG_ENCODE_KEY_SERVERS),
+    Reading::Switch(&table::ENABLE_DD_PHYSICAL_SHARD),
 ];
+
+fn differing<T: PartialEq + Display>(name: &'static str, usual: T, wished: T) -> Option<Common> {
+    (usual != wished).then(|| Common {
+        name,
+        usual: usual.to_string(),
+        wished: wished.to_string(),
+    })
+}
+
+fn deviation(knobs: &Knobs, reading: &Reading) -> Option<Common> {
+    match reading {
+        Reading::Real(knob) => differing(knob.name, knob.usual, knobs.get(knob)),
+        Reading::Whole(knob) => differing(knob.name, knob.usual, knobs.get(knob)),
+        Reading::Switch(knob) => differing(knob.name, knob.usual, knobs.get(knob)),
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Tuning {
@@ -104,6 +93,7 @@ pub struct Tuning {
     pub least_shard: i64,
     pub tag_throttling: TagThrottling,
     pub late_candidacy: f64,
+    pub most_held_commits: i64,
     pub histogram_interval: f64,
     pub identity_interval: f64,
     pub identity_age: f64,
@@ -117,259 +107,205 @@ pub struct Tuning {
     pub spill_bytes: i64,
     pub storage_brake: Limits,
     pub certificate_refresh: Duration,
+    pub access: AccessTuning,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AccessTuning {
+    pub tokens: Tokens,
+    pub auditing: Auditing,
+    pub remembered_tokens: usize,
+    pub refresh_seconds: f64,
+    pub most_key_bytes: i64,
+}
+
+impl From<&Knobs> for AccessTuning {
+    fn from(knobs: &Knobs) -> Self {
+        Self {
+            tokens: match knobs.get(&table::ALLOW_TOKENLESS_TENANT_ACCESS) {
+                true => Tokens::Waived,
+                false => Tokens::Needed,
+            },
+            auditing: match knobs.get(&table::AUDIT_LOGGING_ENABLED) {
+                true => Auditing::Every(knobs.get(&table::AUDIT_TIME_WINDOW)),
+                false => Auditing::Disabled,
+            },
+            remembered_tokens: knobs.get(&table::TOKEN_CACHE_SIZE) as usize,
+            refresh_seconds: knobs.get(&table::PUBLIC_KEY_FILE_REFRESH_INTERVAL_SECONDS) as f64,
+            most_key_bytes: knobs.get(&table::PUBLIC_KEY_FILE_MAX_SIZE),
+        }
+    }
+}
+
+impl AccessTuning {
+    pub fn rules(self, networks: Vec<Subnet>, key_file: Option<PathBuf>) -> AccessRules {
+        AccessRules {
+            networks,
+            key_file,
+            tokens: self.tokens,
+            auditing: self.auditing,
+            remembered_tokens: self.remembered_tokens,
+            refresh_seconds: self.refresh_seconds,
+            most_key_bytes: self.most_key_bytes,
+        }
+    }
+}
+
+impl From<&Knobs> for Tuning {
+    fn from(knobs: &Knobs) -> Self {
+        Self {
+            conflict_window: knobs.get(&table::MAX_WRITE_TRANSACTION_LIFE_VERSIONS),
+            resolver_state_limit: knobs.get(&table::RESOLVER_STATE_MEMORY_LIMIT),
+            sample_unit: knobs.get(&table::KEY_BYTES_PER_SAMPLE),
+            sample_memory: knobs.get(&table::SAMPLE_EXPIRATION_TIME),
+            balance_interval: knobs.get(&table::MIN_BALANCE_TIME),
+            balance_tolerance: knobs.get(&table::MIN_BALANCE_DIFFERENCE),
+            longest_version_step: knobs.get(&table::MAX_READ_TRANSACTION_LIFE_VERSIONS),
+            least_shard: knobs.get(&table::MIN_SHARD_BYTES),
+            tag_throttling: match knobs.get(&table::ENFORCE_TAG_THROTTLING_ON_PROXIES) {
+                true => TagThrottling::ByProxy,
+                false => TagThrottling::ByClients,
+            },
+            late_candidacy: knobs.get(&table::WAIT_FOR_GOOD_RECRUITMENT_DELAY),
+            most_held_commits: knobs.get(&table::COMMIT_BATCHES_MEM_BYTES_HARD_LIMIT),
+            histogram_interval: knobs.get(&table::HISTOGRAM_REPORT_INTERVAL),
+            identity_interval: knobs.get(&table::IDEMPOTENCY_IDS_CLEANER_POLLING_INTERVAL),
+            identity_age: knobs.get(&table::IDEMPOTENCY_IDS_MIN_AGE_SECONDS),
+            least_space: knobs.get(&table::MIN_AVAILABLE_SPACE),
+            least_space_ratio: knobs.get(&table::MIN_AVAILABLE_SPACE_RATIO),
+            storage_queue: Buffer {
+                target: knobs.get(&table::TARGET_BYTES_PER_STORAGE_SERVER),
+                spring: knobs.get(&table::SPRING_BYTES_STORAGE_SERVER),
+            },
+            log_queue: Buffer {
+                target: knobs.get(&table::TARGET_BYTES_PER_TLOG),
+                spring: knobs.get(&table::SPRING_BYTES_TLOG),
+            },
+            batch_storage_queue: Buffer {
+                target: knobs.get(&table::TARGET_BYTES_PER_STORAGE_SERVER_BATCH),
+                spring: knobs.get(&table::SPRING_BYTES_STORAGE_SERVER_BATCH),
+            },
+            batch_log_queue: Buffer {
+                target: knobs.get(&table::TARGET_BYTES_PER_TLOG_BATCH),
+                spring: knobs.get(&table::SPRING_BYTES_TLOG_BATCH),
+            },
+            spill_threshold: knobs.get(&table::TLOG_SPILL_THRESHOLD),
+            spill_bytes: knobs.get(&table::REFERENCE_SPILL_UPDATE_STORAGE_BYTE_LIMIT),
+            storage_brake: Limits {
+                queue_bytes: knobs.get(&table::STORAGE_HARD_LIMIT_BYTES),
+                spare_bytes: knobs.get(&table::STORAGE_HARD_LIMIT_BYTES_OVERAGE),
+                spare_versions: knobs.get(&table::STORAGE_HARD_LIMIT_VERSION_OVERAGE),
+            },
+            certificate_refresh: Security::default().refresh,
+            access: AccessTuning::from(knobs),
+        }
+    }
 }
 
 impl Default for Tuning {
     fn default() -> Self {
-        Self {
-            storage_brake: Limits {
-                queue_bytes: 1_500_000_000,
-                spare_bytes: 5_000_000,
-                spare_versions: 250_000,
-            },
-            conflict_window: 5_000_000,
-            resolver_state_limit: 1_000_000,
-            sample_unit: 20_000,
-            sample_memory: 1.0,
-            balance_interval: 0.2,
-            balance_tolerance: 1_000_000,
-            longest_version_step: 5_000_000,
-            least_shard: 10_000_000,
-            tag_throttling: TagThrottling::ByProxy,
-            late_candidacy: 1.0,
-            histogram_interval: 300.0,
-            identity_interval: 10.0,
-            identity_age: 604_800.0,
-            least_space: 100_000_000,
-            least_space_ratio: 0.05,
-            storage_queue: Buffer {
-                target: 1_000_000_000,
-                spring: 100_000_000,
-            },
-            log_queue: Buffer {
-                target: 2_400_000_000,
-                spring: 400_000_000,
-            },
-            batch_storage_queue: Buffer {
-                target: 750_000_000,
-                spring: 100_000_000,
-            },
-            batch_log_queue: Buffer {
-                target: 1_400_000_000,
-                spring: 300_000_000,
-            },
-            spill_threshold: 1_500_000_000,
-            spill_bytes: 20_000_000,
-            certificate_refresh: Security::default().refresh,
-        }
+        Self::from(&Knobs::default())
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Tuned {
-    pub tuning: Tuning,
-    pub ignored: Vec<Knob>,
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Remark {
+    Unknown(Knob),
+    Unreadable(Knob),
+    Ignored(Knob),
 }
 
-fn enforcement(value: &str) -> Result<TagThrottling, Refusal> {
-    match value {
-        "true" | "1" => Ok(TagThrottling::ByProxy),
-        "false" | "0" => Ok(TagThrottling::ByClients),
-        _ => Err(Refusal::Unreadable),
-    }
-}
-
-fn read<T: FromStr>(value: &str) -> Result<T, Refusal> {
-    value.parse().map_err(|_| Refusal::Unreadable)
-}
-
-impl Tuning {
-    fn adjusted(self, knob: &Knob) -> Result<Self, Refusal> {
-        let common = COMMON.iter().find(|common| common.name == knob.name);
-        match common {
-            None => self.with(knob),
-            Some(common) if common.admits(&knob.value) => Ok(self),
-            Some(common) => Err(Refusal::Common(common.usual)),
-        }
-    }
-
-    fn with(self, Knob { name, value }: &Knob) -> Result<Self, Refusal> {
-        match name.as_str() {
-            "max_write_transaction_life_versions" => read(value).map(|conflict_window| Self {
-                conflict_window,
-                ..self
-            }),
-            "resolver_state_memory_limit" => read(value).map(|resolver_state_limit| Self {
-                resolver_state_limit,
-                ..self
-            }),
-            "key_bytes_per_sample" => read(value).map(|sample_unit| Self {
-                sample_unit,
-                ..self
-            }),
-            "sample_expiration_time" => read(value).map(|sample_memory| Self {
-                sample_memory,
-                ..self
-            }),
-            "min_balance_time" => read(value).map(|balance_interval| Self {
-                balance_interval,
-                ..self
-            }),
-            "min_balance_difference" => read(value).map(|balance_tolerance| Self {
-                balance_tolerance,
-                ..self
-            }),
-            "max_read_transaction_life_versions" => read(value).map(|longest_version_step| Self {
-                longest_version_step,
-                ..self
-            }),
-            "min_shard_bytes" => read(value).map(|least_shard| Self {
-                least_shard,
-                ..self
-            }),
-            "wait_for_good_recruitment_delay" => read(value).map(|late_candidacy| Self {
-                late_candidacy,
-                ..self
-            }),
-            "histogram_report_interval" => read(value).map(|histogram_interval| Self {
-                histogram_interval,
-                ..self
-            }),
-            "idempotency_ids_cleaner_polling_interval" => {
-                read(value).map(|identity_interval| Self {
-                    identity_interval,
-                    ..self
-                })
+impl Display for Remark {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unknown(Knob { name, .. }) => {
+                writeln!(formatter, "WARNING: Invalid knob option '{name}'")
             }
-            "idempotency_ids_min_age_seconds" => read(value).map(|identity_age| Self {
-                identity_age,
-                ..self
-            }),
-            REFRESH_KNOB => read(value).map(|seconds| Self {
-                certificate_refresh: Duration::from_secs(seconds),
-                ..self
-            }),
-            "min_available_space" => read(value).map(|least_space| Self {
-                least_space,
-                ..self
-            }),
-            "min_available_space_ratio" => read(value).map(|least_space_ratio| Self {
-                least_space_ratio,
-                ..self
-            }),
-            "target_bytes_per_storage_server" => read(value).map(|target| Self {
-                storage_queue: Buffer {
-                    target,
-                    ..self.storage_queue
-                },
-                ..self
-            }),
-            "spring_bytes_storage_server" => read(value).map(|spring| Self {
-                storage_queue: Buffer {
-                    spring,
-                    ..self.storage_queue
-                },
-                ..self
-            }),
-            "target_bytes_per_tlog" => read(value).map(|target| Self {
-                log_queue: Buffer {
-                    target,
-                    ..self.log_queue
-                },
-                ..self
-            }),
-            "spring_bytes_tlog" => read(value).map(|spring| Self {
-                log_queue: Buffer {
-                    spring,
-                    ..self.log_queue
-                },
-                ..self
-            }),
-            "target_bytes_per_storage_server_batch" => read(value).map(|target| Self {
-                batch_storage_queue: Buffer {
-                    target,
-                    ..self.batch_storage_queue
-                },
-                ..self
-            }),
-            "spring_bytes_storage_server_batch" => read(value).map(|spring| Self {
-                batch_storage_queue: Buffer {
-                    spring,
-                    ..self.batch_storage_queue
-                },
-                ..self
-            }),
-            "target_bytes_per_tlog_batch" => read(value).map(|target| Self {
-                batch_log_queue: Buffer {
-                    target,
-                    ..self.batch_log_queue
-                },
-                ..self
-            }),
-            "spring_bytes_tlog_batch" => read(value).map(|spring| Self {
-                batch_log_queue: Buffer {
-                    spring,
-                    ..self.batch_log_queue
-                },
-                ..self
-            }),
-            "storage_hard_limit_bytes" => read(value).map(|queue_bytes| Self {
-                storage_brake: Limits {
-                    queue_bytes,
-                    ..self.storage_brake
-                },
-                ..self
-            }),
-            "storage_hard_limit_bytes_overage" => read(value).map(|spare_bytes| Self {
-                storage_brake: Limits {
-                    spare_bytes,
-                    ..self.storage_brake
-                },
-                ..self
-            }),
-            "storage_hard_limit_version_overage" => read(value).map(|spare_versions| Self {
-                storage_brake: Limits {
-                    spare_versions,
-                    ..self.storage_brake
-                },
-                ..self
-            }),
-            "tlog_spill_threshold" => read(value).map(|spill_threshold| Self {
-                spill_threshold,
-                ..self
-            }),
-            "reference_spill_update_storage_byte_limit" => read(value).map(|spill_bytes| Self {
-                spill_bytes,
-                ..self
-            }),
-            "global_tag_throttling" | "enforce_tag_throttling_on_proxies" => enforcement(value)
-                .map(|tag_throttling| Self {
-                    tag_throttling,
-                    ..self
-                }),
-            _ => Err(Refusal::Unsupported),
+            Self::Unreadable(Knob { name, value }) => writeln!(
+                formatter,
+                "WARNING: Invalid value '{value}' for knob option '{name}'"
+            ),
+            Self::Ignored(_) => Ok(()),
         }
+    }
+}
+
+impl Remark {
+    pub fn event(&self) -> Event {
+        let (kind, knob) = match self {
+            Self::Unknown(knob) => (c"InvalidKnobName", knob),
+            Self::Unreadable(knob) => (c"InvalidKnobValue", knob),
+            Self::Ignored(knob) => (c"KnobIgnored", knob),
+        };
+        Event::new(Severity::Alarm, kind)
+            .unnamed()
+            .detail(c"Knob", knob.name.clone())
+            .detail(c"Value", knob.value.clone())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tuned {
+    pub knobs: Rc<Knobs>,
+    pub tuning: Tuning,
+    pub keys: KeySettings,
+    pub blobs: BlobSettings,
+    pub restoring: RestoreSettings,
+    pub remarks: Vec<Remark>,
+}
+
+#[derive(Default)]
+struct Reader {
+    knobs: Knobs,
+    refresh: Option<Duration>,
+    remarks: Vec<Remark>,
+}
+
+impl Reader {
+    fn turn(mut self, knob: Knob) -> Self {
+        let Knob { name, value } = &knob;
+        let remark = match (self.knobs.turn(name, value), name.as_str()) {
+            (_, REFRESH_KNOB) => {
+                self.refresh = value.parse().ok().map(Duration::from_secs);
+                None
+            }
+            (Err(Refusal::Unknown), _) => Some(Remark::Unknown(knob)),
+            (Err(Refusal::Unreadable), _) => Some(Remark::Unreadable(knob)),
+            (Ok(()), name) if HONOURED.contains(&name) => None,
+            (Ok(()), _) => Some(Remark::Ignored(knob)),
+        };
+        self.remarks.extend(remark);
+        self
     }
 }
 
 impl Tuned {
-    pub fn by(knobs: Vec<Knob>) -> Result<Self, Rejected> {
-        knobs.into_iter().try_fold(Self::default(), |tuned, knob| {
-            let Self {
-                tuning,
-                mut ignored,
-            } = tuned;
-            match tuning.adjusted(&knob) {
-                Ok(tuning) => Ok(Self { tuning, ignored }),
-                Err(refusal @ (Refusal::Unreadable | Refusal::Common(_))) => {
-                    Err(Rejected { knob, refusal })
-                }
-                Err(Refusal::Unsupported) => {
-                    ignored.push(knob);
-                    Ok(Self { tuning, ignored })
-                }
+    pub fn by(knobs: Vec<Knob>) -> Result<Self, Common> {
+        let Reader {
+            knobs,
+            refresh,
+            remarks,
+        } = knobs.into_iter().fold(Reader::default(), Reader::turn);
+        let mut deviations = COMMON
+            .iter()
+            .filter_map(|reading| deviation(&knobs, reading));
+        match deviations.next() {
+            Some(common) => Err(common),
+            None => {
+                let tuning = Tuning::from(&knobs);
+                Ok(Self {
+                    tuning: Tuning {
+                        certificate_refresh: refresh.unwrap_or(tuning.certificate_refresh),
+                        ..tuning
+                    },
+                    keys: KeySettings::from(&knobs),
+                    blobs: BlobSettings::from(&knobs),
+                    restoring: RestoreSettings::from(&knobs),
+                    knobs: Rc::new(knobs),
+                    remarks,
+                })
             }
-        })
+        }
     }
 }
 
@@ -387,17 +323,21 @@ mod tests {
     #[test]
     fn known_knobs_count_and_others_are_told() {
         let known = knob("min_balance_difference", "20000");
-        let other = knob("tlog_message_block_bytes", "1");
-        let tuned = Tuned::by(vec![known, other.clone()]).unwrap();
-        assert_eq!(tuned.tuning.balance_tolerance, 20_000);
-        assert_eq!(tuned.ignored, [other]);
+        let idle = knob("rocksdb_block_size", "1");
         let wrong = knob("min_balance_time", "soon");
-        let refusal = Refusal::Unreadable;
-        let rejected = Rejected {
-            knob: wrong.clone(),
-            refusal,
-        };
-        assert_eq!(Tuned::by(vec![wrong]), Err(rejected));
+        let strange = knob("no_such_knob", "1");
+        let wished = [&known, &idle, &wrong, &strange].map(Clone::clone);
+        let tuned = Tuned::by(wished.to_vec()).unwrap();
+        assert_eq!(tuned.tuning.balance_tolerance, 20_000);
+        assert_eq!(tuned.tuning.balance_interval, 0.2);
+        assert_eq!(
+            tuned.remarks,
+            [
+                Remark::Ignored(idle),
+                Remark::Unreadable(wrong),
+                Remark::Unknown(strange)
+            ]
+        );
     }
 
     #[test]
@@ -405,11 +345,22 @@ mod tests {
         let compression = |value| knob("prefix_compress_kvs_mem_snapshots", value);
         ["true", "1"].iter().for_each(|value| {
             let tuned = Tuned::by(vec![compression(value)]).unwrap();
-            assert_eq!(tuned, Tuned::default());
+            assert_eq!(tuned.tuning, Tuning::default());
         });
-        let rejected = Tuned::by(vec![compression("false")]).unwrap_err();
-        assert_eq!(rejected.refusal, Refusal::Common("true"));
-        assert!(Tuned::by(vec![knob("replace_contents_bytes", "1e5")]).is_ok());
+        let common = Tuned::by(vec![compression("false")]).unwrap_err();
+        assert_eq!(
+            (common.usual, common.wished),
+            ("true".into(), "false".into())
+        );
+        assert!(Tuned::by(vec![knob("replace_contents_bytes", "100000")]).is_ok());
         assert!(Tuned::by(vec![knob("enable_version_vector", "true")]).is_err());
+    }
+
+    #[test]
+    fn settings_that_depend_on_others_follow_them() {
+        let wished = vec![knob("global_tag_throttling", "false")];
+        let tuned = Tuned::by(wished).unwrap();
+        assert_eq!(tuned.tuning.tag_throttling, TagThrottling::ByClients);
+        assert_eq!(tuned.tuning.conflict_window, 5_000_000);
     }
 }

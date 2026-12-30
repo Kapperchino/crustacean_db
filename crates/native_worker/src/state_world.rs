@@ -16,6 +16,7 @@ use crustacean_storage::{
     memory::{LogEnding, MemoryStore, Settings},
     snapshot::{Compression, Replacement},
     table::{Change as Alteration, Limits, Order},
+    vault::Vault,
 };
 use crustacean_tenancy::entry::{Latch, TenantEntry as Tenant};
 use crustacean_wire::{
@@ -48,9 +49,23 @@ impl Document for StoredTenant {}
 
 pub type Store = MemoryStore<Voice>;
 
-pub fn open_store(voice: &Voice, log: &Rc<StateLog>) -> Rc<Store> {
-    let journal = Journal::new(log.clone(), None);
+pub fn open_store(voice: &Voice, log: &Rc<StateLog>, vault: Option<Rc<dyn Vault>>) -> Rc<Store> {
+    let journal = Journal::new(log.clone(), vault);
     MemoryStore::open(voice.clone(), journal, SETTINGS)
+}
+
+pub fn open_master_store(
+    voice: &Voice,
+    log: &Rc<StateLog>,
+    vault: Option<Rc<dyn Vault>>,
+) -> Rc<Store> {
+    let journal = Journal::new(log.clone(), vault);
+    let settings = Settings {
+        journaling: Journaling::On,
+        replacement: Replacement::Settled,
+        ..SETTINGS
+    };
+    MemoryStore::open(voice.clone(), journal, settings)
 }
 
 pub fn proxy_id(id: Uid) -> Id {

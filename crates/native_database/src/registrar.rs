@@ -18,22 +18,36 @@ use crustacean_runtime::{
 };
 use crustacean_wire::{
     domain::Flag,
-    interface::coordination::{ClientDbInfo, OpenDatabaseRequest},
+    interface::coordination::{ClientDbInfo, ClientVersion, OpenDatabaseRequest},
 };
 use futures::FutureExt;
 
-use crate::{
-    knobs::RECONNECTION_DELAY,
-    record::{Copy, Origin, Record, parsed},
-};
+use crate::record::{Copy, Origin, Record, parsed};
 
 const OPEN_DATABASE: u64 = 4;
+const USUAL_LOG_GROUP: Bytes = Bytes::from_static(b"default");
 const STALE_FILE: Bytes = Bytes::from_static(b"incorrect_cluster_file_contents");
 
 pub type Directory = Rc<Watched<Option<ClientDbInfo>>>;
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct Introduction {
+    pub versions: Vec<ClientVersion>,
+    pub log_group: Bytes,
+}
+
+impl Default for Introduction {
+    fn default() -> Self {
+        Self {
+            versions: Vec::new(),
+            log_group: USUAL_LOG_GROUP,
+        }
+    }
+}
+
 struct Desk {
     network: NativeNetwork,
+    introduction: Rc<Introduction>,
     record: Rc<Record>,
     directory: Directory,
     cluster: Cluster,
@@ -133,8 +147,8 @@ impl Registrant for Registration {
             let coordinator = Seat::at(&desk.network, coordinator, OPEN_DATABASE);
             let request = |reply| OpenDatabaseRequest {
                 issues: desk.issues.borrow().clone(),
-                supported_versions: Vec::new(),
-                trace_log_group: Bytes::new(),
+                supported_versions: desk.introduction.versions.clone(),
+                trace_log_group: desk.introduction.log_group.clone(),
                 known_client_info: known.unwrap_or_default(),
                 cluster_key: desk.cluster.key.clone().into(),
                 coordinators: desk.cluster.wire_addresses(),
@@ -205,13 +219,17 @@ pub async fn follow(
     network: NativeNetwork,
     record: Rc<Record>,
     directory: Directory,
+    introduction: Introduction,
+    reconnection_delay: f64,
 ) -> Result<(), Fault> {
+    let introduction = Rc::new(introduction);
     let mut cluster = record.cluster();
     loop {
         let registration = Registration(Rc::new(Desk {
             network: network.clone(),
             record: record.clone(),
             directory: directory.clone(),
+            introduction: introduction.clone(),
             order: shuffled(network.station(), cluster.coordinators()),
             cluster: cluster.clone(),
             coordinator: Cell::default(),
@@ -220,7 +238,7 @@ pub async fn follow(
             reply: RefCell::default(),
             forward: RefCell::default(),
         }));
-        register(registration.clone(), RECONNECTION_DELAY).await?;
+        register(registration.clone(), reconnection_delay).await?;
         cluster = registration.0.forward.take().unwrap_or(cluster);
     }
 }

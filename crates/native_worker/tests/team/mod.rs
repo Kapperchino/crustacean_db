@@ -2,7 +2,7 @@
 
 use crate::town::{Program, Town, eventually};
 
-const ZONE: &str = "--locality-zoneid";
+pub const ZONE: &str = "--locality-zoneid";
 
 pub fn seeded(program: Program, configuration: &str) -> (Town, usize) {
     let mut town = Town::gathering("stateless", &[]);
@@ -38,5 +38,13 @@ pub fn alone(town: &Town, storage: &[usize]) {
         let members = 0..town.members.len();
         let serving = members.filter(|member| town.roles(&status, *member).contains("storage"));
         (serving.collect::<Vec<_>>() == storage).then_some(())
+    });
+}
+
+pub fn healthy(town: &Town) {
+    eventually(400, "a healthy database", || {
+        let status = town.status();
+        let is_healthy = status.pointer("/cluster/data/state/healthy")?.as_bool()?;
+        is_healthy.then_some(())
     });
 }

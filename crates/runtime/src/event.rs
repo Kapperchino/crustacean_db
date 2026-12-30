@@ -59,6 +59,7 @@ pub enum Length {
     Usual,
     UpTo(i32),
     DetailsUpTo(i32),
+    AnyWithDetailsUpTo(i32),
     LongDetails,
     Unlimited,
 }
@@ -149,6 +150,7 @@ pub struct Event {
     pub reporter: Reporter,
     pub repetition: Repetition,
     pub length: Length,
+    pub limited_from: usize,
     pub topic: Option<String>,
     pub fault: Option<Fault>,
     pub preceding: usize,
@@ -164,6 +166,7 @@ impl Event {
             reporter: Reporter::Host,
             repetition: Repetition::Every,
             length: Length::Usual,
+            limited_from: 0,
             topic: None,
             fault: None,
             preceding: 0,
@@ -220,7 +223,11 @@ impl Event {
     }
 
     pub fn limited_to(self, length: Length) -> Self {
-        Self { length, ..self }
+        Self {
+            limited_from: self.details.len(),
+            length,
+            ..self
+        }
     }
 
     pub fn tracked(self, topic: String) -> Self {

@@ -16,14 +16,13 @@ use crate::{
     atlas::{Keepers, channel},
     circle::{Circle, Council, Weighed},
     database::NativeDatabase,
-    knobs::RETRY_DELAY,
     locating::{Bearing, keepers_of_range},
     message::LATEST,
     proxies::Generation,
     tenant::Domain,
+    trail::Trail,
 };
 
-const EVERY_SHARD: i32 = 1_000_000;
 const UNMEASURED: i64 = -1;
 
 const NEVER: StorageMetrics = StorageMetrics {
@@ -61,13 +60,21 @@ async fn surveyed<T>(
         channel,
         version: LATEST,
         generation: Generation::Regular,
-        domain,
+        domain: domain.clone(),
+        trail: Trail::default(),
     };
     let (begin, end) = (range.begin(), range.end());
     let mut answers = None;
     while answers.is_none() {
-        let direction = Direction::Forward;
-        let located = keepers_of_range(database, begin, end, direction, EVERY_SHARD, bearing);
+        let (direction, bearing) = (Direction::Forward, bearing.clone());
+        let located = keepers_of_range(
+            database,
+            begin,
+            end,
+            direction,
+            database.tuning().most_rows,
+            bearing,
+        );
         let parts = located
             .await?
             .into_iter()
@@ -80,7 +87,8 @@ async fn surveyed<T>(
                     let atlas = database.atlas();
                     atlas.forget_between(inside.begin(), inside.end());
                     let host = database.host();
-                    host.pause(RETRY_DELAY, Priority::DEFAULT_ENDPOINT).await?;
+                    host.pause(database.tuning().retry_delay, Priority::DEFAULT_ENDPOINT)
+                        .await?;
                     None
                 }
                 _ => Err(fault)?,
@@ -90,25 +98,50 @@ async fn surveyed<T>(
     answers.ok_or(Fault::INTERNAL)
 }
 
-pub async fn estimated_bytes(
+async fn measured(
     database: NativeDatabase,
     range: KeyRange,
     domain: Domain,
-) -> Result<i64, Fault> {
+) -> Result<Vec<Rc<StorageMetrics>>, Fault> {
+    let tenant = domain.info();
     let measured = surveyed(&database, &range, domain, channel::METRICS, async |part| {
-        let range = part.range;
+        let (range, tenant) = (part.range, tenant.clone());
         let request = move |reply| WaitMetricsRequest {
             range: range.clone(),
             minimum: StorageMetrics { bytes: 0, ..NEVER },
             maximum: NEVER,
             reply,
-            tenant: domain.info(),
+            tenant: tenant.clone(),
             minimum_version: LATEST,
         };
         let council = Council::new(part.circle, channel::METRICS, request);
-        council.balanced(None).await.map(|metrics| metrics.bytes)
+        council.balanced(None).await
     });
-    measured.await.map(|measured| measured.into_iter().sum())
+    measured.await
+}
+
+pub async fn estimated_bytes(
+    database: NativeDatabase,
+    range: KeyRange,
+    domain: Domain,
+) -> Result<i64, Fault> {
+    let measured = measured(database, range, domain).await?;
+    Ok(measured.iter().map(|metrics| metrics.bytes).sum())
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Traffic {
+    pub bytes: i64,
+    pub written_per_ksecond: i64,
+}
+
+pub async fn traffic(database: NativeDatabase, range: KeyRange) -> Result<Traffic, Fault> {
+    let measured = measured(database, range, Domain::Cluster).await?;
+    let measured = measured.iter();
+    Ok(measured.fold(Traffic::default(), |sum, metrics| Traffic {
+        bytes: sum.bytes + metrics.bytes,
+        written_per_ksecond: sum.written_per_ksecond + metrics.bytes_written_per_ksecond,
+    }))
 }
 
 pub async fn split_points(
@@ -117,6 +150,7 @@ pub async fn split_points(
     chunk_size: i64,
     domain: Domain,
 ) -> Result<Vec<Bytes>, Fault> {
+    let tenant = domain.info();
     let chunks = surveyed(
         &database,
         &range,
@@ -124,12 +158,12 @@ pub async fn split_points(
         channel::SPLIT_RANGE,
         async |part| {
             let begin = part.range.begin().clone();
-            let range = part.range;
+            let (range, tenant) = (part.range, tenant.clone());
             let request = move |reply| SplitRangeRequest {
                 range: range.clone(),
                 chunk_size,
                 reply,
-                tenant: domain.info(),
+                tenant: tenant.clone(),
             };
             let council = Council::new(part.circle, channel::SPLIT_RANGE, request);
             let reply = council.balanced(None).await?;

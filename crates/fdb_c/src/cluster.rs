@@ -12,6 +12,16 @@ use crate::{
 #[derive(Clone)]
 pub struct FdbCluster(Option<String>);
 
+impl FdbCluster {
+    pub fn new(path: Option<String>) -> Self {
+        Self(path)
+    }
+
+    pub fn path(&self) -> Option<String> {
+        self.0.clone()
+    }
+}
+
 pub unsafe extern "C" fn fdb_create_cluster(path: *const c_char) -> *mut FdbFuture {
     ready(Ok(Value::Cluster(FdbCluster(unsafe { text(path) }))))
 }

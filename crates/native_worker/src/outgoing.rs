@@ -3,6 +3,7 @@ use std::{collections::BTreeSet, rc::Rc};
 use bytes::{BufMut, Bytes, BytesMut};
 use crustacean_core::tag::Tag;
 use crustacean_log_system::frame::Frame;
+use crustacean_native_database::ciphers::encoded;
 use crustacean_wire::{
     greeting::ProtocolVersion,
     interface::{common::SpanContext, proxy::MutationRecord},
@@ -26,21 +27,6 @@ pub trait Logs {
     fn router_tag(&self) -> Option<Tag>;
     fn state_tag(&self) -> Tag;
     fn places(&self, tags: &[Tag]) -> Vec<usize>;
-}
-
-pub fn encoded(mutation: MutationRecord) -> Bytes {
-    let MutationRecord {
-        kind,
-        first,
-        second,
-    } = mutation.abbreviated();
-    let mut encoded = BytesMut::with_capacity(9 + first.len() + second.len());
-    encoded.put_u8(kind);
-    [first, second].iter().for_each(|text| {
-        encoded.put_u32_le(text.len() as u32);
-        encoded.put_slice(text);
-    });
-    encoded.freeze()
 }
 
 fn introduction(span: &SpanContext) -> Bytes {

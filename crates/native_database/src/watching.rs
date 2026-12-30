@@ -30,11 +30,11 @@ use crate::{
     atlas::{Keepers, channel},
     circle::Council,
     database::{NativeDatabase, WatchSeat},
-    knobs::{VERSION_RETRY, WATCH_RESTS, WRONG_SHARD_REST},
     locating::{Bearing, keepers_of_key},
     message::NO_SPAN,
     proxies::{Generation, grv},
     tenant::{Domain, NativeTenant, domain_of},
+    trail::Trail,
     transaction::NativeTransaction,
     versions::{Terms, Urgency},
 };
@@ -100,11 +100,18 @@ impl Reaching for Progress {
 }
 
 async fn committed(database: NativeDatabase, wanted: Version) -> Result<Version, Fault> {
+    let tuning = *database.tuning();
     let progress = Progress(Rc::new(Reached {
         database,
         reply: RefCell::default(),
     }));
-    reach(progress.clone(), wanted, WRONG_SHARD_REST, VERSION_RETRY).await?;
+    reach(
+        progress.clone(),
+        wanted,
+        tuning.wrong_shard_rest(),
+        tuning.version_retry,
+    )
+    .await?;
     Ok(progress.accept())
 }
 
@@ -140,7 +147,8 @@ impl Watching for WatchDesk {
                 channel: channel::WATCH,
                 version: *version,
                 generation: Generation::Regular,
-                domain: *domain,
+                domain: domain.clone(),
+                trail: Trail::default(),
             };
             let located = keepers_of_key(database, key, Side::Containing, bearing).await?;
             lookout.keepers.replace(Some(located));
@@ -222,9 +230,9 @@ impl Watcher for Sentinel {
             keepers: RefCell::default(),
             found: RefCell::default(),
         }));
-        let version = self.version;
+        let (version, rests) = (self.version, self.database.tuning().watch_rests());
         async move {
-            watch(desk.clone(), version, WATCH_RESTS).await?;
+            watch(desk.clone(), version, rests).await?;
             let found = desk.0.found.borrow();
             Ok(found.0)
         }

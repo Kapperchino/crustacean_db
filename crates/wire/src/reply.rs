@@ -7,6 +7,7 @@ use crustacean_core::error::ErrorCode;
 use crate::{
     builder::{Builder, Position},
     identity::{Identified, Wrapper},
+    interface::common::TenantInfo,
     message::Message,
     packet::packet,
     table,
@@ -94,6 +95,10 @@ pub trait Request: Identified + Value + Send {
     const AUDIENCE: Audience = Audience::Trusted;
 
     fn reply(&self) -> ReplyPromise<Self::Reply>;
+
+    fn tenant(&self) -> Option<&TenantInfo> {
+        None
+    }
 }
 
 pub trait Streamed {
@@ -112,7 +117,7 @@ pub trait Balanced: Sized {
 
 #[macro_export]
 macro_rules! requests {
-    ($($request:ident -> $reply:ty $(as $audience:ident)?),* $(,)?) => {
+    ($($request:ident -> $reply:ty $(as $audience:ident)? $(where $tenant:ident)?),* $(,)?) => {
         $(impl $crate::reply::Request for $request {
             type Reply = $reply;
 
@@ -121,6 +126,10 @@ macro_rules! requests {
             fn reply(&self) -> $crate::reply::ReplyPromise<$reply> {
                 self.reply
             }
+
+            $(fn tenant(&self) -> Option<&$crate::interface::common::TenantInfo> {
+                Some(&self.$tenant)
+            })?
         })*
     };
 }

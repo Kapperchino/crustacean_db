@@ -5,9 +5,10 @@ use crustacean_event_log::{
     format::Format,
     log::{EventLog, Settings},
 };
+use crustacean_knobs::book::Knobs;
 use crustacean_native_coordinator::coordinator::Coordinator;
 use crustacean_native_files::disk::Disk;
-use crustacean_native_network::{cluster::Cluster, rules::USUAL, station::Native};
+use crustacean_native_network::{cluster::Cluster, station::Native};
 use crustacean_reactor::reactor::{Pace, Reactor};
 use crustacean_runtime::event::Severity;
 use crustacean_tls::settings::Settings as Security;
@@ -64,7 +65,7 @@ impl Order {
                 reactor.clone(),
                 Role::Server,
                 own,
-                USUAL,
+                &Knobs::default(),
                 Security::default(),
             ),
             disk: Disk::new(reactor.clone()).unwrap(),

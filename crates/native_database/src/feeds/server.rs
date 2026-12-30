@@ -1,10 +1,13 @@
 use std::rc::Rc;
 
 use crustacean_core::{error::ErrorCode, version::Version};
-use crustacean_native_client::feed::upkeep::{Pace, Patience, keep_pace};
+use crustacean_native_client::feed::{
+    route::Follower,
+    upkeep::{Pace, Patience, keep_pace},
+};
 use crustacean_native_network::{service::Interface, station::Native};
 use crustacean_runtime::{
-    host::{Hosted, Operation},
+    host::{Host, Hosted, Operation},
     notified::Notified,
     promise::Promised,
     shared::Shared,
@@ -12,12 +15,7 @@ use crustacean_runtime::{
 use crustacean_wire::interface::feeds::ChangeFeedVersionUpdateRequest;
 use futures::{FutureExt, future::pending};
 
-use crate::{atlas::channel::FEED_VERSION, knobs::RETRY_DELAY};
-
-const PATIENCE: Patience = Patience {
-    batch: 0.005,
-    rest: RETRY_DELAY,
-};
+use crate::{atlas::channel::FEED_VERSION, tuning::Tuning};
 
 struct Levels {
     version: Notified<Version>,
@@ -76,12 +74,17 @@ impl Pace for Updates {
 }
 
 pub struct Server {
+    created: f64,
     levels: Rc<Levels>,
     _updates: Shared<()>,
 }
 
 impl Server {
-    pub fn open(interface: &Rc<Interface>) -> Self {
+    pub fn open(interface: &Rc<Interface>, tuning: &Tuning) -> Self {
+        let patience = Patience {
+            batch: tuning.feeds.quiet_batch,
+            rest: tuning.retry_delay,
+        };
         let levels = Rc::new(Levels {
             version: Notified::new(Version(0)),
             desired: Notified::new(Version(0)),
@@ -91,13 +94,21 @@ impl Server {
             levels: levels.clone(),
         };
         Self {
+            created: updates.host().now(),
             levels,
-            _updates: Shared::launch(async { keep_pace(updates, PATIENCE).await.map(|_| ()) }),
+            _updates: Shared::launch(async move { keep_pace(updates, patience).await.map(|_| ()) }),
         }
     }
 
     pub fn version(&self) -> Version {
         self.levels.version.get()
+    }
+
+    pub fn follower(&self) -> Follower {
+        Follower {
+            created: self.created,
+            version: self.version(),
+        }
     }
 
     pub fn raise(&self, version: Version) {

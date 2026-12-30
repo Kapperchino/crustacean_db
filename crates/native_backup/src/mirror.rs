@@ -25,7 +25,7 @@ use futures::{FutureExt, future::ready};
 
 use crate::{
     depot::{Room, dated, standard_ranges},
-    settings::{FILES, READ_LIMIT, REPLICAS, ROW_LIMIT, replica_bucket, replica_milestones},
+    settings::{Space, Tuning},
     shelf::random_id,
     task::NativeTask,
 };
@@ -85,15 +85,17 @@ impl Craft<NativeMirror> for MirrorCraft {
 pub struct NativeMirror {
     room: Room,
     source: NativeDatabase,
+    tuning: Rc<Tuning>,
     milestones: Rc<Milestones>,
 }
 
 impl NativeMirror {
-    pub fn open(host: Native, source: &NativeDatabase) -> Shop<Self> {
+    pub fn open(host: Native, source: &NativeDatabase, tuning: Rc<Tuning>) -> Shop<Self> {
         Shop {
-            bucket: Rc::new(replica_bucket()),
+            bucket: Rc::new(Space::Replicas.bucket(&tuning)),
             depot: Self {
-                milestones: Rc::new(replica_milestones()),
+                milestones: Rc::new(Space::Replicas.milestones()),
+                tuning,
                 source: source.clone(),
                 room: Room::new(host),
             },
@@ -116,7 +118,7 @@ impl Workshop for NativeMirror {
     }
 
     fn row_limit(&self) -> usize {
-        ROW_LIMIT
+        self.tuning.row_limit
     }
 
     fn blank_task(&self) -> NativeTask<Native> {
@@ -129,15 +131,15 @@ impl Workshop for NativeMirror {
         Ok(match (craft, chore) {
             (Some(craft), _) => Some(MirrorCraft::Copy(CopyWork {
                 shop: Shop {
-                    bucket: Rc::new(replica_bucket()),
+                    bucket: Rc::new(Space::Replicas.bucket(&self.tuning)),
                     depot: self.clone(),
                 },
                 craft,
             })),
             (None, Some(chore)) => Some(MirrorCraft::Own(OwnWork {
                 premises: Premises {
-                    bucket: replica_bucket(),
-                    milestones: replica_milestones(),
+                    bucket: Space::Replicas.bucket(&self.tuning),
+                    milestones: Space::Replicas.milestones(),
                     workshop: self.clone(),
                 },
                 chore,
@@ -157,11 +159,11 @@ impl Workshop for NativeMirror {
 
 impl Keeper for NativeMirror {
     fn read_limit(&self) -> i32 {
-        READ_LIMIT
+        self.tuning.read_limit
     }
 
     fn row_bytes(&self) -> i64 {
-        FILES.row_bytes
+        self.tuning.files.row_bytes
     }
 
     fn milestones(&self) -> &Milestones {
@@ -185,7 +187,7 @@ impl Mirror for NativeMirror {
     type Agent = ();
 
     fn knobs(&self) -> &ReplicaKnobs {
-        &REPLICAS
+        &self.tuning.replicas
     }
 
     fn source(&self) -> NativeDatabase {

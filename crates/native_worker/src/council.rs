@@ -27,7 +27,7 @@ use crustacean_wire::{
 use futures::try_join;
 
 const PROTOCOL: u64 = 10;
-const REGISTER_FILES: &str = "coordination-";
+pub const REGISTER_FILES: &str = "coordination-";
 const KNOB_FILES: &str = "globalconf-";
 const SETTINGS: ChamberSettings = ChamberSettings {
     seat: SeatSettings {

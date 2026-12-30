@@ -1,13 +1,11 @@
+mod agency;
 mod bench;
+mod studio;
 mod town;
 
-use std::{
-    collections::BTreeSet,
-    fs,
-    os::unix::fs::symlink,
-    process::{Child, Command, Stdio},
-};
+use std::{collections::BTreeSet, fs, process::Stdio};
 
+use agency::{Agency, agency, ordered, tool};
 use bench::with_database;
 use bytes::Bytes;
 use crustacean_backup::database::{Dialect, Privilege, Transaction, transact};
@@ -19,6 +17,7 @@ use crustacean_native_database::{
 use crustacean_runtime::host::Host;
 use futures::future::join_all;
 use serde_json::Value;
+use studio::Studio;
 use town::{Event, Program, Town, eventually, eventually_seen};
 
 const PROGRAMS: [Program; 2] = [Program::Original, Program::Native];
@@ -215,45 +214,6 @@ fn a_locked_database_takes_only_aware_commits() {
     assert_eq!(told[0], told[1]);
 }
 
-struct Agency(Child);
-
-impl Drop for Agency {
-    fn drop(&mut self) {
-        self.0.kill().unwrap_or_default();
-        self.0.wait().map(drop).unwrap_or_default();
-    }
-}
-
-fn tool(town: &Town, name: &str) -> Command {
-    let program = town.folder.join(name);
-    if !program.exists() {
-        symlink(
-            std::env::var("CRUSTACEAN_REFERENCE_BACKUP").unwrap(),
-            &program,
-        )
-        .unwrap();
-    }
-    let mut command = Command::new(program);
-    command.current_dir(&town.folder).stdin(Stdio::null());
-    command
-}
-
-fn ordered(town: &Town, name: &str, words: &[&str]) -> String {
-    let output = tool(town, name).args(words).output().unwrap();
-    let said = String::from_utf8([output.stdout, output.stderr].concat()).unwrap();
-    assert!(output.status.success(), "{name} {words:?}: {said}");
-    said
-}
-
-fn agency(town: &Town) -> Agency {
-    let agent = tool(town, "backup_agent")
-        .args(["-C", "fdb.cluster"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
-    Agency(agent.unwrap())
-}
-
 async fn fill(database: &NativeDatabase, seed: u64) {
     let mut chance = fastrand::Rng::with_seed(seed);
     for _ in 0..120 {
@@ -273,88 +233,105 @@ async fn fill(database: &NativeDatabase, seed: u64) {
     }
 }
 
+fn is_restored(program: Program, town: &Town, member: usize) {
+    let _agency = agency(town);
+    with_database(&town, async |database| fill(&database, 1).await);
+    let archive = fs::canonicalize(&town.folder).unwrap().join("backups");
+    fs::create_dir_all(&archive).unwrap();
+    let place = format!("file://{}", archive.display());
+    let begun = [
+        "start",
+        "-C",
+        "fdb.cluster",
+        "-d",
+        &place,
+        "-z",
+        "-s",
+        "3600",
+        "--initial-snapshot-interval",
+        "0",
+    ];
+    ordered(&town, "fdbbackup", &begun);
+    eventually(60, "the first snapshot", || {
+        let state = ordered(&town, "fdbbackup", &["status", "-C", "fdb.cluster"]);
+        state.contains("is restorable").then_some(())
+    });
+    let (expected, version) = with_database(&town, async |database| {
+        fill(&database, 2).await;
+        let reader = NativeTransaction::begin(&database, Dialect::Native);
+        let version = reader.read_version().await.unwrap();
+        (pairs(&database, &everything()).await, version)
+    });
+    eventually(60, "the log of the last commits", || {
+        let state = ordered(&town, "fdbbackup", &["status", "-C", "fdb.cluster"]);
+        let logged = state
+            .lines()
+            .find(|line| line.contains("Last complete log version"));
+        let logged = logged?.split(" - ").nth(1)?.split(',').next()?.trim();
+        (logged.parse::<i64>().ok()? > version.0).then_some(())
+    });
+    ordered(
+        &town,
+        "fdbbackup",
+        &["discontinue", "-C", "fdb.cluster", "-w"],
+    );
+    with_database(&town, async |database| {
+        let cleared = transact(&database, async |transaction| {
+            transaction.clear(&everything())?;
+            transaction.set(b"crop/00001", b"weeds")?;
+            transaction.clear(&everything())
+        });
+        cleared.await.unwrap();
+    });
+    let kept = fs::read_dir(&archive).unwrap().flatten();
+    let mut kept = kept.map(|entry| entry.path().display().to_string());
+    let source = format!("file://{}", kept.next().unwrap());
+    let restored = ordered(
+        &town,
+        "fdbrestore",
+        &[
+            "start",
+            "-r",
+            &source,
+            "--dest-cluster-file",
+            "fdb.cluster",
+            "-w",
+        ],
+    );
+    println!("{program:?}: {restored}");
+    let found = with_database(&town, async |database| {
+        pairs(&database, &everything()).await
+    });
+    assert!(expected.len() > 1_500, "{} pairs", expected.len());
+    let different = expected
+        .iter()
+        .zip(&found)
+        .find(|(left, right)| left != right);
+    let different = different.map(|(left, right)| [text(&left.0), text(&right.0)]);
+    assert_eq!((different, found.len()), (None, expected.len()));
+    assert!(town.events_of(member, "ApplyMutationsError").is_empty());
+    trades(&town, member).unwrap();
+}
+
 #[test]
-#[ignore = "needs an original fdbserver, fdbcli and backup programs"]
+#[ignore = "needs an original fdbserver, fdbcli and fdbbackup"]
 fn a_backup_taken_through_the_proxy_is_restored_through_it() {
     PROGRAMS.iter().for_each(|program| {
         let (town, member) = trader(*program, &[]);
-        let _agency = agency(&town);
-        with_database(&town, async |database| fill(&database, 1).await);
-        let archive = fs::canonicalize(&town.folder).unwrap().join("backups");
-        fs::create_dir_all(&archive).unwrap();
-        let place = format!("file://{}", archive.display());
-        let begun = [
-            "start",
-            "-C",
-            "fdb.cluster",
-            "-d",
-            &place,
-            "-z",
-            "-s",
-            "3600",
-            "--initial-snapshot-interval",
-            "0",
-        ];
-        ordered(&town, "fdbbackup", &begun);
-        eventually(60, "the first snapshot", || {
-            let state = ordered(&town, "fdbbackup", &["status", "-C", "fdb.cluster"]);
-            state.contains("is restorable").then_some(())
-        });
-        let (expected, version) = with_database(&town, async |database| {
-            fill(&database, 2).await;
-            let reader = NativeTransaction::begin(&database, Dialect::Native);
-            let version = reader.read_version().await.unwrap();
-            (pairs(&database, &everything()).await, version)
-        });
-        eventually(60, "the log of the last commits", || {
-            let state = ordered(&town, "fdbbackup", &["status", "-C", "fdb.cluster"]);
-            let logged = state
-                .lines()
-                .find(|line| line.contains("Last complete log version"));
-            let logged = logged?.split(" - ").nth(1)?.split(',').next()?.trim();
-            (logged.parse::<i64>().ok()? > version.0).then_some(())
-        });
-        ordered(
-            &town,
-            "fdbbackup",
-            &["discontinue", "-C", "fdb.cluster", "-w"],
-        );
-        with_database(&town, async |database| {
-            let cleared = transact(&database, async |transaction| {
-                transaction.clear(&everything())?;
-                transaction.set(b"crop/00001", b"weeds")?;
-                transaction.clear(&everything())
-            });
-            cleared.await.unwrap();
-        });
-        let kept = fs::read_dir(&archive).unwrap().flatten();
-        let mut kept = kept.map(|entry| entry.path().display().to_string());
-        let source = format!("file://{}", kept.next().unwrap());
-        let restored = ordered(
-            &town,
-            "fdbrestore",
-            &[
-                "start",
-                "-r",
-                &source,
-                "--dest-cluster-file",
-                "fdb.cluster",
-                "-w",
-            ],
-        );
-        println!("{program:?}: {restored}");
-        let found = with_database(&town, async |database| {
-            pairs(&database, &everything()).await
-        });
-        assert!(expected.len() > 1_500, "{} pairs", expected.len());
-        let different = expected
-            .iter()
-            .zip(&found)
-            .find(|(left, right)| left != right);
-        let different = different.map(|(left, right)| [text(&left.0), text(&right.0)]);
-        assert_eq!((different, found.len()), (None, expected.len()));
-        assert!(town.events_of(member, "ApplyMutationsError").is_empty());
-        trades(&town, member).unwrap();
+        is_restored(*program, &town, member);
+    });
+}
+
+#[test]
+#[ignore = "needs an original fdbserver, fdbcli and fdbbackup"]
+fn a_backup_of_an_encrypted_cluster_is_restored_through_the_proxy() {
+    let keys = ["--knob_kms_connector_type", "FDBPerfKmsConnector"];
+    let mode = "single ssd-redwood-1 encryption_at_rest_mode=cluster_aware";
+    PROGRAMS.iter().for_each(|program| {
+        let mut town = Town::configured(&["unset"], &keys, mode);
+        let member = town.join_with(*program, "commit_proxy", &keys);
+        eventually(60, "the recruitment", || trades(&town, member));
+        is_restored(*program, &town, member);
     });
 }
 
@@ -944,35 +921,92 @@ fn town_errors(town: &Town, member: usize) -> Vec<Event> {
     town.events_of(member, "ApplyMutationsError")
 }
 
+const HELD_LIMIT: &str = "300000";
+
+async fn heap(database: &NativeDatabase, client: usize, bytes: usize) -> Result<(), ErrorCode> {
+    let written = transact(database, async |transaction| {
+        (0..bytes / 5_000).try_for_each(|row| {
+            let key = format!("heap/{client:02}/{row:02}");
+            transaction.set(key.as_bytes(), &[b'h'; 5_000])
+        })
+    });
+    written.await.map_err(|fault| fault.code)
+}
+
 #[test]
 #[ignore = "needs an original fdbserver and fdbcli"]
-fn an_encrypted_cluster_goes_on_without_a_native_proxy() {
-    let keys = ["--knob_kms_connector_type", "FDBPerfKmsConnector"];
-    let mode = "single ssd-redwood-1 encryption_at_rest_mode=cluster_aware";
-    PROGRAMS.iter().for_each(|program| {
-        let mut town = Town::configured(&["unset"], &keys, mode);
-        town.keeps("before", "proxy");
-        let member = town.join_with(*program, "commit_proxy", &keys);
-        match program {
-            Program::Original => eventually(60, "the recruitment", || trades(&town, member)),
-            Program::Native => {
-                let listed = eventually(60, "the issue in the status", || {
-                    let listed = town.listed(&town.status(), member)?;
-                    let issues = listed["messages"].to_string();
-                    issues
-                        .contains("commit_proxy_cannot_encrypt")
-                        .then_some(listed)
-                });
-                println!("{}", listed["messages"]);
-                let refusals = eventually(20, "the refusal in the events", || {
-                    let refusals = town.events_of(member, "RecruitmentRefused");
-                    (!refusals.is_empty()).then_some(refusals)
-                });
-                let reason = &refusals[0]["Reason"];
-                assert_eq!(reason, "this program cannot encrypt data at rest");
-                assert!(refusals.len() < 4, "{} refusals", refusals.len());
-            }
-        }
-        town.keeps("after", "proxy");
+fn a_proxy_at_its_memory_limit_refuses_and_recovers() {
+    let knobs = [
+        "--knob_commit_batches_mem_bytes_hard_limit",
+        HELD_LIMIT,
+        "--memory",
+        "4GiB",
+    ];
+    let limits = PROGRAMS.map(|program| {
+        let (town, member) = trader(program, &knobs);
+        with_database(&town, async |database| {
+            let crowd = (0..60).map(|client| heap(&database, client, 100_000));
+            let answers = join_all(crowd).await;
+            assert!(answers.iter().all(Result::is_ok), "{answers:?}");
+            let kept = pairs(&database, &KeyRange::starting_with("heap/".into())).await;
+            assert_eq!(kept.len(), 60 * 20);
+            let far_too_much = NativeTransaction::begin(&database, Dialect::Native);
+            (0..80).for_each(|row| {
+                let key = format!("lump/{row:02}");
+                far_too_much.set(key.as_bytes(), &[b'l'; 5_000]).unwrap();
+            });
+            let refused = far_too_much.commit().await.map_err(|fault| fault.code);
+            let limit = ErrorCode::COMMIT_PROXY_MEMORY_LIMIT_EXCEEDED;
+            assert_eq!(refused, Err(limit));
+        });
+        town.keeps("small", "commit");
+        let refused = eventually(30, "the empty proxy in its metrics", || {
+            let metrics = town.events_of(member, "ProxyMetrics");
+            let last = metrics.last()?;
+            let errors = last["TxnCommitErrors"].rsplit(' ').next()?.parse().ok()?;
+            let is_empty = last["CommitBatchesMemBytesCount"] == "0";
+            (is_empty && errors > 0).then_some::<i64>(errors)
+        });
+        let alarms = town.events_of(member, "ProxyCommitBatchMemoryThresholdExceeded");
+        assert_eq!(alarms[0]["MemLimit"], HELD_LIMIT);
+        let recruited = town.events_of(member, "CommitBatchesMemoryLimit");
+        println!("{program:?}: {refused} refusals, {} alarms", alarms.len());
+        assert_eq!(recruited.len(), 1, "the proxy lives on");
+        recruited[0]["BytesLimit"].clone()
     });
+    assert_eq!(limits[0], limits[1]);
+}
+
+#[test]
+#[ignore = "needs an original fdbserver and fdbcli"]
+fn a_cluster_returns_to_a_snapshot_taken_through_the_proxy() {
+    let roles = PROGRAMS.map(|program| {
+        let studio = Studio::open(program);
+        let copier = studio.copier();
+        let (mut town, member) = trader(program, &["--whitelist-binpath", &copier]);
+        let read = |town: &Town| {
+            with_database(town, async |database| pairs(&database, &everything()).await)
+        };
+        with_database(&town, async |database| fill(&database, 31).await);
+        let wanted = read(&town);
+        let answer = town.console(&format!("snapshot {copier}"));
+        assert!(answer.contains("Snapshot command succeeded"), "{answer}");
+        with_database(&town, async |database| fill(&database, 32).await);
+        assert!(read(&town) != wanted);
+        town.strike(&[0, member]);
+        let data = format!("data-{}", town.members[0].port);
+        studio.restore(&town.folder.join(data));
+        [0, member].iter().for_each(|member| town.resume(*member));
+        eventually(90, "the restored cluster", || trades(&town, member));
+        let found = read(&town);
+        assert!(found == wanted, "{} pairs of {}", found.len(), wanted.len());
+        town.keeps("life", "again");
+        println!(
+            "{program:?}: {} pairs from {:?}",
+            found.len(),
+            studio.taken()
+        );
+        studio.taken()
+    });
+    assert_eq!(roles[0], roles[1]);
 }

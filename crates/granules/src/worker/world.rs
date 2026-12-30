@@ -352,7 +352,7 @@ pub trait RowStream: Clone + 'static {
     fn next(&self) -> Operation<RowPage>;
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Knobs {
     pub tuning: Tuning,
     pub delta_file_bytes: i64,

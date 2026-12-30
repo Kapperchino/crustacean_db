@@ -8,7 +8,10 @@ use crustacean_backup::{
         path::Folders,
         shelf::{Contents, Knobs, Presence, Shelf},
     },
-    file::depot::{Block, Depth, Persistence, Source},
+    file::{
+        depot::{Block, Depth, Persistence, Source},
+        submission::Place,
+    },
     services::LogFile,
     uid::Uid,
 };
@@ -18,6 +21,7 @@ use crustacean_runtime::{fault::Fault, host::Operation};
 use futures::{FutureExt, TryFutureExt, future::ready};
 
 use crate::{
+    lock::{Cover, Lock},
     shelf::{FolderBook, FolderPage, FolderShelf},
     vault::{StoreBook, StorePage, StoreShelf},
 };
@@ -34,86 +38,120 @@ macro_rules! either {
 }
 
 #[derive(Clone)]
-pub enum Book {
+enum Text {
     Folder(FolderBook),
     Store(StoreBook),
 }
 
+#[derive(Clone)]
+pub struct Book {
+    text: Text,
+    cover: Cover,
+}
+
 impl Contents for Book {
     fn size(&self) -> Operation<i64> {
-        either!(Self, self, book => book.size())
+        either!(Text, &self.text, book => book.size())
     }
 
     fn name(&self) -> String {
-        either!(Self, self, book => Contents::name(book))
+        either!(Text, &self.text, book => Contents::name(book))
     }
 
     fn read(&self, offset: i64, bytes: i64) -> Operation<Bytes> {
-        either!(Self, self, book => Contents::read(book, offset, bytes))
+        let read = either!(Text, &self.text, book => Contents::read(book, offset, bytes));
+        let cover = self.cover.clone();
+        read.map_ok(move |text| cover.turned(offset, text))
+            .boxed_local()
     }
 }
 
 impl Source for Book {
     fn name(&self) -> String {
-        either!(Self, self, book => Contents::name(book))
+        Contents::name(self)
     }
 
-    fn read(&self, block: Block, persistence: Persistence) -> Operation<Bytes> {
-        either!(Self, self, book => Source::read(book, block, persistence))
+    fn read(&self, Block { offset, bytes }: Block, _persistence: Persistence) -> Operation<Bytes> {
+        Contents::read(self, offset, bytes)
     }
 }
 
 #[derive(Clone)]
-pub enum Page {
+enum Sheet {
     Folder(FolderPage<Native>),
     Store(StorePage),
 }
 
+#[derive(Clone)]
+pub struct Page {
+    sheet: Sheet,
+    cover: Cover,
+}
+
 impl LogFile for Page {
     fn name(&self) -> String {
-        either!(Self, self, page => page.name())
+        either!(Sheet, &self.sheet, page => page.name())
     }
 
     fn size(&self) -> i64 {
-        either!(Self, self, page => page.size())
+        either!(Sheet, &self.sheet, page => page.size())
     }
 
     fn append(&self, contents: Bytes) -> Operation<()> {
-        either!(Self, self, page => page.append(contents))
+        let contents = self.cover.turned(self.size(), contents);
+        either!(Sheet, &self.sheet, page => page.append(contents))
     }
 
     fn finish(&self) -> Operation<()> {
-        either!(Self, self, page => page.finish())
+        either!(Sheet, &self.sheet, page => page.finish())
     }
 }
 
 #[derive(Clone)]
-pub enum NativeShelf {
+pub enum Site {
     Folder(FolderShelf<Native>),
     Store(StoreShelf),
 }
 
+#[derive(Clone)]
+pub struct Lease {
+    pub place: Place,
+    pub lock: Lock,
+}
+
+#[derive(Clone)]
+pub struct NativeShelf {
+    pub site: Site,
+    pub lease: Lease,
+}
+
 impl NativeShelf {
     pub fn settle(&self) -> Operation<()> {
-        match self {
-            Self::Folder(_) => ready(Ok(())).boxed_local(),
-            Self::Store(shelf) => shelf.settle(),
-        }
+        let settled = match &self.site {
+            Site::Folder(_) => ready(Ok(())).boxed_local(),
+            Site::Store(shelf) => shelf.settle(),
+        };
+        let lock = self.lease.lock.clone();
+        settled.and_then(|()| lock.ready()).boxed_local()
     }
 
     pub fn demolish(&self, deleted: Rc<Cell<i32>>) -> Operation<()> {
-        match self {
-            Self::Folder(shelf) => erase(shelf.clone(), deleted).boxed_local(),
-            Self::Store(shelf) => shelf.demolish(deleted),
+        match &self.site {
+            Site::Folder(shelf) => erase(self.clone(), shelf.clone(), deleted).boxed_local(),
+            Site::Store(shelf) => shelf.demolish(deleted),
         }
     }
 }
 
-async fn erase(shelf: FolderShelf<Native>, deleted: Rc<Cell<i32>>) -> Result<(), Fault> {
+async fn erase(
+    shelf: NativeShelf,
+    folder: FolderShelf<Native>,
+    deleted: Rc<Cell<i32>>,
+) -> Result<(), Fault> {
     let description = describe(&shelf, Depth::Surface, NONE).await?;
     let is_backup = !description.snapshots.is_empty() || description.logs.is_some();
     is_backup.then_some(()).ok_or(INVALID_URL)?;
-    deleted.set(shelf.erase().await?);
+    deleted.set(folder.erase().await?);
     Ok(())
 }
 
@@ -123,48 +161,68 @@ impl Shelf for NativeShelf {
     type File = Page;
 
     fn host(&self) -> &Native {
-        either!(Self, self, shelf => shelf.host())
+        either!(Site, &self.site, shelf => shelf.host())
     }
 
     fn knobs(&self) -> &Knobs {
-        either!(Self, self, shelf => shelf.knobs())
+        either!(Site, &self.site, shelf => shelf.knobs())
     }
 
     fn unique_id(&self) -> Uid {
-        either!(Self, self, shelf => shelf.unique_id())
+        either!(Site, &self.site, shelf => shelf.unique_id())
     }
 
     fn url(&self) -> String {
-        either!(Self, self, shelf => shelf.url())
+        either!(Site, &self.site, shelf => shelf.url())
     }
 
     fn find(&self) -> Operation<Presence> {
-        either!(Self, self, shelf => shelf.find())
+        either!(Site, &self.site, shelf => shelf.find())
     }
 
     fn list(&self, folder: &str, folders: Folders) -> Operation<Vec<Listed>> {
-        either!(Self, self, shelf => shelf.list(folder, folders))
+        either!(Site, &self.site, shelf => shelf.list(folder, folders))
     }
 
     fn open(&self, path: &str) -> Operation<Book> {
-        match self {
-            Self::Folder(shelf) => shelf.open(path).map_ok(Book::Folder).boxed_local(),
-            Self::Store(shelf) => shelf.open(path).map_ok(Book::Store).boxed_local(),
+        let text = match &self.site {
+            Site::Folder(shelf) => shelf.open(path).map_ok(Text::Folder).boxed_local(),
+            Site::Store(shelf) => shelf.open(path).map_ok(Text::Store).boxed_local(),
+        };
+        let cover = self.lease.lock.clone().cover(path.to_owned());
+        async move {
+            let text = text.await?;
+            let cover = cover.await?;
+            Ok(Book { text, cover })
         }
+        .boxed_local()
     }
 
     fn create(&self, path: &str) -> Operation<Page> {
-        match self {
-            Self::Folder(shelf) => shelf.create(path).map_ok(Page::Folder).boxed_local(),
-            Self::Store(shelf) => shelf.create(path).map_ok(Page::Store).boxed_local(),
+        let sheet = match &self.site {
+            Site::Folder(shelf) => shelf.create(path).map_ok(Sheet::Folder).boxed_local(),
+            Site::Store(shelf) => shelf.create(path).map_ok(Sheet::Store).boxed_local(),
+        };
+        let cover = self.lease.lock.clone().cover(path.to_owned());
+        async move {
+            let sheet = sheet.await?;
+            let cover = cover.await?;
+            Ok(Page { sheet, cover })
         }
+        .boxed_local()
     }
 
     fn store(&self, path: &str, contents: Bytes) -> Operation<()> {
-        either!(Self, self, shelf => shelf.store(path, contents))
+        let (site, path) = (self.site.clone(), path.to_owned());
+        let cover = self.lease.lock.clone().cover(path.clone());
+        async move {
+            let contents = cover.await?.turned(0, contents);
+            either!(Site, &site, shelf => shelf.store(&path, contents)).await
+        }
+        .boxed_local()
     }
 
     fn delete(&self, path: &str) -> Operation<()> {
-        either!(Self, self, shelf => shelf.delete(path))
+        either!(Site, &self.site, shelf => shelf.delete(path))
     }
 }

@@ -24,6 +24,7 @@ use crustacean_wire::uid::Uid;
 use futures::FutureExt;
 
 use super::{
+    feed_store::{Description, Origin},
     ledger::Count,
     rows::{self, Book, Format},
     state::{State, every_key},
@@ -115,6 +116,28 @@ impl<H: Host> Shelves<H> {
     fn refuse(&self, what: &'static str) -> Fault {
         self.state().host.report(unsupported(what));
         Fault::genuine(ErrorCode::WORKER_RECOVERY_FAILED)
+    }
+
+    fn restore_feed(&self, id: Bytes, description: &Description) {
+        let state = self.state();
+        state.host.report(
+            Event::new(Severity::Debug, c"RestoringChangeFeed")
+                .detail(c"FeedID", &id)
+                .detail(c"Range", &description.range)
+                .detail(c"StopVersion", description.stopped.0)
+                .detail(c"PopVer", description.popped.0)
+                .detail(c"MetadataVersion", description.described.0),
+        );
+        let feed = state.feeds.add(Origin {
+            id,
+            range: description.range.clone(),
+            emptied: description.popped.previous(),
+            stopped: description.stopped,
+            created: Version::NONE,
+        });
+        feed.date(description.described);
+        feed.store(self.found.borrow().version);
+        feed.settle();
     }
 
     fn needed<T>(&self, found: Option<T>) -> Result<T, Fault> {
@@ -250,7 +273,12 @@ impl<H: Host> Archive for Shelves<H> {
     fn restore(&self, table: Table, row: usize) -> Result<(), Fault> {
         match table {
             Table::PendingCheckpoints | Table::Checkpoints => Err(self.refuse("a checkpoint")),
-            Table::Feeds => Err(self.refuse("a change feed")),
+            Table::Feeds => {
+                let row = &self.rows(table)[row];
+                let id = row.key.slice(Book::Feeds.prefix().len()..);
+                self.restore_feed(id, &Description::decode(&row.value)?);
+                Ok(())
+            }
             Table::Tenants => {
                 let row = &self.rows(table)[row];
                 let prefix = Book::Tenants.prefix().len();

@@ -1,11 +1,12 @@
 use std::{
     cell::{Cell, RefCell},
+    collections::BTreeMap,
     convert::Infallible,
     rc::Rc,
 };
 
 use bytes::Bytes;
-use crustacean_core::{key::KeyRange, mutation::Mutation, range_map::RangeMap, version::Version};
+use crustacean_core::{key::KeyRange, range_map::RangeMap, version::Version};
 use crustacean_runtime::{
     crew::Crew,
     fault::Fault,
@@ -21,24 +22,31 @@ use crustacean_storage_server::{
     delivery::Phase,
     durability::{Budget, Progress},
     estate::{Deed, Estate, Layout, Tenancy},
+    feed_copy::Extent,
     foresight::Effect,
+    oversight::Running,
 };
-
 use crustacean_wire::uid::Uid;
 
 use super::{
     alarms::Alarms,
+    feed_service::FIRST,
+    feed_store::{Audiences, Feed, FeedStore, description_row, durable_rows},
     gauges::Boundaries,
+    injection::Turns,
     ledger::Count,
+    letters::Letter,
     rows::{self, Book, Flag, Format},
     tenants::{StoredTenant, Tenants, tenant_key},
     vault::{Change, Destination, Vault},
 };
 
-pub type Update = RefCell<Vec<Mutation>>;
+pub type Update = RefCell<Vec<Letter>>;
 pub type Arrival = Rc<Arriving<Update>>;
 pub type Ground<H> = Estate<H, Arrival, Infallible>;
 
+const FETCHES: i64 = 2;
+const FEED_FETCHES: i64 = 6;
 const EVERY_KEY: &[u8] = b"\xff\xff";
 
 fn settled() -> Promise<()> {
@@ -53,6 +61,7 @@ pub fn every_key() -> KeyRange {
 
 pub struct Versions {
     pub current: Notified<Version>,
+    pub previous: Cell<Version>,
     pub desired: Notified<Version>,
     pub oldest: Notified<Version>,
     pub durable: Notified<Version>,
@@ -70,6 +79,7 @@ impl Default for Versions {
         let zero = || Notified::new(Version(0));
         Self {
             current: zero(),
+            previous: Cell::default(),
             desired: zero(),
             oldest: zero(),
             durable: zero(),
@@ -198,6 +208,23 @@ impl Purse {
     }
 }
 
+#[derive(Default)]
+pub struct Runs(RefCell<BTreeMap<Uid, Running>>);
+
+impl Runs {
+    pub fn begin(&self, fetch: Uid, running: Running) {
+        self.0.borrow_mut().insert(fetch, running);
+    }
+
+    pub fn end(&self, fetch: Uid) {
+        self.0.borrow_mut().remove(&fetch);
+    }
+
+    pub fn every(&self) -> Vec<Running> {
+        self.0.borrow().values().cloned().collect()
+    }
+}
+
 pub struct State<H: Host> {
     pub host: H,
     pub vault: Rc<Vault<H>>,
@@ -207,11 +234,18 @@ pub struct State<H: Host> {
     pub dirty: Reaches,
     pub purse: Purse,
     pub journal_lock: Rc<Permits<H>>,
+    pub fetches: Rc<Permits<H>>,
+    pub feed_fetches: Rc<Permits<H>>,
+    pub running: Runs,
     pub alarms: Rc<Alarms>,
     pub tenants: Tenants,
     pub assignments: Assignments,
+    pub feeds: FeedStore<H>,
+    pub audiences: Audiences,
     pub updated: Trigger,
     pub trouble: Promise<()>,
+    pub fetched: Cell<i64>,
+    pub turns: Turns,
     pub round: RefCell<Promise<()>>,
     pub started: Promise<()>,
     pub crew: Crew,
@@ -227,11 +261,18 @@ impl<H: Host> State<H> {
             dirty: Reaches::default(),
             purse,
             journal_lock: Permits::new(host.clone(), 1),
+            fetches: Permits::new(host.clone(), FETCHES),
+            feed_fetches: Permits::new(host.clone(), FEED_FETCHES),
+            running: Runs::default(),
             alarms: Rc::default(),
             tenants: Tenants::default(),
             assignments: Assignments::default(),
+            feeds: FeedStore::new(host.clone()),
+            audiences: Audiences::default(),
             updated: Trigger::default(),
             trouble: Promise::default(),
+            fetched: Cell::default(),
+            turns: Turns::default(),
             round: RefCell::new(settled()),
             started: Promise::default(),
             crew: Crew::default(),
@@ -290,6 +331,43 @@ impl<H: Host> State<H> {
         }
     }
 
+    pub fn record_feed(&self, feed: &Feed<H>) -> Version {
+        let version = self.vault.memory.latest();
+        let row = Change::Set {
+            key: description_row(&feed.id),
+            value: feed.description().encoded(),
+        };
+        self.vault.put(Destination::Journal(version), &row);
+        version
+    }
+
+    pub fn forget_feed(&self, id: &Bytes, until: Version) -> Version {
+        let version = self.vault.memory.latest();
+        let row = Change::Clear(KeyRange::single(description_row(id)));
+        self.vault.put(Destination::Journal(version), &row);
+        self.vault.ledger.count(Count::KvSystemClearRanges);
+        let extent = Extent {
+            begin: FIRST,
+            end: until,
+        };
+        self.clear_feed(version, id, extent);
+        version
+    }
+
+    pub fn clear_feed(&self, version: Version, id: &[u8], extent: Extent) {
+        let rows = Change::Clear(durable_rows(id, extent));
+        self.vault.put(Destination::Journal(version), &rows);
+        self.vault.ledger.count(Count::KvSystemClearRanges);
+    }
+
+    pub fn follow_feeds(&self, version: Version, effect: &Effect) {
+        let committed = self.versions.committed.get();
+        let followed = self.feeds.follow(version, committed, effect);
+        let ledger = &self.vault.ledger;
+        ledger.add(Count::ChangeFeedMutations, followed.mutations);
+        ledger.add(Count::BytesInput, followed.bytes);
+    }
+
     pub fn check_trouble(&self) -> Result<(), Fault> {
         match self.trouble.promised().outcome() {
             Some(outcome) => outcome,
@@ -306,6 +384,8 @@ impl<H: Host> State<H> {
             memory.retire_first();
         }
         let reached = first.unwrap_or(wanted);
+        let released = self.feeds.release_bytes(reached);
+        self.vault.ledger.add(Count::BytesDurable, released);
         versions.recoverable.set(versions.durable.get());
         versions.durable.set(reached);
         match reached == wanted {

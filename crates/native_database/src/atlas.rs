@@ -16,8 +16,9 @@ use crustacean_runtime::host::Host;
 use crustacean_wire::{interface::storage::StorageServerInterface, uid::Uid};
 
 use crate::{
-    circle::{Circle, Member, datacenter},
-    knobs::{EVICTIONS_PER_LOCATION, MOST_LOCATIONS, REFRESHING},
+    circle::{Circle, Member, datacenter, zone},
+    knobs::EVICTIONS_PER_LOCATION,
+    tuning::{Regard, Tuning},
 };
 
 pub mod channel {
@@ -49,6 +50,8 @@ impl PartialEq for Keepers {
 pub struct Atlas {
     network: NativeNetwork,
     datacenter: RefCell<Option<Bytes>>,
+    zone: RefCell<Option<Bytes>>,
+    tuning: Tuning,
     most: Cell<usize>,
     chart: RefCell<Chart<Keepers>>,
     servers: RefCell<HashMap<Uid, Weak<Interface>>>,
@@ -56,11 +59,13 @@ pub struct Atlas {
 }
 
 impl Atlas {
-    pub fn new(network: &NativeNetwork, datacenter: Option<Bytes>) -> Self {
+    pub fn new(network: &NativeNetwork, datacenter: Option<Bytes>, tuning: Tuning) -> Self {
         Self {
             network: network.clone(),
             datacenter: RefCell::new(datacenter),
-            most: Cell::new(MOST_LOCATIONS),
+            zone: RefCell::default(),
+            most: Cell::new(tuning.most_locations),
+            tuning,
             chart: RefCell::default(),
             servers: RefCell::default(),
             absences: RefCell::default(),
@@ -71,8 +76,17 @@ impl Atlas {
         self.most.set(most);
     }
 
+    pub fn datacenter(&self) -> Option<Bytes> {
+        self.datacenter.borrow().clone()
+    }
+
     pub fn relocate(&self, datacenter: Option<Bytes>) {
         self.datacenter.replace(datacenter);
+        self.chart.take();
+    }
+
+    pub fn move_to_zone(&self, zone: Option<Bytes>) {
+        self.zone.replace(zone);
         self.chart.take();
     }
 
@@ -120,11 +134,21 @@ impl Atlas {
     }
 
     fn distance(&self, server: &StorageServerInterface) -> Distance {
-        let own = self.datacenter.borrow();
-        let own = own.as_ref();
-        match own.is_some() && own == datacenter(&server.locality).as_ref() {
-            true => Distance::SameDatacenter,
-            false => Distance::Distant,
+        let is_own = |regard: Regard, own: &RefCell<Option<Bytes>>, other: Option<Bytes>| {
+            let own = own.borrow();
+            regard == Regard::Heeded && own.is_some() && *own == other
+        };
+        let locality = &server.locality;
+        let shares_zone = is_own(self.tuning.zones, &self.zone, zone(locality));
+        let shares_datacenter = is_own(
+            self.tuning.datacenters,
+            &self.datacenter,
+            datacenter(locality),
+        );
+        match (shares_zone, shares_datacenter) {
+            (true, _) => Distance::SameMachine,
+            (false, true) => Distance::SameDatacenter,
+            (false, false) => Distance::Distant,
         }
     }
 
@@ -145,7 +169,12 @@ impl Atlas {
             distance: self.distance(server),
         });
         let host = self.network.station();
-        let circle = Circle::of(host, members.collect(), Freshness::MayBeStale);
+        let circle = Circle::of(
+            host,
+            members.collect(),
+            Freshness::MayBeStale,
+            self.tuning.balancing,
+        );
         let keepers = Keepers(Rc::new(circle));
         self.make_room();
         let mut chart = self.chart.borrow_mut();
@@ -174,7 +203,7 @@ impl Atlas {
                     None => Health::Reachable,
                 };
                 let name = Bytes::copy_from_slice(&endpoint.token.to_bytes());
-                absences.judge(name, health, now, &REFRESHING) == Verdict::Refresh
+                absences.judge(name, health, now, &self.tuning.refreshing) == Verdict::Refresh
             })
             .count()
             > 0

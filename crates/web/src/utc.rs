@@ -66,6 +66,12 @@ impl Utc {
         format!("{}T{hours:02}{minutes:02}{seconds:02}Z", self.day_stamp())
     }
 
+    pub fn spelled(self) -> String {
+        let Date { year, month, day } = self.date();
+        let [hours, minutes, seconds] = self.time();
+        format!("{year:04}-{month:02}-{day:02} {hours:02}:{minutes:02}:{seconds:02}")
+    }
+
     pub fn dated(self) -> String {
         let Date { year, month, day } = self.date();
         let [hours, minutes, seconds] = self.time();

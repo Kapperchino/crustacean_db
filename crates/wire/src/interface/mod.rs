@@ -7,6 +7,7 @@ pub mod common;
 pub mod configuration;
 pub mod consistency_scan;
 pub mod coordination;
+pub mod core_state;
 pub mod database_info;
 pub mod distributor;
 pub mod encryption;

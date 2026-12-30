@@ -27,6 +27,7 @@ use crustacean_commit_proxy::{
     tenant_ids::TenantIdService,
 };
 use crustacean_core::error::ErrorCode;
+use crustacean_knobs::table;
 use crustacean_management::idempotency::clean;
 use crustacean_native_console::draft::NativeDraft;
 use crustacean_native_database::office::NativeOffice;
@@ -49,7 +50,6 @@ use crustacean_wire::{
         database_info::{CommitLatencyBands, RecoveryState},
         proxy::CommitProxyInterface,
         recruitment::InitializeCommitProxyRequest,
-        settings::EncryptionKind,
     },
     reply::ReplyPromise,
     uid::Uid,
@@ -63,23 +63,13 @@ use crate::{
     employment::{Post, await_failure, refresh},
     front_desk::FrontDesk,
     household::{Household, News},
+    key_ring::mode_name,
     proxy_data::{ProxyData, Room},
     proxy_inboxes::Switchboard,
     proxy_queries::{ExclusionCall, Query, StatePiece},
     proxy_stats::ProxyStats,
     samples::LatencyBands,
-    trade::Trade,
     voice::Voice,
-};
-
-const PATIENCE: f64 = 20.0;
-const LARGE_TRANSACTION: i64 = 2 * 1024 * 1024;
-const MOST_HELD: i64 = 8 << 30;
-const BATCH: BatchRule = BatchRule {
-    least: 100_000,
-    most: 100_000,
-    base: 100_000.0,
-    power: 0.0,
 };
 
 pub struct NativeCommitProxy {
@@ -133,22 +123,6 @@ async fn clean_identities(host: Voice, data: Rc<ProxyData>) -> Result<(), Fault>
 
 impl NativeCommitProxy {
     pub fn recruit(doors: &Doors, asked: Asked<InitializeCommitProxyRequest>) {
-        let kind = asked.request.encryption.kind;
-        match kind {
-            EncryptionKind::Disabled => Self::open(doors, asked),
-            EncryptionKind::DomainAware | EncryptionKind::ClusterAware => {
-                let refused = Event::new(Severity::Alarm, c"RecruitmentRefused")
-                    .unnamed()
-                    .detail(c"Role", Role::CommitProxy.name())
-                    .detail(c"Reason", "this program cannot encrypt data at rest");
-                doors.0.host().report(refused);
-                doors.0.trade.set(Trade::Withdrawn);
-                asked.caller.answer(Err(ErrorCode::RECRUITMENT_FAILED));
-            }
-        }
-    }
-
-    fn open(doors: &Doors, asked: Asked<InitializeCommitProxyRequest>) {
         let Asked { request, caller } = asked;
         let household = doors.0.clone();
         let Switchboard {
@@ -264,11 +238,12 @@ impl NativeCommitProxy {
     }
 
     fn memory_limit(&self) -> i64 {
+        let knobs = &self.household.knobs;
         MemoryRule {
-            hard_limit: MOST_HELD,
+            hard_limit: self.household.tuning.most_held_commits,
             server_limit: self.household.memory as i64,
-            share: 0.5,
-            scale: 5.0,
+            share: knobs.get(&table::COMMIT_BATCHES_MEM_FRACTION_OF_TOTAL),
+            scale: knobs.get(&table::COMMIT_BATCHES_MEM_TO_TOTAL_MEM_SCALE_FACTOR),
         }
         .limit()
     }
@@ -282,7 +257,7 @@ impl ProxyOffice for NativeCommitProxy {
     fn enter(&self) {
         let mode = Event::info(c"CPEncryptionAtRestMode")
             .about(entity(self.voice.id))
-            .detail(c"Mode", "disabled");
+            .detail(c"Mode", mode_name(self.terms.encryption.kind));
         self.voice.report(mode);
         let failure = self.failure.take();
         failure
@@ -337,19 +312,29 @@ impl ProxyOffice for NativeCommitProxy {
     fn begin_batching(&self) {
         let news = self.news.get();
         let proxies = news.map_or(1, |news| news.0.client.commit_proxies.len());
+        let knobs = &self.household.knobs;
+        let batch = BatchRule {
+            least: knobs.get(&table::COMMIT_TRANSACTION_BATCH_BYTES_MIN) as i32,
+            most: knobs.get(&table::COMMIT_TRANSACTION_BATCH_BYTES_MAX) as i32,
+            base: knobs.get(&table::COMMIT_TRANSACTION_BATCH_BYTES_SCALE_BASE),
+            power: knobs.get(&table::COMMIT_TRANSACTION_BATCH_BYTES_SCALE_POWER),
+        };
         let rules = Rules {
             limits: Limits {
-                transactions: 32_768,
-                desired_bytes: i64::from(BATCH.bytes(proxies)),
-                longest_transaction: 10_000_000,
-                interval_from_idle: 0.0005,
-                trigger_delay: 0.01,
+                transactions: knobs.get(&table::COMMIT_TRANSACTION_BATCH_COUNT_MAX) as usize,
+                desired_bytes: i64::from(batch.bytes(proxies)),
+                longest_transaction: knobs.get(&table::TRANSACTION_SIZE_LIMIT),
+                interval_from_idle: knobs.get(&table::COMMIT_TRANSACTION_BATCH_INTERVAL_FROM_IDLE),
+                trigger_delay: knobs.get(&table::COMMIT_TRIGGER_DELAY),
             },
-            longest_interval: 2.0,
+            longest_interval: knobs.get(&table::MAX_COMMIT_BATCH_INTERVAL),
             admission: Admission {
                 memory: self.memory_limit(),
-                warning: LARGE_TRANSACTION,
-                quotas: Quotas::Enforced,
+                warning: knobs.get(&table::PACKET_WARNING),
+                quotas: match knobs.get(&table::STORAGE_QUOTA_ENABLED) {
+                    true => Quotas::Enforced,
+                    false => Quotas::Ignored,
+                },
             },
         };
         self.at_the_desk(|desk| desk.0.crew.add(batch_commits(desk.clone(), rules)));
@@ -467,8 +452,9 @@ impl ProxyOffice for NativeCommitProxy {
             batch.into_iter().for_each(|batch| {
                 let work = commit(NativeBatch::new(data, batch));
                 let host = self.voice.clone();
+                let patience = data.knob(&table::COMMIT_PROXY_LIVENESS_TIMEOUT);
                 let committed = Eventual::launch(async move {
-                    let committed = within(&host, PATIENCE, work).await;
+                    let committed = within(&host, patience, work).await;
                     committed.map_err(|fault| match fault {
                         TIMED_OUT => Fault::genuine(ErrorCode::FAILED_TO_PROGRESS),
                         fault => fault,

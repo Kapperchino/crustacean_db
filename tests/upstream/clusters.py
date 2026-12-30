@@ -85,6 +85,7 @@ class Official:
             [self.binaries / "fdbcli", "-C", cluster, "--timeout", "30", *seal, "--exec", command],
             check=True,
             stdout=subprocess.DEVNULL,
+            env={name: value for name, value in os.environ.items() if not name.startswith("FDB_NETWORK_OPTION_")},
         )
 
 
@@ -104,10 +105,14 @@ class Rust:
 
 class Supervised:
     def __init__(self, command, log):
-        self.command = command
+        self.usual = command
         self.log = log
-        self.stopping = threading.Event()
         self.codes = []
+        self.run(None, [])
+
+    def run(self, program, flags):
+        self.command = [program or self.usual[0], *self.usual[1:], *flags]
+        self.stopping = threading.Event()
         self.start()
         self.thread = threading.Thread(target=self.watch, daemon=True)
         self.thread.start()
@@ -142,6 +147,11 @@ class Servers:
     def stop(self):
         for server in self.servers:
             server.stop()
+
+    def restart(self, program, flags):
+        self.stop()
+        for server in self.servers:
+            server.run(program, flags)
 
 
 @contextlib.contextmanager

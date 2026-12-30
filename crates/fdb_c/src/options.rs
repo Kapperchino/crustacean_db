@@ -1,28 +1,50 @@
 use std::{
     ffi::c_int,
-    ops::RangeInclusive,
-    sync::{LazyLock, Mutex},
+    sync::{Arc, LazyLock, Mutex},
     time::Duration,
 };
 
 use bytes::Bytes;
 use crustacean_core::error::ErrorCode;
-use crustacean_native_client::wishes::Parameter;
-use crustacean_tls::settings::{REFRESH_KNOB, Settings as Security, Source};
+use crustacean_knobs::table;
+use crustacean_native_client::{
+    client_settings::{Aspect, Complaint, Setting, Tracer, notices},
+    wishes::Parameter,
+};
+use crustacean_native_database::{
+    client_book::ClientBook,
+    mischief::{Mischief, Power},
+    registrar::Introduction,
+    statistics::{Habits, Statistics},
+    tuning::Tuning,
+};
+use crustacean_runtime::event::{Event, Severity};
+use crustacean_tls::settings::{Settings as Security, Source};
+use crustacean_wire::interface::coordination::ClientVersion;
 
 use crate::{
     convert::lock,
-    external::{self, Setting as ClientSetting},
-    network,
-    trace::{self, Setting as TraceSetting},
+    network::{self, post, tell},
+    trace,
+    versions::Chosen,
 };
 
-pub const EXTERNAL_CLIENT: c_int = 1_001;
 const TRANSPORT_ID: c_int = 1_002;
-const MAX_CLIENT_THREADS: i64 = 1_024;
-const LARGEST_NUMBER: i64 = i32::MAX as i64;
+const LONGEST_IDENTIFIER: usize = 50;
+const PERCENT: f64 = 100.0;
 
 static SECURITY: LazyLock<Mutex<Security>> = LazyLock::new(Mutex::default);
+static TRACER: Mutex<Tracer> = Mutex::new(Tracer::Disabled);
+static STATISTICS: Mutex<Statistics> = Mutex::new(Statistics::Sampled(Habits::USUAL));
+static MISCHIEF: LazyLock<Arc<Mischief>> = LazyLock::new(Arc::default);
+static BOOK: LazyLock<Mutex<ClientBook>> = LazyLock::new(Mutex::default);
+static INTRODUCTION: LazyLock<Mutex<Introduction>> = LazyLock::new(Mutex::default);
+
+const NETWORK_OPTIONS: &[c_int] = &[
+    10, 20, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 45, 46, 47, 48, 49, 50, 51, 52,
+    53, 54, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 80, 81, 82, 83, 90, 91, 1000, 1001,
+    1002,
+];
 
 pub const DATABASE_OPTIONS: &[c_int] = &[
     10, 20, 21, 22, 26, 27, 405, 500, 501, 502, 503, 504, 505, 506, 700, 701, 702, 800, 900,
@@ -39,92 +61,128 @@ pub fn known(options: &[c_int], code: c_int) -> Result<(), ErrorCode> {
     is_known.then_some(()).ok_or(ErrorCode::INVALID_OPTION)
 }
 
-fn integer(value: &Bytes, allowed: RangeInclusive<i64>) -> Result<i64, ErrorCode> {
-    let number = Parameter(Some(value)).number(allowed);
-    number.map_err(ErrorCode::from)
+fn transport_id(value: &[u8]) -> Result<u64, ErrorCode> {
+    let text = String::from_utf8_lossy(value);
+    let digits = text.trim_start().trim_start_matches('+');
+    let end = digits.find(|letter: char| !letter.is_ascii_digit());
+    let number = digits[..end.unwrap_or(digits.len())].parse();
+    number.map_err(|_| ErrorCode::UNKNOWN_ERROR)
 }
 
-fn transport_id(value: &Bytes) -> Result<u64, ErrorCode> {
-    std::str::from_utf8(value)
-        .ok()
-        .and_then(|digits| digits.parse().ok())
-        .ok_or(ErrorCode::INVALID_OPTION_VALUE)
+fn heed(code: c_int, parameter: Parameter<'_>) -> Result<(), ErrorCode> {
+    let asked = Setting::asked(code, parameter, LONGEST_IDENTIFIER);
+    notices(code, parameter, &asked).into_iter().for_each(tell);
+    let setting = asked.map_err(|complaint| {
+        if let Complaint::Spoken(message) = &complaint {
+            eprintln!("{message}");
+        }
+        ErrorCode::from(complaint)
+    })?;
+    trace::configure(&setting);
+    adopt(&setting);
+    Ok(())
 }
 
-pub fn network(code: c_int, value: &Bytes) -> Result<(), ErrorCode> {
-    match code {
-        62 => external::configure(ClientSetting::Library(value.clone())),
-        63 => external::configure(ClientSetting::Directory(value.clone())),
-        64 => external::configure(ClientSetting::DisableLocalClient),
-        65 => integer(value, 1..=MAX_CLIENT_THREADS)
-            .and_then(|threads| external::configure(ClientSetting::ThreadsPerVersion(threads))),
-        66 => Err(ErrorCode::UNSUPPORTED_OPERATION),
-        67 => external::configure(ClientSetting::RetainCopies),
-        60 | 61 | 68 | 69 => Ok(()),
-        72 | EXTERNAL_CLIENT => network::serve_multiple_versions(),
-        _ => shared(code, value).and_then(|_| external::forward(code, value.clone())),
+pub fn own(chosen: &Chosen) -> Result<(), ErrorCode> {
+    known(NETWORK_OPTIONS, chosen.code)?;
+    let parameter = Parameter(chosen.value.as_deref());
+    match (chosen.code, parameter) {
+        (TRANSPORT_ID, Parameter(Some(id))) => transport_id(id).map(drop),
+        (code, parameter) => heed(code, parameter),
     }
 }
 
-fn note(setting: TraceSetting) -> Result<(), ErrorCode> {
-    trace::configure(setting);
-    Ok(())
+pub fn introduction() -> Introduction {
+    lock(&INTRODUCTION).clone()
+}
+
+fn version_of(text: &[u8]) -> Option<ClientVersion> {
+    let mut parts = text.split(|byte| *byte == b',').map(Bytes::copy_from_slice);
+    Some(ClientVersion {
+        client: parts.next()?,
+        source: parts.next()?,
+        protocol: parts.next()?,
+    })
+}
+
+fn introduce(versions: &[u8]) {
+    let versions = versions.split(|byte| *byte == b';').filter_map(version_of);
+    lock(&INTRODUCTION).versions = versions.collect();
+}
+
+fn join_log_group(group: String) {
+    lock(&INTRODUCTION).log_group = group.clone().into();
+    post(move || {
+        if let Some(diary) = network::diary() {
+            diary.join(&group);
+        }
+    });
 }
 
 pub fn security() -> Security {
-    lock(&SECURITY).clone()
-}
-
-fn secure(adjust: impl FnOnce(&mut Security)) -> Result<(), ErrorCode> {
-    adjust(&mut lock(&SECURITY));
-    Ok(())
-}
-
-fn text(value: &Bytes) -> String {
-    String::from_utf8_lossy(value).into_owned()
-}
-
-fn knob(value: &Bytes) -> Result<(), ErrorCode> {
-    let text = text(value);
-    let (name, value) = text
-        .split_once('=')
-        .ok_or(ErrorCode::INVALID_OPTION_VALUE)?;
-    match (name, value.parse()) {
-        (REFRESH_KNOB, Ok(seconds)) => {
-            secure(|security| security.refresh = Duration::from_secs(seconds))
-        }
-        _ => Ok(()),
+    let security = lock(&SECURITY).clone();
+    let seconds = book().knobs().get(&table::TLS_CERT_REFRESH_DELAY_SECONDS);
+    Security {
+        refresh: Duration::from_secs(seconds.try_into().unwrap_or_default()),
+        ..security
     }
 }
 
-fn shared(code: c_int, value: &Bytes) -> Result<(), ErrorCode> {
-    match code {
-        30 => note(TraceSetting::Directory(value.clone())),
-        31 => integer(value, -1..=LARGEST_NUMBER)
-            .and_then(|bytes| note(TraceSetting::RollBytes(bytes))),
-        32 => integer(value, -1..=LARGEST_NUMBER)
-            .and_then(|bytes| note(TraceSetting::MostBytes(bytes))),
-        33 => note(TraceSetting::LogGroup(value.clone())),
-        34 => trace::format(value).and_then(note),
-        35 => [b"now".as_slice(), b"realtime"]
-            .contains(&value.as_ref())
-            .then_some(())
-            .ok_or(ErrorCode::INVALID_OPTION_VALUE),
-        36 => trace::identifier(value).and_then(note),
-        39 => note(TraceSetting::PartialSuffix(value.clone())),
-        TRANSPORT_ID => transport_id(value).map(drop),
-        50 | 51 | 82 | 83 => integer(value, 0..=LARGEST_NUMBER).map(|_| ()),
-        40 => knob(value),
-        42 => secure(|security| security.certificate = Source::Bytes(value.clone())),
-        43 => secure(|security| security.certificate = Source::File(text(value).into())),
-        45 => secure(|security| security.key = Source::Bytes(value.clone())),
-        46 => secure(|security| security.key = Source::File(text(value).into())),
-        47 => secure(|security| security.verify_peers = vec![text(value)]),
-        52 => secure(|security| security.authorities = Source::Bytes(value.clone())),
-        53 => secure(|security| security.authorities = Source::File(text(value).into())),
-        54 => secure(|security| security.password = text(value)),
-        10 | 20 | 37 | 38 | 41 | 48 | 49 | 70 | 71 | 80 | 81 | 90 | 91 | 1000 => Ok(()),
-        _ => Err(ErrorCode::INVALID_OPTION),
+fn secure(adjust: impl FnOnce(&mut Security)) {
+    adjust(&mut lock(&SECURITY));
+}
+
+pub fn mischief() -> Arc<Mischief> {
+    MISCHIEF.clone()
+}
+
+pub fn tracer() -> Tracer {
+    *lock(&TRACER)
+}
+
+pub fn statistics() -> Statistics {
+    match *lock(&STATISTICS) {
+        Statistics::Unwanted => Statistics::Unwanted,
+        Statistics::Sampled(_) => Statistics::Sampled(Tuning::from(book().knobs()).habits),
+    }
+}
+
+pub fn book() -> ClientBook {
+    lock(&BOOK).clone()
+}
+
+fn turn(name: &str, value: &[u8]) {
+    let turned = lock(&BOOK).turn(name, &String::from_utf8_lossy(value));
+    turned.unwrap_or_else(|_| {
+        let unknown = Event::new(Severity::Alarm, c"UnrecognizedKnob").unnamed();
+        tell(unknown.detail(c"Knob", name.to_owned()));
+        eprintln!("FoundationDB client ignoring unrecognized knob option '{name}'");
+    });
+}
+
+fn adopt(setting: &Setting<'_>) {
+    let bytes = || Bytes::copy_from_slice(setting.text);
+    let text = || String::from_utf8_lossy(setting.text).into_owned();
+    let file = || Source::File(text().into());
+    match setting.aspect {
+        Aspect::TraceLogGroup => join_log_group(text()),
+        Aspect::SupportedVersions => introduce(setting.text),
+        Aspect::FaultInjection => MISCHIEF.turn(Power::On),
+        Aspect::FaultlessRun => MISCHIEF.turn(Power::Off),
+        Aspect::SectionActivation => MISCHIEF.activate_with(setting.number as f64 / PERCENT),
+        Aspect::SectionFiring => MISCHIEF.fire_with(setting.number as f64 / PERCENT),
+        Aspect::Statistics => *lock(&STATISTICS) = Statistics::Unwanted,
+        Aspect::Tracer => *lock(&TRACER) = Tracer::from(setting.number),
+        Aspect::Knob => turn(&text(), setting.value),
+        Aspect::CertificateBytes => secure(|to| to.certificate = Source::Bytes(bytes())),
+        Aspect::CertificatePath => secure(|to| to.certificate = file()),
+        Aspect::KeyBytes => secure(|to| to.key = Source::Bytes(bytes())),
+        Aspect::KeyPath => secure(|to| to.key = file()),
+        Aspect::KeyPassword => secure(|to| to.password = text()),
+        Aspect::PeerRules => secure(|to| to.verify_peers = vec![text()]),
+        Aspect::AuthorityBytes => secure(|to| to.authorities = Source::Bytes(bytes())),
+        Aspect::AuthorityPath => secure(|to| to.authorities = file()),
+        _ => {}
     }
 }
 
@@ -132,17 +190,20 @@ fn shared(code: c_int, value: &Bytes) -> Result<(), ErrorCode> {
 mod tests {
     use super::*;
 
-    fn given(id: &'static str) -> Result<(), ErrorCode> {
-        shared(TRANSPORT_ID, &Bytes::from_static(id.as_bytes()))
+    #[test]
+    fn a_transport_id_is_the_number_that_a_text_begins_with() {
+        for (text, id) in [("2", 2), (" 17ab", 17), ("18446744073709551615", u64::MAX)] {
+            assert_eq!(transport_id(text.as_bytes()), Ok(id));
+        }
+        for text in ["", "18446744073709551616", "transport"] {
+            assert_eq!(transport_id(text.as_bytes()), Err(ErrorCode::UNKNOWN_ERROR));
+        }
     }
 
     #[test]
-    fn a_transport_id_is_given_as_a_decimal_text_of_64_bits() {
-        for id in ["2", "1072365447516824549", "18446744073709551615"] {
-            assert_eq!(given(id), Ok(()));
-        }
-        for id in ["", "-1", "18446744073709551616", "transport"] {
-            assert_eq!(given(id), Err(ErrorCode::INVALID_OPTION_VALUE));
-        }
+    fn an_unknown_option_is_refused() {
+        let chosen = |code| Chosen { code, value: None };
+        assert_eq!(own(&chosen(999)), Err(ErrorCode::INVALID_OPTION));
+        assert_eq!(own(&chosen(38)), Ok(()));
     }
 }

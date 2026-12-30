@@ -3,6 +3,7 @@
 use std::{net::TcpListener, rc::Rc};
 
 use crustacean_core::address::{Address, Contact};
+use crustacean_knobs::book::Knobs;
 use crustacean_native_coordinator::{
     audience::{Elected, Foyer},
     watch::Nominees,
@@ -10,7 +11,6 @@ use crustacean_native_coordinator::{
 use crustacean_native_database::database::NativeDatabase;
 use crustacean_native_network::{
     cluster::Cluster,
-    rules::USUAL,
     service::{Place, Remote},
     socket::wire::contact,
     station::{Native, NativeNetwork},
@@ -30,7 +30,7 @@ use crustacean_wire::{
     address::RequestStream,
     interface::{
         database_info::{ServerDbInfo, ServerDbInfoRequest},
-        worker::{ControllerInterface, GetWorkersRequest, WorkerInterface},
+        worker::{ControllerInterface, GetWorkersRequest, WorkerDetails, WorkerInterface},
     },
     packet::decode,
     uid::Uid,
@@ -74,6 +74,8 @@ pub struct Bench {
     pub proxies: Vec<NativeNetwork>,
     pub information: ServerDbInfo,
     pub workers: Vec<WorkerInterface>,
+    pub details: Vec<WorkerDetails>,
+    pub controller: ControllerInterface,
 }
 
 async fn elected(network: &NativeNetwork, cluster: Cluster) -> ControllerInterface {
@@ -103,7 +105,7 @@ pub fn with_server<T: 'static>(
         reactor.clone(),
         Role::Client,
         nowhere,
-        USUAL,
+        &Knobs::default(),
         Settings::default(),
     );
     let own = free_contact();
@@ -111,7 +113,7 @@ pub fn with_server<T: 'static>(
         reactor.clone(),
         Role::Server,
         own,
-        USUAL,
+        &Knobs::default(),
         Settings::default(),
     );
     let _listening = TaskId::spawn(Entrance(server.clone()).listen(own.primary), |_| {});
@@ -152,7 +154,7 @@ impl Bench {
                 reactor.clone(),
                 Role::Client,
                 free_contact(),
-                USUAL,
+                &Knobs::default(),
                 Settings::default(),
             )
         };
@@ -180,6 +182,8 @@ impl Bench {
         });
         Self {
             workers: found.collect(),
+            details: workers,
+            controller,
             network: network.clone(),
             proxies,
             information,

@@ -10,8 +10,6 @@ use crustacean_backup::{
 };
 use crustacean_runtime::fault::Fault;
 
-use crate::settings::OFFICE;
-
 const MOST_BYTES: u64 = 64 << 20;
 
 #[derive(Clone, Copy)]
@@ -47,7 +45,9 @@ impl Terminal for SystemTerminal {
 }
 
 #[derive(Clone, Copy)]
-pub struct WallCalendar;
+pub struct WallCalendar {
+    pub versions_per_second: i64,
+}
 
 impl Calendar for WallCalendar {
     fn dated(&self, epochs: i64) -> String {
@@ -55,6 +55,6 @@ impl Calendar for WallCalendar {
     }
 
     fn versions_per_second(&self) -> i64 {
-        OFFICE.versions_per_second
+        self.versions_per_second
     }
 }

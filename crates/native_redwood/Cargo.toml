@@ -16,6 +16,7 @@ crustacean-wire.workspace = true
 futures.workspace = true
 
 [dev-dependencies]
+crustacean-knobs.workspace = true
 crustacean-backup.workspace = true
 crustacean-native-database.workspace = true
 crustacean-native-network.workspace = true

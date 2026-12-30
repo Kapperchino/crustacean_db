@@ -25,6 +25,11 @@ use crustacean_core::{
     tag::{Locality, Tag},
     version::Version,
 };
+use crustacean_knobs::{
+    book::Knobs,
+    knob::{Knob, Shape},
+    table,
+};
 use crustacean_native_database::database::NativeDatabase;
 use crustacean_native_network::{
     service::{Asked, Place},
@@ -33,7 +38,9 @@ use crustacean_native_network::{
 use crustacean_runtime::{
     crew::Crew, fault::Fault, host::Host, notified::Notified, promise::Promise, trigger::Watched,
 };
+use crustacean_storage::vault::Vault;
 use crustacean_transport::station::Station;
+use crustacean_wire::interface::settings::EncryptionKind;
 use crustacean_wire::{
     domain::Flag,
     interface::{
@@ -51,6 +58,7 @@ use crate::{
     envoy::Envoy,
     histograms::Histogram,
     household::{Household, News},
+    key_ring::SystemVault,
     log_adapter::StateLog,
     log_sets::LogSystem,
     proxy_inboxes::Inboxes,
@@ -61,21 +69,6 @@ use crate::{
     voice::Voice,
 };
 
-const BUCKETS: usize = 20_000;
-const PACE: PaceLimits = PaceLimits {
-    longest_delay: 2.0,
-    longest_operation: 0.1,
-    growth: 0.01,
-};
-pub const SMOOTHING: Smoothing = Smoothing {
-    shortest: 0.001,
-    longest: 0.020,
-    latency_fraction: 0.1,
-    weight: 0.1,
-};
-const PAGE: u64 = 4_096;
-const WRITES_PER_READ: u64 = 4;
-const SAMPLE_COST: f64 = 100.0;
 const CLEAR: u8 = 1;
 
 pub struct Dispatched {
@@ -126,9 +119,11 @@ impl Bill {
     }
 }
 
-fn write_cost(bytes: usize) -> f64 {
-    let pages = (bytes as u64).saturating_sub(1) / PAGE + 1;
-    (WRITES_PER_READ * PAGE * pages) as f64
+fn write_cost(knobs: &Knobs, bytes: usize) -> f64 {
+    let page = knobs.get(&table::TAG_THROTTLING_PAGE_SIZE);
+    let pages = (bytes as i64 - 1).max(0) / page + 1;
+    let ratio = knobs.get(&table::GLOBAL_TAG_THROTTLING_RW_FUNGIBILITY_RATIO);
+    (ratio * (page * pages) as f64).trunc()
 }
 
 pub fn unpacked(tags: &Bytes) -> Vec<Bytes> {
@@ -194,6 +189,19 @@ pub struct Room {
 }
 
 impl ProxyData {
+    pub fn knob<T: Shape>(&self, knob: &Knob<T>) -> T {
+        self.household.knobs.get(knob)
+    }
+
+    pub fn smoothing(&self) -> Smoothing {
+        Smoothing {
+            shortest: self.knob(&table::COMMIT_TRANSACTION_BATCH_INTERVAL_MIN),
+            longest: self.knob(&table::COMMIT_TRANSACTION_BATCH_INTERVAL_MAX),
+            latency_fraction: self.knob(&table::COMMIT_TRANSACTION_BATCH_INTERVAL_LATENCY_FRACTION),
+            weight: self.knob(&table::COMMIT_TRANSACTION_BATCH_INTERVAL_SMOOTHER_ALPHA),
+        }
+    }
+
     pub fn open(room: Room) -> Result<Rc<Self>, Fault> {
         let Room {
             household,
@@ -225,9 +233,16 @@ impl ProxyData {
             &news.0.log_system,
         )?;
         let state_log = Rc::new(StateLog::default());
-        let world = StateWorld::new(open_store(&voice, &state_log), voice.clone());
+        let vault = match terms.encryption.kind {
+            EncryptionKind::Disabled => None,
+            EncryptionKind::DomainAware | EncryptionKind::ClusterAware => {
+                Some(Rc::new(SystemVault::new(&household)) as Rc<dyn Vault>)
+            }
+        };
+        let world = StateWorld::new(open_store(&voice, &state_log, vault), voice.clone());
         let now = voice.now();
-        let database = NativeDatabase::open(&household.network, household.cluster_file.clone())?;
+        let database =
+            NativeDatabase::open_for_system(&household.network, household.cluster_file.clone())?;
         let tenants: Rc<RefCell<BTreeSet<i64>>> = Rc::default();
         let workshop = Workshop {
             voice: voice.clone(),
@@ -240,7 +255,10 @@ impl ProxyData {
             stats: stats.clone(),
             world: world.clone(),
             tenants: tenants.clone(),
+            household: household.clone(),
+            encryption: terms.encryption.kind,
         };
+        let knobs = household.knobs.clone();
         Ok(Rc::new(Self {
             reigns: RefCell::new(Resolvers::new(assigned, SystemKeys::Assigned)),
             resolvers,
@@ -253,7 +271,14 @@ impl ProxyData {
                 household.tuning.longest_version_step,
                 stats.committed.get(),
             )),
-            pace: RefCell::new(Pace::new(PACE, BUCKETS)),
+            pace: RefCell::new(Pace::new(
+                PaceLimits {
+                    longest_delay: knobs.get(&table::MAX_PROXY_COMPUTE),
+                    longest_operation: knobs.get(&table::MAX_COMPUTE_PER_OPERATION),
+                    growth: knobs.get(&table::PROXY_COMPUTE_GROWTH_RATE),
+                },
+                knobs.get(&table::PROXY_COMPUTE_BUCKETS) as usize,
+            )),
             versions_released: Notified::new(0),
             logs_released: Notified::new(0),
             batches_started: Cell::new(0),
@@ -265,7 +290,7 @@ impl ProxyData {
                 lock: DatabaseLock::Open,
                 metadata_version: None,
             }),
-            interval: Cell::new(SMOOTHING.shortest),
+            interval: Cell::new(knobs.get(&table::COMMIT_TRANSACTION_BATCH_INTERVAL_MIN)),
             lever: Watched::new(Lever::Resting),
             batches: Tray::default(),
             expected: Tray::default(),
@@ -357,8 +382,8 @@ impl ProxyData {
             _ => {
                 let price = WritePrice {
                     transaction: estimate.write_costs as f64,
-                    write: write_cost(text_bytes(mutation)),
-                    sample: SAMPLE_COST,
+                    write: write_cost(&self.household.knobs, text_bytes(mutation)),
+                    sample: self.knob(&table::COMMIT_SAMPLE_COST) as f64,
                 };
                 let is_sampled = self.voice.uniform() < price.odds();
                 let teams = is_sampled.then(sources).unwrap_or_default();

@@ -25,16 +25,10 @@ use crate::{
     locating::{Bearing, keepers_of_range},
     options::Clears,
     surveying::estimated_bytes,
+    trail::Trail,
 };
 
 const SAMPLE_COST: &[u8] = b"config/transaction_tag_sample_cost";
-const MOST_SHARDS: i32 = 1_000_000;
-const TARIFF: Tariff = Tariff {
-    page: 4_096,
-    writes_per_read: 4.0,
-    sample: 100,
-    partial_shard: 4_096,
-};
 
 struct Bill {
     attempt: Rc<Attempt>,
@@ -65,11 +59,15 @@ impl Estimator {
         increase(&self.0.total, cost);
     }
 
+    fn tariff(&self) -> &Tariff {
+        &self.0.attempt.database().tuning().tariff
+    }
+
     fn is_sampled(&self) -> bool {
         let settings = self.0.attempt.database().settings();
         let sample = match settings.find(SAMPLE_COST) {
             Some(Setting::Double(cost)) => cost,
-            _ => TARIFF.sample as f64,
+            _ => self.tariff().sample as f64,
         };
         sample > 0.0 && self.uniform() <= self.0.total.get() as f64 / sample
     }
@@ -101,7 +99,7 @@ impl Costing for Estimator {
         let mutation = &self.0.mutations[place];
         let bytes = mutation.first.len() + mutation.second.len();
         increase(&self.0.operations, 1);
-        increase(&self.0.total, TARIFF.write(bytes as u64));
+        increase(&self.0.total, self.tariff().write(bytes as u64));
     }
 
     fn begin_clear(&self, place: usize) {
@@ -129,7 +127,7 @@ impl Costing for Estimator {
     }
 
     fn count_bytes(&self, place: usize) {
-        self.count(place, TARIFF.write(self.0.bytes.get() as u64));
+        self.count(place, self.tariff().write(self.0.bytes.get() as u64));
         increase(&self.0.expensive, 1);
     }
 
@@ -142,13 +140,14 @@ impl Costing for Estimator {
                 version: attempt.version().promised().await?,
                 generation: attempt.options().generation,
                 domain: attempt.domain().await?,
+                trail: Trail::from(&attempt.options().read),
             };
             let shards = keepers_of_range(
                 attempt.database(),
                 range.begin(),
                 range.end(),
                 Direction::Forward,
-                MOST_SHARDS,
+                attempt.database().tuning().most_rows,
                 bearing,
             );
             bill.shards.set(shards.await?.len());
@@ -159,14 +158,16 @@ impl Costing for Estimator {
 
     fn count_shards(&self, place: usize) {
         let middle = self.0.attempt.database().middle_shard();
-        let cost = TARIFF.cleared(self.0.shards.take(), middle);
+        let cost = self.tariff().cleared(self.0.shards.take(), middle);
         cost.into_iter().for_each(|cost| self.count(place, cost));
     }
 
     fn conclude(&self) {
         if self.is_sampled() {
             let total = self.0.total.get();
-            let clears = TARIFF.sampled(self.0.clears.take(), total, || self.uniform());
+            let clears = self
+                .tariff()
+                .sampled(self.0.clears.take(), total, || self.uniform());
             let clears = clears.into_iter().map(|clear| ClearCost {
                 index: clear.index,
                 cost: clear.cost,

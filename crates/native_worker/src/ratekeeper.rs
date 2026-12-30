@@ -1,6 +1,7 @@
 use std::{cell::RefCell, rc::Rc};
 
 use crustacean_grv_proxy::proxy::TagThrottling;
+use crustacean_knobs::{book::Knobs, table};
 use crustacean_native_database::database::NativeDatabase;
 use crustacean_native_network::service::{Asked, Inbox};
 use crustacean_ratekeeper::{
@@ -33,120 +34,141 @@ use crate::{
     voice::Voice,
 };
 
-const VERSIONS_PER_SECOND: i64 = 1_000_000;
-const UNLIMITED: f64 = 1e99;
-const MOST_RATE: f64 = 1e9;
-const SPARED_ZONES: usize = 1;
-const BLOB: BlobKnobs = BlobKnobs {
-    usual_lag: 90.0,
-    estimation_interval: 10.0,
-    rising_ratio: 1.1,
-    falling_ratio: 0.9,
-    longest_block: 10.0,
-    log_interval: 5.0,
-    fetch_interval: 5.0,
-    versions_per_second: VERSIONS_PER_SECOND,
-    patience_end: 950.0,
-    most_recoveries: 100.0,
-    least_history: 10,
-    throttling: BlobThrottling::Enabled,
-};
-const QUOTAS: QuotaKnobs = QuotaKnobs {
-    cost_folding_time: 10.0,
-    count_folding_time: 2.0,
-    rate_folding_time: 10.0,
-    target_folding_time: 10.0,
-    least_rate: 1.0,
-    trace_interval: 5.0,
-    expire_after: 240,
-    most_tags: 10,
-    page_size: 4_096,
-};
-const TAGS: TagKnobs = TagKnobs {
-    automatic: AutoKnobs {
-        smoothing_window: 2.0,
-        most_tags: 5,
-        aggregation_time: 5.0,
-        update_interval: 10.0,
-        duration: 240.0,
-        ramp_up_time: 120.0,
-        target_busyness: 0.1,
-    },
-    default_automation: Automation::Enabled,
-    most_manual_tags: 40,
-    cleanup_interval: 30.0,
-    least_cost: 200.0,
-    longest_queue: 800_000_000,
-    longest_lag: 250_000_000,
-};
+fn blobs(knobs: &Knobs) -> BlobKnobs {
+    BlobKnobs {
+        usual_lag: knobs.get(&table::TARGET_BW_LAG),
+        estimation_interval: knobs.get(&table::BW_ESTIMATION_INTERVAL),
+        rising_ratio: knobs.get(&table::BW_LAG_INCREASE_AMOUNT),
+        falling_ratio: knobs.get(&table::BW_LAG_DECREASE_AMOUNT),
+        longest_block: knobs.get(&table::BW_MAX_BLOCKED_INTERVAL),
+        log_interval: knobs.get(&table::BW_RW_LOGGING_INTERVAL),
+        fetch_interval: knobs.get(&table::BW_FETCH_WORKERS_INTERVAL),
+        versions_per_second: knobs.get(&table::SERVER_VERSIONS_PER_SECOND),
+        patience_end: knobs.get(&table::SIM_SPEEDUP_AFTER_SECONDS)
+            + knobs.get(&table::BW_RK_SIM_QUIESCE_DELAY),
+        most_recoveries: knobs.get(&table::MAX_GENERATIONS) as f64,
+        least_history: knobs.get(&table::MIN_BW_HISTORY) as i32,
+        throttling: match knobs.get(&table::BW_THROTTLING_ENABLED) {
+            true => BlobThrottling::Enabled,
+            false => BlobThrottling::Disabled,
+        },
+    }
+}
 
-fn knobs(tuning: &Tuning) -> RatekeeperKnobs {
+fn quotas(knobs: &Knobs) -> QuotaKnobs {
+    QuotaKnobs {
+        cost_folding_time: knobs.get(&table::GLOBAL_TAG_THROTTLING_COST_FOLDING_TIME),
+        count_folding_time: knobs.get(&table::GLOBAL_TAG_THROTTLING_TRANSACTION_COUNT_FOLDING_TIME),
+        rate_folding_time: knobs.get(&table::GLOBAL_TAG_THROTTLING_TRANSACTION_RATE_FOLDING_TIME),
+        target_folding_time: knobs.get(&table::GLOBAL_TAG_THROTTLING_TARGET_RATE_FOLDING_TIME),
+        least_rate: knobs.get(&table::GLOBAL_TAG_THROTTLING_MIN_RATE),
+        trace_interval: knobs.get(&table::GLOBAL_TAG_THROTTLING_TRACE_INTERVAL),
+        expire_after: knobs.get(&table::GLOBAL_TAG_THROTTLING_TAG_EXPIRE_AFTER),
+        most_tags: knobs.get(&table::GLOBAL_TAG_THROTTLING_MAX_TAGS_TRACKED),
+        page_size: knobs.get(&table::TAG_THROTTLING_PAGE_SIZE),
+    }
+}
+
+fn tags(knobs: &Knobs) -> TagKnobs {
+    TagKnobs {
+        automatic: AutoKnobs {
+            smoothing_window: knobs.get(&table::TAG_THROTTLE_SMOOTHING_WINDOW),
+            most_tags: knobs.get(&table::MAX_AUTO_THROTTLED_TRANSACTION_TAGS),
+            aggregation_time: knobs.get(&table::AUTO_TAG_THROTTLE_START_AGGREGATION_TIME),
+            update_interval: knobs.get(&table::AUTO_TAG_THROTTLE_UPDATE_FREQUENCY),
+            duration: knobs.get(&table::AUTO_TAG_THROTTLE_DURATION),
+            ramp_up_time: knobs.get(&table::AUTO_TAG_THROTTLE_RAMP_UP_TIME),
+            target_busyness: knobs.get(&table::AUTO_THROTTLE_TARGET_TAG_BUSYNESS),
+        },
+        default_automation: match knobs.get(&table::AUTO_TAG_THROTTLING_ENABLED) {
+            true => Automation::Enabled,
+            false => Automation::Disabled,
+        },
+        most_manual_tags: knobs.get(&table::MAX_MANUAL_THROTTLED_TRANSACTION_TAGS),
+        cleanup_interval: knobs.get(&table::TAG_THROTTLE_EXPIRED_CLEANUP_INTERVAL),
+        least_cost: knobs.get(&table::MIN_TAG_COST),
+        longest_queue: knobs.get(&table::AUTO_TAG_THROTTLE_STORAGE_QUEUE_BYTES),
+        longest_lag: knobs.get(&table::AUTO_TAG_THROTTLE_DURABILITY_LAG_VERSIONS),
+    }
+}
+
+fn rates(knobs: &Knobs, tuning: &Tuning) -> RateKnobs {
+    RateKnobs {
+        normal: LimitKnobs {
+            storage: tuning.storage_queue,
+            log: tuning.log_queue,
+            version_difference: knobs.get(&table::MAX_TL_SS_VERSION_DIFFERENCE),
+            durability_lag: knobs.get(&table::TARGET_DURABILITY_LAG_VERSIONS),
+            blob_lag: knobs.get(&table::TARGET_BW_LAG),
+            least_rate: knobs.get(&table::RATEKEEPER_MIN_RATE),
+            most_rate: knobs.get(&table::RATEKEEPER_MAX_RATE),
+        },
+        batch: LimitKnobs {
+            storage: tuning.batch_storage_queue,
+            log: tuning.batch_log_queue,
+            version_difference: knobs.get(&table::MAX_TL_SS_VERSION_DIFFERENCE_BATCH),
+            durability_lag: knobs.get(&table::TARGET_DURABILITY_LAG_VERSIONS_BATCH),
+            blob_lag: knobs.get(&table::TARGET_BW_LAG_BATCH),
+            least_rate: knobs.get(&table::RATEKEEPER_BATCH_MIN_RATE),
+            most_rate: knobs.get(&table::RATEKEEPER_BATCH_MAX_RATE),
+        },
+        folding: Folding {
+            usual: knobs.get(&table::SMOOTHING_AMOUNT),
+            slow: knobs.get(&table::SLOW_SMOOTHING_AMOUNT),
+        },
+        transaction_size: knobs.get(&table::TRANSACTION_SIZE_LIMIT) as f64,
+        transactions_per_byte: knobs.get(&table::MAX_TRANSACTIONS_PER_BYTE),
+        least_space: tuning.least_space,
+        least_space_ratio: tuning.least_space_ratio,
+        readable_versions: tuning.longest_version_step,
+        versions_per_second: knobs.get(&table::SERVER_VERSIONS_PER_SECOND),
+        initial_lag_multiplier: knobs.get(&table::INITIAL_DURABILITY_LAG_MULTIPLIER),
+        lag_reduction: knobs.get(&table::DURABILITY_LAG_REDUCTION_RATE),
+        lag_increase: knobs.get(&table::DURABILITY_LAG_INCREASE_RATE),
+        lag_leeway: knobs.get(&table::DURABILITY_LAG_UNLIMITED_THRESHOLD),
+        default_rate: knobs.get(&table::RATEKEEPER_DEFAULT_LIMIT),
+        list_timeout: knobs.get(&table::STORAGE_SERVER_LIST_FETCH_TIMEOUT),
+        explanation_odds: knobs.get(&table::RATEKEEPER_LIMIT_REASON_SAMPLE_RATE),
+        spared_machines: knobs.get(&table::MAX_MACHINES_FALLING_BEHIND) as i32,
+        least_samples: knobs.get(&table::NEEDED_TPS_HISTORY_SAMPLES) as i32,
+        most_samples: knobs.get(&table::MAX_TPS_HISTORY_SAMPLES) as i32,
+        explanations: match knobs.get(&table::RATEKEEPER_PRINT_LIMIT_REASON) {
+            true => Explanations::Sampled,
+            false => Explanations::Omitted,
+        },
+    }
+}
+
+fn rules(knobs: &Knobs, tuning: &Tuning) -> RatekeeperKnobs {
     RatekeeperKnobs {
-        rate: RateKnobs {
-            normal: LimitKnobs {
-                storage: tuning.storage_queue,
-                log: tuning.log_queue,
-                version_difference: UNLIMITED,
-                durability_lag: 350_000_000,
-                blob_lag: 90.0,
-                least_rate: 0.0,
-                most_rate: MOST_RATE,
-            },
-            batch: LimitKnobs {
-                storage: tuning.batch_storage_queue,
-                log: tuning.batch_log_queue,
-                version_difference: UNLIMITED,
-                durability_lag: 150_000_000,
-                blob_lag: 60.0,
-                least_rate: 0.0,
-                most_rate: MOST_RATE,
-            },
-            folding: Folding {
-                usual: 1.0,
-                slow: 10.0,
-            },
-            transaction_size: 1e7,
-            transactions_per_byte: 1_000.0,
-            least_space: tuning.least_space,
-            least_space_ratio: tuning.least_space_ratio,
-            readable_versions: tuning.longest_version_step,
-            versions_per_second: VERSIONS_PER_SECOND,
-            initial_lag_multiplier: 1.02,
-            lag_reduction: 0.9999,
-            lag_increase: 1.001,
-            lag_leeway: 50_000_000,
-            default_rate: 1e6,
-            list_timeout: 20.0,
-            explanation_odds: 0.1,
-            spared_machines: 1,
-            least_samples: 200,
-            most_samples: 600,
-            explanations: Explanations::Omitted,
-        },
-        blob: BLOB,
+        rate: rates(knobs, tuning),
+        blob: blobs(knobs),
         throttling: Buffer {
-            target: 800_000_000,
-            spring: 200_000_000,
+            target: knobs.get(&table::AUTO_TAG_THROTTLE_STORAGE_QUEUE_BYTES),
+            spring: knobs.get(&table::AUTO_TAG_THROTTLE_SPRING_BYTES_STORAGE_SERVER),
         },
-        metric_interval: 0.1,
-        jitter_offset: 0.9,
-        list_interval: 1.0,
-        census_interval: 10.0,
-        measurement_interval: 5.0,
-        push_interval: 1.0,
-        limited_ratio: 2.0,
-        least_write_rate: 100,
-        hard_storage_limit: 1_500_000_000,
-        most_excess: 5,
+        metric_interval: knobs.get(&table::METRIC_UPDATE_RATE),
+        jitter_offset: knobs.get(&table::DELAY_JITTER_OFFSET),
+        list_interval: knobs.get(&table::SERVER_LIST_DELAY),
+        census_interval: knobs.get(&table::RATEKEEPER_MONITOR_SS_DELAY),
+        measurement_interval: knobs.get(&table::TAG_MEASUREMENT_INTERVAL),
+        push_interval: knobs.get(&table::TAG_THROTTLE_PUSH_INTERVAL),
+        limited_ratio: knobs.get(&table::LAST_LIMITED_RATIO),
+        least_write_rate: knobs.get(&table::MIN_TAG_WRITE_PAGES_RATE),
+        hard_storage_limit: knobs.get(&table::STORAGE_HARD_LIMIT_BYTES),
+        most_excess: knobs.get(&table::RATEKEEPER_MONITOR_SS_THRESHOLD) as i32,
         proxies: ProxyKnobs {
-            most_grv: 4,
-            commit_share: 3,
+            most_grv: knobs.get(&table::DEFAULT_MAX_GRV_PROXIES) as i32,
+            commit_share: knobs.get(&table::DEFAULT_COMMIT_GRV_PROXIES_RATIO) as i32,
         },
         enforcement: match tuning.tag_throttling {
             TagThrottling::ByProxy => Enforcement::Proxies,
             TagThrottling::ByClients => Enforcement::Clients,
         },
-        publication: Publication::Enforced,
+        publication: match knobs.get(&table::GLOBAL_TAG_THROTTLING_REPORT_ONLY) {
+            true => Publication::ReportOnly,
+            false => Publication::Enforced,
+        },
     }
 }
 
@@ -182,7 +204,8 @@ fn open(doors: &Doors, id: Uid) -> (RatekeeperInterface, Desks) {
 
 async fn keep_rates(household: Rc<Household>, id: Uid, desks: Desks) -> Result<(), Fault> {
     let _seat = Seat(household.clone());
-    let database = NativeDatabase::open(&household.network, household.cluster_file.clone())?;
+    let database =
+        NativeDatabase::open_for_server(&household.network, household.cluster_file.clone())?;
     let voice = Voice {
         host: household.host().clone(),
         id,
@@ -193,17 +216,17 @@ async fn keep_rates(household: Rc<Household>, id: Uid, desks: Desks) -> Result<(
         database: database.clone(),
         desks: Rc::new(desks),
     };
-    let throttler = match household.tuning.tag_throttling {
-        TagThrottling::ByProxy => {
-            let quotas = Quotas::new(voice.clone(), QUOTAS, SPARED_ZONES);
+    let knobs = &household.knobs;
+    let throttler = match knobs.get(&table::GLOBAL_TAG_THROTTLING) {
+        true => {
+            let spared = knobs.get(&table::MAX_MACHINES_FALLING_BEHIND) as usize;
+            let quotas = Quotas::new(voice.clone(), quotas(knobs), spared);
             Throttler::Quotas(QuotaThrottler::new(voice.clone(), world.clone(), quotas))
         }
-        TagThrottling::ByClients => {
-            Throttler::Tags(TagThrottler::new(voice.clone(), world.clone(), TAGS))
-        }
+        false => Throttler::Tags(TagThrottler::new(voice.clone(), world.clone(), tags(knobs))),
     };
-    let knobs = knobs(&household.tuning);
-    let ratekeeper = Ratekeeper::new(Id([id.first, id.second]), voice, world, knobs, throttler);
+    let rules = rules(knobs, &household.tuning);
+    let ratekeeper = Ratekeeper::new(Id([id.first, id.second]), voice, world, rules, throttler);
     let outcome = ratekeeper.run().await;
     database.close();
     outcome

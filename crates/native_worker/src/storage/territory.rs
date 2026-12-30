@@ -1,4 +1,5 @@
 use std::{
+    cell::RefCell,
     convert::Infallible,
     rc::{Rc, Weak},
 };
@@ -24,6 +25,7 @@ use crustacean_storage_server::{
 };
 
 use super::{
+    feed_store::Feed,
     ledger::Count,
     rows::{Book, Flag},
     state::{Arrival, State, Update, every_key},
@@ -31,7 +33,7 @@ use super::{
 
 pub trait Fetcher<H: Host> {
     fn fetch(
-        &self,
+        self: Rc<Self>,
         state: &Rc<State<H>>,
         range: &KeyRange,
         landing: Weak<Arriving<Update>>,
@@ -50,6 +52,7 @@ impl<H: Host> Reeve<H> {
             reeve: self.clone(),
             frontier: Frontier::around(range.clone()),
             change: *change,
+            feeds: RefCell::default(),
         };
         reassign(&realm, change)
     }
@@ -75,7 +78,8 @@ impl<H: Host> Surveyor for Reeve<H> {
 
     fn arrive(&self, range: KeyRange) -> Arrival {
         Arriving::begin(range.clone(), |landing| {
-            self.fetcher.fetch(&self.state, &range, landing)
+            let fetcher = self.fetcher.clone();
+            fetcher.fetch(&self.state, &range, landing)
         })
     }
 
@@ -90,6 +94,7 @@ struct Realm<H: Host> {
     reeve: Reeve<H>,
     frontier: Frontier<Arrival, Infallible>,
     change: Reassignment,
+    feeds: RefCell<Vec<Rc<Feed<H>>>>,
 }
 
 impl<H: Host> Realm<H> {
@@ -179,16 +184,42 @@ impl<H: Host> Territory for Realm<H> {
     }
 
     fn feeds(&self) -> usize {
-        0
+        let found = self.state().feeds.within(self.frontier.range());
+        self.feeds.replace(found);
+        self.feeds.borrow().len()
     }
 
-    fn feed_custody(&self, _: usize) -> Custody {
-        Custody::Kept
+    fn feed_custody(&self, index: usize) -> Custody {
+        let feed = &self.feeds.borrow()[index];
+        let plots = self.state().ground.within(&feed.range);
+        let is_assigned = plots.iter().any(|plot| plot.shard.is_assigned());
+        match is_assigned {
+            true => Custody::Kept,
+            false => Custody::Leaving,
+        }
     }
 
-    fn remove_feed(&self, _: usize) {}
+    fn remove_feed(&self, index: usize) {
+        let feed = self.feeds.borrow()[index].clone();
+        let version = self.change.version;
+        let durable = self.state().forget_feed(&feed.id, version);
+        self.state().host.report(
+            Event::new(Severity::Debug, c"ChangeFeedCleanup")
+                .detail(c"FeedID", &feed.id)
+                .detail(c"Version", version.0)
+                .detail(c"DurableVersion", durable.0),
+        );
+        self.state().feeds.clean_up_at(&feed.id, durable);
+        feed.leave(version);
+    }
 
-    fn move_feed(&self, _: usize) {}
+    fn move_feed(&self, index: usize) {
+        let feed = self.feeds.borrow()[index].clone();
+        let known = self.state().feeds.find(&feed.id);
+        known
+            .into_iter()
+            .for_each(|feed| feed.moved(self.frontier.range()));
+    }
 
     fn tracked_from(&self) -> Option<Version> {
         self.state().assignments.tracked_from()

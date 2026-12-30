@@ -5,41 +5,44 @@ use crustacean_console::{
     commands::status::{Saved, saved},
     desk::Verdict,
     manual::Manual,
-    settings::{Choice, Settings, Stop},
+    settings::{Choice, Knob, Settings, Stop},
     shell::{Greeting, Shell, Source},
 };
 use crustacean_core::{address::NOWHERE, error::ErrorCode};
-use crustacean_event_log::{
-    format::Format,
-    log::{EventLog, Settings as LogSettings},
-};
+use crustacean_event_log::{format::Format, log::Settings as LogSettings};
+use crustacean_knobs::book::Refusal;
 use crustacean_native_client::race::first;
 use crustacean_native_database::{
+    client_book::ClientBook,
+    client_journal::ClientJournal,
+    client_log::{API_VERSION, PACKAGE, PORTED_FROM, RELEASE, unix_seconds},
     cluster_file::{ClusterFile, USUAL_FILE},
     database::NativeDatabase,
 };
-use crustacean_native_network::{cluster::Coordinator, rules::USUAL, station::Native};
-use crustacean_native_vitals::guard::{Conclusion, MemoryLimit, OUT_OF_MEMORY};
+use crustacean_native_network::{cluster::Coordinator, station::Native};
+use crustacean_native_vitals::{
+    guard::{Conclusion, MemoryLimit, OUT_OF_MEMORY},
+    testimony::testify,
+};
 use crustacean_reactor::{
-    journal::{Journal, Silence},
+    journal::Silence,
     reactor::{Pace, Reactor},
 };
 use crustacean_runtime::{
-    event::{Event, Severity},
+    event::{Event, Length, Severity},
     host::Host,
     priority::Priority,
 };
-use crustacean_tls::settings::{REFRESH_KNOB, Settings as Security, Wish};
+use crustacean_tls::settings::{Settings as Security, Wish};
 use crustacean_transport::station::Role;
 
 use crate::{desk::NativeDesk, terminal::Terminal};
 
 const TITLE: &str = "FoundationDB CLI 7.3 (v7.3.63)\n";
-const PORTED_FROM: &str = "5140696da2df47c143ae74c0f4207b65d0d94876";
 const PROTOCOL: u64 = 0x0FDB_00B0_7300_0000;
-const API_VERSION: i32 = 730;
 const LOG_ROLL: usize = 10 << 20;
 const LOG_LIMIT: u64 = 100 << 20;
+const LONGEST_COMMAND: i32 = 10_000;
 const FAILURE: i32 = 1;
 
 const SECURITY: [(Choice, Wish); 5] = [
@@ -114,18 +117,34 @@ impl Program {
             .iter()
             .filter(|(choice, _)| self.settings.has(*choice))
             .map(|(_, name)| (*name).to_owned());
-        let knobs = self.settings.knobs.iter();
-        let knobs = knobs.filter(|knob| knob.name != REFRESH_KNOB);
-        let knobs = knobs.map(|knob| format!("--knob-{}", knob.name));
         let version = (self.settings.api_version != API_VERSION)
             .then(|| format!("--api-version {}", self.settings.api_version));
-        options.chain(knobs).chain(version).next()
+        options.chain(version).next()
     }
 
-    fn log(&self) -> io::Result<EventLog> {
+    fn book(&self) -> ClientBook {
+        let given = self.settings.knobs.iter();
+        let book = given.fold(ClientBook::default(), |mut book, Knob { name, value }| {
+            let name = name.to_ascii_lowercase().replace('-', "_");
+            match book.turn(&name, value) {
+                Ok(()) => {}
+                Err(Refusal::Unknown) => eprintln!("WARNING: Invalid knob option '{name}'"),
+                Err(Refusal::Unreadable) => {
+                    eprintln!("WARNING: Invalid value '{value}' for knob option '{name}'");
+                }
+            }
+            book
+        });
+        book.idle().for_each(|name| {
+            eprintln!("WARNING: knob option '{name}' has no effect in this program");
+        });
+        book
+    }
+
+    fn log(&self) -> LogSettings {
         let text = |choice| self.settings.text(choice).filter(|text| !text.is_empty());
         let format = text(Choice::TraceFormat).and_then(|format| format.parse().ok());
-        EventLog::open(LogSettings {
+        LogSettings {
             directory: text(Choice::TraceDirectory).unwrap_or(".").into(),
             base: "trace".to_owned(),
             address: None,
@@ -136,7 +155,7 @@ impl Program {
             roll_bytes: LOG_ROLL,
             most_bytes: LOG_LIMIT,
             partial_suffix: String::new(),
-        })
+        }
     }
 
     fn security(&self) -> Security {
@@ -161,18 +180,29 @@ impl Program {
     fn started(&self, database: &NativeDatabase, file: &ClusterFile) -> Event {
         Event::info(c"CLIProgramStart")
             .detail(c"SourceVersion", PORTED_FROM)
-            .detail(c"Version", "7.3.63")
-            .detail(c"PackageName", "7.3")
+            .detail(c"Version", RELEASE)
+            .detail(c"PackageName", PACKAGE)
+            .detail(c"ActualTime", unix_seconds())
+            .limited_to(Length::AnyWithDetailsUpTo(LONGEST_COMMAND))
             .detail(c"ClusterFile", file.path.display().to_string())
             .detail(c"ConnectionString", database.record().cluster().to_string())
             .detail(c"CommandLine", self.command_line.clone())
+            .tracked("ProgramStart".to_owned())
     }
 
-    fn converse(&self, journal: impl Journal + 'static) -> io::Result<i32> {
-        let reactor = Reactor::new(Pace::default(), journal)?;
-        let security = self.security();
+    fn converse(&self) -> io::Result<i32> {
+        let log = self.settings.has(Choice::Trace).then(|| self.log());
+        let journal = ClientJournal::new(API_VERSION, log);
+        let reactor = Reactor::new(Pace::default(), journal.clone())?;
+        let (security, book) = (self.security(), self.book());
         let is_open = security.is_empty();
-        let network = Native::open(reactor.clone(), Role::Client, NOWHERE, USUAL, security);
+        let network = Native::open(
+            reactor.clone(),
+            Role::Client,
+            NOWHERE,
+            book.knobs(),
+            security,
+        );
         let file = ClusterFile::sought(self.settings.text(Choice::ClusterFile));
         match NativeDatabase::open(&network, file.path.clone()) {
             Err(fault) => {
@@ -196,8 +226,12 @@ impl Program {
                 if matches!(source, Source::Prompt(_)) {
                     println!("Using cluster file `{}'.", file.path.display());
                 }
+                let cluster = database.record().cluster();
+                journal.open_at(database.host().now(), &cluster)?;
                 database.host().report(self.started(&database, &file));
-                self.serve(&reactor, database, source)
+                let served = self.serve(&reactor, database, source);
+                journal.close();
+                served
             }
         }
     }
@@ -228,12 +262,14 @@ impl Program {
             };
             first(performed, expired).await
         };
+        testify(reactor.clone());
         let guard = MemoryLimit(self.settings.memory);
         let outcome = reactor.block_on(guard.guard(reactor.clone(), work))?;
         database.close();
         Ok(match outcome {
             Ok(Conclusion::Finished(code)) => code,
             Ok(Conclusion::OutOfMemory) => OUT_OF_MEMORY,
+            Ok(Conclusion::Orphaned) => 0,
             Err(fault) => {
                 let ErrorCode(code) = fault.code;
                 eprintln!("ERROR: {} ({code})", fault.code.description());
@@ -243,10 +279,9 @@ impl Program {
     }
 
     fn run(&self) -> io::Result<i32> {
-        match (self.missing(), self.settings.has(Choice::Trace)) {
-            (Some(option), _) => Ok(missing(&option)),
-            (None, true) => self.converse(self.log()?),
-            (None, false) => self.converse(Silence),
+        match self.missing() {
+            Some(option) => Ok(missing(&option)),
+            None => self.converse(),
         }
     }
 }

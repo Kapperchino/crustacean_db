@@ -81,7 +81,7 @@ fn with_scheme(url: String) -> String {
     }
 }
 
-fn system_ranges() -> [KeyRange; 4] {
+pub fn system_ranges() -> [KeyRange; 4] {
     let [tenants, quotas, granules] =
         SYSTEM_PREFIXES.map(|prefix| KeyRange::starting_with(Bytes::from_static(prefix)));
     let registration = KeyRange::single(Bytes::from_static(REGISTRATION));

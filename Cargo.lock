@@ -3,6 +3,16 @@
 version = 4
 
 [[package]]
+name = "aead"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1973cfbc1a2daf9cf550e74e1f088c28e7f7d8c1e1418fb6c9dc5184b7e84c99"
+dependencies = [
+ "crypto-common 0.2.2",
+ "inout 0.2.6",
+]
+
+[[package]]
 name = "aes"
 version = "0.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -22,6 +32,20 @@ dependencies = [
  "cipher 0.5.3",
  "cpubits",
  "cpufeatures 0.3.2",
+]
+
+[[package]]
+name = "aes-gcm"
+version = "0.11.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7f2b8006a0c83f52b62ba44a97b58bf76fe2f70a329e588f67f89691d93d498f"
+dependencies = [
+ "aead",
+ "aes 0.9.4",
+ "cipher 0.5.3",
+ "ctr",
+ "ctutils",
+ "ghash",
 ]
 
 [[package]]
@@ -398,6 +422,7 @@ name = "crustacean-cipher"
 version = "0.1.0"
 dependencies = [
  "aes 0.9.4",
+ "aes-gcm",
  "bytes",
  "cmac",
  "crustacean-core",
@@ -405,6 +430,7 @@ dependencies = [
  "crustacean-runtime",
  "ctr",
  "futures",
+ "ghash",
  "hmac 0.13.0",
  "sha2 0.11.3",
  "xxhash-rust",
@@ -540,10 +566,12 @@ dependencies = [
  "crustacean-backup",
  "crustacean-blob",
  "crustacean-cipher",
+ "crustacean-configuration",
  "crustacean-core",
  "crustacean-encryption",
  "crustacean-event-log",
  "crustacean-granules",
+ "crustacean-knobs",
  "crustacean-native-client",
  "crustacean-native-database",
  "crustacean-native-network",
@@ -556,7 +584,6 @@ dependencies = [
  "fastrand",
  "futures",
  "libc",
- "libloading",
 ]
 
 [[package]]
@@ -603,6 +630,10 @@ dependencies = [
  "crustacean-status",
  "futures",
 ]
+
+[[package]]
+name = "crustacean-knobs"
+version = "0.1.0"
 
 [[package]]
 name = "crustacean-launch"
@@ -690,9 +721,11 @@ version = "0.1.0"
 dependencies = [
  "bytes",
  "crustacean-backup",
+ "crustacean-cipher",
  "crustacean-core",
  "crustacean-encryption",
  "crustacean-event-log",
+ "crustacean-knobs",
  "crustacean-management",
  "crustacean-native-database",
  "crustacean-native-network",
@@ -704,6 +737,8 @@ dependencies = [
  "crustacean-tls",
  "crustacean-transport",
  "crustacean-web",
+ "crustacean-wire",
+ "fastrand",
  "futures",
 ]
 
@@ -737,6 +772,7 @@ dependencies = [
  "crustacean-encryption",
  "crustacean-event-log",
  "crustacean-granules",
+ "crustacean-knobs",
  "crustacean-management",
  "crustacean-metacluster",
  "crustacean-native-client",
@@ -763,6 +799,7 @@ dependencies = [
  "crustacean-coordination",
  "crustacean-core",
  "crustacean-event-log",
+ "crustacean-knobs",
  "crustacean-native-client",
  "crustacean-native-files",
  "crustacean-native-network",
@@ -784,15 +821,18 @@ dependencies = [
  "crustacean-backup",
  "crustacean-balancing",
  "crustacean-blob",
+ "crustacean-cipher",
  "crustacean-configuration",
  "crustacean-coordination",
  "crustacean-core",
  "crustacean-encryption",
  "crustacean-event-log",
  "crustacean-granules",
+ "crustacean-knobs",
  "crustacean-management",
  "crustacean-native-client",
  "crustacean-native-network",
+ "crustacean-native-vitals",
  "crustacean-reactor",
  "crustacean-read-your-writes",
  "crustacean-runtime",
@@ -802,7 +842,9 @@ dependencies = [
  "crustacean-tls",
  "crustacean-transport",
  "crustacean-wire",
+ "fastrand",
  "futures",
+ "libc",
 ]
 
 [[package]]
@@ -823,7 +865,9 @@ version = "0.1.0"
 dependencies = [
  "base64",
  "bytes",
+ "crustacean-authorization",
  "crustacean-core",
+ "crustacean-knobs",
  "crustacean-reactor",
  "crustacean-runtime",
  "crustacean-tls",
@@ -845,6 +889,7 @@ dependencies = [
  "bytes",
  "crustacean-backup",
  "crustacean-core",
+ "crustacean-knobs",
  "crustacean-native-database",
  "crustacean-native-files",
  "crustacean-native-network",
@@ -865,6 +910,7 @@ version = "0.1.0"
 dependencies = [
  "bytes",
  "crustacean-core",
+ "crustacean-event-log",
  "crustacean-native-network",
  "crustacean-runtime",
  "crustacean-transport",
@@ -884,11 +930,14 @@ dependencies = [
  "bytes",
  "crustacean-core",
  "crustacean-native-network",
+ "crustacean-native-vitals",
  "crustacean-reactor",
  "crustacean-runtime",
  "crustacean-tls",
  "crustacean-transport",
  "crustacean-web",
+ "crustacean-wire",
+ "fastrand",
  "futures",
 ]
 
@@ -898,18 +947,28 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bytes",
+ "crustacean-authorization",
  "crustacean-backup",
+ "crustacean-blob",
+ "crustacean-cipher",
+ "crustacean-cluster-controller",
  "crustacean-commit-proxy",
+ "crustacean-configuration",
  "crustacean-consistency",
  "crustacean-coordination",
  "crustacean-core",
+ "crustacean-encryption",
  "crustacean-event-log",
+ "crustacean-granules",
  "crustacean-grv-proxy",
+ "crustacean-inspection",
+ "crustacean-knobs",
  "crustacean-launch",
  "crustacean-log",
  "crustacean-log-cursor",
  "crustacean-log-system",
  "crustacean-management",
+ "crustacean-native-backup",
  "crustacean-native-client",
  "crustacean-native-console",
  "crustacean-native-coordinator",
@@ -918,18 +977,25 @@ dependencies = [
  "crustacean-native-network",
  "crustacean-native-redwood",
  "crustacean-native-vitals",
+ "crustacean-native-web",
  "crustacean-ratekeeper",
  "crustacean-reactor",
+ "crustacean-read-your-writes",
  "crustacean-redwood-pager",
  "crustacean-redwood-tree",
  "crustacean-resolver",
  "crustacean-runtime",
  "crustacean-sequencer",
+ "crustacean-shard-movement",
+ "crustacean-shard-teams",
+ "crustacean-special-keys",
+ "crustacean-status",
  "crustacean-storage",
  "crustacean-storage-server",
  "crustacean-tenancy",
  "crustacean-tls",
  "crustacean-transport",
+ "crustacean-web",
  "crustacean-wire",
  "crustacean-worker",
  "fastrand",
@@ -1295,7 +1361,9 @@ version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ce6e4c961d6cd6c9a86db418387425e8bdeaf05b3c8bc1411e6dca4c252f1453"
 dependencies = [
+ "getrandom 0.4.4",
  "hybrid-array",
+ "rand_core 0.10.1",
 ]
 
 [[package]]
@@ -1528,6 +1596,16 @@ dependencies = [
  "cfg-if",
  "libc",
  "r-efi",
+ "rand_core 0.10.1",
+]
+
+[[package]]
+name = "ghash"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2eecf2d5dc9b66b732b97707a0210906b1d30523eb773193ab777c0c84b3e8d5"
+dependencies = [
+ "polyval",
 ]
 
 [[package]]
@@ -1631,16 +1709,6 @@ name = "libc"
 version = "0.2.192"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
-
-[[package]]
-name = "libloading"
-version = "0.8.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d7c4b02199fee7c5d21a5ae7d8cfa79a6ef5bb2fc834d6e9058e89c825efdc55"
-dependencies = [
- "cfg-if",
- "windows-link 0.2.1",
-]
 
 [[package]]
 name = "linux-raw-sys"
@@ -1802,8 +1870,19 @@ checksum = "f950b2377845cebe5cf8b5165cb3cc1a5e0fa5cfa3e1f7f55707d8fd82e0a7b7"
 dependencies = [
  "der",
  "pkcs5",
- "rand_core",
+ "rand_core 0.6.4",
  "spki",
+]
+
+[[package]]
+name = "polyval"
+version = "0.7.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f0fa31d631f2b2cb2a544d0aa321ce847a94764d701ca2becc411138b93d49cd"
+dependencies = [
+ "cpubits",
+ "cpufeatures 0.3.2",
+ "universal-hash",
 ]
 
 [[package]]
@@ -1857,6 +1936,12 @@ name = "rand_core"
 version = "0.6.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ec0be4795e2f6a28069bec0b5ff3e2ac9bafc99e6a9a7dc3547996c5c816922c"
+
+[[package]]
+name = "rand_core"
+version = "0.10.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "63b8176103e19a2643978565ca18b50549f6101881c443590420e4dc998a3c69"
 
 [[package]]
 name = "ring"
@@ -2236,6 +2321,16 @@ name = "unicode-ident"
 version = "1.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
+
+[[package]]
+name = "universal-hash"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f4987bdc12753382e0bec4a65c50738ffaabc998b9cdd1f952fb5f39b0048a96"
+dependencies = [
+ "crypto-common 0.2.2",
+ "ctutils",
+]
 
 [[package]]
 name = "untrusted"

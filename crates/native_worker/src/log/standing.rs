@@ -19,6 +19,13 @@ pub enum Standing {
 }
 
 impl Standing {
+    pub fn after_refusal(class: Class) -> Self {
+        match class {
+            Class::Log | Class::Transaction => Self::Withdrawn,
+            _ => Self::Offered,
+        }
+    }
+
     pub fn class(self, class: ProcessClass) -> ProcessClass {
         match self {
             Self::Offered => class,
@@ -48,9 +55,10 @@ async fn wanted(database: &NativeDatabase) -> Result<Standing, Fault> {
 }
 
 pub async fn offer_again(household: Rc<Household>) -> Result<(), Fault> {
-    let database = NativeDatabase::open(&household.network, household.cluster_file.clone())?;
     loop {
         household.logs.next_change().await?;
+        let database =
+            NativeDatabase::open_for_server(&household.network, household.cluster_file.clone())?;
         while household.logs.get() == Standing::Withdrawn {
             household
                 .host()
@@ -59,6 +67,7 @@ pub async fn offer_again(household: Rc<Household>) -> Result<(), Fault> {
             let standing = wanted(&database).await?;
             household.logs.set(standing);
         }
+        database.close();
         household
             .host()
             .report(Event::info(c"LogServiceOffered").unnamed());

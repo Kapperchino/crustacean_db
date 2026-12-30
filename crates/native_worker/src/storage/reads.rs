@@ -9,11 +9,14 @@ use bytes::Bytes;
 use crustacean_core::{
     error::ErrorCode,
     key::KeyRange,
+    mapper::Shape,
     protocol::{Continuation, Row},
     selector::KeySelector,
+    tuple::printable,
     version::Version,
 };
 use crustacean_runtime::{
+    event::Event,
     fault::Fault,
     host::{Host, Operation},
     priority::Priority,
@@ -22,13 +25,16 @@ use crustacean_storage::table::{Extent, Limits as PageLimits, Order, Scan};
 use crustacean_storage_server::{
     clock::{Clock, Pace as ClockPace, Place, Wanted},
     gather::Limits,
+    mapped::serve_mapped,
     pace::Verdict,
     replies::Audience,
     scan::{Allowance, Gap, Run},
-    serve::{Selected, serve_key, serve_range, serve_value},
+    serve::{Selected, serve_key, serve_range, serve_stream, serve_value},
+    tenant_span::tenants_within,
     visit::{
-        Bill, Epoch, Found, KeyRequest, RangeRequest, Reached, Request, Sampling, Subject, Tray,
-        Tuning, ValueRequest, Visit,
+        Bill, Enforcement, Epoch, Found, KeyRequest, MappedRequest, Mapping, RangeRequest, Reached,
+        Request, Sampling, StreamRequest, Subject, Tray, Tuning, Untupled, ValueRequest, Visit,
+        Whereabouts,
     },
     window::Window,
 };
@@ -37,8 +43,9 @@ use crustacean_wire::{
     interface::{
         common::{ReadOptions, Rows, TenantInfo},
         storage::{
-            GetKeyReply, GetKeyRequest, GetKeyValuesReply, GetKeyValuesRequest, GetValueReply,
-            GetValueRequest,
+            GetKeyReply, GetKeyRequest, GetKeyValuesReply, GetKeyValuesRequest,
+            GetMappedKeyValuesReply, GetMappedKeyValuesRequest, GetValueReply, GetValueRequest,
+            KeyValuesStreamRequest,
         },
     },
     reply::{Balanced, Request as Wired},
@@ -47,11 +54,14 @@ use futures::FutureExt;
 
 use super::{
     ledger::{Count, Latency},
+    mapped::{Assembly, Entrance, Sources},
     server::{Access, Server},
-    tenants::tenant_key,
+    tenants::{Tenants, tenant_key},
     turnstile::{Entry, Lane},
 };
 
+const INDEX_SHARE: f64 = 0.2;
+const PARALLEL_LOOKUPS: usize = 10;
 const LOW_PRIORITY_LAG: i64 = 200_000_000;
 const LOW_PRIORITY_QUEUE: i64 = 77_500_000_000;
 const TUNING: Tuning = Tuning {
@@ -67,84 +77,200 @@ pub struct Question<Q: Wired> {
     pub reply: Reply<Q>,
 }
 
+pub trait Answer {
+    fn takes(&self, code: ErrorCode) -> bool {
+        Audience::from(code) == Audience::Client
+    }
+
+    fn refuse(&self, code: ErrorCode, penalty: f64);
+}
+
+pub trait Priced: Balanced {
+    fn priced(self, penalty: f64) -> Self;
+}
+
+type Giving<R> = Box<dyn FnOnce(R)>;
+
+pub struct Once<R>(RefCell<Option<Giving<R>>>);
+
+impl<R: Priced> Once<R> {
+    pub fn new(reply: Giving<R>) -> Self {
+        Self(RefCell::new(Some(reply)))
+    }
+
+    pub fn give(&self, reply: R, penalty: f64) {
+        let waiting = self.0.borrow_mut().take();
+        if let Some(waiting) = waiting {
+            waiting(reply.priced(penalty));
+        }
+    }
+}
+
+impl<R: Priced> Answer for Once<R> {
+    fn refuse(&self, code: ErrorCode, penalty: f64) {
+        self.give(R::failed(code), penalty);
+    }
+}
+
+pub struct Page {
+    pub rows: Vec<Row>,
+    pub version: Version,
+    pub more: Continuation,
+}
+
+pub trait Outlet {
+    fn ready(&self) -> Operation<()>;
+    fn send(&self, page: Page) -> Result<(), Fault>;
+    fn end(&self, code: ErrorCode);
+}
+
+impl Answer for Rc<dyn Outlet> {
+    fn takes(&self, code: ErrorCode) -> bool {
+        code == ErrorCode::OPERATION_OBSOLETE || Audience::from(code) == Audience::Client
+    }
+
+    fn refuse(&self, code: ErrorCode, _: f64) {
+        match code {
+            ErrorCode::OPERATION_OBSOLETE => {}
+            code => self.end(code),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Terms {
     tenant: Option<i64>,
     options: Option<ReadOptions>,
     version: Version,
+    tags: Option<Bytes>,
 }
 
-fn terms(tenant: &TenantInfo, options: &Option<ReadOptions>, version: Version) -> Terms {
+fn terms(
+    tenant: &TenantInfo,
+    options: &Option<ReadOptions>,
+    version: Version,
+    tags: &Option<Bytes>,
+) -> Terms {
     Terms {
+        tags: tags.clone(),
         tenant: (tenant.id >= 0).then_some(tenant.id),
         options: options.clone(),
         version,
     }
 }
 
-pub trait Asking: Wired<Reply: Balanced> + 'static {
+pub trait Asking: 'static {
     const COUNT: Count;
-    const LATENCY: Latency;
+    const LATENCY: Option<Latency>;
+    const FINISHED: Option<Count> = None;
+    type Answer: Answer;
 
     fn terms(&self) -> Terms;
-    fn priced(reply: Self::Reply, penalty: f64) -> Self::Reply;
+
+    fn admits(_: &Self::Answer, _: &Terms, _: &Tenants, _: &KeyRange) -> bool {
+        true
+    }
+}
+
+impl Priced for GetValueReply {
+    fn priced(self, penalty: f64) -> Self {
+        Self { penalty, ..self }
+    }
 }
 
 impl Asking for GetValueRequest {
     const COUNT: Count = Count::GetValueQueries;
-    const LATENCY: Latency = Latency::Value;
+    const LATENCY: Option<Latency> = Some(Latency::Value);
+    type Answer = Once<GetValueReply>;
 
     fn terms(&self) -> Terms {
-        terms(&self.tenant, &self.options, self.version)
+        terms(&self.tenant, &self.options, self.version, &self.tags)
     }
+}
 
-    fn priced(reply: GetValueReply, penalty: f64) -> GetValueReply {
-        GetValueReply { penalty, ..reply }
+impl Priced for GetKeyReply {
+    fn priced(self, penalty: f64) -> Self {
+        Self { penalty, ..self }
     }
 }
 
 impl Asking for GetKeyRequest {
     const COUNT: Count = Count::GetKeyQueries;
-    const LATENCY: Latency = Latency::Key;
+    const LATENCY: Option<Latency> = Some(Latency::Key);
+    type Answer = Once<GetKeyReply>;
 
     fn terms(&self) -> Terms {
-        terms(&self.tenant, &self.options, self.version)
+        terms(&self.tenant, &self.options, self.version, &self.tags)
     }
+}
 
-    fn priced(reply: GetKeyReply, penalty: f64) -> GetKeyReply {
-        GetKeyReply { penalty, ..reply }
+impl Priced for GetKeyValuesReply {
+    fn priced(self, penalty: f64) -> Self {
+        Self { penalty, ..self }
     }
 }
 
 impl Asking for GetKeyValuesRequest {
     const COUNT: Count = Count::GetRangeQueries;
-    const LATENCY: Latency = Latency::Range;
+    const LATENCY: Option<Latency> = Some(Latency::Range);
+    type Answer = Once<GetKeyValuesReply>;
 
     fn terms(&self) -> Terms {
-        terms(&self.tenant, &self.options, self.version)
+        terms(&self.tenant, &self.options, self.version, &self.tags)
+    }
+}
+
+impl Asking for KeyValuesStreamRequest {
+    const COUNT: Count = Count::GetRangeStreamQueries;
+    const LATENCY: Option<Latency> = None;
+    type Answer = Rc<dyn Outlet>;
+
+    fn terms(&self) -> Terms {
+        terms(&self.tenant, &self.options, self.version, &self.tags)
+    }
+}
+
+impl Priced for GetMappedKeyValuesReply {
+    fn priced(self, penalty: f64) -> Self {
+        Self { penalty, ..self }
+    }
+}
+
+impl Asking for GetMappedKeyValuesRequest {
+    const COUNT: Count = Count::GetMappedRangeQueries;
+    const LATENCY: Option<Latency> = Some(Latency::MappedRange);
+    const FINISHED: Option<Count> = Some(Count::FinishedGetMappedRangeQueries);
+    type Answer = Rc<Assembly>;
+
+    fn terms(&self) -> Terms {
+        terms(&self.tenant, &self.options, self.version, &self.tags)
     }
 
-    fn priced(reply: GetKeyValuesReply, penalty: f64) -> GetKeyValuesReply {
-        GetKeyValuesReply { penalty, ..reply }
+    fn admits(answer: &Self::Answer, terms: &Terms, tenants: &Tenants, ends: &KeyRange) -> bool {
+        let is_within = || {
+            let ids = tenants_within(ends);
+            ids.is_some_and(|ids| tenants.any_within(ids, terms.version))
+        };
+        terms.tenant.is_some() || (answer.entrance() == Entrance::Everyone && !is_within())
     }
 }
 
 pub struct Visitor<H: Host, Q: Asking> {
     server: Rc<Server<H>>,
     terms: Terms,
-    reply: RefCell<Option<Reply<Q>>>,
+    answer: Q::Answer,
     asked_at: f64,
     left_queue_at: Cell<f64>,
     reading_since: Cell<f64>,
 }
 
 impl<H: Host, Q: Asking> Visitor<H, Q> {
-    fn new(server: &Rc<Server<H>>, request: &Q, reply: Reply<Q>) -> Self {
+    fn new(server: &Rc<Server<H>>, request: &Q, answer: Q::Answer) -> Self {
         Self {
             asked_at: server.state.host.timer(),
             server: server.clone(),
             terms: request.terms(),
-            reply: RefCell::new(Some(reply)),
+            answer,
             left_queue_at: Cell::default(),
             reading_since: Cell::default(),
         }
@@ -159,19 +285,11 @@ impl<H: Host, Q: Asking> Visitor<H, Q> {
         self.server.state.vault.ledger.took(latency, seconds);
     }
 
-    fn send(&self, reply: Q::Reply) {
-        let priced = Q::priced(reply, self.server.penalty());
-        let waiting = self.reply.borrow_mut().take();
-        if let Some(waiting) = waiting {
-            waiting(priced);
-        }
-    }
-
     fn fail(&self, code: ErrorCode) {
         if code == ErrorCode::WRONG_SHARD_SERVER {
             self.count(Count::WrongShardServer);
         }
-        self.send(Q::Reply::failed(code));
+        self.answer.refuse(code, self.server.penalty());
     }
 }
 
@@ -226,16 +344,37 @@ impl Platter {
         });
     }
 
-    fn reply(self) -> GetKeyValuesReply {
-        GetKeyValuesReply {
-            penalty: 1.0,
-            error: None,
-            rows: Rows(self.rows),
+    pub fn every(&self) -> &[Row] {
+        &self.rows
+    }
+
+    pub fn version(&self) -> Version {
+        self.version
+    }
+
+    fn page(self) -> Page {
+        Page {
+            rows: self.rows,
             version: self.version,
             more: match self.more {
                 Some(Extent::Limited) => Continuation::More,
                 Some(Extent::Exhausted) | None => Continuation::Exhausted,
             },
+        }
+    }
+
+    fn reply(self) -> GetKeyValuesReply {
+        let Page {
+            rows,
+            version,
+            more,
+        } = self.page();
+        GetKeyValuesReply {
+            penalty: 1.0,
+            error: None,
+            rows: Rows(rows),
+            version,
+            more,
             cached: Flag::Off,
         }
     }
@@ -346,7 +485,7 @@ impl<H: Host, Q: Asking> Request for Visitor<H, Q> {
         self.count(Q::COUNT);
         self.count(Count::QueryQueue);
         match (subject, Q::COUNT) {
-            (Subject::User, _) => {}
+            (Subject::User, _) | (_, Count::GetMappedRangeQueries) => {}
             (Subject::System, Count::GetRangeQueries) => {
                 self.count(Count::SystemKeyQueries);
                 self.count(Count::GetRangeSystemKeyQueries);
@@ -401,6 +540,15 @@ impl<H: Host, Q: Asking> Request for Visitor<H, Q> {
         self.server.admit_tenant(self.terms.tenant, version, access)
     }
 
+    fn admit_ends(&self, [begin, end]: [&Bytes; 2]) -> Result<(), Fault> {
+        let ends = KeyRange::covering(begin.clone(), [end.clone()]);
+        let tenants = &self.server.state.tenants;
+        match Q::admits(&self.answer, &self.terms, tenants, &ends) {
+            true => Ok(()),
+            false => Err(Fault::genuine(ErrorCode::TENANT_NAME_REQUIRED)),
+        }
+    }
+
     fn epoch(&self) -> Epoch {
         Epoch(self.server.state.ground.changes())
     }
@@ -423,12 +571,12 @@ impl<H: Host, Q: Asking> Request for Visitor<H, Q> {
     }
 
     fn refuse(&self, fault: Fault) -> Result<(), Fault> {
-        match Audience::from(fault.code) {
-            Audience::Client => {
+        match self.answer.takes(fault.code) {
+            true => {
                 self.fail(fault.code);
                 Ok(())
             }
-            Audience::Server => Err(fault),
+            false => Err(fault),
         }
     }
 
@@ -441,12 +589,19 @@ impl<H: Host, Q: Asking> Request for Visitor<H, Q> {
         }
     }
 
-    fn charge(&self, _: i64) {}
+    fn charge(&self, bytes: i64) {
+        self.server.tagging.charge(self.terms.tags.as_ref(), bytes);
+    }
 
-    fn leave(&self, _: Bill) {
+    fn leave(&self, bill: Bill) {
+        Q::FINISHED.into_iter().for_each(|count| self.count(count));
         self.count(Count::FinishedQueries);
-        self.took(Latency::Read, self.asked_at);
-        self.took(Q::LATENCY, self.asked_at);
+        Q::LATENCY.into_iter().for_each(|latency| {
+            self.took(Latency::Read, self.asked_at);
+            self.took(latency, self.asked_at);
+            let seconds = self.host().timer() - self.asked_at;
+            self.server.banding.add(self.host().now(), seconds, bill);
+        });
     }
 }
 
@@ -461,20 +616,22 @@ impl<H: Host, Q: Asking> Visitor<H, Q> {
 
 impl<H: Host> ValueRequest for Visitor<H, GetValueRequest> {
     fn answer(&self, _: &Bytes, found: Found<Bytes>) {
-        self.send(GetValueReply::found(match found {
+        let reply = GetValueReply::found(match found {
             Found::Nothing => None,
             Found::Recent(value) | Found::Stored(value) => Some(value),
-        }));
+        });
+        self.answer.give(reply, self.server.penalty());
     }
 }
 
 impl<H: Host> KeyRequest for Visitor<H, GetKeyRequest> {
     fn answer(&self, _: &Bytes, reached: Reached) {
-        self.send(GetKeyReply::found(KeySelector {
+        let reply = GetKeyReply::found(KeySelector {
             key: reached.key,
             anchor: reached.anchor,
             offset: reached.offset,
-        }));
+        });
+        self.answer.give(reply, self.server.penalty());
     }
 }
 
@@ -488,7 +645,7 @@ impl<H: Host> RangeRequest for Visitor<H, GetKeyValuesRequest> {
     }
 
     fn answer(&self, tray: Platter) {
-        self.send(tray.reply());
+        self.answer.give(tray.reply(), self.server.penalty());
     }
 
     fn answer_empty(&self, version: Version) {
@@ -496,18 +653,154 @@ impl<H: Host> RangeRequest for Visitor<H, GetKeyValuesRequest> {
             version,
             ..Platter::default()
         };
-        self.send(nothing.reply());
+        self.answer.give(nothing.reply(), self.server.penalty());
+    }
+}
+
+impl<H: Host> MappedRequest for Visitor<H, GetMappedKeyValuesRequest> {
+    fn mapping(&self) -> Mapping {
+        Mapping {
+            index_share: INDEX_SHARE,
+            parallel: PARALLEL_LOOKUPS,
+            enforcement: Enforcement::PerBatch,
+        }
+    }
+
+    fn mapper(&self) -> Bytes {
+        self.answer.mapper()
+    }
+
+    fn report_untupled(&self, untupled: Untupled, text: &Bytes) {
+        let (name, source) = match untupled {
+            Untupled::Mapper => (c"MapperNotTuple", c"Mapper"),
+            Untupled::Key => (c"KeyNotTuple", c"Key"),
+            Untupled::Value => (c"ValueNotTuple", c"Value"),
+        };
+        self.host()
+            .report(Event::info(name).detail(source, printable(text)));
+    }
+
+    fn receive(&self, tray: &Platter, parallel: usize) {
+        self.answer.receive(tray, parallel);
+    }
+
+    fn clear(&self, _: usize) {}
+
+    fn begin(&self, place: usize, shape: Shape, mapped: &Bytes) -> Result<(), Fault> {
+        self.answer.begin(self.host().timer(), place, shape, mapped)
+    }
+
+    fn whereabouts(&self, place: usize) -> Whereabouts {
+        match self.answer.point(place) {
+            Some(key) if !self.serves(&key) => Whereabouts::Elsewhere,
+            _ => Whereabouts::Here,
+        }
+    }
+
+    fn ask_here(&self, place: usize) -> Operation<Whereabouts> {
+        self.answer.ask_here(&self.server, place)
+    }
+
+    fn ask_elsewhere(&self, place: usize) -> Option<Operation<()>> {
+        Some(self.answer.ask_elsewhere(&self.server, place))
+    }
+
+    fn finish(&self, _: usize, _: usize) {}
+
+    fn end(&self, _: usize) {}
+
+    fn take(&self, place: usize, row: usize) -> i32 {
+        self.answer.take(place, row)
+    }
+
+    fn conclude(&self, taken: usize, extent: Extent) {
+        self.answer.conclude(taken, extent);
+    }
+
+    fn report_failure(&self, fault: &Fault) {
+        self.host()
+            .report(Event::info(c"MapError").detail(c"Error", fault.code.name()));
+    }
+
+    fn tally_mapped(&self, rows: usize, bytes: i64) {
+        let ledger = &self.server.state.vault.ledger;
+        ledger.add(Count::GetMappedRangeBytesQueried, bytes);
+        ledger.add(Count::FinishedGetMappedRangeSecondaryQueries, rows as i64);
+        if rows == 0 {
+            self.count(Count::EmptyQueries);
+        }
+    }
+
+    fn answer(&self) {
+        self.answer.answer(self.server.penalty());
+    }
+
+    fn answer_empty(&self, version: Version) {
+        self.answer.answer_empty(version, self.server.penalty());
+    }
+}
+
+impl<H: Host> StreamRequest for Visitor<H, KeyValuesStreamRequest> {
+    fn ready(&self) -> Operation<()> {
+        self.answer.ready()
+    }
+
+    fn may_shrink_page(&self) -> bool {
+        false
+    }
+
+    fn report_page(&self, _: Limits, _: &KeyRange) {}
+
+    fn answer(&self, tray: Platter) -> Result<(), Fault> {
+        self.answer.send(tray.page())
+    }
+
+    fn answer_empty(&self, version: Version) -> Result<(), Fault> {
+        let nothing = Platter {
+            version,
+            ..Platter::default()
+        };
+        self.answer.send(nothing.page())
+    }
+
+    fn end(&self) -> Result<(), Fault> {
+        self.answer.end(ErrorCode::END_OF_STREAM);
+        Ok(())
+    }
+}
+
+fn selected(request: GetKeyValuesRequest) -> Selected {
+    Selected {
+        begin: request.begin,
+        end: request.end,
+        limits: Limits {
+            rows: request.limit,
+            bytes: request.byte_limit,
+        },
     }
 }
 
 impl<H: Host> Server<H> {
-    fn admit<Q: Asking>(
+    pub fn read_stream(self: &Rc<Self>, request: KeyValuesStreamRequest, outlet: Rc<dyn Outlet>) {
+        let visitor = Visitor::new(self, &request, outlet);
+        let selected = Selected {
+            begin: request.begin,
+            end: request.end,
+            limits: Limits {
+                rows: request.limit,
+                bytes: request.byte_limit,
+            },
+        };
+        self.state.crew.rely_on(serve_stream(visitor, selected));
+    }
+
+    fn admit<R: Priced + 'static, Q: Asking<Answer = Once<R>> + Wired<Reply = R>>(
         self: &Rc<Self>,
         question: Question<Q>,
         serve: impl FnOnce(Visitor<H, Q>, Q) -> Operation<()>,
     ) {
         let Question { request, reply } = question;
-        let visitor = Visitor::new(self, &request, reply);
+        let visitor = Visitor::new(self, &request, Once::new(reply));
         match self.judge_read() {
             Verdict::Refuse => visitor.fail(ErrorCode::SERVER_OVERLOADED),
             Verdict::Serve => self.state.crew.rely_on(serve(visitor, request)),
@@ -516,8 +809,37 @@ impl<H: Host> Server<H> {
 
     pub fn look_up(self: &Rc<Self>, question: Question<GetValueRequest>) {
         let Question { request, reply } = question;
-        let visitor = Visitor::new(self, &request, reply);
+        let visitor = Visitor::new(self, &request, Once::new(reply));
         self.state.crew.rely_on(serve_value(visitor, request.key));
+    }
+
+    pub fn look_through(self: &Rc<Self>, question: Question<GetKeyValuesRequest>) {
+        let Question { request, reply } = question;
+        let visitor = Visitor::new(self, &request, Once::new(reply));
+        let selected = selected(request);
+        self.state.crew.rely_on(serve_range(visitor, selected));
+    }
+
+    pub fn read_mapped(
+        self: &Rc<Self>,
+        question: Question<GetMappedKeyValuesRequest>,
+        sources: Sources,
+    ) {
+        let Question { request, reply } = question;
+        let selected = Selected {
+            begin: request.begin.clone(),
+            end: request.end.clone(),
+            limits: Limits {
+                rows: request.limit,
+                bytes: request.byte_limit,
+            },
+        };
+        let answer = Assembly::new(sources, request.clone(), Once::new(reply));
+        let visitor = Visitor::new(self, &request, answer);
+        match self.judge_read() {
+            Verdict::Refuse => visitor.fail(ErrorCode::SERVER_OVERLOADED),
+            Verdict::Serve => self.state.crew.rely_on(serve_mapped(visitor, selected)),
+        }
     }
 
     pub fn read_value(self: &Rc<Self>, question: Question<GetValueRequest>) {
@@ -534,16 +856,7 @@ impl<H: Host> Server<H> {
 
     pub fn read_range(self: &Rc<Self>, question: Question<GetKeyValuesRequest>) {
         self.admit(question, |visitor, request| {
-            let limits = Limits {
-                rows: request.limit,
-                bytes: request.byte_limit,
-            };
-            let selected = Selected {
-                begin: request.begin,
-                end: request.end,
-                limits,
-            };
-            serve_range(visitor, selected).boxed_local()
+            serve_range(visitor, selected(request)).boxed_local()
         });
     }
 }

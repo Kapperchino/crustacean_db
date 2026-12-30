@@ -58,19 +58,11 @@ use crate::{
     transaction::NativeTransaction,
 };
 
-const MOST_ROWS: usize = 1_000_000;
-const VERSIONS_PER_SECOND: f64 = 1e6;
 const MUTABILITY: u64 = 12;
 const KEY_LETTERS: usize = 32;
 const LETTERS: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
 const REGION_PROTOCOL: u64 = 0x0FDB_00B0_6201_0001;
 const UNREADABLE: Fault = Fault::genuine(ErrorCode::SERIALIZATION_FAILED);
-const USUAL: Usual = Usual {
-    resolvers: 1,
-    commit_proxies: 3,
-    grv_proxies: 1,
-    logs: 3,
-};
 
 #[derive(Clone)]
 pub struct NativeOffice {
@@ -162,8 +154,8 @@ impl Office for NativeOffice {
 
     fn limits(&self) -> Limits {
         Limits {
-            rows: MOST_ROWS,
-            versions_per_second: VERSIONS_PER_SECOND,
+            rows: self.database.tuning().most_rows as usize,
+            versions_per_second: self.database.tuning().versions_per_second as f64,
         }
     }
 
@@ -334,11 +326,12 @@ impl Clerk for NativeOffice {
     }
 
     fn proxy_limits(&self) -> ProxyLimits {
+        let usual = self.database.tuning().usual_roles;
         ProxyLimits {
-            usual_grv: USUAL.grv_proxies,
-            usual_commit: USUAL.commit_proxies,
-            most_grv: 4,
-            commit_per_grv: 3,
+            usual_grv: usual.read_version_proxies,
+            usual_commit: usual.commit_proxies,
+            most_grv: usual.most_read_version_proxies,
+            commit_per_grv: usual.commit_proxies_for_each_other,
         }
     }
 
@@ -405,7 +398,8 @@ impl Planner for NativeOffice {
 
 impl Surveyor for NativeOffice {
     fn layout(&self, configuration: &[(Bytes, Bytes)]) -> Result<Layout, Fault> {
-        Plan::stored(self, configuration).map(|plan| plan.layout())
+        Plan::stored(self, &self.database.tuning().usual_roles, configuration)
+            .map(|plan| plan.layout())
     }
 
     fn revision(
@@ -413,7 +407,7 @@ impl Surveyor for NativeOffice {
         configuration: &[(Bytes, Bytes)],
         changes: &Settings,
     ) -> Result<Option<Revision>, Fault> {
-        let old = Plan::stored(self, configuration)?;
+        let old = Plan::stored(self, &self.database.tuning().usual_roles, configuration)?;
         let new = changes.iter().try_fold(old.clone(), |plan, (key, value)| {
             plan.with(self, key, value)
         })?;
@@ -424,7 +418,13 @@ impl Surveyor for NativeOffice {
     }
 
     fn usual(&self) -> Usual {
-        USUAL
+        let usual = self.database.tuning().usual_roles;
+        Usual {
+            resolvers: usual.resolvers,
+            commit_proxies: usual.commit_proxies,
+            grv_proxies: usual.read_version_proxies,
+            logs: usual.logs,
+        }
     }
 
     fn attribute(&self, listing: &[u8], name: &[u8]) -> Result<Option<Bytes>, Fault> {

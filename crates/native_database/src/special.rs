@@ -45,7 +45,6 @@ use crustacean_special_keys::{
     workers::Reply,
     writing::{Attempt as Stroke, Permission, Writer, Writing},
 };
-use crustacean_tenancy::creation::Limits as TenantLimits;
 use crustacean_wire::{
     interface::{
         common::SpanContext, configuration::Document, coordination::VersionHistory,
@@ -70,13 +69,6 @@ use crate::{
 
 const SPACE: &[u8] = b"\xff\xff";
 const TOO_MANY: i32 = 1_000_000;
-const TENANTS: Bounds = Bounds {
-    tenants: TenantLimits {
-        tenants: 1_000_000,
-        tombstone_versions: 60 * 1_000_000,
-    },
-    most_removed: TOO_MANY as usize,
-};
 const TRACE: &str = "transaction_id";
 const TOKEN: &str = "token";
 const STAMP: &[u8] = b"0123456789\0\0\0\0";
@@ -811,7 +803,12 @@ impl Writer for Volume {
         match ported(self.book) {
             None if self.book == Book::Tenants => {
                 let (sitting, drafts) = (self.sitting.clone(), self.sitting.drafts(&self.keys));
-                tenants::commit(sitting, self.sitting.transaction(), drafts, TENANTS)
+                let tuning = self.sitting.attempt.database().tuning();
+                let bounds = Bounds {
+                    tenants: tuning.tenant_limits(),
+                    most_removed: tuning.most_rows as usize,
+                };
+                tenants::commit(sitting, self.sitting.transaction(), drafts, bounds)
                     .map_ok(|()| None)
                     .boxed_local()
             }

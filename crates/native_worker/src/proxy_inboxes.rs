@@ -53,7 +53,9 @@ impl Switchboard {
         let snapshots = Vacancy::new(network, usual);
         let exclusions = Vacancy::new(network, usual);
         let metrics = Vacancy::new(network, usual);
-        let expired = NoticeVacancy::new(network, usual);
+        let expired = NoticeVacancy::public(network, usual, |expired: &ExpireIdempotencyId| {
+            Some(&expired.tenant)
+        });
         let tenants = Vacancy::new(network, usual);
         let granules = Vacancy::new(network, usual);
         let first = network.insert_adjacent(&[

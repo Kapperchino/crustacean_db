@@ -111,8 +111,8 @@ table!(KeyLocationsReply = 10636023 => {
 table!(streamed MutationRecord => { kind: u8, first: Bytes, second: Bytes });
 
 impl MutationRecord {
-    const SET: u8 = 0;
-    const CLEAR_RANGE: u8 = 1;
+    pub const SET: u8 = 0;
+    pub const CLEAR_RANGE: u8 = 1;
     const STAMPED_KEY: u8 = 14;
     const STAMPED_VALUE: u8 = 15;
 
@@ -410,8 +410,8 @@ impl HealthMetricsReply {
 
 requests! {
     GetReadVersionRequest -> GetReadVersionReply as Everyone,
-    KeyLocationsRequest -> KeyLocationsReply as Everyone,
-    CommitTransactionRequest -> CommitId as Everyone,
+    KeyLocationsRequest -> KeyLocationsReply as Everyone where tenant,
+    CommitTransactionRequest -> CommitId as Everyone where tenant,
     TenantIdRequest -> TenantIdReply as Everyone,
     HealthMetricsRequest -> HealthMetricsReply,
     ShardMetricsRequest -> ShardMetricsReply,

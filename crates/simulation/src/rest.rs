@@ -344,6 +344,11 @@ pub extern "C-unwind" fn crustacean_rest_urls(
 }
 
 #[exported]
+pub extern "C-unwind" fn crustacean_rest_forget_urls(connector: &Connector) {
+    connector.forget_urls();
+}
+
+#[exported]
 pub extern "C-unwind" fn crustacean_rest_tokens(
     connector: &Connector,
     context: *mut c_void,

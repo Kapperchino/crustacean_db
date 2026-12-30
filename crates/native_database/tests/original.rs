@@ -16,6 +16,7 @@ use crustacean_native_database::{
     message::LATEST,
     proxies::Generation,
     tenant::{Domain, NativeTenant},
+    trail::Trail,
     transaction::NativeTransaction,
 };
 use crustacean_native_network::socket::wire::network_address;
@@ -272,6 +273,42 @@ fn versionstamps_are_filled_in() {
 
 #[test]
 #[ignore = "needs an original fdbserver and fdbcli"]
+fn versionstamps_of_old_programs_have_short_positions() {
+    let town = Town::found();
+    town.visitor_of(510).visit(async |database| {
+        let transaction = database.begin(Dialect::ReadsItsWrites);
+        transaction.stamp(b"stamped", &[&[0; 10][..], b"tail"].concat())?;
+        let stamped = [b"log/", &[0xff; 10][..], &4u16.to_le_bytes()].concat();
+        transaction.change(Code::SetVersionstampedKey, &stamped, b"entry")?;
+        let stamp = transaction.versionstamp();
+        transaction.commit().await?;
+        let stamp = stamp.await?;
+        let expected = [&stamp[..], b"tail"].concat();
+        assert_eq!(value(&database, b"stamped").await?, Some(expected.into()));
+        let logged = [b"log/", &stamp[..]].concat();
+        assert_eq!(value(&database, &logged).await?, Some("entry".into()));
+        Ok(())
+    });
+}
+
+#[test]
+#[ignore = "needs an original fdbserver and fdbcli"]
+fn a_second_commit_is_refused_and_changes_nothing() {
+    let town = Town::found();
+    town.visit(async |database| {
+        let transaction = database.begin(Dialect::ReadsItsWrites);
+        transaction.change(Code::Add, b"counter", &1u64.to_le_bytes())?;
+        transaction.commit().await?;
+        let again = transaction.commit().await;
+        assert_eq!(code(again), Some(ErrorCode::USED_DURING_COMMIT));
+        let counted = Bytes::copy_from_slice(&1u64.to_le_bytes());
+        assert_eq!(value(&database, b"counter").await?, Some(counted));
+        Ok(())
+    });
+}
+
+#[test]
+#[ignore = "needs an original fdbserver and fdbcli"]
 fn conflicting_transactions_are_refused_and_retried() {
     let town = Town::found();
     town.visit(async |database| {
@@ -471,8 +508,9 @@ fn a_location_is_asked_for_again_when_its_endpoint_is_gone_and_its_address_is_do
             version: LATEST,
             generation: Generation::Regular,
             domain: Domain::Cluster,
+            trail: Trail::default(),
         };
-        let located = || keepers_of_key(&database, &key, Side::Containing, bearing);
+        let located = || keepers_of_key(&database, &key, Side::Containing, bearing.clone());
         let place = |keepers: &Keepers| keepers.0.members()[0].interface.place();
         let served = located().await?;
         let old = restarted_elsewhere(Uid::default());
@@ -537,7 +575,7 @@ fn a_tenant_keeps_its_keys_apart() {
             transaction.scan(&range("", "\u{7f}"), 100).await
         });
         assert_eq!(names(left.await?), ["apple", "plum"]);
-        let place = Domain::Tenant(orchard.id().await?).key(&"plum".into());
+        let place = Domain::from(orchard.id().await?).key(&"plum".into());
         assert_eq!(value(&database, &place).await?, Some("ripe".into()));
         assert_eq!(value(&database, b"plum").await?, None);
         let nowhere = NativeTenant::open(&database, "nowhere".into());

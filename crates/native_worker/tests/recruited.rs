@@ -11,8 +11,9 @@ use crustacean_backup::database::{
     Dialect, Isolation, Privilege, Selection, Transaction, transact,
 };
 use crustacean_core::{error::ErrorCode, key::KeyRange, version::Version};
+use crustacean_knobs::book::Knobs;
 use crustacean_native_database::{database::NativeDatabase, transaction::NativeTransaction};
-use crustacean_native_network::{rules::USUAL, station::Native};
+use crustacean_native_network::station::Native;
 use crustacean_reactor::{
     journal::Journal,
     reactor::{Pace, Reactor},
@@ -67,7 +68,7 @@ fn visit_with<T: 'static>(
         reactor.clone(),
         Role::Client,
         nowhere,
-        USUAL,
+        &Knobs::default(),
         Settings::default(),
     );
     let database = NativeDatabase::open(&network, cluster_file).unwrap();

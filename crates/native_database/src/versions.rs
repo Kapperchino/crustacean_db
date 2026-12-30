@@ -19,14 +19,18 @@ use crustacean_runtime::{
     tasks::TaskId,
     trigger::Trigger,
 };
-use crustacean_wire::interface::proxy::{GetReadVersionReply, GetReadVersionRequest, TagCount};
+use crustacean_wire::{
+    interface::proxy::{GetReadVersionReply, GetReadVersionRequest, TagCount},
+    reply::ReplyPromise,
+    uid::Uid,
+};
 use futures::{FutureExt, future::pending};
 
 use crate::{
     database::NativeDatabase,
-    knobs::BATCHES,
     message::NO_SPAN,
     proxies::{Generation, grv},
+    trail::{TRANSACTION, Trail},
 };
 
 pub const CAUSAL_READ_RISKY: u32 = 1;
@@ -90,11 +94,24 @@ impl Terms {
     }
 }
 
+pub fn probing(reply: ReplyPromise<GetReadVersionReply>) -> GetReadVersionRequest {
+    GetReadVersionRequest {
+        transaction_count: 1,
+        flags: Urgency::Immediate.bits() | CAUSAL_READ_RISKY,
+        tags: Vec::new(),
+        debug_id: None,
+        reply,
+        span: NO_SPAN,
+        max_version: Version::NONE,
+    }
+}
+
 struct Inquiry {
     database: NativeDatabase,
     transactions: u32,
     terms: Terms,
     tags: Vec<TagCount>,
+    trail: Trail,
     reply: RefCell<Option<Answer>>,
 }
 
@@ -110,7 +127,10 @@ impl Hosted for Consultation {
 }
 
 impl Consulting for Consultation {
-    fn begin(&self) {}
+    fn begin(&self) {
+        let location = "NativeAPI.getConsistentReadVersion.Before";
+        self.0.trail.mark(self.host(), TRANSACTION, location);
+    }
 
     fn prepare(&self) {}
 
@@ -127,12 +147,12 @@ impl Consulting for Consultation {
                 None => pending().await,
             };
             let (transactions, flags) = (inquiry.transactions, inquiry.terms.flags());
-            let tags = inquiry.tags.clone();
+            let (tags, Trail(debug_id)) = (inquiry.tags.clone(), inquiry.trail);
             let request = move |reply| GetReadVersionRequest {
                 transaction_count: transactions,
                 flags,
                 tags: tags.clone(),
-                debug_id: None,
+                debug_id,
                 reply,
                 span: NO_SPAN,
                 max_version: Version::NONE,
@@ -160,6 +180,10 @@ impl Consulting for Consultation {
             restraint.learn(terms.urgency(), tags, reply, self.now());
             database.note_version(reply.version);
         });
+        if is_version {
+            let location = "NativeAPI.getConsistentReadVersion.After";
+            self.0.trail.mark(self.host(), TRANSACTION, location);
+        }
         is_version
             .then_some(Standing::Current)
             .ok_or_else(|| Fault::violated("a read version is positive"))
@@ -176,12 +200,14 @@ pub async fn ask_version(
     transactions: u32,
     terms: Terms,
     tags: Vec<TagCount>,
+    trail: Trail,
 ) -> Result<Answer, Fault> {
     let consultation = Consultation(Rc::new(Inquiry {
         database,
         transactions,
         terms,
         tags,
+        trail,
         reply: RefCell::default(),
     }));
     consult(consultation.clone(), Complaints::Unexpected).await?;
@@ -191,6 +217,7 @@ pub async fn ask_version(
 struct Wish {
     promise: Promise<Answer>,
     tags: Vec<Bytes>,
+    trail: Trail,
 }
 
 fn counted(batch: &[Wish]) -> Vec<TagCount> {
@@ -266,11 +293,17 @@ impl Gathering for Clerk {
         let counter = self.0.clone();
         let batch = counter.batch.take();
         let asked = self.now();
+        let trails = || batch.iter().map(|wish| wish.trail);
+        let trail = trails()
+            .find(|Trail(id)| id.is_some())
+            .map_or(Trail::default(), |_| Trail(Some(Uid::random())));
+        trails().for_each(|wish| wish.join(self.host(), c"TransactionAttachID", trail));
         let consulted = ask_version(
             counter.database.clone(),
             batch.len() as u32,
             counter.terms,
             counted(&batch),
+            trail,
         );
         TaskId::spawn(consulted, move |answer| {
             let latency = counter.database.host().now() - asked;
@@ -290,6 +323,7 @@ pub struct Batcher {
 
 impl Batcher {
     pub fn open(database: NativeDatabase, terms: Terms) -> Self {
+        let batches = database.tuning().batches;
         let counter = Rc::new(Counter {
             database,
             terms,
@@ -299,14 +333,18 @@ impl Batcher {
             latencies: RefCell::default(),
             measured: Trigger::default(),
         });
-        let clerk = TaskId::spawn(gather(Clerk(counter.clone()), BATCHES), |_| {});
+        let clerk = TaskId::spawn(gather(Clerk(counter.clone()), batches), |_| {});
         Self { counter, clerk }
     }
 
-    pub fn ask(&self, tags: Vec<Bytes>) -> Promised<Answer> {
+    pub fn ask(&self, tags: Vec<Bytes>, trail: Trail) -> Promised<Answer> {
         let promise = Promise::default();
         let promised = promise.promised();
-        let wish = Wish { promise, tags };
+        let wish = Wish {
+            promise,
+            tags,
+            trail,
+        };
         self.counter.line.borrow_mut().push_back(wish);
         self.counter.arrived.fire();
         promised

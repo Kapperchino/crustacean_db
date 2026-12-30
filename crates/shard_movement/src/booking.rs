@@ -47,6 +47,20 @@ pub struct Booking {
     pub rivals: Rivals,
 }
 
+impl Booking {
+    pub fn with_sorted_team(self) -> Self {
+        let mut team = self.shipment.team.to_vec();
+        team.sort();
+        Self {
+            shipment: Shipment {
+                team: team.into(),
+                ..self.shipment
+            },
+            ..self
+        }
+    }
+}
+
 type TransactionOf<M> = <<M as Mover>::Database as Database>::Transaction;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

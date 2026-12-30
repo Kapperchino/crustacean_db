@@ -3,13 +3,16 @@ use std::{
     collections::HashMap,
     path::PathBuf,
     rc::{Rc, Weak},
+    sync::Arc,
 };
 
 use bytes::Bytes;
 use crustacean_backup::database::{Database, Dialect};
+use crustacean_cipher::fetching::Presence;
 use crustacean_core::{error::ErrorCode, smoother::Smoother, version::Version};
 use crustacean_native_client::{
     admission::Addressing,
+    client_settings::Tracer,
     patience::Backoff,
     rounds::{Generation as Change, Lookout, look_out},
     settings::{Setting, Settings},
@@ -18,29 +21,45 @@ use crustacean_native_client::{
 use crustacean_native_network::station::{Native, NativeNetwork};
 use crustacean_runtime::{
     crew::Crew,
+    event::Event,
     fault::Fault,
     host::{Host, Hosted, Operation},
     promise::{Promise, Promised},
     trigger::{Trigger, Watched},
 };
-use crustacean_wire::{domain::Flag, interface::coordination::ClientDbInfo};
-use futures::{FutureExt, future::pending};
+use crustacean_wire::{
+    domain::Flag,
+    interface::coordination::{ClientDbInfo, EncryptKeyProxyInterface},
+};
+use futures::{
+    FutureExt,
+    future::{join_all, pending},
+};
 
 use crate::{
     atlas::Atlas,
+    chronicle::Outbox,
+    ciphers::{Keeper, KeyCache},
     circle::QueueModel,
     conduct::{Conduct, Consequence},
     feeds::FeedBook,
-    knobs::{BALANCING, NEWEST_API, PROXY_BACKOFF},
+    freshness::Memory,
+    health::Checkup,
+    knobs::NEWEST_API,
     leader::{self, Leadership},
-    proxies::{Generation, Proxies, is_same_generation},
+    mischief::Mischief,
+    options::{Lock, Options},
+    proxies::{Generation, Proxies, grv, is_same_generation},
     record::Record,
-    registrar::{Directory, follow},
+    registrar::{Directory, Introduction, follow},
     restraint::Restraint,
     settings::Bulletin,
+    statistics::Statistics,
     tenant::NativeTenant,
+    trail::Trail,
     transaction::NativeTransaction,
-    versions::{Answer, Batcher, Terms},
+    tuning::Tuning,
+    versions::{Answer, Batcher, Terms, probing},
     watching::Sentinel,
 };
 
@@ -48,28 +67,40 @@ const TENANTS_DISABLED: u32 = 0;
 const TENANTS_REQUIRED: u32 = 2;
 const MANAGEMENT: i32 = 1;
 const READ_TAG_RATE: &[u8] = b"config/transaction_tag_sample_rate";
-const USUAL_READ_TAG_RATE: f64 = 0.01;
-const MIDDLE_SHARD: f64 = 1e7;
-const SMOOTHING: f64 = 5.0;
 
-fn middle_shard() -> Smoother {
-    let mut smoother = Smoother::new(SMOOTHING);
-    smoother.reset(MIDDLE_SHARD);
+fn middle_shard(tuning: &Tuning) -> Smoother {
+    let mut smoother = Smoother::new(tuning.shard_smoothing);
+    smoother.reset(tuning.middle_shard);
     smoother
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Sharing {
-    #[default]
-    Alone,
-    WithOtherClients,
-}
-
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Preferences {
     pub datacenter: Option<Bytes>,
     pub api_version: i32,
-    pub sharing: Sharing,
+    pub introduction: Introduction,
+    pub statistics: Statistics,
+    pub tracer: Tracer,
+    pub mischief: Arc<Mischief>,
+    pub tuning: Tuning,
+    pub lock: Lock,
+    pub origin: Origin,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Origin {
+    #[default]
+    Client,
+    System,
+}
+
+impl Preferences {
+    pub fn on(network: &NativeNetwork) -> Self {
+        Self {
+            tuning: Tuning::from(network.station().knobs()),
+            ..Self::default()
+        }
+    }
 }
 
 impl Default for Preferences {
@@ -77,7 +108,13 @@ impl Default for Preferences {
         Self {
             datacenter: None,
             api_version: NEWEST_API,
-            sharing: Sharing::default(),
+            introduction: Introduction::default(),
+            statistics: Statistics::default(),
+            tracer: Tracer::Disabled,
+            mischief: Arc::default(),
+            tuning: Tuning::default(),
+            lock: Lock::default(),
+            origin: Origin::default(),
         }
     }
 }
@@ -101,8 +138,17 @@ struct Core {
     restraint: Restraint,
     middle_shard: RefCell<Smoother>,
     api_version: i32,
-    sharing: Sharing,
+    statistics: Statistics,
+    tracer: Tracer,
+    outbox: Outbox,
+    memory: Memory,
+    checkup: Checkup,
+    mischief: Arc<Mischief>,
+    tuning: Tuning,
+    lock: Lock,
+    origin: Origin,
     conduct: Conduct,
+    keys: KeyCache,
     crew: Crew,
 }
 
@@ -157,22 +203,40 @@ impl Lookout for Watchman {
     fn generation(&self) -> Change {
         let current = self.0.directory.get();
         let known = self.0.known.borrow();
+        let is_regular = |info: &ClientDbInfo| {
+            let mut proxies = info.grv_proxies.iter();
+            !info.grv_proxies.is_empty() && proxies.all(|proxy| proxy.provisional == Flag::Off)
+        };
+        let had_proxies = known
+            .as_ref()
+            .is_some_and(|info| !info.grv_proxies.is_empty());
         match is_same_generation(current.as_ref(), known.as_ref()) {
             true => Change::Same,
-            false => Change::Recovered,
+            false if had_proxies && current.as_ref().is_some_and(is_regular) => Change::Recovered,
+            false => Change::Provisional,
         }
     }
 
     fn doubt(&self) -> f64 {
-        0.0
+        let core = self.0.core.upgrade();
+        core.map_or(0.0, |core| core.conduct.doubt())
     }
 
-    fn probe(&self) {}
+    fn probe(&self) {
+        if let Some(core) = self.0.core.upgrade() {
+            let host = self.host().clone();
+            let earlier = core.proxies.borrow().clone();
+            let old = earlier.grv.circle().members().len();
+            let probing = Event::info(c"AttemptGRVFromOldProxies").unnamed();
+            host.report(probing.detail(c"NumOldProxies", old));
+            core.crew.add(ask_retired(host, earlier));
+        }
+    }
 
     fn adopt(&self) {
         let info = self.0.directory.get();
         if let Some(core) = self.0.core.upgrade() {
-            let proxies = Proxies::of(&self.0.network, info.as_ref());
+            let proxies = Proxies::of(&self.0.network, info.as_ref(), &core.tuning);
             let earlier = core.proxies.replace(Rc::new(proxies));
             drop(earlier);
             core.changed.fire();
@@ -181,10 +245,57 @@ impl Lookout for Watchman {
     }
 }
 
+async fn ask_retired(host: Native, retired: Rc<Proxies>) -> Result<(), Fault> {
+    let members = retired.grv.circle().members();
+    let answers = members.iter().map(|member| {
+        let asked = member.interface.attempt(grv::READ_VERSION, probing);
+        asked.map(|answer| (member.interface.place(), answer))
+    });
+    join_all(answers)
+        .await
+        .into_iter()
+        .filter_map(|(place, answer)| Some((place, answer.ok()?)))
+        .for_each(|(place, reply)| {
+            let stale = Event::error(c"GotStaleReadVersion").unnamed();
+            host.report(
+                stale
+                    .detail(c"Remote", place.contact.primary.to_string())
+                    .detail(c"ReadVersion", reply.version.0),
+            );
+        });
+    Ok(())
+}
+
 impl NativeDatabase {
     pub fn open(network: &NativeNetwork, path: PathBuf) -> Result<Self, Fault> {
         let record = Rc::new(Record::open(path)?);
-        Ok(Self::with(network, record, Preferences::default()))
+        Ok(Self::with(network, record, Preferences::on(network)))
+    }
+
+    pub fn open_for_system(network: &NativeNetwork, path: PathBuf) -> Result<Self, Fault> {
+        let record = Rc::new(Record::open(path)?);
+        let preferences = Preferences {
+            origin: Origin::System,
+            ..Preferences::on(network)
+        };
+        Ok(Self::with(network, record, preferences))
+    }
+
+    pub fn open_for_server(network: &NativeNetwork, path: PathBuf) -> Result<Self, Fault> {
+        let record = Rc::new(Record::open(path)?);
+        let preferences = Preferences {
+            origin: Origin::System,
+            lock: Lock::Ignored,
+            ..Preferences::on(network)
+        };
+        Ok(Self::with(network, record, preferences))
+    }
+
+    pub fn fresh_options(&self) -> Options {
+        Options {
+            lock: self.0.lock,
+            ..Options::new(self.api_version(), self.tuning())
+        }
     }
 
     pub fn with(network: &NativeNetwork, record: Rc<Record>, preferences: Preferences) -> Self {
@@ -196,21 +307,30 @@ impl NativeDatabase {
             directory: directory.clone(),
             leadership: OnceCell::new(),
             bulletin: OnceCell::new(),
-            proxies: RefCell::new(Rc::new(Proxies::of(network, None))),
+            proxies: RefCell::new(Rc::new(Proxies::of(network, None, &preferences.tuning))),
             changed: Trigger::default(),
-            model: QueueModel::new(host, BALANCING),
-            atlas: Atlas::new(network, preferences.datacenter),
-            feeds: FeedBook::default(),
+            model: QueueModel::new(host, preferences.tuning.balancing),
+            atlas: Atlas::new(network, preferences.datacenter, preferences.tuning),
+            feeds: FeedBook::new(preferences.tuning),
             backoff: Cell::default(),
             batchers: RefCell::default(),
             watches: WatchBook::default(),
             watching: Cell::default(),
             oldest: Cell::new(Version(i64::MAX)),
-            restraint: Restraint::default(),
-            middle_shard: RefCell::new(middle_shard()),
+            restraint: Restraint::new(preferences.tuning.throttling),
+            middle_shard: RefCell::new(middle_shard(&preferences.tuning)),
             api_version: preferences.api_version,
-            sharing: preferences.sharing,
-            conduct: Conduct::new(preferences.api_version),
+            statistics: preferences.statistics,
+            tracer: preferences.tracer,
+            outbox: Outbox::default(),
+            memory: Memory::default(),
+            checkup: Checkup::default(),
+            mischief: preferences.mischief,
+            tuning: preferences.tuning,
+            conduct: Conduct::new(preferences.api_version, &preferences.tuning),
+            lock: preferences.lock,
+            origin: preferences.origin,
+            keys: KeyCache::default(),
             crew: Crew::default(),
         }));
         let watchman = Watchman(Rc::new(Lookouts {
@@ -220,8 +340,18 @@ impl NativeDatabase {
             known: RefCell::default(),
         }));
         database.0.crew.add(look_out(watchman));
-        let following = follow(network.clone(), record, directory);
+        let following = follow(
+            network.clone(),
+            record,
+            directory,
+            preferences.introduction,
+            preferences.tuning.reconnection_delay,
+        );
         database.0.crew.add(following);
+        let publishing = preferences.statistics.publish(&database);
+        publishing
+            .into_iter()
+            .for_each(|publishing| database.0.crew.add(publishing));
         database
     }
 
@@ -236,8 +366,40 @@ impl NativeDatabase {
         self.0.api_version
     }
 
-    pub fn sharing(&self) -> Sharing {
-        self.0.sharing
+    pub fn checkup(&self) -> &Checkup {
+        &self.0.checkup
+    }
+
+    pub fn tracer(&self) -> Tracer {
+        self.0.tracer
+    }
+
+    pub fn statistics(&self) -> Statistics {
+        self.0.statistics
+    }
+
+    pub fn tuning(&self) -> &Tuning {
+        &self.0.tuning
+    }
+
+    pub fn mischief(&self) -> &Mischief {
+        &self.0.mischief
+    }
+
+    pub fn memory(&self) -> &Memory {
+        &self.0.memory
+    }
+
+    pub fn employ(&self, work: impl Future<Output = Result<(), Fault>> + 'static) {
+        self.0.crew.add(work);
+    }
+
+    pub fn outbox(&self) -> &Outbox {
+        &self.0.outbox
+    }
+
+    pub fn datacenter(&self) -> Option<Bytes> {
+        self.0.atlas.datacenter()
     }
 
     pub fn conduct(&self) -> &Conduct {
@@ -248,6 +410,7 @@ impl NativeDatabase {
         match self.0.conduct.choose(code, value)? {
             Consequence::Nothing => self.0.atlas.limit(self.0.conduct.most_locations()),
             Consequence::Relocated(datacenter) => self.0.atlas.relocate(datacenter),
+            Consequence::MovedToZone(zone) => self.0.atlas.move_to_zone(zone),
         }
         Ok(())
     }
@@ -353,13 +516,13 @@ impl NativeDatabase {
 
     pub fn relax(&self) {
         let mut backoff = self.0.backoff.get();
-        backoff.relax(&PROXY_BACKOFF);
+        backoff.relax(&self.tuning().proxy_pauses);
         self.0.backoff.set(backoff);
     }
 
     pub fn slow_down(&self) {
         let mut backoff = self.0.backoff.get();
-        backoff.lengthen(&PROXY_BACKOFF);
+        backoff.lengthen(&self.tuning().proxy_pauses);
         self.0.backoff.set(backoff);
     }
 
@@ -379,17 +542,17 @@ impl NativeDatabase {
     pub fn samples_reads(&self) -> bool {
         let rate = match self.settings().find(READ_TAG_RATE) {
             Some(Setting::Double(rate)) => rate,
-            _ => USUAL_READ_TAG_RATE,
+            _ => self.tuning().sampled_reads,
         };
         rate > 0.0 && self.host().uniform() <= rate
     }
 
-    pub fn ask_version(&self, terms: Terms, tags: Vec<Bytes>) -> Promised<Answer> {
+    pub fn ask_version(&self, terms: Terms, tags: Vec<Bytes>, trail: Trail) -> Promised<Answer> {
         let mut batchers = self.0.batchers.borrow_mut();
         batchers
             .entry(terms)
             .or_insert_with(|| Batcher::open(self.clone(), terms))
-            .ask(tags)
+            .ask(tags, trail)
     }
 
     pub fn admit(
@@ -405,11 +568,15 @@ impl NativeDatabase {
                 let mut proxies = info.iter().flat_map(|info| &info.grv_proxies);
                 proxies.all(|proxy| proxy.provisional == Flag::On)
             };
-            match (addressing, kind, mode, tenant) {
+            match (addressing, self.0.origin, kind, mode, tenant) {
                 (Addressing::Raw, ..) => None,
-                (_, Some(MANAGEMENT), ..) => Some(ErrorCode::MANAGEMENT_CLUSTER_INVALID_ACCESS),
-                (_, _, Some(TENANTS_REQUIRED), None) => Some(ErrorCode::TENANT_NAME_REQUIRED),
-                (_, _, Some(TENANTS_DISABLED), Some(_)) if !is_provisional() => {
+                (_, Origin::Client, Some(MANAGEMENT), ..) => {
+                    Some(ErrorCode::MANAGEMENT_CLUSTER_INVALID_ACCESS)
+                }
+                (_, Origin::Client, _, Some(TENANTS_REQUIRED), None) => {
+                    Some(ErrorCode::TENANT_NAME_REQUIRED)
+                }
+                (.., Some(TENANTS_DISABLED), Some(_)) if !is_provisional() => {
                     Some(ErrorCode::TENANTS_DISABLED)
                 }
                 _ => None,
@@ -442,4 +609,29 @@ impl Database for NativeDatabase {
     }
 
     fn discard_unbound(&self, _: Dialect) {}
+}
+
+impl Keeper for NativeDatabase {
+    fn network(&self) -> &NativeNetwork {
+        &self.0.network
+    }
+
+    fn proxy(&self) -> Option<EncryptKeyProxyInterface> {
+        self.0.directory.get()?.encrypt_key_proxy
+    }
+
+    fn presence(&self) -> Presence {
+        match self.0.directory.with(Option::is_some) {
+            true => Presence::Available,
+            false => Presence::Unavailable,
+        }
+    }
+
+    fn changed(&self) -> Operation<()> {
+        self.0.directory.next_change().boxed_local()
+    }
+
+    fn cache(&self) -> &KeyCache {
+        &self.0.keys
+    }
 }

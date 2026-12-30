@@ -84,7 +84,7 @@ fn wire_key(key: &ConfigKey) -> wire::KnobKey {
     }
 }
 
-fn mutation(mutation: wire::KnobMutation) -> Mutation {
+pub fn mutation(mutation: wire::KnobMutation) -> Mutation {
     Mutation {
         document: mutation.document(),
         change: mutation
@@ -95,7 +95,7 @@ fn mutation(mutation: wire::KnobMutation) -> Mutation {
     }
 }
 
-fn wire_mutation(mutation: &Mutation) -> wire::KnobMutation {
+pub fn wire_mutation(mutation: &Mutation) -> wire::KnobMutation {
     wire::KnobMutation {
         key: wire_key(&mutation.key),
         value: match &mutation.change {
@@ -105,7 +105,7 @@ fn wire_mutation(mutation: &Mutation) -> wire::KnobMutation {
     }
 }
 
-fn changes(
+pub fn changes(
     mutations: Vec<wire::VersionedMutation>,
     annotations: Vec<wire::VersionedAnnotation>,
 ) -> Changes {
@@ -134,7 +134,7 @@ fn annotation(annotation: wire::CommitAnnotation) -> Annotation {
     }
 }
 
-fn changes_reply(changes: &Changes) -> wire::ChangesReply {
+pub fn changes_reply(changes: &Changes) -> wire::ChangesReply {
     let annotation = |versioned: &Versioned<Annotation>| wire::VersionedAnnotation {
         version: versioned.version,
         annotation: wire::CommitAnnotation {
@@ -152,7 +152,7 @@ fn changes_reply(changes: &Changes) -> wire::ChangesReply {
     }
 }
 
-fn entries(Snapshot(snapshot): &Snapshot) -> Vec<wire::SnapshotEntry> {
+pub fn entries(Snapshot(snapshot): &Snapshot) -> Vec<wire::SnapshotEntry> {
     let entry = |(key, knob)| wire::SnapshotEntry {
         key: wire_key(key),
         value: stored(knob),
@@ -160,7 +160,7 @@ fn entries(Snapshot(snapshot): &Snapshot) -> Vec<wire::SnapshotEntry> {
     snapshot.iter().map(entry).collect()
 }
 
-fn snapshot(entries: Vec<wire::SnapshotEntry>) -> Snapshot {
+pub fn snapshot(entries: Vec<wire::SnapshotEntry>) -> Snapshot {
     let pairs = entries
         .into_iter()
         .map(|entry| (key(entry.key), knob(&entry.value)));

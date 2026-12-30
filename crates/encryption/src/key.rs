@@ -14,6 +14,7 @@ pub struct DomainId(pub i64);
 impl DomainId {
     pub const INVALID: Self = Self(-1);
     pub const SYSTEM: Self = Self(-2);
+    pub const HEADER: Self = Self(-3);
     pub const DEFAULT: Self = Self(-4);
 }
 

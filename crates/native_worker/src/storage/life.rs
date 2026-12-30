@@ -1,33 +1,43 @@
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 use bytes::Bytes;
 use crustacean_backup::database::{Privilege, Transaction};
 use crustacean_core::{error::ErrorCode, tag::Tag};
 use crustacean_native_database::{database::NativeDatabase, transaction::NativeTransaction};
-use crustacean_native_network::service::{Asked, Caller, Inbox};
+use crustacean_native_network::service::{Asked, Caller, Inbox, Outflow};
 use crustacean_runtime::{
     event::Event,
     eventual::Eventual,
     fault::Fault,
     host::{Host, Operation},
+    priority::Priority,
     promise::{Promise, Promised},
 };
+use crustacean_shard_movement::membership::Enrolled;
 use crustacean_storage::ring::Disposal;
 use crustacean_storage_server::{
     core::run_core,
     estate::{Deed, Layout, Tenancy},
     intake::Limits,
+    oversight::report_fetches,
     recollection::{Recollection, recollect},
-    registration::{Membership, Outcast, Transactor, await_removal, register},
+    registration::{Membership, Outcast, Transactor, await_removal, load_tenants, register},
     startup::{KnownServer, NewServer, Origin, Server as Startable, Step},
     tag_pops::Tenure,
 };
 use crustacean_wire::{
     domain::Flag,
     interface::{
-        log::StorageBytes, recruitment::InitializeStorageReply, settings::StoreType,
-        storage::StorageServerInterface,
+        common::Rows,
+        log::StorageBytes,
+        recruitment::InitializeStorageReply,
+        settings::StoreType,
+        storage::{KeyValuesStreamReply, StorageServerInterface},
     },
+    reply::Request,
     uid::Uid,
 };
 use crustacean_worker::engine::Engine as Kind;
@@ -40,13 +50,19 @@ use crate::{counters::Ledger as Metrics, employment::Post, household::Household,
 
 use super::{
     archive::{Facts, Shelves},
+    census::Census,
     desks::Desks,
     duty::Duty,
+    feeds,
+    joining::joined,
     ledger::Count,
-    reads::{Asking, Question, Reply},
+    mapped::{Entrance, Sources},
+    moving::Records,
+    reads::{Outlet, Page, Question, Reply},
     registering::Registering,
     server::Server,
     state::every_key,
+    tagging::MEASURED_EVERY,
     watching::{Call, Hall},
 };
 
@@ -125,6 +141,7 @@ pub struct Newcomer {
     pub home: Rc<Home>,
     pub seed: Tag,
     pub recruiter: RefCell<Option<Caller<InitializeStorageReply>>>,
+    pub membership: Rc<Cell<Option<Enrolled>>>,
 }
 
 pub struct Returner {
@@ -234,7 +251,10 @@ impl NewServer for Newcomer {
     }
 
     fn origin(&self) -> Origin {
-        Origin::Seed
+        match self.seed {
+            Tag::INVALID => Origin::Recruit,
+            _ => Origin::Seed,
+        }
     }
 
     fn accept_requests(&self) {
@@ -243,13 +263,27 @@ impl NewServer for Newcomer {
     }
 
     fn join(&self) -> Operation<()> {
-        ready(Err(Fault::genuine(ErrorCode::RECRUITMENT_FAILED))).boxed_local()
+        let home = &self.home;
+        let joined = joined(self.host(), &home.database, &home.interface.borrow());
+        let membership = self.membership.clone();
+        async move {
+            membership.set(Some(joined.await?));
+            Ok(())
+        }
+        .boxed_local()
     }
 
-    fn adopt_membership(&self) {}
+    fn adopt_membership(&self) {
+        let server = &self.home.server;
+        self.membership.get().into_iter().for_each(|enrolled| {
+            server.reading.adopt_tag(enrolled.tag, Vec::new());
+            server.state.begin_at(enrolled.version.previous());
+        });
+    }
 
     fn load_tenants(&self) -> Operation<()> {
-        ready(Ok(())).boxed_local()
+        let loader = Census::new(&self.home);
+        load_tenants(loader).boxed_local()
     }
 
     fn adopt_seed(&self) {
@@ -398,6 +432,7 @@ impl Outcast for Banished {
     }
 }
 
+const TENANTS_REQUIRED: u32 = 2;
 const REMOVAL_RETRY: f64 = 1.0;
 
 async fn is_banished(transaction: &NativeTransaction, id: Uid) -> Result<Membership, Fault> {
@@ -410,6 +445,32 @@ async fn is_banished(transaction: &NativeTransaction, id: Uid) -> Result<Members
         true => Membership::Gone,
         false => Membership::Possible,
     })
+}
+
+const STREAM_LIMIT: i64 = 2_000_000;
+
+struct Outbound(Rc<Outflow<KeyValuesStreamReply>>);
+
+impl Outlet for Outbound {
+    fn ready(&self) -> Operation<()> {
+        let outflow = self.0.clone();
+        async move { outflow.ready().await }.boxed_local()
+    }
+
+    fn send(&self, page: Page) -> Result<(), Fault> {
+        self.0.send(|consignment| KeyValuesStreamReply {
+            acknowledge: consignment.acknowledge,
+            sequence: consignment.sequence,
+            rows: Rows(page.rows),
+            version: page.version,
+            more: page.more,
+            cached: Flag::Off,
+        })
+    }
+
+    fn end(&self, code: ErrorCode) {
+        self.0.end(code);
+    }
 }
 
 impl Home {
@@ -485,6 +546,57 @@ impl Home {
                 server.read_range(Question { request, reply });
             },
         );
+        let (database, household) = (self.database.clone(), self.household.clone());
+        self.attend(
+            |desks| &desks.mapped,
+            move |server, request, reply| {
+                let news = household.news.get();
+                let mode = news.map(|news| news.0.client.tenant_mode.mode);
+                let sources = Sources {
+                    database: database.clone(),
+                    entrance: match mode {
+                        Some(TENANTS_REQUIRED) => Entrance::TenantsOnly,
+                        _ => Entrance::Everyone,
+                    },
+                };
+                server.read_mapped(Question { request, reply }, sources);
+            },
+        );
+        let (desks, server) = (self.desks.clone(), self.server.clone());
+        self.server.state.crew.rely_on(async move {
+            loop {
+                let Asked { request, caller } = desks.streams.next().await?;
+                let outflow = Outflow::open(caller, STREAM_LIMIT);
+                outflow.into_iter().for_each(|outflow| {
+                    let outlet = Rc::new(Outbound(Rc::new(outflow)));
+                    server.read_stream(request.clone(), outlet);
+                });
+            }
+        });
+        feeds::serve(&self.server, &self.desks);
+        let server = self.server.clone();
+        self.server.state.crew.rely_on(async move {
+            loop {
+                server.tagging.measure();
+                let pause = server
+                    .state
+                    .host
+                    .pause(MEASURED_EVERY, Priority::DEFAULT_DELAY);
+                pause.await?;
+            }
+        });
+        let voice = self.server.state.host.clone();
+        let following = self.server.banding.clone();
+        let household = self.household.clone();
+        self.server
+            .state
+            .crew
+            .rely_on(following.follow(household, voice));
+        let records = Records(self.server.state.clone());
+        self.server.state.crew.rely_on(async move {
+            let Err(fault) = report_fetches(records).await;
+            Err(fault)
+        });
         let (desks, hall) = (self.desks.clone(), hall.clone());
         self.server.state.crew.rely_on(async move {
             loop {
@@ -497,7 +609,7 @@ impl Home {
         });
     }
 
-    fn attend<Q: Asking>(
+    fn attend<Q: Request + 'static>(
         &self,
         inbox: impl Fn(&Desks) -> &Inbox<Q> + 'static,
         answer: impl Fn(&Rc<Server<Voice>>, Q, Reply<Q>) + 'static,
@@ -540,17 +652,10 @@ fn described(
     let stored = meters.bytes.estimate(b"", b"\xff\xff");
     let tag = reading.tag.get().map(|tag| tag.to_string());
     let nothing = [
-        c"FetchKeysFetchActive",
-        c"FetchKeysWaiting",
-        c"FetchKeysChangeFeedFetchActive",
-        c"FetchKeysFullFetchWaiting",
         c"ServeFetchCheckpointActive",
         c"ServeFetchCheckpointWaiting",
         c"ServeValidateStorageActive",
         c"ServeValidateStorageWaiting",
-        c"ActiveChangeFeeds",
-        c"ActiveChangeFeedQueries",
-        c"ChangeFeedMemoryBytes",
     ];
     let event = event
         .detail(c"LastTLogVersion", versions.logged.get().0)
@@ -563,7 +668,20 @@ fn described(
         .detail(c"QueryQueueMax", server.serving.most_queued.take())
         .detail(c"BytesStored", stored)
         .detail(c"ActiveWatches", hall.watches())
-        .detail(c"WatchBytes", hall.bytes());
+        .detail(c"WatchBytes", hall.bytes())
+        .detail(c"FetchKeysFetchActive", state.fetches.active())
+        .detail(c"FetchKeysWaiting", state.fetches.waiting() as i64)
+        .detail(
+            c"FetchKeysChangeFeedFetchActive",
+            state.feed_fetches.active(),
+        )
+        .detail(
+            c"FetchKeysFullFetchWaiting",
+            state.feed_fetches.waiting() as i64,
+        )
+        .detail(c"ActiveChangeFeeds", state.feeds.count() as i64)
+        .detail(c"ActiveChangeFeedQueries", state.audiences.streams() as i64)
+        .detail(c"ChangeFeedMemoryBytes", state.feeds.kept_bytes());
     nothing
         .into_iter()
         .fold(event, |event, name| event.detail(name, 0_i64))

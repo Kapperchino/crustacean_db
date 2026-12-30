@@ -9,6 +9,7 @@ use crustacean_native_database::{
     office::NativeOffice,
     record::{Record, parsed},
     transaction::NativeTransaction,
+    tuning::Tuning,
 };
 use crustacean_native_network::station::Native;
 use crustacean_runtime::{
@@ -65,6 +66,12 @@ struct Tenure {
 
 #[derive(Clone)]
 pub struct Estate(Rc<Tenure>);
+
+impl Estate {
+    pub fn tuning(&self) -> &Tuning {
+        self.0.office.database().tuning()
+    }
+}
 
 impl From<NativeOffice> for Estate {
     fn from(office: NativeOffice) -> Self {

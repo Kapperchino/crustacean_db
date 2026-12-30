@@ -51,7 +51,11 @@ fn read(path: &Path) -> Result<Cluster, Fault> {
     parsed(&text)
 }
 
-fn replace(path: &Path, text: &str) -> io::Result<()> {
+pub fn described(cluster: &Cluster) -> String {
+    format!("{HEADING}{cluster}\n")
+}
+
+pub fn replace(path: &Path, text: &str) -> io::Result<()> {
     let draft = path.with_extension(DRAFT);
     let mut file = File::create(&draft)?;
     file.write_all(text.as_bytes())?;
@@ -105,7 +109,7 @@ impl Record {
     }
 
     pub fn adopt(&self, cluster: Cluster) -> io::Result<()> {
-        let text = format!("{HEADING}{cluster}\n");
+        let text = described(&cluster);
         self.cluster.replace(cluster);
         match &self.origin {
             Origin::Memory => Ok(()),

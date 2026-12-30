@@ -1,14 +1,16 @@
-use std::ffi::{c_int, c_void};
+use std::{
+    ffi::{c_int, c_void},
+    sync::Arc,
+};
 
-use crustacean_core::error::ErrorCode;
 use crustacean_native_database::{
     database::NativeDatabase,
     errands::{self, Restart},
+    freshness::Common,
     protocol::server_protocol,
     steward,
 };
-use crustacean_runtime::fault::Fault;
-use crustacean_wire::{domain::Flag, uid::Uid};
+use crustacean_wire::{domain::Flag, greeting::ProtocolVersion, uid::Uid};
 use futures::{FutureExt, TryFutureExt, future::ready};
 
 use crate::{
@@ -105,22 +107,55 @@ pub unsafe extern "C" fn fdb_database_get_server_protocol(
     launch(hall, move |hall| {
         hall.ask(|database: &NativeDatabase| {
             server_protocol(database.clone(), Some(expected).filter(|known| *known != 0))
-                .map_ok(Value::Uint64)
+                .map_ok(|version| Value::Uint64(ProtocolVersion(version).for_objects().0))
                 .boxed_local()
         })
     })
+}
+
+#[repr(C)]
+pub struct CommonState {
+    protocol: u64,
+    release: unsafe extern "C" fn(*mut c_void),
+    memory: Arc<Common>,
+}
+
+unsafe extern "C" fn release(state: *mut c_void) {
+    drop(unsafe { Arc::from_raw(state.cast::<CommonState>()) });
+}
+
+impl CommonState {
+    fn held(memory: Arc<Common>) -> &'static Self {
+        let state = Arc::new(Self {
+            protocol: network::protocol().0,
+            release,
+            memory,
+        });
+        unsafe { &*Arc::into_raw(state) }
+    }
 }
 
 pub unsafe extern "C" fn fdb_database_create_shared_state(
     database: *mut FdbDatabase,
 ) -> *mut FdbFuture {
     let FdbDatabase(hall) = unsafe { &*database };
-    launch(hall, |_| {
-        let missing = Fault::genuine(ErrorCode::UNSUPPORTED_OPERATION);
-        ready(Err(missing)).boxed_local()
+    launch(hall, |hall| {
+        let memory = hall.admitted().map(|database| database.memory().share());
+        ready(memory.map(|memory| Value::State(CommonState::held(memory)))).boxed_local()
     })
 }
 
-pub extern "C" fn fdb_database_set_shared_state(_: *mut FdbDatabase, _: *mut c_void) {}
-
-pub extern "C" fn fdb_use_future_protocol_version() {}
+pub unsafe extern "C" fn fdb_database_set_shared_state(
+    database: *mut FdbDatabase,
+    state: *mut c_void,
+) {
+    let state = unsafe { &*state.cast::<CommonState>() };
+    if state.protocol == network::protocol().0 {
+        let (FdbDatabase(hall), memory) = (unsafe { &*database }, state.memory.clone());
+        hall.visit(move |hall| {
+            if let Ok(database) = hall.admitted() {
+                database.memory().adopt(memory);
+            }
+        });
+    }
+}

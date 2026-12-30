@@ -32,10 +32,12 @@ use crate::log::keeper::Sheet;
 
 use super::{
     archive::Facts,
+    banding::Banding,
     keeper::boundaries,
     ledger::Count,
     rows,
     state::State,
+    tagging::Tagging,
     territory::Reeve,
     turnstile::Turnstile,
     vault::{Change, Destination},
@@ -177,6 +179,8 @@ pub struct Server<H: Host> {
     pub reeve: Reeve<H>,
     pub reading: Reading,
     pub serving: Serving,
+    pub tagging: Tagging<H>,
+    pub banding: Rc<Banding>,
     pub boundaries: Rc<[u8]>,
 }
 
@@ -228,12 +232,16 @@ pub enum Access {
 
 impl<H: Host> Server<H> {
     pub fn new(id: Uid, reeve: Reeve<H>) -> Rc<Self> {
+        let state = reeve.state.clone();
+        let tagging = Tagging::new(state.host.clone());
         Rc::new(Self {
             id,
-            state: reeve.state.clone(),
+            state,
             reeve,
             reading: Reading::default(),
             serving: Serving::default(),
+            tagging,
+            banding: Rc::default(),
             boundaries: boundaries(id),
         })
     }

@@ -6,11 +6,11 @@ use crustacean_native_client::{
 use crustacean_read_your_writes::view::Sight;
 use crustacean_runtime::fault::Fault;
 use crustacean_special_keys::reading::Reach as SpecialReach;
-use crustacean_wire::{domain::Flag, interface::common::ReadOptions};
+use crustacean_wire::{domain::Flag, interface::common::ReadOptions, uid::Uid};
 
 use crate::{
-    knobs::{LONGEST_TAG, MOST_TAGS, PAUSES, TRANSACTION_SIZE},
     proxies::Generation,
+    tuning::Tuning,
     versions::{CAUSAL_READ_RISKY, Terms, Urgency},
 };
 
@@ -75,14 +75,6 @@ pub enum Conflicts {
     Reported,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub enum Log {
-    #[default]
-    Absent,
-    Unnamed,
-    Named(Bytes),
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Port {
     Omitted,
@@ -122,8 +114,49 @@ pub enum SpecialKeys {
     Writable,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Cache {
+    #[default]
+    Unused,
+    Preferred,
+    Refused,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Inspection {
+    #[default]
+    Omitted,
+    Sampled,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Dump {
+    #[default]
+    Omitted,
+    Written,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RetryLog {
+    #[default]
+    Silent,
+    Kept,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Keeper {
+    #[default]
+    Application,
+    Client,
+}
+
 #[derive(Clone, Debug)]
 pub struct Options {
+    pub cache: Cache,
+    pub inspection: Inspection,
+    pub dump: Dump,
+    pub retry_log: RetryLog,
+    pub keeper: Keeper,
     pub urgency: Urgency,
     pub generation: Generation,
     pub reads: Risk,
@@ -139,12 +172,12 @@ pub struct Options {
     pub sight: Sight,
     pub special_keys: SpecialKeys,
     pub special_reach: SpecialReach,
-    pub log: Log,
     pub port: Port,
     pub guard: CommitGuard,
     pub tags: Vec<Tag>,
     pub clears: Clears,
     pub identity: Option<Bytes>,
+    pub token: Option<Bytes>,
     pub read: Option<ReadOptions>,
     pub largest: i64,
     pub longest_pause: f64,
@@ -158,8 +191,13 @@ fn packed<'a>(tags: impl Iterator<Item = &'a Tag>) -> Option<Bytes> {
 }
 
 impl Options {
-    pub fn new(api_version: i32) -> Self {
+    pub fn new(api_version: i32, tuning: &Tuning) -> Self {
         Self {
+            cache: Cache::default(),
+            inspection: Inspection::default(),
+            dump: Dump::default(),
+            retry_log: RetryLog::default(),
+            keeper: Keeper::default(),
             urgency: Urgency::default(),
             generation: Generation::default(),
             reads: Risk::default(),
@@ -175,7 +213,6 @@ impl Options {
             sight: Sight::Guarded,
             special_keys: SpecialKeys::default(),
             special_reach: SpecialReach::OneSection,
-            log: Log::default(),
             port: match api_version >= FIRST_API_WITH_PORTS {
                 true => Port::Included,
                 false => Port::Omitted,
@@ -184,9 +221,10 @@ impl Options {
             tags: Vec::new(),
             clears: Clears::default(),
             identity: None,
+            token: None,
             read: None,
-            largest: TRANSACTION_SIZE,
-            longest_pause: PAUSES.longest,
+            largest: tuning.transaction_size,
+            longest_pause: tuning.pauses.longest,
             patience: 0.0,
         }
     }
@@ -269,9 +307,14 @@ impl Options {
         packed(tags.filter(|tag| tag.counting == Counting::ByEveryone))
     }
 
-    pub fn tagged(mut self, name: Bytes, counting: Counting) -> Result<Self, Fault> {
-        let is_short = name.len() <= LONGEST_TAG;
-        let has_room = self.tags.len() < MOST_TAGS;
+    pub fn tagged(
+        mut self,
+        name: Bytes,
+        counting: Counting,
+        tuning: &Tuning,
+    ) -> Result<Self, Fault> {
+        let is_short = name.len() <= tuning.longest_tag;
+        let has_room = self.tags.len() < tuning.most_tags;
         let known = self.tags.iter().position(|tag| tag.name == name);
         match (is_short, has_room, known) {
             (false, _, _) => Err(Fault::genuine(ErrorCode::TAG_TOO_LONG)),
@@ -291,18 +334,38 @@ impl Options {
 
     pub fn with(self, right: Right) -> Option<Self> {
         match right {
-            Right::Nothing
-            | Right::KeepLock
-            | Right::KeepLog
-            | Right::StartLog
-            | Right::LimitLoggedFields
-            | Right::TraceRequests
-            | Right::DumpMutations
-            | Right::CheckWrites
-            | Right::AdoptSpanParent
-            | Right::UseVersionCache
-            | Right::SkipVersionCache
-            | Right::KeepIdentity => Some(self),
+            Right::Nothing | Right::KeepLock | Right::KeepLog => Some(self),
+            Right::TraceRequests => Some(self.reading(|read| ReadOptions {
+                debug_id: Some(Uid::random()),
+                ..read
+            })),
+            Right::DumpMutations => Some(Self {
+                dump: Dump::Written,
+                ..self
+            }),
+            Right::CheckWrites => Some(Self {
+                inspection: Inspection::Sampled,
+                ..self
+            }),
+            Right::UseVersionCache => Some(Self {
+                cache: match self.cache {
+                    Cache::Refused => Cache::Refused,
+                    Cache::Unused | Cache::Preferred => Cache::Preferred,
+                },
+                ..self
+            }),
+            Right::SkipVersionCache => Some(Self {
+                cache: Cache::Refused,
+                ..self
+            }),
+            Right::KeepIdentity => Some(Self {
+                keeper: Keeper::Client,
+                ..self
+            }),
+            Right::DropToken => Some(Self {
+                token: None,
+                ..self
+            }),
             Right::EstimateClearsExpensively => Some(Self {
                 clears: Clears::ByBytes,
                 ..self
@@ -375,11 +438,13 @@ mod tests {
 
     #[test]
     fn only_tags_for_automatic_throttling_are_sent_with_reads() {
-        let options = Options::new(730);
+        let options = Options::new(730, &Tuning::default());
         assert_eq!(options.packed_tags(), None);
-        let options = options.tagged("web".into(), Counting::ByServers).unwrap();
         let options = options
-            .tagged("batch".into(), Counting::ByEveryone)
+            .tagged("web".into(), Counting::ByServers, &Tuning::default())
+            .unwrap();
+        let options = options
+            .tagged("batch".into(), Counting::ByEveryone, &Tuning::default())
             .unwrap();
         assert_eq!(options.tag_names(), ["web", "batch"]);
         assert_eq!(options.packed_tags(), Some("\u{3}web\u{5}batch".into()));
@@ -389,7 +454,7 @@ mod tests {
     #[test]
     fn reading_when_locked_takes_no_right_to_write() {
         let after = |rights: &[Right]| {
-            let options = Options::new(730);
+            let options = Options::new(730, &Tuning::default());
             let claimed = |options: Options, right: &Right| options.with(*right).unwrap();
             rights.iter().fold(options, claimed).lock
         };
@@ -404,15 +469,20 @@ mod tests {
     fn tags_are_limited_in_length_and_number() {
         let tagged = |options: Options, name: &str| {
             let name = Bytes::copy_from_slice(name.as_bytes());
-            options.tagged(name, Counting::ByServers)
+            options.tagged(name, Counting::ByServers, &Tuning::default())
         };
         let refused = |outcome: Result<Options, Fault>| outcome.err().map(|fault| fault.code);
         let longest = "a".repeat(255);
-        assert!(tagged(Options::new(730), &longest).is_ok());
-        let longer = tagged(Options::new(730), &format!("{longest}a"));
+        assert!(tagged(Options::new(730, &Tuning::default()), &longest).is_ok());
+        let longer = tagged(
+            Options::new(730, &Tuning::default()),
+            &format!("{longest}a"),
+        );
         assert_eq!(refused(longer), Some(ErrorCode::TAG_TOO_LONG));
         let names = ["a", "b", "c", "a", "d", "e"];
-        let full = names.into_iter().try_fold(Options::new(730), tagged);
+        let full = names
+            .into_iter()
+            .try_fold(Options::new(730, &Tuning::default()), tagged);
         let full = full.unwrap();
         assert_eq!(full.tag_names(), ["a", "b", "c", "d", "e"]);
         assert_eq!(refused(tagged(full, "a")), Some(ErrorCode::TOO_MANY_TAGS));

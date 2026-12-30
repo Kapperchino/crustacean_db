@@ -25,14 +25,10 @@ use crate::{
     errands::{Counter, ask_proxy},
     proxies::grv,
     registrar::Directory,
+    tuning::Refreshment,
 };
 
-const PATIENCE: Patience = Patience {
-    first: 0.5,
-    growth: 2.0,
-    longest: 60.0,
-};
-const REFRESH_PATIENCE: f64 = 10.0;
+const GROWTH: f64 = 2.0;
 const SET: u8 = 0;
 const CLEAR: u8 = 1;
 
@@ -47,6 +43,7 @@ pub struct Archive {
     database: Acquaintance,
     directory: Directory,
     bulletin: Rc<Bulletin>,
+    refreshment: Refreshment,
 }
 
 impl Bulletin {
@@ -60,6 +57,7 @@ impl Bulletin {
             database: database.acquaintance(),
             directory,
             bulletin: self.clone(),
+            refreshment: database.tuning().refreshment,
         };
         self.settings.clone().follow(archive).boxed_local()
     }
@@ -94,7 +92,11 @@ fn record(history: &VersionHistory) -> Record {
 
 impl Cabinet for Archive {
     fn patience(&self) -> Patience {
-        PATIENCE
+        Patience {
+            first: self.refreshment.first_rest,
+            growth: GROWTH,
+            longest: self.refreshment.longest_rest,
+        }
     }
 
     fn connected(&self) -> Operation<()> {
@@ -110,6 +112,7 @@ impl Cabinet for Archive {
 
     fn snapshot(&self, known: i64) -> Operation<Snapshot> {
         let host = self.host().clone();
+        let patience = self.refreshment.patience;
         let database = self.database.meet();
         async move {
             let database = match database {
@@ -122,7 +125,7 @@ impl Cabinet for Archive {
             };
             let asked = ask_proxy(&database, Counter::Versions, grv::GLOBAL_CONFIG, request);
             let expired = async {
-                host.pause(REFRESH_PATIENCE, Priority::DEFAULT_DELAY)
+                host.pause(patience, Priority::DEFAULT_DELAY)
                     .await
                     .and(Err(Fault::genuine(ErrorCode::TIMED_OUT)))
             };

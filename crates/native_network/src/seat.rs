@@ -24,8 +24,6 @@ use crate::{
 
 const LOST: Fault = Fault::genuine(ErrorCode::REQUEST_MAYBE_DELIVERED);
 const UNKNOWN_NAME: Fault = Fault::genuine(ErrorCode::LOOKUP_FAILED);
-const FIRST_PAUSE: f64 = 0.05;
-const LONGEST_PAUSE: f64 = 1.0;
 
 fn found(name: Hostname) -> Vec<Address> {
     let port = name.service.parse::<u16>().ok();
@@ -101,12 +99,13 @@ where
         &self,
         request: impl Fn(ReplyPromise<Q::Reply>) -> Q,
     ) -> Result<Q::Reply, Fault> {
-        let mut pause = FIRST_PAUSE;
+        let rules = self.network.station().rules().names;
+        let mut pause = rules.first_pause;
         let mut answer = self.attempt(&request).await;
         while matches!(answer, Err(LOST | UNKNOWN_NAME)) {
             let host = self.network.station();
             host.pause(pause, Priority::DEFAULT_DELAY).await?;
-            pause = LONGEST_PAUSE.min(pause * 2.0);
+            pause = rules.longest_pause.min(pause * 2.0);
             answer = self.attempt(&request).await;
         }
         answer

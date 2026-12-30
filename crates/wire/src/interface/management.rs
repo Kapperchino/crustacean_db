@@ -1,4 +1,9 @@
-use crate::{domain::Flag, interface::configuration::Document, table};
+use crate::{
+    domain::Flag,
+    interface::{configuration::Document, settings::StoreType},
+    table,
+    uid::Uid,
+};
 
 table!(RangeConfiguration = 9193856 => { replication: Option<i32>, team: Option<i32> });
 
@@ -12,6 +17,12 @@ table!(WiggleMetrics = 4728961 => {
     round_duration: f64,
     finished_round: i32,
 });
+
+table!(WiggleTurn = 732124 => { server: Uid });
+
+table!(WiggleDelay = 102937 => { seconds: f64 });
+
+table!(StorageMetadata = 732123 => { created: f64, store: StoreType });
 
 table!(ConsistencyScan = 732125 => {
     enabled: Flag,
@@ -28,3 +39,5 @@ table!(ConsistencyScan = 732125 => {
 impl Document for ConsistencyScan {}
 impl Document for RangeConfiguration {}
 impl Document for WiggleMetrics {}
+impl Document for StorageMetadata {}
+impl Document for WiggleTurn {}

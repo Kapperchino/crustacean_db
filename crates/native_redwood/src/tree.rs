@@ -21,13 +21,12 @@ use crustacean_redwood_pager::{
     turns::Rank,
 };
 use crustacean_redwood_tree::{
-    decoded::DecodeCache,
     foundation::{Encoding, Foundation, Header, Mode, Objection, Site as Building, Wishes, lay},
     link::{Link, PageId},
     node::Node,
     pager::{
-        Backlog, Caching, Decoding, Domain, Domains, Draft, Fill, Keyring, Observation, Page,
-        Pager, Purpose, Reading, Retired, Root, Snapshot, Territory, Urgency,
+        Backlog, Caching, Domain, Domains, Draft, Fill, Keyring, Observation, Pager, Purpose,
+        Reading, Retired, Root, Snapshot, Territory, Urgency,
     },
 };
 use crustacean_runtime::{
@@ -113,32 +112,6 @@ impl Codec for Retirements {
 
     fn exceeds(&self, record: &Retired, limit: &Retired) -> bool {
         record.version > limit.version
-    }
-}
-
-impl Page for NativePage {
-    fn bytes(&self) -> &[u8] {
-        self.payload()
-    }
-
-    fn domain(&self) -> Option<Domain> {
-        None
-    }
-
-    fn decoding(&self) -> Decoding {
-        match self.insight() {
-            Insight::Unchecked => Decoding::Unchecked,
-            Insight::Checked => Decoding::Checked,
-            Insight::Kept(cache) => Decoding::Kept(cache),
-        }
-    }
-
-    fn keep_checked(&self) {
-        self.learn(Insight::Checked);
-    }
-
-    fn keep_decoding(&self, cache: &Rc<DecodeCache>) {
-        self.learn(Insight::Kept(cache.clone()));
     }
 }
 
