@@ -773,9 +773,14 @@ impl Shelved for Volume {
 
     fn tenancy(&self) -> Tenancy {
         match self.book {
-            Book::ReadConflicts | Book::WriteConflicts | Book::ConflictingKeys => {
-                Tenancy::Supported
-            }
+            Book::ReadConflicts
+            | Book::WriteConflicts
+            | Book::ConflictingKeys
+            | Book::ErrorMessage
+            | Book::Status
+            | Book::ClusterFilePath
+            | Book::ConnectionString
+            | Book::ClusterId => Tenancy::Supported,
             _ => Tenancy::Refused,
         }
     }

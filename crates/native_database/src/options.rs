@@ -271,14 +271,19 @@ impl Options {
 
     pub fn tagged(mut self, name: Bytes, counting: Counting) -> Result<Self, Fault> {
         let is_short = name.len() <= LONGEST_TAG;
-        let is_new = self.tags.iter().all(|tag| tag.name != name);
         let has_room = self.tags.len() < MOST_TAGS;
-        match (is_short, is_new && !has_room) {
-            (false, _) => Err(Fault::genuine(ErrorCode::TAG_TOO_LONG)),
-            (true, true) => Err(Fault::genuine(ErrorCode::TOO_MANY_TAGS)),
-            (true, false) => {
-                self.tags.retain(|tag| tag.name != name);
+        let known = self.tags.iter().position(|tag| tag.name == name);
+        match (is_short, has_room, known) {
+            (false, _, _) => Err(Fault::genuine(ErrorCode::TAG_TOO_LONG)),
+            (true, false, _) => Err(Fault::genuine(ErrorCode::TOO_MANY_TAGS)),
+            (true, true, None) => {
                 self.tags.push(Tag { name, counting });
+                Ok(self)
+            }
+            (true, true, Some(place)) => {
+                if counting == Counting::ByEveryone {
+                    self.tags[place].counting = counting;
+                }
                 Ok(self)
             }
         }
@@ -340,7 +345,13 @@ impl Options {
                 ..self
             }),
             Right::WriteWhenLocked => Some(self.unlocked(Lock::Ignored)),
-            Right::ReadWhenLocked => Some(self.unlocked(Lock::IgnoredByReads)),
+            Right::ReadWhenLocked => {
+                let lock = match self.lock {
+                    Lock::Respected => Lock::IgnoredByReads,
+                    Lock::IgnoredByReads | Lock::Ignored => self.lock,
+                };
+                Some(self.unlocked(lock))
+            }
             Right::GoFirstInBatch => Some(Self {
                 place: Place::FirstInBatch,
                 ..self
@@ -373,6 +384,38 @@ mod tests {
         assert_eq!(options.tag_names(), ["web", "batch"]);
         assert_eq!(options.packed_tags(), Some("\u{3}web\u{5}batch".into()));
         assert_eq!(options.packed_read_tags(), Some("\u{5}batch".into()));
+    }
+
+    #[test]
+    fn reading_when_locked_takes_no_right_to_write() {
+        let after = |rights: &[Right]| {
+            let options = Options::new(730);
+            let claimed = |options: Options, right: &Right| options.with(*right).unwrap();
+            rights.iter().fold(options, claimed).lock
+        };
+        let (reads, writes) = (Right::ReadWhenLocked, Right::WriteWhenLocked);
+        assert_eq!(after(&[reads]), Lock::IgnoredByReads);
+        assert_eq!(after(&[reads, writes]), Lock::Ignored);
+        assert_eq!(after(&[writes, reads]), Lock::Ignored);
+        assert_eq!(after(&[reads, reads]), Lock::IgnoredByReads);
+    }
+
+    #[test]
+    fn tags_are_limited_in_length_and_number() {
+        let tagged = |options: Options, name: &str| {
+            let name = Bytes::copy_from_slice(name.as_bytes());
+            options.tagged(name, Counting::ByServers)
+        };
+        let refused = |outcome: Result<Options, Fault>| outcome.err().map(|fault| fault.code);
+        let longest = "a".repeat(255);
+        assert!(tagged(Options::new(730), &longest).is_ok());
+        let longer = tagged(Options::new(730), &format!("{longest}a"));
+        assert_eq!(refused(longer), Some(ErrorCode::TAG_TOO_LONG));
+        let names = ["a", "b", "c", "a", "d", "e"];
+        let full = names.into_iter().try_fold(Options::new(730), tagged);
+        let full = full.unwrap();
+        assert_eq!(full.tag_names(), ["a", "b", "c", "d", "e"]);
+        assert_eq!(refused(tagged(full, "a")), Some(ErrorCode::TOO_MANY_TAGS));
     }
 
     #[test]

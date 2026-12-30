@@ -1,6 +1,7 @@
 use std::{
     cell::{Cell, Ref, RefCell},
     collections::HashMap,
+    iter::repeat_n,
     rc::Rc,
 };
 
@@ -314,6 +315,13 @@ fn bound(selector: &KeySelector) -> Bound<'_> {
             Anchor::AfterKey => Side::After,
         },
         offset: selector.offset,
+    }
+}
+
+fn padded(part: Bytes, padding: usize) -> Bytes {
+    match padding {
+        0 => part,
+        zeros => part.iter().copied().chain(repeat_n(0, zeros)).collect(),
     }
 }
 
@@ -1002,6 +1010,10 @@ impl Attempt {
         let claim = self.take_claim();
         judged?;
         let atomic = admitted.take().ok_or(Fault::INTERNAL)?;
+        let (key, operand) = (
+            padded(key, atomic.key_padding),
+            padded(operand, atomic.operand_padding),
+        );
         let change = change_of(atomic.operation as u32, &key, &operand)?;
         match change {
             Change::StampedKey(_) => self.alter_stamped(key, change),

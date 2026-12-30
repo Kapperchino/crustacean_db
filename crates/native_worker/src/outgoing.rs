@@ -6,11 +6,20 @@ use crustacean_log_system::frame::Frame;
 use crustacean_wire::{
     greeting::ProtocolVersion,
     interface::{common::SpanContext, proxy::MutationRecord},
+    uid::Uid,
 };
 
 const PROTOCOL_MESSAGE: u8 = 11;
 const SPAN_MESSAGE: u8 = 22;
 const FIRST_SUBSEQUENCE: u32 = 1;
+const NO_SPAN: SpanContext = SpanContext {
+    trace: Uid {
+        first: 0,
+        second: 0,
+    },
+    span: 0,
+    flags: 0,
+};
 
 pub trait Logs {
     fn count(&self) -> usize;
@@ -63,7 +72,7 @@ impl<L: Logs> Outgoing<L> {
             tags: Vec::new(),
             places: Vec::new(),
             introduced: BTreeSet::new(),
-            introduction: Bytes::new(),
+            introduction: introduction(&NO_SPAN),
             subsequence: FIRST_SUBSEQUENCE,
         }
     }
@@ -146,7 +155,6 @@ impl<L: Logs> Outgoing<L> {
 #[cfg(test)]
 mod tests {
     use crustacean_core::{key::KeyRange, tag::Locality};
-    use crustacean_wire::uid::Uid;
 
     use super::*;
 
@@ -223,6 +231,17 @@ mod tests {
             subsequences(&parcels[1]),
             [(3, 22), (4, 0), (5, 22), (6, 0), (7, b'o'), (8, b't')]
         );
+    }
+
+    #[test]
+    fn a_change_without_a_transaction_is_introduced_without_a_span() {
+        let mut outgoing = Outgoing::through(Rc::new(TwoLogs));
+        outgoing.address([tag(0)]);
+        outgoing.write_mutation(MutationRecord::set("a".into(), "b".into()));
+        let parcels = outgoing.finish();
+        let introduction = [&[SPAN_MESSAGE][..], &[0; 25]].concat();
+        assert_eq!(subsequences(&parcels[0]), [(1, 22), (2, 0)]);
+        assert_eq!(parcels[0][13..39], introduction);
     }
 
     #[test]

@@ -22,7 +22,7 @@ pub const TRANSACTION_SIZE: i64 = 10_000_000;
 pub const MOST_WATCHES: usize = 10_000;
 pub const ABSOLUTE_MOST_WATCHES: i64 = 1_000_000;
 pub const MOST_TAGS: usize = 5;
-pub const LONGEST_TAG: usize = 16;
+pub const LONGEST_TAG: usize = 255;
 pub const VERSION_RETRY: f64 = 5.0;
 pub const DEADLINE_INTERVAL: f64 = 10.0;
 
